@@ -28,7 +28,7 @@ use crate::chain_staging::ChainStaging;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::qos::Priority;
-use crate::table_growth::{FixedTable, GrownRows, TableGrowth};
+use crate::table_growth::{FixedRows, FixedTable, GrownRows, TableGrowth};
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -380,7 +380,9 @@ pub struct MemberRejoin<
     staging: S,
     /// The longest message a member's chain may rejoin: the group's `max_message_size`.
     max_bytes: usize,
-    members: [RejoinPair<S::Chain>; MEMBERS],
+    /// The rows up to `MEMBERS`, laid out with the table or made as a member's first fragment
+    /// reaches its row, as the table's growth makes them (`G`).
+    members: G::Fixed<RejoinPair<S::Chain>, MEMBERS>,
     /// The rows past `MEMBERS`, of the members a table that grows (`G`) admitted past its fixed
     /// rows: made as a member's first fragment reaches its row, and let go with every member
     /// ([`Self::let_go_every`]), as the table sheds its grown rows when it is reset.
@@ -415,29 +417,26 @@ impl<
     /// The buffers of every member row, claiming their chain buffers of `staging`, none claimed
     /// yet, a message bound at `CAP` until the group states its own.
     pub fn new(staging: S) -> Self {
-        Self {
-            staging,
-            max_bytes: CAP,
-            members: core::array::from_fn(|_| RejoinPair::empty()),
-            grown: GrownRows::empty(),
-        }
+        let mut place = core::mem::MaybeUninit::uninit();
+        Self::init_in(&mut place, staging);
+        // SAFETY: `init_in` wrote every field.
+        unsafe { place.assume_init() }
     }
 
     /// [`Self::new`], made where `place` lies, so the rows of a large member table are not
     /// made in a frame and moved.
     pub fn init_in(place: &mut core::mem::MaybeUninit<Self>, staging: S) {
         let at = place.as_mut_ptr();
-        // SAFETY: `at` is storage for one value, each field written once here, the rows one by one
-        // through a pointer to the first, an array's elements lying side by side.
+        // SAFETY: `at` is storage for one value, each field written once here, the rows by their
+        // own `init_in`, each row written whole.
         unsafe {
             core::ptr::addr_of_mut!((*at).staging).write(staging);
             core::ptr::addr_of_mut!((*at).max_bytes).write(CAP);
-            let rows = core::ptr::addr_of_mut!((*at).members).cast::<RejoinPair<S::Chain>>();
-            // The rows counted as data: over the constant the compiler unrolls the loop into a
-            // write of each row at every site that makes the table.
-            for row in 0..crate::bounded::room::<MEMBERS>() {
-                rows.add(row).write(RejoinPair::empty());
-            }
+            let rows = &mut *core::ptr::addr_of_mut!((*at).members)
+                .cast::<core::mem::MaybeUninit<G::Fixed<RejoinPair<S::Chain>, MEMBERS>>>();
+            <G::Fixed<RejoinPair<S::Chain>, MEMBERS> as FixedRows<_>>::init_in(rows, |row| {
+                row.write(RejoinPair::empty());
+            });
             core::ptr::addr_of_mut!((*at).grown).write(GrownRows::empty());
         }
     }
@@ -450,9 +449,11 @@ impl<
     /// Whether the channel of the member at `member` holds a chain buffer now; `false` past the
     /// rows.
     pub fn holds(&self, member: usize, reliable: bool) -> bool {
-        let row = match member.checked_sub(MEMBERS) {
-            None => self.members.get(member),
-            Some(grown) => self.grown.rows().get(grown),
+        let row = match self.members.get(member) {
+            Some(row) => Some(row),
+            None => member
+                .checked_sub(MEMBERS)
+                .and_then(|grown| self.grown.rows().get(grown)),
         };
         row.is_some_and(|row| row.channel(reliable).chain.is_some())
     }
@@ -472,7 +473,7 @@ impl<
             grown,
             ..
         } = self;
-        if let Some(row) = member_row(members, grown, member) {
+        if let Some(row) = member_row::<MEMBERS, _, _, _>(members, grown, member) {
             row.clear_channel(staging, reliable, priority);
         }
     }
@@ -485,7 +486,7 @@ impl<
             grown,
             ..
         } = self;
-        if let Some(row) = member_row(members, grown, member) {
+        if let Some(row) = member_row::<MEMBERS, _, _, _>(members, grown, member) {
             row.clear(staging);
         }
     }
@@ -499,12 +500,7 @@ impl<
             grown,
             ..
         } = self;
-        // The fixed rows read as data (`rows_of_mut`): over the constant the compiler lays out a
-        // call for each channel of each row.
-        for row in crate::bounded::rows_of_mut(members)
-            .iter_mut()
-            .chain(grown.rows_mut().iter_mut())
-        {
+        for row in members.iter_mut().chain(grown.rows_mut().iter_mut()) {
             row.clear(staging);
         }
         grown.shed();
@@ -526,10 +522,11 @@ impl<
             members,
             grown,
         } = self;
-        if let Some(past) = member.checked_sub(MEMBERS) {
-            grow_to(grown, past);
+        match member.checked_sub(MEMBERS) {
+            Some(past) => grow_to(grown, past),
+            None => make_through(members, member),
         }
-        match member_row(members, grown, member) {
+        match member_row::<MEMBERS, _, _, _>(members, grown, member) {
             Some(row) => {
                 let read = row.fragment(staging, frag, *max_bytes);
                 hand_completed(staging, read, deliver)
@@ -539,15 +536,43 @@ impl<
     }
 }
 
-/// The row of the member at `member`: one of the fixed `members`, or past them one of `grown`.
-fn member_row<'r, C, R: GrownRows<RejoinPair<C>>>(
-    members: &'r mut [RejoinPair<C>],
+/// The row of the member at `member`: one of the `MEMBERS` fixed `members`, or past them one
+/// of `grown`; `None` where it is not made.
+fn member_row<
+    'r,
+    const MEMBERS: usize,
+    C,
+    F: FixedRows<RejoinPair<C>>,
+    R: GrownRows<RejoinPair<C>>,
+>(
+    members: &'r mut F,
     grown: &'r mut R,
     member: usize,
 ) -> Option<&'r mut RejoinPair<C>> {
-    match member.checked_sub(members.len()) {
-        None => members.get_mut(member),
-        Some(past) => grown.rows_mut().get_mut(past),
+    match members.get_mut(member) {
+        Some(row) => Some(row),
+        None => member
+            .checked_sub(MEMBERS)
+            .and_then(|past| grown.rows_mut().get_mut(past)),
+    }
+}
+
+/// Make empty fixed rows in `members` up to its row `at`, where they are made on use, as many as
+/// the allocator gives: none where they are laid out with the table, all made already.
+fn make_through<C, F: FixedRows<RejoinPair<C>>>(members: &mut F, at: usize) {
+    if !F::ON_USE {
+        return;
+    }
+    while members.made() <= at {
+        // SAFETY: the closure writes a whole row into the cell.
+        let made = unsafe {
+            members.make_with(|cell| {
+                cell.write(RejoinPair::empty());
+            })
+        };
+        if made.is_none() {
+            return;
+        }
     }
 }
 
@@ -1228,5 +1253,51 @@ mod tests {
         );
         // SAFETY: written above; dropped once.
         unsafe { place.assume_init_drop() };
+    }
+    /// Where the rows are taken on use, a member's row is made as its first fragment reaches it,
+    /// with every row before it, and none is made before: a member rejoins its message as in a
+    /// row laid out with the table. A fragment whose row the allocator refuses is dropped, and the
+    /// row is made by the next one the allocator gives. Turned red by a fragment read into no row
+    /// (`make_through` left out), or a row made where the allocator refused it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_member_row_taken_on_use_is_made_at_its_first_fragment() {
+        type OnUse = MemberRejoin<3, 4, CAP, LentStaging<4, CAP>, crate::table_growth::OnUseTable>;
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = OnUse::new(LentStaging::over(&cells, 4));
+        fn read(
+            members: &mut OnUse,
+            member: usize,
+            f: FaceFragment<'_>,
+        ) -> (Rejoined, Option<Vec<u8>>) {
+            let mut handed = None;
+            let rejoined = members.fragment(member, f, |bytes| {
+                handed = Some(bytes.as_slice().to_vec());
+            });
+            (rejoined, handed)
+        }
+        assert_eq!(members.members.made(), 0, "no row made with the table");
+        let refused = crate::test_heap::refused(|| {
+            let mut handed = false;
+            let rejoined = members.fragment(1, frag(true, true, b"ab"), |_| handed = true);
+            (rejoined, handed)
+        });
+        assert_eq!(refused, (Rejoined::of(Rejoin::Dropped, None), false));
+        assert_eq!(members.members.made(), 0, "the refusal made no row");
+        assert_eq!(cells.in_use(), 0);
+        assert_eq!(
+            read(&mut members, 1, frag(true, true, b"ab")),
+            (STAGED, None)
+        );
+        assert_eq!(members.members.made(), 2, "the row and the one before it");
+        assert!(members.holds(1, true) && !members.holds(0, true) && !members.holds(2, true));
+        assert_eq!(
+            read(&mut members, 1, frag(true, false, b"c")),
+            (HANDED, Some(b"abc".to_vec()))
+        );
+        members.let_go_every();
+        assert_eq!(members.members.made(), 2, "a row made stays made");
+        assert_eq!(cells.in_use(), 0);
     }
 }

@@ -631,6 +631,78 @@ impl<T, const N: usize> PagedRows<T, N> {
     }
 }
 
+// A member table's rows up to its bound, made on use (`crate::table_growth::OnUseTable`): the rows
+// that hold values are the rows made, each where its page put it.
+impl<T, const N: usize> crate::table_growth::FixedRows<T> for PagedRows<T, N> {
+    const ON_USE: bool = true;
+
+    unsafe fn init_in(place: &mut MaybeUninit<Self>, _init: impl FnMut(&mut MaybeUninit<T>)) {
+        place.write(Self::counted(N));
+    }
+
+    fn made(&self) -> usize {
+        self.len()
+    }
+
+    fn get(&self, at: usize) -> Option<&T> {
+        // SAFETY: the column is a live `PagedRows` of `T`, which nothing changes while it is
+        // borrowed; a row it finds holds a value, in a page the column owns, borrowed with it.
+        unsafe {
+            row_paged(NonNull::from(self).cast(), at, core::mem::size_of::<T>())
+                .map(|row| &*row.cast::<T>().as_ptr())
+        }
+    }
+
+    fn get_mut(&mut self, at: usize) -> Option<&mut T> {
+        // SAFETY: as `get`'s, the column borrowed exclusively.
+        unsafe {
+            row_paged(
+                NonNull::from(&mut *self).cast(),
+                at,
+                core::mem::size_of::<T>(),
+            )
+            .map(|row| &mut *row.cast::<T>().as_ptr())
+        }
+    }
+
+    fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
+    where
+        T: 'r,
+    {
+        (0..self.len()).filter_map(move |at| self.get(at))
+    }
+
+    fn iter_mut<'r>(&'r mut self) -> impl Iterator<Item = &'r mut T>
+    where
+        T: 'r,
+    {
+        let column = NonNull::from(&mut *self).cast::<u8>();
+        (0..self.len()).filter_map(move |at| {
+            // SAFETY: the column is borrowed exclusively for the walk and no row is put meanwhile;
+            // each row under the length holds a value in a page the column owns, and each index is
+            // reached once, so no two of the references alias.
+            unsafe {
+                row_paged(column, at, core::mem::size_of::<T>())
+                    .map(|row| &mut *row.cast::<T>().as_ptr())
+            }
+        })
+    }
+
+    unsafe fn make_with(&mut self, init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize> {
+        let at = self.len();
+        // The count first: the list holds no place past its pages.
+        if !self.room_for_one() {
+            return None;
+        }
+        let row = self.place(at)?;
+        // SAFETY: room was made for the row at the length, in its page, and it holds no value; `init`
+        // writes a whole `T` there, the caller's contract, so the length may count it.
+        unsafe { init(&mut *row.as_ptr().cast::<MaybeUninit<T>>()) };
+        self.len = self.len.wrapping_add(1);
+        Some(at)
+    }
+}
+
 impl<T, const N: usize> Drop for PagedRows<T, N> {
     fn drop(&mut self) {
         let shift = Self::SHIFT;
@@ -708,6 +780,32 @@ pub(crate) unsafe fn room_for_one_paged(
         unsafe { place.write(Some(rows)) };
     }
     true
+}
+
+/// The place of the row `at` of the paged column at `column`, whatever its row type and bound,
+/// among the rows that hold values: `None` at or past its length. One body for every row type,
+/// out of line, as [`room_for_one_paged`] is: a table whose rows a member reaches by its index
+/// reads them so at every turn of its session.
+///
+/// # Safety
+/// `column` points at a live [`PagedRows`] of some `T` and `N`, which nothing changes during the
+/// call, whose `T` is `size` bytes, not zero.
+#[inline(never)]
+unsafe fn row_paged(column: NonNull<u8>, at: usize, size: usize) -> Option<NonNull<u8>> {
+    let column = column.cast::<PagedRows<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract, the fields reached as in `room_for_one_paged`.
+    let (len, pages) = unsafe { ((*column).len as usize, (*column).pages) };
+    // The length first: the list holds no place past its pages.
+    if at >= len {
+        return None;
+    }
+    let shift = page_shift(size);
+    // SAFETY: a row under the length was put, so the list and its page were taken, and its place
+    // is under the page's rows.
+    unsafe {
+        let page = pages?.as_ptr().add(at >> shift).read()?;
+        Some(page.add((at & (1_usize << shift).wrapping_sub(1)).wrapping_mul(size)))
+    }
 }
 
 /// Write one value after the last of the paged column at `column` by `write`, and count it. One
