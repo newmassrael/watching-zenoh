@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two bodies both looks and both reads inlined are made once, and an address is written over a zeroed room.
+'''
+changes = '''
+- docs(size): Name the branch and family E3 and E4 land from.
+- docs(size): Make once the bodies both looks and both reads inline.
+- refactor(engine): Make once the bodies both looks and both reads inline.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
