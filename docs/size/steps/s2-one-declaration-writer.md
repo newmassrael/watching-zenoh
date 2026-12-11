@@ -130,9 +130,9 @@ alone too and are named by body if they stay above the target (section 3.4). By 
 peer image: the engine, the door and the telling (section 3.3), at most 1,200 B against 7,262
 now; the port at most 200 B against 330; the core the rest, at most 10,600 B against 10,746.
 
-The approved 10,100 B was zenoh-pico's 8,036 of the closure reading plus the same 2,100; the
-same rule on this reading's rows gives 12,000. Either way the engine's 7,262 B is the part that
-goes.
+These targets are binding (coordinator, 2026-12-12): the rule is zenoh-pico's same job plus
+the wz-only features, and the figures are this reading of it. The 10,100 B of the first design
+read zenoh-pico by another cut of the unit and is dropped.
 
 Every image the size verdict reads (nostd, api, pdef) at or below its base; `engine.rs` and
 `engine/direct.rs` fewer lines than their 28,203 and 15,167 at the base. Each figure is read
