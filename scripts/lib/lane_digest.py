@@ -2143,7 +2143,7 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
         return None
 
     def said(name: str | None, node: ast.AST) -> str | None:
-        if name is not None and _PROGRAM_ENVIRON.match(name):
+        if name is not None and not _unkeyed_variable(name):
             return None
         what = "a variable no constant names" if name is None else name
         return f"reads {what} of the environment (line {getattr(node, 'lineno', 0)})"
@@ -6067,7 +6067,7 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
         (r.files if path in tree.entries else r.named_dirs).add(path)
         r.named_by.setdefault(path, set()).add((port, reading[0]))
     r.environ.extend(f"{gate_port(gate)}: reads {name} of the environment"
-                     for name in env if not _PROGRAM_ENVIRON.match(name))
+                     for name in env if _unkeyed_variable(name))
 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
@@ -7063,7 +7063,16 @@ def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) ->
 PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
 #: The variables of this process's environment a program's run is keyed by: the tree's own and
 #: the toolchain's. A run gets the whole environment; any other variable it reads is not keyed.
-_PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
+_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST)")
+#: The variables that say what of its machine a run may take: what bx granted it, and what holds it
+#: to its memory (`tool_memory.py`, whose HELD_ENV is the id of the process that asks). They bound
+#: how a program runs and not what it prints, so they are in no key and a read of one costs none.
+_BOUND_ENVIRON = re.compile(r"^(BX_GRANT_|WZ_TOOL_MEMORY_)")
+
+
+def _unkeyed_variable(name: str) -> bool:
+    """Whether what a program prints may follow the variable `name`, which its key does not hold."""
+    return not (_PROGRAM_ENVIRON.match(name) or _BOUND_ENVIRON.match(name))
 
 
 #: Why each program `program_record` gave no key has none, by (path, argv, cwd): a plan runs it
@@ -9823,10 +9832,11 @@ def selftest() -> int:
     env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
-                'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\n')
+                'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\nh = os.environ.get("BX_GRANT_MEM_MB")\n'
+                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\n')
     got_env = sorted(read.rsplit(" (", 1)[0] for read in (python_refs(env_text) or PyRefs([], [], [], False, {})).environ)
     # Red if a variable the key does not hold, or the whole environment, is read and not said, or
-    # a variable the key holds or a write of the environment is said.
+    # a variable the key holds, one that bounds the run or a write of the environment is said.
     expect("a program's reads of the environment its key does not hold are said",
            got_env == ["reads CC of the environment", "reads HOME of the environment",
                        "reads QNX_TARGET of the environment", "reads the whole environment"], got_env)
@@ -9928,6 +9938,22 @@ def selftest() -> int:
                None not in keys and len(set(keys)) == 4, keys)
         expect("its words, its variables and its directory are in its key",
                len({key, pd(base4, argv=[*run, "--x"]), pd(base4, env=["A=1"]), pd(base4, cwd="crates")}) == 4)
+
+        def pd_in(name: str) -> str | None:
+            held = os.environ.get(name)
+            os.environ[name] = "lane-digest-selftest"
+            try:
+                return pd(base4)
+            finally:
+                if held is None:
+                    del os.environ[name]
+                else:
+                    os.environ[name] = held
+
+        # Red if a key holds what bounds the run: the id of the process that holds the planner to its
+        # memory is another every plan, so no plan would read back what another one ran.
+        expect("what bounds a run's memory is in no key, and the tree's own variables are",
+               pd_in("WZ_TOOL_MEMORY_HELD") == key != pd_in("WZ_LANE_DIGEST_SELFTEST"), key)
         expect("a program that builds, and a path that is no python program of the tree, have no key",
                pd(base4, "scripts/lib/build.py", ["python3", "scripts/lib/build.py"]) is None
                and pd(base4, "scripts/lib/none.py") is None and pd(base4, "docs/other.md") is None)

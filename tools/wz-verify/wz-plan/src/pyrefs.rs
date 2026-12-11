@@ -4074,7 +4074,22 @@ fn merged_unread(got: &[PyRefs]) -> Vec<(String, bool, Conds)> {
 /// environment: the tree's own and the toolchain's. A run gets the whole environment; any other
 /// variable it reads is not keyed.
 pub fn keyed_variable(name: &str) -> bool {
-    name.starts_with("WZ_") || name.starts_with("CARGO") || name.starts_with("RUST")
+    (name.starts_with("WZ_") && !bound_variable(name))
+        || name.starts_with("CARGO")
+        || name.starts_with("RUST")
+}
+
+/// `_BOUND_ENVIRON`: whether a variable says what of its machine a run may take, what bx granted
+/// it or what holds it to its memory. It bounds how a program runs and not what it prints, so it
+/// is in no key and a read of it costs none.
+fn bound_variable(name: &str) -> bool {
+    name.starts_with("BX_GRANT_") || name.starts_with("WZ_TOOL_MEMORY_")
+}
+
+/// `_unkeyed_variable`: whether what a program prints may follow the variable `name`, which its
+/// key does not hold.
+pub fn unkeyed_variable(name: &str) -> bool {
+    !keyed_variable(name) && !bound_variable(name)
 }
 
 /// What a value of the environment is read by: a method of `os.environ` given its name.
@@ -4083,7 +4098,7 @@ const ENVIRON_GETS: [&str; 3] = ["get", "pop", "setdefault"];
 const ENVIRON_WRITES: [&str; 4] = ["update", "clear", "__setitem__", "__delitem__"];
 
 /// `_environ_reads`: each read of this process's environment in `nodes` that a program's key
-/// does not hold ([`keyed_variable`]): a variable named by a constant of another name, one named
+/// does not hold ([`unkeyed_variable`]): a variable named by a constant of another name, one named
 /// by no constant, or the whole environment (`dict(os.environ)`, `os.environ` passed or
 /// iterated). What the code does with a value it is handed is not read, so a whole environment
 /// handed on is a read of all of it.
@@ -4103,7 +4118,7 @@ fn environ_reads(t: &Tree, nodes: &[Id], consts: &IndexMap<String, String>) -> V
     };
     let said = |name: Option<String>, node: Id| -> Option<String> {
         match name {
-            Some(n) if keyed_variable(&n) => None,
+            Some(n) if !unkeyed_variable(&n) => None,
             n => Some(format!(
                 "reads {} of the environment (line {})",
                 n.as_deref().unwrap_or("a variable no constant names"),
@@ -5379,7 +5394,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pyrefs_reads_of_the_environment_the_key_does_not_hold_are_said() {
-        let text = "import os\n\nNAME = \"CC\"\nOWN = \"WZ_ROOT\"\n\na = os.environ.get(NAME)\nb = os.environ.get(OWN, \"\")\nc = (os.environ if a else {}).get(\"RUSTFLAGS\")\nd = dict(os.environ)\ne = os.environ[\"HOME\"]\nos.environ[\"WZ_SET\"] = \"1\"\nos.environ.update(d)\nf = \"QNX_TARGET\" in os.environ\ng = os.getenv(\"CARGO_HOME\")\n";
+        let text = "import os\n\nNAME = \"CC\"\nOWN = \"WZ_ROOT\"\n\na = os.environ.get(NAME)\nb = os.environ.get(OWN, \"\")\nc = (os.environ if a else {}).get(\"RUSTFLAGS\")\nd = dict(os.environ)\ne = os.environ[\"HOME\"]\nos.environ[\"WZ_SET\"] = \"1\"\nos.environ.update(d)\nf = \"QNX_TARGET\" in os.environ\ng = os.getenv(\"CARGO_HOME\")\nh = os.environ.get(\"BX_GRANT_MEM_MB\")\ni = os.environ.get(\"WZ_TOOL_MEMORY_HELD\")\n";
         let mut got: Vec<String> = python_refs(text, None, None)
             .unwrap()
             .environ
@@ -5392,7 +5407,8 @@ pub(crate) mod tests {
             .collect();
         got.sort();
         // Red if a variable the key does not hold, or the whole environment, is read and not
-        // said, or a variable the key holds or a write of the environment is said.
+        // said, or a variable the key holds, one that bounds the run or a write of the environment
+        // is said.
         assert_eq!(
             got,
             strs(&[
@@ -5402,6 +5418,11 @@ pub(crate) mod tests {
                 "reads the whole environment",
             ])
         );
+        // Red if a key holds what bounds the run, the id of the process that asks among it.
+        assert!(!keyed_variable("WZ_TOOL_MEMORY_HELD"));
+        assert!(keyed_variable("WZ_ROOT"));
+        assert!(!unkeyed_variable("BX_GRANT_CORES"));
+        assert!(unkeyed_variable("BX_POOL"));
     }
 
     #[test]
