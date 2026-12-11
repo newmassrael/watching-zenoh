@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The generated Rust under out is derived by the landing queue from its sources, so a commit carries the sources alone.
+'''
+changes = '''
+- refactor(xtask): Build the generator on none of what it writes.
+- feat(landing): Derive the generated Rust on the candidate.
+- fix(scripts): Regenerate without asking git what changed.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
