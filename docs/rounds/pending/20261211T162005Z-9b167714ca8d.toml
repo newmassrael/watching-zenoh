@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declare the TLAPS prover in bx.toml so bx can choose a machine that has tlapm, as the SCE declaration does.
+'''
+changes = '''
+- build(bx): Declare the TLAPS prover so bx can place proof runs.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''
