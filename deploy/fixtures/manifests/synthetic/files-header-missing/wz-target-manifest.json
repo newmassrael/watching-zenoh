@@ -1,0 +1,166 @@
+{
+  "schema": 1,
+  "catalog_version": 2,
+  "built_from": {
+    "commit": "0000000000000000000000000000000000000000",
+    "tree_clean": true
+  },
+  "platform": {
+    "id": "android-arm64",
+    "triple": "aarch64-linux-android",
+    "os": "android",
+    "libc": "bionic",
+    "network_stack": null,
+    "support": "verified",
+    "strongest_green_lane": "build"
+  },
+  "profile": null,
+  "toolchain": {
+    "rustc": "rustc 0 (synthetic)",
+    "cc": null,
+    "sdk": {
+      "kind": "android-ndk",
+      "revision": "0 (synthetic)"
+    }
+  },
+  "system_assumed": [
+    "libdl.so",
+    "libm.so",
+    "libc.so"
+  ],
+  "bundled": [
+    {
+      "soname": "libc++_shared.so",
+      "path": "lib/libc++_shared.so",
+      "sha256": "7f2790675eab1fc4e6f46b31443b3406c149f8028c5a798147d2fbcc395477bc",
+      "size": 472,
+      "elf": {
+        "class": 64,
+        "machine": "aarch64",
+        "linking": "dynamic",
+        "interpreter": null,
+        "soname": "libc++_shared.so",
+        "runpath": null,
+        "rpath": null,
+        "needed": [
+          {
+            "soname": "libdl.so",
+            "provided_by": "system"
+          },
+          {
+            "soname": "libm.so",
+            "provided_by": "system"
+          },
+          {
+            "soname": "libc.so",
+            "provided_by": "system"
+          }
+        ],
+        "os_floor": {
+          "glibc": null,
+          "android_api_note": null,
+          "symbol_version_tags": []
+        }
+      }
+    }
+  ],
+  "inputs": [],
+  "artifacts": [
+    {
+      "id": "capi-pico",
+      "name": "libwz_capi_pico.so",
+      "kind": "shared-library",
+      "path": "lib/libwz_capi_pico.so",
+      "sha256": "527047c01ee600577185c8c748e56fef2f9b0b535d19068553e8e5dcab43dc80",
+      "size": 668,
+      "elf": {
+        "class": 64,
+        "machine": "aarch64",
+        "linking": "dynamic",
+        "interpreter": null,
+        "soname": "libwz_capi_pico.so",
+        "runpath": null,
+        "rpath": null,
+        "needed": [
+          {
+            "soname": "libdl.so",
+            "provided_by": "system"
+          },
+          {
+            "soname": "libm.so",
+            "provided_by": "system"
+          },
+          {
+            "soname": "libc.so",
+            "provided_by": "system"
+          },
+          {
+            "soname": "libc++_shared.so",
+            "provided_by": "bundled",
+            "artifact": "lib/libc++_shared.so"
+          }
+        ],
+        "os_floor": {
+          "glibc": null,
+          "android_api_note": null,
+          "symbol_version_tags": []
+        }
+      },
+      "abi": {
+        "family": "capi-pico",
+        "revision": 1,
+        "layout": {}
+      },
+      "provides": [
+        {
+          "role": "pico-library"
+        }
+      ],
+      "features": [
+        "link-udp",
+        "peer"
+      ],
+      "resolved_features": {},
+      "device_requires": [
+        "entropy",
+        "interface-list",
+        "multicast",
+        "name-resolution",
+        "sockets-tcp",
+        "sockets-udp",
+        "threads",
+        "wall-clock"
+      ],
+      "requires": [
+        "entropy",
+        "threads"
+      ],
+      "may_require": [
+        "interface-list",
+        "multicast",
+        "name-resolution",
+        "sockets-tcp",
+        "sockets-udp",
+        "wall-clock"
+      ],
+      "unassessed_features": []
+    }
+  ],
+  "headers": [
+    {
+      "path": "include/zenoh-pico.h",
+      "sha256": "b4b1455484f08f210d4d13ee91b96b3e9d06d81b548b28bc571067a01f0b4a78",
+      "size": 34
+    },
+    {
+      "path": "include/zenoh-pico/config.h",
+      "sha256": "9e314f173651fd4e9ce5c89843ba7a687054217d0327d42eab6a930631c91c64",
+      "size": 21891
+    },
+    {
+      "path": "include/zext.h",
+      "sha256": "3640a2304da47242ab4d162c21f3bee0a5900ab1d4595ad6f846b051b8304267",
+      "size": 32
+    }
+  ]
+}

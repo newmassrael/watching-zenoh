@@ -121,8 +121,10 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule of a shipped C library)
+import capi_headers  # noqa: E402  (wz's own headers as every package ships them)
 import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import elf_facts  # noqa: E402
+import pico_windows_package  # noqa: E402  (zenoh-pico's headers and a build's config.h, one render for both packages)
 import run_text  # noqa: E402  (the list a C library's code is laid out by, and its checks)
 import shipped_names  # noqa: E402  (the check of what a shipped C library holds)
 import wz_config  # noqa: E402
@@ -148,7 +150,17 @@ DEBUG_SUFFIX = ".debug"
 MANIFEST_SCHEMA = 1
 
 TOP_KEYS = ["schema", "catalog_version", "built_from", "platform", "profile", "toolchain", "system_assumed",
-            "bundled", "inputs", "artifacts"]
+            "bundled", "inputs", "artifacts", "headers"]
+# `headers` (the files under INCLUDE_DIR a program compiles against) was added within schema 1, as
+# `bundled` was: a manifest an entry wrote before it has every other key and is read as one that
+# carries no header, which a package holding a pico library may not (`header_findings`).
+HEADERLESS_TOP_KEYS = TOP_KEYS[:-1]
+HEADER_KEYS = ["path", "sha256", "size"]
+# Where a package of a pico library carries the headers a C program compiles against it (`-I include`),
+# the config.h of the library's build among them, and the ones a package of one holds at the least.
+INCLUDE_DIR = "include"
+CONFIG_H = f"{INCLUDE_DIR}/zenoh-pico/config.h"
+REQUIRED_HEADERS = (f"{INCLUDE_DIR}/zenoh-pico.h", CONFIG_H, f"{INCLUDE_DIR}/zext.h")
 BUNDLED_KEYS = ["soname", "path", "sha256", "size", "elf"]
 # An input the package carries beside what was built from it: a node declaration, under `node/`, so
 # the package says what it was made from in bytes a reader can hold the built file to with no tree.
@@ -625,6 +637,104 @@ def artifact_build(decl: dict, row: dict, profile_id: str | None,
     return args, dict(line.partition("=")[::2] for line in env)
 
 
+def carries_headers(row: dict) -> bool:
+    """Whether a package of the artifact `row` carries the headers a C program compiles against it: a
+    library of the pico ABI, whose structs a program allocates at the sizes its build's config.h states."""
+    return row["kind"] == "shared-library" and row.get("abi") == "pico"
+
+
+def library_config_h(decl: dict, platform_id: str, features: list[str], env: dict[str, str]) -> str:
+    """The `zenoh-pico/config.h` of the pico library built with the ABI crate's `features` under the limits
+    `env` states (`WZ_LIMIT_<ID>`), for the declared platform `platform_id`: the Windows package's render
+    of a build's header (`pico_windows_package.arm_header`, over `wz_config.pico_config_header`), so every
+    package of one build ships one header and a program compiled against it allocates what the library
+    writes."""
+    try:
+        return pico_windows_package.arm_header(decl, features, env, platform_id)
+    except pico_windows_package.Refusal as err:
+        raise Refusal(str(err)) from None
+
+
+def build_limits(decl: dict, row: dict, profile: dict | None) -> dict[str, str]:
+    """The limits the library `row` of a package was built under, as its manifest says: the profile's
+    (`resolve_profile`, which `verify_dir` holds the manifest's to), else those of its ABI's original
+    configuration (`artifact_build` with none)."""
+    if profile is not None:
+        return {name: str(value) for name, value in profile["limits"].items()}
+    built = artifact_build(decl, row, None)
+    return {name: value for name, value in (built[1] if built else {}).items() if name.startswith("WZ_LIMIT_")}
+
+
+def stage_headers(include: pathlib.Path, config_h: str) -> None:
+    """The headers a package of a pico library carries, written under `include`: zenoh-pico's API as its
+    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package ships them
+    (`capi_headers.stage`), and `config_h`, the config.h of the library's build."""
+    try:
+        pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include)
+        capi_headers.stage(include)
+    except (pico_windows_package.Refusal, capi_headers.Unshippable) as err:
+        raise Refusal(f"the headers of the pico library were not staged: {err}") from None
+    (include / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
+
+
+def header_entries(files: dict[str, bytes]) -> list[dict]:
+    """The manifest's `headers`: each file of `files` (a path in the package -> its bytes) under
+    INCLUDE_DIR, in path order."""
+    return [{"path": path, "sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob)}
+            for path, blob in sorted(files.items()) if path.startswith(INCLUDE_DIR + "/")]
+
+
+def header_findings(out: pathlib.Path, decl: dict, manifest: dict, listed: set[str]) -> list[str]:
+    """What is wrong with the headers of the package in `out`: a listed header missing, re-measured
+    otherwise, or outside INCLUDE_DIR; headers with no pico library to compile against; and for a pico
+    library, no headers (a manifest written before them included), one of REQUIRED_HEADERS missing, or a
+    config.h other than the render of the build the manifest records (`library_config_h` of the
+    library's features and `build_limits`). Every header's path joins `listed`."""
+    findings: list[str] = []
+    headers = manifest.get("headers")
+    picos = [(art, row) for art in manifest["artifacts"] for row in decl["artifacts"]
+             if row["id"] == art["id"] and carries_headers(row)]
+    paths = [item["path"] for item in headers or []]
+    if paths != sorted(set(paths)):
+        findings.append(f"headers is {paths}, not one entry per path in path order")
+    for item in headers or []:
+        who = f"header {item['path']!r}"
+        if not safe_relpath(item["path"]) or not item["path"].startswith(INCLUDE_DIR + "/"):
+            findings.append(f"{who}: not a relative path inside {INCLUDE_DIR}/")
+            continue
+        listed.add(item["path"])
+        file = out / item["path"]
+        if not file.is_file():
+            findings.append(f"{who} is missing")
+            continue
+        blob = file.read_bytes()
+        for key, value in (("sha256", hashlib.sha256(blob).hexdigest()), ("size", len(blob))):
+            if item[key] != value:
+                findings.append(f"{who}: {key} is {item[key]!r} in the manifest and {value!r} read now")
+    if paths and not picos:
+        findings.append("the manifest lists headers and the package carries no pico library to compile against")
+    for art, row in picos:
+        who = f"artifact {art['id']!r}"
+        if headers is None or not paths:
+            findings.append(f"{who} is a pico library and the package carries no headers of its build")
+            continue
+        for name in REQUIRED_HEADERS:
+            if name not in paths:
+                findings.append(f"{who} is a pico library and the package carries no {name}")
+        if CONFIG_H not in paths or not (out / CONFIG_H).is_file():
+            continue
+        try:
+            want = library_config_h(decl, manifest["platform"]["id"], art["features"],
+                                    build_limits(decl, row, manifest["profile"]))
+        except Refusal as err:
+            findings.append(f"{who}: the config.h of its build does not render: {err}")
+            continue
+        if (out / CONFIG_H).read_bytes() != want.encode("utf-8"):
+            findings.append(f"{CONFIG_H} is not the config.h of the build of {art['id']} (its features and limits, "
+                            "wz_config.pico_config_header)")
+    return findings
+
+
 def profile_findings(decl: dict, view: dict, entries: list[dict]) -> list[str]:
     """What is wrong with the artifacts a profile built: a feature the profile builds a library's
     ABI with (a capability, or the engine it chooses) that the library's ABI crate does not have
@@ -654,7 +764,7 @@ def profile_findings(decl: dict, view: dict, entries: list[dict]) -> list[str]:
 
 def assemble(decl: dict, platform: dict, built_from: dict, toolchain: dict, entries: list[dict],
              profile: dict | None = None, bundled: list[dict] | None = None,
-             inputs: list[dict] | None = None) -> dict:
+             inputs: list[dict] | None = None, headers: list[dict] | None = None) -> dict:
     return {
         "schema": MANIFEST_SCHEMA,
         "catalog_version": decl["catalog_version"],
@@ -674,6 +784,7 @@ def assemble(decl: dict, platform: dict, built_from: dict, toolchain: dict, entr
         "bundled": list(bundled or []),
         "inputs": sorted(inputs or [], key=lambda item: item["path"]),
         "artifacts": entries,
+        "headers": list(headers or []),
     }
 
 
@@ -701,8 +812,15 @@ def shape_findings(manifest: object) -> list[str]:
             return False
         return True
 
-    if not keys("the manifest", manifest, TOP_KEYS):
+    headerless = list(manifest) == HEADERLESS_TOP_KEYS
+    if not keys("the manifest", manifest, HEADERLESS_TOP_KEYS if headerless else TOP_KEYS):
         return out
+    if not headerless:
+        if not isinstance(manifest["headers"], list):
+            out.append("headers is not a list")
+            return out
+        for i, item in enumerate(manifest["headers"]):
+            keys(f"headers[{i}]", item, HEADER_KEYS)
     keys("built_from", manifest["built_from"], BUILT_FROM_KEYS)
     keys("platform", manifest["platform"], PLATFORM_KEYS)
     if manifest["profile"] is not None:
@@ -901,6 +1019,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
             if profile != want:
                 findings.append(f"profile {profile} differs from what {profile['id']} resolves to now {want}")
             findings += profile_findings(decl, want, manifest["artifacts"])
+    findings += header_findings(out, decl, manifest, listed)
     extra = sorted(str(p.relative_to(out)) for p in out.rglob("*")
                    if p.is_file() and p.name != MANIFEST_NAME and str(p.relative_to(out)) not in listed)
     for name in extra:
@@ -1666,6 +1785,11 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             blob = (out / sub / want).read_bytes()
             entries.append(artifact_entry(decl, platform, row, f"{sub}/{want}", blob, features, resolved,
                                           declarations))
+            # The headers a program compiles against this library, its config.h rendered from what this
+            # build was: the features cargo enabled in the ABI crate and the limits it ran under.
+            if carries_headers(row):
+                stage_headers(out / INCLUDE_DIR, library_config_h(decl, platform["id"], features,
+                                                                  build[1] if build else {}))
         bundled = bundle(platform, entries, out)
         inputs = []
         if node is not None:
@@ -1673,7 +1797,9 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             (out / "node").mkdir(exist_ok=True)
             (out / declaration_path(node["id"])).write_bytes(node["source"])
             inputs.append(input_entry(node))
-        manifest = assemble(decl, platform, git_state(), toolchain, entries, view, bundled, inputs)
+        shipped_headers = header_entries({p.relative_to(out).as_posix(): p.read_bytes()
+                                          for p in (out / INCLUDE_DIR).rglob("*") if p.is_file()})
+        manifest = assemble(decl, platform, git_state(), toolchain, entries, view, bundled, inputs, shipped_headers)
         (out / MANIFEST_NAME).write_text(render(manifest), encoding="utf-8")
         findings = verify_dir(out, decl)
         if findings:
@@ -1763,17 +1889,19 @@ def _fixture_packages(decl: dict) -> dict[str, tuple[str, dict, dict[str, bytes]
     needs = [n for n in host["system_assumed"] if not n.startswith("ld-")]
     pico, demo = arts["capi-pico"], arts["ap-demo"]
     files = {"lib/libwz_capi_pico.so": _synthetic(pico, needs),
-             "bin/wz-ap-demo": _synthetic(demo, needs, roles=["publish", "subscribe"])}
+             "bin/wz-ap-demo": _synthetic(demo, needs, roles=["publish", "subscribe"]),
+             **_synthetic_headers(decl, host["id"], pico, ["peer", "scout", "link-udp", "multi-thread"])}
     resolved = {"wz-runtime-tokio": sorted(r["feature"] for r in decl["package_features"])}
     entries = [artifact_entry(decl, host, pico, "lib/libwz_capi_pico.so", files["lib/libwz_capi_pico.so"],
                               ["peer", "scout", "link-udp", "multi-thread"]),
                artifact_entry(decl, host, demo, "bin/wz-ap-demo", files["bin/wz-ap-demo"],
                               ["zenoh-config"], resolved)]
-    out["host-library-and-executable"] = (host["id"], assemble(decl, host, FIXTURE_BUILT_FROM, toolchain, entries),
-                                          files)
+    out["host-library-and-executable"] = (host["id"], assemble(decl, host, FIXTURE_BUILT_FROM, toolchain, entries,
+                                                               headers=header_entries(files)), files)
     # The same package as an entry before the split wrote it: valid, its bound not split.
     unsplit = [{k: v for k, v in e.items() if k in UNSPLIT_ARTIFACT_KEYS} for e in entries]
-    out["host-unsplit-bound"] = (host["id"], assemble(decl, host, FIXTURE_BUILT_FROM, toolchain, unsplit), files)
+    out["host-unsplit-bound"] = (host["id"], assemble(decl, host, FIXTURE_BUILT_FROM, toolchain, unsplit,
+                                                      headers=header_entries(files)), files)
 
     android = plats["android-arm64"]
     runtime = android["bundle_from_sdk"][0]
@@ -1781,12 +1909,14 @@ def _fixture_packages(decl: dict) -> dict[str, tuple[str, dict, dict[str, bytes]
     lib = _synthetic(pico, [*android["system_assumed"], runtime], triple=triple)
     bundled_blob = elf_facts.build_test_elf(needed=list(android["system_assumed"]), soname=runtime,
                                             machine=SYNTHETIC_TARGETS[triple][0])
-    files = {"lib/libwz_capi_pico.so": lib, bundled_path(runtime): bundled_blob}
+    files = {"lib/libwz_capi_pico.so": lib, bundled_path(runtime): bundled_blob,
+             **_synthetic_headers(decl, android["id"], pico, ["peer", "link-udp"])}
     entries = [artifact_entry(decl, android, pico, "lib/libwz_capi_pico.so", lib, ["peer", "link-udp"])]
     bundled = [bundled_entry(android, runtime, bundled_blob)]
     sdk_toolchain = {**toolchain, "sdk": {"kind": "android-ndk", "revision": "0 (synthetic)"}}
     out["android-bundled-runtime"] = (android["id"], assemble(decl, android, FIXTURE_BUILT_FROM, sdk_toolchain,
-                                                              entries, None, bundled), files)
+                                                              entries, None, bundled, None, header_entries(files)),
+                                      files)
 
     node_row = arts["declared-node"]
     view = wz_node.resolve("slot-answerer", decl)
@@ -1802,6 +1932,29 @@ def _fixture_packages(decl: dict) -> dict[str, tuple[str, dict, dict[str, bytes]
 
 def _flip_last(blob: bytes) -> bytes:
     return blob[:-1] + bytes([blob[-1] ^ 0xFF])
+
+
+def _synthetic_headers(decl: dict, platform_id: str, row: dict, features: list[str]) -> dict[str, bytes]:
+    """A pico library's headers in a synthetic package of it built with `features` on its ABI's original
+    configuration: the API's and wz's entry headers as synthetic text, and the config.h `package` renders
+    for that build (`library_config_h`)."""
+    return {f"{INCLUDE_DIR}/zenoh-pico.h": b"/* synthetic: zenoh-pico's API */\n",
+            f"{INCLUDE_DIR}/zext.h": b"/* synthetic: wz's own doors */\n",
+            CONFIG_H: library_config_h(decl, platform_id, features, build_limits(decl, row, None)).encode("utf-8")}
+
+
+def _edit_config_h(manifest: dict, files: dict[str, bytes]) -> None:
+    """A config.h that is not its build's, its entry in the manifest measured again: only the render can
+    tell it from the build's."""
+    files[CONFIG_H] = files[CONFIG_H] + b"#define WZ_SYNTHETIC_EDIT 1\n"
+    manifest["headers"] = header_entries(files)
+
+
+def _drop_headers(manifest: dict, files: dict[str, bytes]) -> None:
+    """A package of a pico library written with no headers, as an entry before them wrote it."""
+    for path in [p for p in files if p.startswith(INCLUDE_DIR + "/")]:
+        files.pop(path)
+    manifest.pop("headers")
 
 
 # The invalid synthetic packages: (name, the valid package it damages, level, the words of the
@@ -1838,6 +1991,14 @@ FIXTURE_DAMAGES = [
          needed=["libc.so"], soname="libother.so", machine=183))),
     ("files-declaration-edited", "host-declared-node", "files", "sha256",
      lambda m, f: f.__setitem__("node/slot-answerer.toml", f["node/slot-answerer.toml"] + b"# edited\n")),
+    ("files-config-h-not-the-build", "host-library-and-executable", "files", "is not the config.h of the build",
+     _edit_config_h),
+    ("manifest-pico-without-headers", "host-library-and-executable", "manifest", "carries no headers",
+     _drop_headers),
+    ("manifest-header-required-missing", "android-bundled-runtime", "manifest", "carries no include/zext.h",
+     lambda m, f: (f.pop("include/zext.h"), m.__setitem__("headers", header_entries(f)))),
+    ("files-header-missing", "android-bundled-runtime", "files", "is missing",
+     lambda m, f: f.pop("include/zenoh-pico.h")),
 ]
 
 
@@ -2031,17 +2192,45 @@ def _selftest() -> int:
         (out / "bin").mkdir()
         (out / "lib" / "libwz_capi_pico.so").write_bytes(pico_blob)
         (out / "bin" / "wz-ap-demo").write_bytes(demo_blob)
+        pico_headers = _synthetic_headers(decl, platform["id"], pico, pico_features)
+        for rel, blob in pico_headers.items():
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            (out / rel).write_bytes(blob)
         entries = [
             artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so", pico_blob, pico_features),
             artifact_entry(decl, platform, demo, "bin/wz-ap-demo", demo_blob, demo_features, demo_resolved),
         ]
         manifest = assemble(decl, platform, {"commit": "0" * 40, "tree_clean": True},
-                            {"rustc": "rustc 0", "cc": None, "sdk": None}, entries)
+                            {"rustc": "rustc 0", "cc": None, "sdk": None}, entries,
+                            headers=header_entries(pico_headers))
         expect("the shape of a manifest it wrote is clean", shape_findings(manifest) == [])
         manifest_path = out / MANIFEST_NAME
         manifest_path.write_text(render(manifest), encoding="utf-8")
         expect("the same inputs give the same bytes", render(manifest) == render(copy.deepcopy(manifest)))
         expect("a clean directory verifies", verify_dir(out, decl) == [])
+        expect("a manifest an entry wrote before the headers has their shape's every other key, and a header "
+               "entry of other keys is a shape finding",
+               shape_findings({k: v for k, v in manifest.items() if k != "headers"}) == []
+               and any("headers[0] has the keys" in f
+                       for f in shape_findings({**manifest, "headers": [{"path": CONFIG_H}]})))
+        expect("a package's config.h is the render of the build its library records: other features or other "
+               "limits are another header",
+               (out / CONFIG_H).read_bytes() == library_config_h(decl, platform["id"], entries[0]["features"],
+                                                                 build_limits(decl, pico, None)).encode()
+               and library_config_h(decl, platform["id"], [*pico_features, "query"], build_limits(decl, pico, None))
+               != (out / CONFIG_H).read_text(encoding="utf-8")
+               and library_config_h(decl, platform["id"], pico_features,
+                                    {**build_limits(decl, pico, None), "WZ_LIMIT_MAX_FACES": "9"})
+               != (out / CONFIG_H).read_text(encoding="utf-8"))
+        staged = pathlib.Path(work) / "staged"
+        stage_headers(staged / INCLUDE_DIR, "/* the build's */\n")
+        staged_files = {p.relative_to(staged).as_posix(): p.read_bytes() for p in staged.rglob("*") if p.is_file()}
+        expect("a pico library's package carries zenoh-pico's API, wz's own headers and its build's config.h, "
+               "and the manifest lists each",
+               all(name in staged_files for name in REQUIRED_HEADERS)
+               and f"{INCLUDE_DIR}/zext/api.h" in staged_files and f"{INCLUDE_DIR}/zenoh-pico/api/types.h" in staged_files
+               and staged_files[CONFIG_H] == b"/* the build's */\n"
+               and [e["path"] for e in header_entries({**staged_files, "lib/x.so": b""})] == sorted(staged_files))
         demo_entry = entries[1]
         expect("the session node is present when its feature is on",
                [p["role"] for p in demo_entry["provides"]] == ["session-node", "traffic-driver"])
@@ -2472,8 +2661,15 @@ def _selftest() -> int:
         pdir = pathlib.Path(work) / "out"
         (pdir / "lib").mkdir(parents=True)
         (pdir / "lib" / "libwz_capi_pico.so").write_bytes(pico_blob)
+        (pdir / CONFIG_H).parent.mkdir(parents=True)
+        profile_headers = {f"{INCLUDE_DIR}/zenoh-pico.h": b"/* api */\n", f"{INCLUDE_DIR}/zext.h": b"/* zext */\n",
+                           CONFIG_H: library_config_h(decl, platform["id"], on_view["features"],
+                                                      build_limits(decl, pico, view)).encode()}
+        for rel, blob in profile_headers.items():
+            (pdir / rel).write_bytes(blob)
         pmanifest = assemble(decl, platform, {"commit": "0" * 40, "tree_clean": True},
-                             {"rustc": "rustc 0", "cc": None, "sdk": None}, [on_view], view)
+                             {"rustc": "rustc 0", "cc": None, "sdk": None}, [on_view], view, None, None,
+                             header_entries(profile_headers))
         expect("a manifest that names a profile has the profile's keys", shape_findings(pmanifest) == [])
         (pdir / MANIFEST_NAME).write_text(render(pmanifest), encoding="utf-8")
         same = lambda _d, _i: copy.deepcopy(view)  # noqa: E731
@@ -2921,8 +3117,13 @@ def _selftest_bundle(decl: dict, expect, refuses) -> None:
                (out / "lib" / "libcxxabi.so.1").read_bytes() == (sdk_dir / "libcxxabi.so.1").read_bytes())
         expect("a bundled file does not keep the SDK's read-only mode",
                os.access(out / "lib" / "libcxxabi.so.1", os.W_OK))
+        headers = _synthetic_headers(bdecl, platform["id"], pico, ["peer"])
+        for rel, blob in headers.items():
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            (out / rel).write_bytes(blob)
         manifest = assemble(bdecl, platform, {"commit": "0" * 40, "tree_clean": True},
-                            {"rustc": "rustc 0", "cc": None, "sdk": sdk}, [entry], None, bundled)
+                            {"rustc": "rustc 0", "cc": None, "sdk": sdk}, [entry], None, bundled, None,
+                            header_entries(headers))
         expect("the shape of a manifest that bundles is clean", shape_findings(manifest) == [])
         (out / MANIFEST_NAME).write_text(render(manifest), encoding="utf-8")
         expect(f"a package that bundles verifies ({verify_dir(out, bdecl)})", verify_dir(out, bdecl) == [])

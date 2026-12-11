@@ -585,7 +585,20 @@ is the NDK 30 file's, read by `--sdk-bundle-check`; no wz artifact needs it toda
 manifest of the lanes bundles it. `inputs`, added the same way, lists what the package was
 made from and carries beside it: for a node, its declaration (`{ "kind": "node-declaration",
 "id": "<node id>", "path": "node/<id>.toml", "sha256": "...", "size": N }`, see 5b); it is
-empty for a package with no node. Nothing here was run on a device.
+empty for a package with no node. `headers`, the last key, added the same way, lists every file
+under `include/` of a package that holds a pico library, in path order, each `{ "path": ...,
+"sha256": ..., "size": N }`: zenoh-pico's API as its install lays it out, wz's own headers
+(`zext.h`, `zext/`, `zext_spi.h`) and `include/zenoh-pico/config.h`, the header of that
+library's build, rendered by the one function the Windows package renders its own with
+(`pico_windows_package.arm_header`) from the features cargo enabled in the ABI crate and the
+limits the build ran under. A program compiled with `-I include` allocates the structs the
+library writes. It is empty for a package with no pico library. `--verify` measures each
+header again, requires `zenoh-pico.h`, `config.h` and `zext.h` of a pico library's package,
+and renders the config.h again from the manifest (the library's `features`, the profile's
+`limits` or those of its ABI's original configuration): a config.h that is not its build's
+is a finding even where its entry was measured again. A manifest written before `headers`
+lacks the key and keeps its shape; a pico library in it is a finding of `--verify`. Nothing
+here was run on a device.
 
 ## 5. Steps
 

@@ -260,5 +260,22 @@
       ],
       "unassessed_features": []
     }
+  ],
+  "headers": [
+    {
+      "path": "include/zenoh-pico.h",
+      "sha256": "b4b1455484f08f210d4d13ee91b96b3e9d06d81b548b28bc571067a01f0b4a78",
+      "size": 34
+    },
+    {
+      "path": "include/zenoh-pico/config.h",
+      "sha256": "afe22e282de14181556559d9180a2ed4b3d8c435f46ad796d67e3edd17443a4e",
+      "size": 21896
+    },
+    {
+      "path": "include/zext.h",
+      "sha256": "3640a2304da47242ab4d162c21f3bee0a5900ab1d4595ad6f846b051b8304267",
+      "size": 32
+    }
   ]
 }
