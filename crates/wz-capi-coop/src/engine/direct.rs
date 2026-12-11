@@ -8859,7 +8859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accepts: core.engine.transport.links.ports_to_ask()
                 || core.engine.transport.links.port_due_again(now_us).is_some(),
             #[cfg(feature = "listen")]
-            besides: core.besides_due().is_some(),
+            besides: matches!(core.engine.besides, faces_added::Besides::Due),
             #[cfg(feature = "gossip")]
             gossip: core.engine.gossip_owes(),
             #[cfg(feature = "router")]
@@ -10391,6 +10391,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "listen")]
                         settled: settled_without_link(&place.row.life),
                     };
+                    // The dial role's life moves at its look alone: the endpoints besides it are
+                    // owed their faces as this look left it (`Besides::look_at`).
+                    #[cfg(feature = "listen")]
+                    if dials {
+                        core.engine.besides.look_at(place.row.life.phase());
+                    }
                 }
                 self.after_look(face, looked, placed.between.then_some(now_us))
             } else {
