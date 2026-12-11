@@ -600,16 +600,16 @@ The owner of each part, after the step:
 - `wz-session-core`: nothing changes. `RetryPace` is the one pace, a dial's backoff and a port's
   next try both read `next_wait_us`.
 - `wz-runtime-coop`, `LinkSupervisor` (`faces.rs`): the port's whole life. One body,
-  `port_refused(row, first, now_us) -> PortNext`, takes a refusal of the network: the pace the
-  port's row keeps, or `first` for its first refusal, moved on; `PortNext::Again(at_us)` with
-  the port kept to be listened on again then, or `PortNext::LetGo` with its row made free once the
-  pace is over. The ports' next try is one word (`ports_again_at`), written by each change of a
+  `port_refused(row, next) -> bool`, takes a refusal of the network: `next` reads the pace the
+  port's row keeps (`None` for its first refusal) into the next try, the port kept to be listened
+  on again then (`true`), or its row made free once the pace is over (`false`). The ports' next try is one word (`ports_again_at`), written by each change of a
   port's row, which the session's due and `port_due_again` read with no scan of the rows.
-- `wz-capi-coop`, the engine (`engine.rs`): the persistence read into a first pace
-  (`listen_again_pace`'s `RetryPace::from`, kept for the groups) and the session judged without a
-  port let go of (`judge_ports`, `rest_or_end`, `goes_on_without`), nothing of the port's state.
-  `port_refused` hands the supervisor the refusal and judges on `LetGo`; `listen_behind` and
-  `listen_again` call the same body.
+- `wz-capi-coop`, the engine (`engine.rs`): the pace's rule, `OpenPersistence::listen_next`
+  (what was `listen_again_pace`, the one body a port's and a group's retry read, now the
+  persistence's own so the supervisor's body can read it under the engine's borrow), and the
+  session judged without a port let go of (`judge_ports`, `rest_or_end`, `goes_on_without`),
+  nothing of the port's state. `port_refused` hands the supervisor a refusal of the network and
+  judges where the port was let go of; `listen_behind` and `listen_again` call the same body.
 - `wz-runtime-coop`, `transport/state.rs`: nothing changes; `listen_row` stays the one body
   that opens a port.
 
@@ -621,9 +621,10 @@ judged as now.
 Tests: wz-capi-coop `app_listen` and `dial_set` (a port refused at the open and after it,
 listened on again at its pace, let go of once the pace is over), and wz-runtime-coop `faces`'
 port tests, those that set a port's pace through `listen_again_at` rewritten through
-`port_refused`. New: the session's due after a port is let go of is the next of the ports still
-to be listened on again, not the one let go of (red where the word is not written at the letting
-go).
+`port_refused`. New: `a_ports_next_try_is_written_by_every_change_of_its_row`, the word read
+after a first refusal, a port listened on again, a later refusal (its pace read back), the port
+let go of, and (`listen-in-background`) a port kept apart and the rows cleared with the links;
+seen red at `4589eb8b94`, where only the letting go wrote the word.
 
 Estimate: 300 to 700 B in pdef and api (`port_refused_at` and `ports_again_us` gone, less the one
 body that takes their place), nostd 0.
