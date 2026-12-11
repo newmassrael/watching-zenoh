@@ -10198,6 +10198,288 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5301": {
+      "decision_summary": "The hosted platform, fuzz and mutation jobs build and judge again: fixtures off Linux, the pinned toolchain, refusal texts and size ceilings.",
+      "changes_bullets": [
+        "fix(capi-pico): Tell a refusal longer than any string block cut.",
+        "fix(fuzz): Install the pinned toolchain once, judge a given clock.",
+        "fix(test): Run a network test in the host's network off Linux.",
+        "fix(fixtures): Build a fixture on macOS and on Windows.",
+        "fix(size): Read the plan's compiler in the ceiling's refusal.",
+        "fix(mutation): Give a scope's copy the tree's crates, set three rows.",
+        "fix(capi-pico-ext): Name no feature the doors' library lacks.",
+        "docs(census): Place the refusal slot in the logic census."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5302": {
+      "decision_summary": "Routing over namespaces, token races and the node door answer as the presets do, with the tests that show it.",
+      "changes_bullets": [
+        "test(session): Walk one value of each VLE width under Miri.",
+        "test(capi-c): Wait for the node to hold the face it answered.",
+        "fix(routing): End a FUTURE-only interest as the node's north hat does.",
+        "test(capi-coop): End the gets of two sessions with one token.",
+        "test(session-core): Gate the wildcard-key tests on their key features.",
+        "test(session-core): Use a literal key unless the test is of wildcards.",
+        "test(session-core): Build the lib tests where no wildcard matches.",
+        "fix(capi-c): Name the answering queryable on every reply it sends.",
+        "docs(session-core): Place the test axes' file in the logic census.",
+        "test(capi-c): Make the tests' dangling handles as the library does.",
+        "test(capi-coop): Race a token's cancel against its get.",
+        "test(capi-c): Run the replier test in the simulated world."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5303": {
+      "decision_summary": "Bodies the C client repeated are one: the config walk, config values, group endpoints, the frame protection and the profile refusals.",
+      "changes_bullets": [
+        "refactor(capi-pico): walk a config key's values by one body.",
+        "refactor(capi-pico): write a config value by one body.",
+        "refactor(capi-pico): judge a group endpoint by one body.",
+        "refactor(session-core): hold two twice-inlined bodies out of line.",
+        "refactor(capi-coop): hold a row's pump drop and a transport ask apart.",
+        "refactor(app-frame): Protect every sender's frame through one body.",
+        "refactor(app-schema): Say each repeated profile refusal in one body."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5304": {
+      "decision_summary": "A group chain on a cut or a shaped network is tested, and the on-use interop compiles without a useless conversion.",
+      "changes_bullets": [
+        "test(wz-integration-tests): Cut a group chain on a shaped link.",
+        "test(wz-integration-tests): Tidy the group cut leg for the compiler.",
+        "test(integration): Run the group cut leg in Layer M's own networks.",
+        "fix(integration): Take a declared key's id as the u64 it is."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5305": {
+      "decision_summary": "Each formal model is judged in a call of its own, and the three nightly jobs take the heaviest first in turn.",
+      "changes_bullets": [
+        "fix(fm): Judge each formal run in a call of its own and time it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5306": {
+      "decision_summary": "The rule for a second link to a node is a generated algorithm.",
+      "changes_bullets": [
+        "feat(session-core): Judge a second link to a node by SCE algorithms."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5307": {
+      "decision_summary": "Entering an established session reads what the transmit limits settled once.",
+      "changes_bullets": [
+        "docs(size): Close three steps the code no longer holds.",
+        "docs(size): Take the established link's one batch as a step.",
+        "refactor(session): Settle an established link from one batch."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5308": {
+      "decision_summary": "The transport keeps only what the engine reads, and the size register records T2.",
+      "changes_bullets": [
+        "refactor(coop): Drop what the transport only named or passed on.",
+        "docs(size): State how e2d's T2-3, T2-4 and T2-5 ended."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5309": {
+      "decision_summary": "The turn that reads a link works on the link it holds.",
+      "changes_bullets": [
+        "refactor(session-core): Walk a face's own time through the read's hand.",
+        "refactor(coop): Hand a reply and a query by one body each.",
+        "refactor(session): Read a control unit and a refused one by one body.",
+        "refactor(coop): Read a face's place once where its look settles."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5310": {
+      "decision_summary": "The transfer procedure is three charts run from plain data, and receive paths are counted only for tests.",
+      "changes_bullets": [
+        "refactor(session-core): Count receive paths only for the tests.",
+        "test(gates): Say what rx-path-counts gates.",
+        "feat(session-core): State the transfer procedure as three charts.",
+        "refactor(app-frame): Run a transfer protocol from plain data.",
+        "feat(session-core): Judge a second link to a node by SCE algorithms.",
+        "feat(c11): Record the footprint of the transfer charts."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5311": {
+      "decision_summary": "The policy tests read the handshake sieve, and the coop tests build in two more forms.",
+      "changes_bullets": [
+        "test(session-core): Expect an original's own handshake sieve.",
+        "test(runtime-coop): Read a group's NICs with no allocator."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5312": {
+      "decision_summary": "A link answers what kind it is without naming its whole subject.",
+      "changes_bullets": [
+        "docs(size): Close three steps the code no longer holds.",
+        "docs(size): Take the established link's one batch as a step.",
+        "refactor(session): Settle an established link from one batch.",
+        "docs(size): Take a link's kind asked alone as a step.",
+        "refactor(link): Answer a link's kind without its subject."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5313": {
+      "decision_summary": "One party of the transfer protocol runs over plain data and lent storage.",
+      "changes_bullets": [
+        "refactor(session-core): Count receive paths only for the tests.",
+        "test(gates): Say what rx-path-counts gates.",
+        "feat(session-core): State the transfer procedure as three charts.",
+        "refactor(app-frame): Run a transfer protocol from plain data.",
+        "feat(session-core): Judge a second link to a node by SCE algorithms.",
+        "feat(c11): Record the footprint of the transfer charts.",
+        "feat(app-frame): Send and receive by a transfer protocol."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5314": {
+      "decision_summary": "The release names the key wire forms it carries.",
+      "changes_bullets": [
+        "fix(pico-release): Give the key-wire forms' door its size rows."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5315": {
+      "decision_summary": "The fuzz seed gate counts the node reproducer the lane gained, with the hosted reds it belongs to.",
+      "changes_bullets": [
+        "fix(capi-pico): Tell a refusal longer than any string block cut.",
+        "fix(fuzz): Install the pinned toolchain once, judge a given clock.",
+        "fix(test): Run a network test in the host's network off Linux.",
+        "fix(fixtures): Build a fixture on macOS and on Windows.",
+        "fix(size): Read the plan's compiler in the ceiling's refusal.",
+        "fix(mutation): Give a scope's copy the tree's crates, set three rows.",
+        "fix(capi-pico-ext): Name no feature the doors' library lacks.",
+        "docs(census): Place the refusal slot in the logic census.",
+        "fix(wz-verify): Count the node reproducer the fuzz seeds gained."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
