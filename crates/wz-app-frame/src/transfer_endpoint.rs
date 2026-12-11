@@ -232,11 +232,13 @@ pub enum End {
     Gone,
     /// The program gave the message up, or a number of it outgrew its place.
     Cancelled,
+    /// Nothing it was owed could be put for as long as the endpoint allows.
+    Stalled,
 }
 
 impl End {
     /// Every end.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Released,
         Self::Sent,
         Self::Unconfirmed,
@@ -245,6 +247,7 @@ impl End {
         Self::Aborted,
         Self::Gone,
         Self::Cancelled,
+        Self::Stalled,
     ];
 
     /// The word a machine reads for it.
@@ -258,6 +261,7 @@ impl End {
             Self::Aborted => "aborted",
             Self::Gone => "gone",
             Self::Cancelled => "cancelled",
+            Self::Stalled => "stalled",
         }
     }
 
@@ -272,6 +276,7 @@ impl End {
             PeerState::Aborted => Self::Aborted,
             PeerState::Gone => Self::Gone,
             PeerState::Cancelled => Self::Cancelled,
+            PeerState::Stalled => Self::Stalled,
             PeerState::Offering
             | PeerState::Waiting
             | PeerState::Deferred

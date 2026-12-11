@@ -77,6 +77,9 @@ typedef uint8_t zext_transfer_end_t;
 #define ZEXT_TRANSFER_END_GONE ((zext_transfer_end_t)6)
 /* the program gave the message up, or a number of it outgrew its place */
 #define ZEXT_TRANSFER_END_CANCELLED ((zext_transfer_end_t)7)
+/* nothing it was owed could be put for as long as the endpoint allows; since
+ * revision @abi-revision(transfer-endpoint-stall) */
+#define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
 
 /* What ended a message being received before it was whole. */
 typedef uint8_t zext_transfer_failure_t;

@@ -119,7 +119,8 @@ impl Peer {
             | PeerState::Unanswered
             | PeerState::Aborted
             | PeerState::Gone
-            | PeerState::Cancelled => true,
+            | PeerState::Cancelled
+            | PeerState::Stalled => true,
         }
     }
 }

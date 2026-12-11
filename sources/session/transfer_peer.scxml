@@ -30,6 +30,8 @@
     Aborted     - it gave the transfer up.
     Gone        - it cannot be reached: the link its messages go over ended.
     Cancelled   - the program gave the message up.
+    Stalled     - nothing it was owed could be put for as long as the host allows: the session
+                  took none of it.
 
   Division of labour with the host:
     - Whose answer a message is (its id, its sender and its receiver must all be this one's),
@@ -68,6 +70,7 @@
     peer.aborted      - the receiver gives the transfer up.
     peer.gone         - no link reaches the receiver.
     message.cancelled - the program gives the message up.
+    peer.stalled      - nothing owed to the receiver was put for as long as the host allows.
 -->
 <!--
   Queue depth: the host raises one event at a time and no transition raises or sends another, so
@@ -98,6 +101,9 @@
     <transition event="message.cancelled" target="Cancelled">
       <sce:action name="send_abort" effect="duty"/>
     </transition>
+    <transition event="peer.stalled" target="Stalled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
   </state>
 
   <!-- A busy receiver holds nothing of the transfer, so a message given up tells it nothing. -->
@@ -125,6 +131,9 @@
     <transition event="message.cancelled" target="Cancelled">
       <sce:action name="send_abort" effect="duty"/>
     </transition>
+    <transition event="peer.stalled" target="Stalled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
   </state>
 
   <state id="Releasing">
@@ -141,6 +150,9 @@
     <transition event="message.cancelled" target="Cancelled">
       <sce:action name="send_abort" effect="duty"/>
     </transition>
+    <transition event="peer.stalled" target="Stalled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
   </state>
 
   <final id="Released"/>
@@ -151,5 +163,6 @@
   <final id="Aborted"/>
   <final id="Gone"/>
   <final id="Cancelled"/>
+  <final id="Stalled"/>
 
 </scxml>

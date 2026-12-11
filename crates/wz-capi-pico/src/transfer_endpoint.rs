@@ -101,6 +101,8 @@ pub const ZEXT_TRANSFER_END_UNANSWERED: zext_transfer_end_t = 4;
 pub const ZEXT_TRANSFER_END_ABORTED: zext_transfer_end_t = 5;
 pub const ZEXT_TRANSFER_END_GONE: zext_transfer_end_t = 6;
 pub const ZEXT_TRANSFER_END_CANCELLED: zext_transfer_end_t = 7;
+/// Nothing it was owed could be put for as long as the endpoint allows.
+pub const ZEXT_TRANSFER_END_STALLED: zext_transfer_end_t = 8;
 
 /// What ended a message being received before it was whole.
 pub type zext_transfer_failure_t = u8;
@@ -496,6 +498,7 @@ fn end_of(end: End) -> zext_transfer_end_t {
         End::Aborted => ZEXT_TRANSFER_END_ABORTED,
         End::Gone => ZEXT_TRANSFER_END_GONE,
         End::Cancelled => ZEXT_TRANSFER_END_CANCELLED,
+        End::Stalled => ZEXT_TRANSFER_END_STALLED,
     }
 }
 

@@ -1,0 +1,6 @@
+summary = '''
+A receiver of a message sent can end stalled (ZEXT_TRANSFER_END_STALLED): nothing it was owed could
+be put for as long as the endpoint allows, so it is told the transfer is given up and the other
+receivers of the message go on.
+'''
+change = "addition"
