@@ -57,6 +57,11 @@ import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
+try:
+    import fcntl
+except ImportError:  # Windows, whose lock is msvcrt's (`_msvcrt_locked`)
+    fcntl = None  # type: ignore[assignment]
+
 #: The checkout this file belongs to.
 CHECKOUT = Path(__file__).resolve().parents[2]
 #: The declaration.
@@ -407,18 +412,28 @@ class Host(Protocol):
         """Seconds on a clock that only moves forward, for a log to say how long a build took."""
 
 
+def native_argv(argv: list[str], system: str, which) -> list[str]:
+    """`argv` with its program found on PATH. Windows starts a program named without a path from its
+    system directory before PATH, and `bash` there is the launcher of a Linux machine the host
+    may not have, which no recipe is written for. A name PATH lacks is left to be refused."""
+    if system != "nt":
+        return list(argv)
+    return [which(argv[0]) or argv[0], *argv[1:]]
+
+
 class SystemHost:
     """The machine's programs and clock."""
 
     def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
-        return subprocess.run(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                              stderr=out).returncode
+        return subprocess.run(native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
 
     def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
                 timeout: float | None = None) -> Captured:
         try:
-            run = subprocess.run(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=timeout)
+            run = subprocess.run(native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise OSError(f"no end within {timeout}s") from e
         return Captured(run.returncode, run.stdout, run.stderr)
@@ -527,16 +542,49 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path, onerror=writable)
 
 
+#: How long a Windows waiter sleeps between two tries of a lock another process holds, whose
+#: own waiting call gives up after ten.
+LOCK_RETRY = 0.5
+
+
+def _msvcrt_lock(handle, msvcrt, pause) -> bool:
+    """Takes `handle`'s lock the way Windows gives one, on its first byte, trying again after each
+    `pause` until it is free; whether another process held it. `msvcrt` is the module."""
+    waited = False
+    while True:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return waited
+        except PermissionError:
+            pause(waited)
+            waited = True
+
+
 @contextlib.contextmanager
 def locked(path: Path, log):
-    import fcntl  # POSIX only, and nothing outside POSIX builds a fixture.
-
     path.parent.mkdir(parents=True, exist_ok=True)
+    said = f"fixtures: another process holds {path.name}; waiting for its build"
     with open(path, "a+", encoding="utf-8") as handle:
+        if fcntl is None:
+            import msvcrt
+
+            def pause(waited: bool) -> None:
+                if not waited:
+                    log(said)
+                time.sleep(LOCK_RETRY)
+
+            _msvcrt_lock(handle, msvcrt, pause)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            log(f"fixtures: another process holds {path.name}; waiting for its build")
+            log(said)
             fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
@@ -869,8 +917,6 @@ products = ["target/fx-out", "target/fx-made"]
 def _lock_held(path: Path) -> bool:
     """Whether another open of `path` holds its lock: flock's locks belong to an open file, so a
     second open in this process is refused while `locked` holds the first."""
-    import fcntl
-
     if not path.exists():
         return False
     with open(path, "a+", encoding="utf-8") as handle:
@@ -1411,6 +1457,40 @@ def selftest() -> int:
             expect(False, "a fetches that is not true or false was accepted")
         except FixtureError as e:
             expect("fetches" in str(e), f"the bad fetches is not named: {e}")
+
+        # The lock of a host without flock: taken at once when it is free, and tried again after a
+        # pause each time another process holds it, on the file's first byte.
+        class Msvcrt:
+            LK_NBLCK, LK_UNLCK = 2, 0
+
+            def __init__(self, refusals: int) -> None:
+                self.refusals = refusals
+                self.asked: list[tuple[int, int]] = []
+
+            def locking(self, fd: int, mode: int, nbytes: int) -> None:
+                self.asked.append((mode, nbytes))
+                expect(os.lseek(fd, 0, os.SEEK_CUR) == 0, "a lock was asked of another byte than the first")
+                if self.refusals:
+                    self.refusals -= 1
+                    raise PermissionError(13, "held")
+
+        with open(base / "windows.lock", "a+", encoding="utf-8") as handle:
+            for refusals, pauses in ((0, []), (2, [False, True])):
+                asked = Msvcrt(refusals)
+                paused: list[bool] = []
+                waited = _msvcrt_lock(handle, asked, paused.append)
+                expect(waited == bool(refusals) and paused == pauses
+                       and asked.asked == [(Msvcrt.LK_NBLCK, 1)] * (refusals + 1),
+                       f"a lock held {refusals} time(s) was taken after {asked.asked}, pausing {paused}")
+
+        # A program named without a path is the one on PATH where the host would start another.
+        found = {"bash": "C:/Git/usr/bin/bash.exe"}.get
+        expect(native_argv(["bash", "r.sh"], "nt", found) == ["C:/Git/usr/bin/bash.exe", "r.sh"],
+               "Windows was left to find bash in its system directory")
+        expect(native_argv(["absent", "x"], "nt", found) == ["absent", "x"],
+               "a program PATH lacks was not left to be refused")
+        expect(native_argv(["bash", "r.sh"], "posix", found) == ["bash", "r.sh"],
+               "a POSIX host's program was renamed")
 
         # An unknown fixture is refused by name.
         try:
