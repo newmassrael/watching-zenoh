@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A refused link says why it was refused.
+'''
+changes = '''
+- feat(land): Say how long each part of the preflight took.
+- fix(land): End the preflight in seconds, and build nothing in it.
+- feat(land): Validate the round's commit beside the preflight.
+- test(land): Read the submit steps in the order land.sh runs them.
+- fix(capi-coop): Leave only an ended stream to its receive.
+- fix(capi-coop): Fail a whole declaration under its own take.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

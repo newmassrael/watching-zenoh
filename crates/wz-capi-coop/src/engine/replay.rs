@@ -35,7 +35,7 @@
 //! replay answers a refused turn as its pace says (`ReplayPacing::after_refusal`), as the tokio
 //! host does: it tries again from the entry the link refused after the pace's own retry wait, or,
 //! with no retry wait or after the no-progress bound, gives the replay up and the link with it
-//! ([`TurnEnd::EndsLink`]). A send refused by a link whose sends had ended, its writer gone, gives
+//! ([`TurnEnd::EndsLink`]). A send refused by a stream whose sends had ended, its writer gone, gives
 //! the replay up and leaves the link to its receive, paced or not: the receive ends it once it has
 //! read what its peer sent before its end, which an end asked of the link would lose, as a client
 //! that closes right after its put leaves its put behind it.
@@ -104,6 +104,8 @@ use wz_session_core::WhatAmI;
 
 #[cfg(wz_plans)]
 use super::plan::{Plan, Span};
+#[cfg(not(wz_plans))]
+use super::Timing as _;
 use super::{EngineHalf, EngineState, Face};
 use crate::LinkCount;
 
@@ -176,7 +178,7 @@ struct Stopped {
     at: usize,
     /// Whether the link refused it; a link whose place lent no wire stopped it with no refusal.
     refused: bool,
-    /// Whether the link's sends had ended when it refused it ([`Legs::take_ended`]): its writer
+    /// Whether it is a stream whose sends had ended as it refused it ([`Legs::take_ended`]): its writer
     /// gone, so nothing more is told over it, and its receive ends it.
     ended: bool,
 }
@@ -188,7 +190,7 @@ pub(super) enum TurnEnd {
     Kept,
     /// The replay was given up on a turn the link refused, at once without a pace or when the
     /// pace said so: the link is to end, and the session tells everything again over the next one.
-    /// Never for a link whose sends had ended under the turn, which its receive ends.
+    /// Never for a stream whose sends had ended under the turn, which its receive ends.
     EndsLink,
 }
 
@@ -197,8 +199,8 @@ pub(super) type OwedTell<'t, C, L, Abi> =
     dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> OwedSend + 't;
 
 /// What a face's link answered one change [`Replays::tell_owed`] sent it ([`OwedTell`]): whether
-/// it took it, as [`Legs::tell`] answers, and whether its sends had ended when it answered, its
-/// writer gone.
+/// it took it, as [`Legs::tell`] answers, and whether it refused it as a stream whose sends had
+/// ended ([`ended_stream`]).
 #[derive(Clone, Copy)]
 pub(super) struct OwedSend {
     pub(super) took: Option<bool>,
@@ -206,7 +208,7 @@ pub(super) struct OwedSend {
 }
 
 impl OwedSend {
-    /// Whether the link refused the change with its sends ended: nothing more is told over it, and
+    /// Whether a stream refused the change with its sends ended: nothing more is told over it, and
     /// its receive ends it once it has read what its peer sent before its end.
     fn refused_ended(self) -> bool {
         self.took == Some(false) && self.ended
@@ -451,7 +453,7 @@ impl Replay {
         now_ms: u64,
         pacing: Option<ReplayPacing>,
     ) -> TurnEnd {
-        // A link whose sends ended under the turn is told nothing more, and is not ended here: its
+        // A stream whose sends ended under the turn is told nothing more, and is not ended here: its
         // receive ends it once it has read what its peer sent before its end, which an end asked of
         // it now would lose.
         if done.stopped.is_some_and(|stopped| stopped.ended) {
@@ -769,7 +771,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(wz_plans)]
     fn excluded_at_write(&mut self, at: usize) -> bool;
 
-    /// The link of the face at `at` refused a change at a plan's write with its sends ended, its
+    /// The stream of the face at `at` refused a change at a plan's write with its sends ended, its
     /// writer gone (`Session::leg_refused`): the face's replay is given up, nothing more being
     /// owed over that link, and the link is left to its receive, which ends it.
     #[cfg(wz_plans)]
@@ -800,9 +802,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn excluded_faces(&mut self) -> usize;
 
     /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
-    /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
-    /// told by a plan, a refusal its write finds after the lock fails it too, which the write
-    /// reports to the caller (`Session::planned_whole`).
+    /// failed under the lock. Where the session is a client ([`fails_whole`]), a refusal a write
+    /// finds after it fails it too, which the write reports to the caller
+    /// (`Session::planned_whole`): a plan's, after the lock, and one of a change a link had no room
+    /// for.
     fn announce_whole(
         &mut self,
         declared: DeclaredRow,
@@ -822,12 +825,13 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
     /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
     /// replay's to answer (`Replays::refused_at_write`), and a client's caller's to take back where
-    /// it fails the declaration whole ([`Self::announce_whole`]). Call it once for each
-    /// declaration.
+    /// it fails the declaration whole ([`Self::announce_whole`]), which `whole` says it does.
+    /// Call it once for each declaration.
     fn announce(
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
+        whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool;
 
@@ -967,7 +971,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// What the link has no room for stays owed, and so does what it refused, but a refusal
     /// excludes the face where a refusal excludes, ends a paced turn as a refused turn does, and
     /// is the face's miss otherwise, unless it is of `whole`, the declaration the operation fails
-    /// whole, which the operation takes back. A refusal by a link whose sends had ended, its writer
+    /// whole, which the operation takes back. A refusal by a stream whose sends had ended, its writer
     /// gone, gives the face's replay up and leaves the link to its receive, nothing more owed over
     /// it.
     fn tell_owed(
@@ -1110,7 +1114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: GroupAsk<'_>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let failed = self.announce(declared, ask, legs);
+        let failed = self.announce(declared, ask, true, legs);
         if !failed && fails_whole(true, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
         }
@@ -1124,42 +1128,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
+        whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let place = self.place_of(declared);
         let whatami = self.engine.config.whatami;
-        let tables = super::tables(&self.app);
-        // An entity declared on a set is told to the faces and groups its links admit alone.
-        let links = tables.links_of(declared);
-        let delta = declared_value(tables, declared, ask);
-        #[cfg(feature = "interest-answer")]
-        let asked = self.engine.asks_faces().then_some(tables);
-        // The change's entry in a plan, made once for every face and group it is told to.
-        let mut entry = None;
         // The router tells the faces' peers what the session declares; the groups are the
         // session's still.
         #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
-            #[cfg(feature = "group")]
-            if let Some(delta) = delta.as_ref() {
-                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
-            }
-            return false;
-        }
+        let on_faces = self.engine.speaks_on_faces();
+        #[cfg(not(feature = "router"))]
+        let on_faces = true;
         // Where the tables keep what each face was told, every face may be owed the declaration,
         // written by the one writer of what a face is owed (`Self::tell_owed`).
-        if super::CoopTables::<Abi>::TOLD_KEPT {
-            #[cfg(feature = "group")]
-            if let Some(delta) = delta.as_ref() {
-                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
-            }
+        let owed = super::CoopTables::<Abi>::TOLD_KEPT;
+        if owed && on_faces {
             super::tables_mut(&mut self.app).owe_every();
             count_in_replays(
                 self.engine.transport.links.places_mut(&mut self.faces),
                 Place::Made(place, declared),
             );
+            // A declaration that fails whole is written now where the sends are made under the
+            // take, so its refusal takes it back under the same take: left to a later one, the row
+            // would stand owed, and a write that fails no declaration whole would be refused it
+            // and exclude the face.
+            #[cfg(not(wz_plans))]
+            if whole && fails_whole(true, whatami) {
+                legs.fails_whole_at_write(declared);
+                let now_ms = self.now_us() / 1000;
+                if self.tell_owed_faces(legs, now_ms) {
+                    return true;
+                }
+            }
+        }
+        #[cfg(wz_plans)]
+        let _ = whole;
+        let tables = super::tables(&self.app);
+        // An entity declared on a set is told to the faces and groups its links admit alone.
+        let links = tables.links_of(declared);
+        let delta = declared_value(tables, declared, ask);
+        // The change's entry in a plan, made once for every face and group it is told to.
+        let mut entry = None;
+        if owed || !on_faces {
+            #[cfg(feature = "group")]
+            if let Some(delta) = delta.as_ref() {
+                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
+            }
             return false;
         }
+        #[cfg(feature = "interest-answer")]
+        let asked = self.engine.asks_faces().then_some(tables);
         let refused = fan_out(
             self.engine.transport.links.places_mut(&mut self.faces),
             Place::Made(place, declared),
@@ -1575,7 +1593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.as_ref(), held.row);
         let mut told = false;
-        // Whether a link refused a change with its sends ended: it stays so, so the write stops.
+        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
         let ended = loop {
             let wrote = write_owed(tables, at, link, budget, &mut |read, owed, change| {
@@ -1682,10 +1700,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
             }
         };
-        // A link whose sends ended under the write is told nothing more, and is not ended here: its
-        // receive ends it once it has read what its peer sent before its end, which an end asked
-        // of it now would lose.
+        // A stream whose sends ended under the write is told nothing more, and is not ended here:
+        // its receive ends it once it has read what its peer sent before its end, which an end
+        // asked of it now would lose. It refuses the declaration the operation fails whole with
+        // the rest, whichever change it refused first.
         if sends_ended {
+            out.whole_refused = whole.is_some_and(|row| {
+                tables.links_of(row).admits(link) && !tables.told_to(row).has(at)
+            });
             face.up.replay.discard();
             tables.owes_nothing(at);
             return out;
@@ -1969,6 +1991,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for TriedSend<'
         actions.set_room_ask(before);
         took
     }
+}
+
+/// Whether a send `actions` refused was refused as its stream's end was found by a write: a write
+/// that finds the link's writer gone closes its sends, and a stream's receive reads what its peer
+/// sent before its end and then ends the link, so the refusal leaves the link to it. A datagram
+/// link has no end for its receive to read, so the refusal is answered as any other is.
+pub(super) fn ended_stream<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+) -> bool {
+    !actions.sends_open() && actions.link_kind().is_some_and(|kind| kind.is_streamed())
 }
 
 /// The one write of every message of the control plane, a change of the fan-out's and the
@@ -3121,7 +3153,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         #[cfg(not(feature = "interest-answer"))]
         let took = legs.tell(at, &wire, row, delta, entry);
         refused |= took == Some(false);
-        // A link whose sends ended under the change is told nothing more and is not ended here:
+        // A stream whose sends ended under the change is told nothing more and is not ended here:
         // its receive ends it once it has read what its peer sent before its end.
         if legs.take_ended() && took == Some(false) {
             face.up.replay.discard();
@@ -3333,7 +3365,7 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// alone.
     #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
     tells: bool,
-    /// Whether the last change sent now was refused by a link whose sends had ended
+    /// Whether the last change sent now was refused by a stream whose sends had ended
     /// ([`Self::take_ended`]).
     ended: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
@@ -3558,7 +3590,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let ended = core::cell::Cell::new(false);
         let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
             let took = ControlMsg::Change(delta).send_to(actions);
-            ended.set(!took && !actions.sends_open());
+            ended.set(!took && ended_stream(actions));
             took
         });
         OwedSend {
@@ -3634,7 +3666,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return Some(true);
         }
         let _ = (at, row, entry);
-        // A write that finds the link's writer gone closes its sends, so a refusal is read with
+        // A write that finds a stream's writer gone closes its sends, so a refusal is read with
         // them: the first change refused for it, and every one after it.
         let ended = core::cell::Cell::new(false);
         // No change waits for room under a hold: one a link has no room for stays owed
@@ -3642,7 +3674,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let send = TriedSend::new(delta);
         let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
             let took = send.send_to(actions);
-            ended.set(!took && !actions.sends_open());
+            ended.set(!took && ended_stream(actions));
             took
         });
         self.ended = ended.get();
@@ -3650,7 +3682,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Whether the last change sent through these legs, since this was last asked, was refused by
-    /// a link whose sends had ended: its writer gone, which nothing sent over it outlives. A link's
+    /// a stream whose sends had ended: its writer gone, which nothing sent over it outlives. A link's
     /// sends that ended stay ended, so of the changes told one face the last says it whichever
     /// first found them ended. Read with the refusal it explains. Such a link is not ended by the
     /// refusal; its receive ends it once it has read what its peer sent before its end. Never for a
