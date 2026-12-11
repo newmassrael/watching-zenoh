@@ -10030,6 +10030,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5291": {
+      "decision_summary": "Two tests of the coop engine declare on a filtered key, so what they read is what a declaration writes.",
+      "changes_bullets": [
+        "test(capi-coop): Declare on a filter's key where a service is read."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
