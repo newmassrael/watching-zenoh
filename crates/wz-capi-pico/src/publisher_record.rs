@@ -252,6 +252,25 @@ impl<'h> Record<'h> {
         unsafe { Self::in_room(room, held) }
     }
 
+    /// [`Self::kept`] of the publisher whose write filter's row `held` lends, under that hold.
+    pub(crate) fn kept_held(held: &crate::session::HeldFilter<'h>) -> Result<Self, ZResult> {
+        let lock = SessionValue::in_held(held).ok_or(Z_ERR_GENERIC)?.settings();
+        let bytes = MetadataRoom::NONE
+            .record_bytes()
+            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        let at = WriteFilter::keep_room_held(held, bytes)?;
+        // SAFETY: as in [`Self::of`].
+        unsafe { Self::in_room(at, lock) }.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    }
+
+    /// [`Self::of`] of the publisher whose write filter's row `held` lends, under that hold.
+    pub(crate) fn of_held(held: &crate::session::HeldFilter<'h>) -> Option<Self> {
+        let room = held.room()?;
+        let lock = SessionValue::in_held(held)?.settings();
+        // SAFETY: as in [`Self::of`].
+        unsafe { Self::in_room(room, lock) }
+    }
+
     /// The record of the publisher `filter` is of, made in bytes enough for `room` where it had
     /// none.
     fn with_room(

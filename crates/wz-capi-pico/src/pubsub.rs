@@ -2455,32 +2455,50 @@ impl PlainPublisher {
 
     /// Send every write from the next on with what `change` makes of the settings it sends with,
     /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
-    /// its code is answered. Settings `change` leaves as they were change nothing. Otherwise the
-    /// plain form its filter's row keeps, worked out from the settings it was declared with, is
-    /// withdrawn before the word is stored, so a bare write made once this returns goes the
-    /// general way with the new ones, and one in flight is sent wholly with those it read.
-    /// Two changes on two threads are each laid over the other's, as the word is stored only over
-    /// the word `change` read, and with the record, where either says something, under the lock
-    /// they are read under. The record is made at the first change that needs one, which is refused
-    /// where the session has no room for it.
+    /// its code is answered. `change` is handed whether the publisher is addressed to one node.
+    /// Settings `change` leaves as they were change nothing. Otherwise the plain form its filter's
+    /// row keeps, worked out from the settings it was declared with, is withdrawn before the word
+    /// is stored, so a bare write made once this returns goes the general way with the new ones,
+    /// and one in flight is sent wholly with those it read.
     ///
-    /// A change of the destination is told to the filter's row too, which its matching listeners
-    /// and its status count by, once the word holds it: a write reads its reach in the word and
-    /// the engine judges it by that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`),
-    /// so the row only has to end at the destination the word ends at. Each telling reads the word
-    /// anew under the engine's hold, and is told again while the word moved past it, so of two
-    /// changes on two threads the row keeps the one the word keeps.
+    /// Every step is made under one hold of its session (`WriteFilter::change`): the record read
+    /// and made, the plain form withdrawn, the word stored, and a changed destination told to the
+    /// filter's row, which its matching listeners and its status count by; a write reads its reach
+    /// in the word and the engine judges it by that reach
+    /// (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two threads are
+    /// so made one after the other, and the row ends at the destination the word ends at. A change
+    /// of its metadata stores the word under the record's lock alone, so the word is stored only
+    /// over the word the change read, and read again where it moved. The record is made at the
+    /// first change that needs one, which is refused where the session has no room for it.
+    /// Refused with `Z_ERR_GENERIC` for a publisher of a closed session, as its row is.
     #[cfg(feature = "publisher-settings")]
     fn change_settings(
         &self,
         engine: &crate::session::EngineHold,
-        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
+        change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
-        let mut seen = self.sends(engine);
+        self.filter
+            .change(engine, |held| match self.change_held(held, &change) {
+                Ok(reach) => (Ok(()), reach),
+                Err(code) => (Err(code), None),
+            })
+            .unwrap_or(Err(Z_ERR_GENERIC))
+    }
+
+    /// [`Self::change_settings`] under the hold `held` is lent under: the destination its
+    /// filter's row is to be reached to where the change moved it.
+    #[cfg(feature = "publisher-settings")]
+    fn change_held(
+        &self,
+        held: &crate::session::HeldFilter<'_>,
+        change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
+    ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
+        let addressed = held.addressed();
+        let mut seen = self.sends_held(held);
         loop {
-            let next = change(seen.live())?;
+            let next = change(seen.live(), addressed)?;
             if next == seen.live() {
-                return Ok(());
+                return Ok(None);
             }
             let LiveSettings {
                 levels,
@@ -2497,34 +2515,36 @@ impl PlainPublisher {
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.bits.admits_retry());
             let record = if bits.records() || seen.bits.records() {
-                Some(crate::publisher_record::Record::kept(&self.filter, engine)?)
+                Some(crate::publisher_record::Record::kept_held(held)?)
             } else {
                 None
             };
-            self.filter.keep_plain(engine, None);
+            held.withdraw_plain();
             if self.store(record, seen, Sends { bits, retry }) {
-                if levels.destination != seen.bits.levels().destination {
-                    self.reach_as_the_word(engine);
-                }
-                return Ok(());
+                let destination = levels.destination;
+                return Ok((destination != seen.bits.levels().destination).then_some(destination));
             }
-            seen = self.sends(engine);
+            seen = self.sends_held(held);
         }
     }
 
-    /// Tell the filter's row the destination the word holds, until the word holds the one told:
-    /// a change on another thread that stored its word after this read it tells its own, or this
-    /// loop tells it again.
+    /// [`Self::sends`] under the hold `held` is lent under.
     #[cfg(feature = "publisher-settings")]
-    fn reach_as_the_word(&self, engine: &crate::session::EngineHold) {
-        let mut told = self.bits().levels().destination;
-        loop {
-            self.filter.reach(engine, told);
-            let now = self.bits().levels().destination;
-            if now == told {
-                return;
-            }
-            told = now;
+    fn sends_held(&self, held: &crate::session::HeldFilter<'_>) -> Sends {
+        let bits = self.bits();
+        if !bits.records() {
+            return Sends { bits, retry: None };
+        }
+        // The word read again under the record's lock, which a change stores it under.
+        match crate::publisher_record::Record::of_held(held) {
+            Some(record) => record.with(|fields| Sends {
+                bits: self.bits(),
+                retry: fields.retry(),
+            }),
+            None => Sends {
+                bits: self.bits(),
+                retry: None,
+            },
         }
     }
 
@@ -2683,20 +2703,14 @@ impl PublisherHandle {
         self.publisher.admits_retry()
     }
 
-    /// Send the publisher's writes from the next on with what `change` makes of its settings
-    /// ([`PlainPublisher::change_settings`]).
+    /// Send the publisher's writes from the next on with what `change` makes of its settings and
+    /// whether it is addressed to one node ([`PlainPublisher::change_settings`]).
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn change_settings(
         &self,
-        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
+        change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
         self.publisher.change_settings(&self.engine, change)
-    }
-
-    /// Whether every write of the publisher is addressed to one node, as it was declared.
-    #[cfg(feature = "publisher-settings")]
-    pub(crate) fn addressed(&self) -> bool {
-        self.publisher.filter.addressed(&self.engine)
     }
 
     /// The encoding of a put that states none ([`PlainPublisher::encoding`]).

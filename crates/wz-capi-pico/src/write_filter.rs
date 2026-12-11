@@ -343,23 +343,30 @@ impl WriteFilter {
         engine.keep_write_filter_plain(self.id, plain);
     }
 
-    /// Change where this filter's entity sends to `destination` (a publisher whose settings moved
-    /// its destination): the engine's row counts what a filter declared with it would, and its
-    /// listeners are told what changed (`wz_capi_coop::Session::reach_write_filter`).
+    /// Change what this filter's entity sends with under one hold of its session: `change` is lent
+    /// the filter's row and answers, beside what it makes, the destination it moved the entity's
+    /// to, which the row then counts by and its listeners are told of
+    /// (`wz_capi_coop::Session::change_write_filter`). `None`, `change` not called, on a closed
+    /// session.
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn reach(
+    pub(crate) fn change<R>(
         &self,
         engine: &EngineHold,
-        destination: wz_session_core::locality::Locality,
-    ) {
-        engine.reach_write_filter(self.id, destination);
+        change: impl FnOnce(
+            &crate::session::HeldFilter<'_>,
+        ) -> (R, Option<wz_session_core::locality::Locality>),
+    ) -> Option<R> {
+        engine.change_write_filter(self.id, change)
     }
 
-    /// Whether every write of this filter's entity is addressed to one node, which is fixed when
-    /// the entity is declared (`wz_capi_coop::Session::write_filter_addressed`).
+    /// [`Self::keep_room`] under the hold `held` is lent under, with the code it is refused with.
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn addressed(&self, engine: &EngineHold) -> bool {
-        engine.write_filter_addressed(self.id)
+    pub(crate) fn keep_room_held(
+        held: &crate::session::HeldFilter<'_>,
+        bytes: usize,
+    ) -> Result<core::ptr::NonNull<[u8]>, ZResult> {
+        held.keep_room(bytes)
+            .map_err(|refused| refusal_code(refused, Door::WriteFilter))
     }
 
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the

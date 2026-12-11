@@ -78,6 +78,15 @@ impl SessionValue {
         Some(unsafe { at.as_ref() })
     }
 
+    /// The value the session whose write filter's row `held` lends keeps ([`Self::of`]), read
+    /// under that hold, borrowed while the row is lent.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn in_held<'a>(held: &crate::session::HeldFilter<'a>) -> Option<&'a Self> {
+        let at = held.places().value_at()?;
+        // SAFETY: as in [`Self::of`]: the places stand while the engine whose hold lends them does.
+        Some(unsafe { at.as_ref() })
+    }
+
     /// The session's connectivity hub.
     #[cfg(feature = "connectivity")]
     pub(crate) fn hub(&self) -> &Connectivity {
