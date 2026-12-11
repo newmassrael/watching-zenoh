@@ -90,6 +90,11 @@ column-sides = []
 # another, matching an order, is not built with: that crate's match keeps an arm for the rest.
 queryable = []
 liveliness = []
+# A publish addressed to a set of nodes (the session core's `publish-targets`, turned on through
+# this one): the refusals of a set an engine does not address and of a set it could not reach
+# whole (`StatementNotHonoured::TargetNodes`, `NodesUnreached`). A build without it names
+# neither, and its session core holds no set.
+publish-targets = ["wz-session-core/publish-targets"]
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and
@@ -114,8 +119,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # made of the test process's own `std` (`image-stand-in`).
 wz-platform = { path = "../wz-platform", default-features = false, features = ["image-stand-in"] }
 # The tests state each statement a publish may make (`publish-statements`), which the refusal of
-# an engine that honours none is read against; the library takes the session core without them.
-# A watch's key is judged with the wildcards the build's matcher has, which the test of it states.
+# an engine that honours none is read against; the library takes the session core without them. A
+# set of nodes is stated where this crate's own `publish-targets` is on. A watch's key is judged with the wildcards the build's
+# matcher has, which the test of it states.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "publish-statements",
     "keyexpr-wildcard-single",

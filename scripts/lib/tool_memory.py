@@ -244,8 +244,14 @@ def _pss_kb(pid: int) -> int:
 
 
 def _children(pid: int) -> list[int]:
+    """The children of each thread of `pid`; none for a process that has ended, which it may do at any
+    moment of a reading: its /proc entries go with it, and every reader here reads that as an end."""
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except (FileNotFoundError, ProcessLookupError):
+        return []
     out = []
-    for task in os.listdir(f"/proc/{pid}/task") if os.path.isdir(f"/proc/{pid}/task") else ():
+    for task in tasks:
         out += [int(c) for c in _read(f"/proc/{pid}/task/{task}/children").split()]
     return out
 

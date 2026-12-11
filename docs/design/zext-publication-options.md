@@ -16,6 +16,7 @@ The items of the debt and the section that pays each:
 | a per-call destination by zid | 1 | `publication-options` |
 | a publisher declared for one node | 1 | `publication-options` |
 | a send report | 1 | `publication-options` |
+| one write to a set of nodes, all or none | 8 | `publication-targets` |
 | change and read back a live publisher's settings | 2 | `publisher-settings` |
 | change a subscriber's or a queryable's options without undeclaring | 3 | `entity-settings` |
 | an exported locality check | 4 | `locality-check` |
@@ -614,3 +615,73 @@ for one of two nodes that dialled its session writes to that node and not to the
 a plain put made after it; its matching status reads nothing on a key only the other node
 subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key
 matches; a session whose `targeted-publication` is off declares none, and leaves the block null.
+
+## 8. One write to a set of nodes
+
+```c
+/* appended to zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and
+ * zext_publisher_delete_options_t, past their base */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
+```
+
+A write that states `targets` goes to every node of the set or to none. Upstream addresses a write
+to localities, never to nodes, so the parity is its locality rules where they apply and the set is
+wz's own (`publication-targets`, off by default, implying `publication-options`). The members lie
+past each struct's base (`SizedIn::BASE` ends at `targets`), so a program built before them is read
+whole with no set, and a build without the capability refuses a set past its struct with
+`ZEXT_ERR_UNSUPPORTED` by the sized-struct rule and holds no code of it.
+
+**What the door checks.** `ZEXT_ERR_NULL` for a `target_count` with a NULL `targets`; `Z_EINVAL`
+for a set of no id, an all-zero id, an id the set repeats (a repeat is the program's mistake, not
+folded), a set beside a `destination`, and a set on a publisher declared for one node, whose writes
+go to it alone. A session's write is admitted by its `targeted-publication` policy; a publisher's by
+what it kept of its session's policy as it was declared (a bit of its `PublisherBits`, as the retry
+policy is kept), since a publisher's door reaches the publisher and not its session. The set is
+borrowed for the call: `PublishOptions::target_nodes` holds the program's ids, and no copy of a
+publish kept past its call (`PublishOptions::lend_apart`) holds a set.
+
+**What the engine does.** The cooperative engine judges the set once, under the take that decides
+the publish (`Session::decide_put`), before anything is sent: each node of the set but the
+session's own must be the peer of an up face whose link the publish's links admit
+(`Session::reaches_every_node`), or the publish is sent to none and answered
+`StatementNotHonoured::NodesUnreached`, which the door reports `ZEXT_SEND_NO_ROUTE` with `Z_OK`, as
+a write to one node no link reaches. What its locality excludes is judged first, with no take: a
+set naming another node under `SessionLocal`, or the session's own node under `Remote` or in a
+session that hands nothing to its own subscribers, is the same answer. The faces are then sent it
+as a write to one node is (`Reach::reaches_peer` naming each node of the set), to no multicast
+group, and the session's own leg is taken once where the set names its own node, through the
+local delivery every put takes. A publisher's write goes through its write filter and its key id as
+any write of it does. The router node refuses a set by name (`StatementNotHonoured::TargetNodes`),
+as it refuses every statement of a publish, and so does an engine built without the feature.
+
+**Congestion.** The write is atomic against congestion too: no face is sent it before every face
+of the set has promised room for the whole of it. Each pass asks every face of the set, under that
+face's send place (or the session's lock where the faces share it), for room for the whole frame
+chain of its own Push, without waiting, as the all-or-none form asks (`LinkLeg::promise_on`), and
+sends each its Push under its promise only once every one of them promised
+(`atomic::nodes_decide`). A face short of room gives every promise back, and the write waits for
+that room with nothing held, within its own wait (`wait_before_drop` for a dropping write,
+`wait_before_close` for a blocking one), then asks every face again. A wait that is spent sends the
+write to no face: a dropping write is answered as any write a congested link drops, a blocking one
+is refused as expired (`FanoutError::Expired`, `Z_ERR_TRANSPORT_TX_FAILED`) whatever the session's
+expiry policy, the session kept. A dropping write that finds another sender holding a face's place
+on its first pass is dropped on every face and told as its queue profile tells a drop on that one
+(`ZEXT_SEND_DROPPED` under pico's). A face of the set lost during the wait, or whose link's egress
+gate refuses the Push, sends it to no face, `ZEXT_SEND_NO_ROUTE` as an unreached node. A link lost
+after every promise was made is lost after the send, as for any write. A set does not compose with
+the all-or-none form of a publish at the door (`atomic-tx`); the engine reads both, and a set is
+sent by its own passes, which the all-or-none form's would add nothing to.
+
+**Tests.** A hub's put to the two nodes that dialled it reaches each once; to one of them, that one
+and not the other, which hears a plain put made after it; to a set one node of which no link
+reaches, neither, reported `ZEXT_SEND_NO_ROUTE`, while the plain put after it reaches both; a
+repeated id is `Z_EINVAL`; a publisher's write to a set reaches only the set; a publisher declared
+for one node, or of a session whose policy is off, is refused a set. In the engine, a set naming the
+session's own node beside a client is heard once by its own subscriber and once by that client, and
+not by the other; a set of its own node alone is heard by its own subscriber alone and sends nothing
+on a link. Against congestion: a dropping write to both clients while another sender holds one
+client's send place is dropped on every face and told, the other client hearing nothing; blocking
+writes while one client reads nothing are heard by both up to the one that found no room, which is
+refused as expired and heard by neither; and a blocking write whose wait sees the other client's
+connection lost and the stalled client read again is unreached and heard by neither.

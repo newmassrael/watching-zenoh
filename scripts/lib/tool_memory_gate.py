@@ -416,6 +416,22 @@ def selftest() -> int:
     expect("the machine's ledger is the same whatever the session's environment names",
            tool_memory._ledger({}) == tool_memory._ledger({"XDG_RUNTIME_DIR": "/nowhere"})
            and tool_memory._ledger({LEDGER_ENV: "/l"}) == "/l")
+    # A process the gate measures may end between a look that finds it and a read of what it holds: its
+    # /proc entries go at once. The look is answered as it was while it ran (os.path.isdir), the reads
+    # find it gone, and a gone process reads as one that ended, holding nothing and running no child.
+    gone = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+    gone.wait()
+    looked = os.path.isdir
+    try:
+        os.path.isdir = lambda _path: True
+        read_gone: object = (tool_memory._children(gone.pid), _descendants(gone.pid),
+                             _group_parts(gone.pid, False), _status_kb(gone.pid))
+    except OSError as why:
+        read_gone = why
+    finally:
+        os.path.isdir = looked
+    expect("a process that ends while it is measured reads as ended, its children none and its memory none",
+           read_gone == ([], [], [(0, gone.pid, b"")], (0, 0)), read_gone)
     by_name = {b.name: b for b in budgets}
     expect("a run takes the table of its flag", budget_of(by_name, "a.py", ["x", "--check"]).mem_mb == 20)
     expect("a run of no flag of its own takes the tool's", budget_of(by_name, "a.py", ["--lanes"]).mem_mb == 10)

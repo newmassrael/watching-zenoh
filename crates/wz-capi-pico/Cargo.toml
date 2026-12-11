@@ -1364,6 +1364,17 @@ publication-options = [
     "wz-session-core/publish-statements",
     "wz-capi-coop?/publish-target",
 ]
+# `publication-targets`: the `targets` and `target_count` members of the options of `zext_put`,
+# `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, one write to a set of nodes,
+# all of them or none, the session's own among them where the set names it. A build without it
+# refuses a set with `ZEXT_ERR_UNSUPPORTED`, by the sized-struct rule, and holds no code of it.
+# The set is a statement of the publish (`wz-capi-port`'s `publish-targets`), which the
+# cooperative engine judges and sends with its `publish-targets`, selected here.
+publication-targets = [
+    "publication-options",
+    "wz-capi-port/publish-targets",
+    "wz-capi-coop?/publish-targets",
+]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
 # publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
 # the encoding its puts go with read as `encoding-parts` reads one. The settings are the
@@ -1614,6 +1625,7 @@ pinning-lock = [
     "locality-check",
     "encoding-parts",
     "publication-options",
+    "publication-targets",
     "publisher-settings",
     "publisher-metadata",
     "key-set-closed",
