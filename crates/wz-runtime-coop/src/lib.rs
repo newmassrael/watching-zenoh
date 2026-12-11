@@ -286,16 +286,6 @@ pub mod udp_lanes;
 #[cfg(feature = "session-unicast")]
 pub mod link_storage;
 
-// The one form of a link's receive and outbound memory, and the lending of its outbound slots by
-// their book.
-#[cfg(feature = "session-unicast")]
-pub mod link_region;
-
-// A link's outbound records in lanes of blocks of the heap, as upstream's transmission pipeline
-// holds its batches: the form of a link's memory whose buffers are its pipeline's.
-#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-pub(crate) mod link_lanes;
-
 // A platform's socket held by value beside the table of its type's calls: the one form of a socket
 // a link is written over.
 #[cfg(feature = "session-unicast")]

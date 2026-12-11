@@ -45,7 +45,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         let mut session =
             SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
         let mut lend = session.lender();
-        let tables = plan.transport().links_from(&mut lend);
+        let tables = plan.transport().links_from(&mut lend).tables;
         lend.finish().expect("the plan lays the links out");
         let (rx, tx) = tables.claim().expect("the link's buffers");
         let peer = SimUdpSocket::bind(STAND_IN_AT).expect("the peer's address is free");

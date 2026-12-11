@@ -2344,7 +2344,7 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
-    let tables = plan.transport().links_from(&mut lend);
+    let tables = plan.transport().links_from(&mut lend).tables;
     lend.finish().expect("the plan lays the links out");
     assert_eq!(session.arena_mut().high_water(), links);
     for row in plan.rows().filter(|row| !row.part().starts_with("link ")) {

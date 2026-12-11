@@ -14735,7 +14735,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links: link_tables,
             #[cfg(feature = "group")]
             groups,
-            form,
+            // Taken above by the runtime made there.
+            #[cfg(not(wz_on_use))]
+                runtime: _,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -14750,19 +14752,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_gossip_rows)]
                 gossip: _,
         } = beside;
-        #[cfg(not(wz_on_use))]
-        let rx_shares = {
-            use wz_runtime_coop::link_storage::BufferSource;
-            link_tables
-                .tables()
-                .map(wz_runtime_coop::link_storage::LinkTables::rx)
-        };
-        links.lend_buffers(link_tables);
+        #[cfg(wz_links_lent)]
+        let rx_shares = Some(link_tables.tables.rx());
+        #[cfg(all(wz_link_pipeline, not(wz_on_use)))]
+        let rx_shares = None;
+        // Where each part of a link is made: of the tables the plan laid out, or on the heap as
+        // the link opens, as the form of the session's tables says.
+        open::lend_links(&mut links, link_tables);
         #[cfg(feature = "group")]
         links.lend_groups(groups);
-        // Where each part of a link is made: of the tables the plan laid out, or on the heap as
-        // the link opens, as the form of the session's tables says (`FormBeside::cells`).
-        links.lend_cells(form.cells());
         // A stream dial is left under way only under the session's `dial-in-flight` policy, and
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]

@@ -12,25 +12,16 @@ use super::*;
 #[cfg(feature = "lookup-walk")]
 pub(super) type LookupPlace = Option<crate::arena::HandlePlace>;
 
-/// What a region's lend hands back beside the engine that no other form lends: the cells of the
-/// links' drivers and the span the session's runtime is placed in, each as the plan laid it out.
-pub(in crate::engine) struct FormBeside {
-    /// The cells of the links' drivers.
-    cells: Option<wz_session_core::byte_cells::LentByteCells<crate::arena::LinkCellFlag>>,
-    /// The span the session's runtime is placed in, and the count of the arena it is kept by;
-    /// taken once, by the runtime made there (`OpenHold::runtime`).
-    runtime: Option<RuntimePlace>,
-}
-
-impl FormBeside {
-    /// The cells the links' parts are made in: every part of a link is made of a table the plan
-    /// laid out and of nothing else, so a part of a kind the plan laid out no table for is refused,
-    /// never made on the heap (`OnLent`'s cells).
-    pub(in crate::engine) fn cells(
-        self,
-    ) -> <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells {
-        self.cells.into()
-    }
+/// Lend `links` the records their parts are made of: every part of a link is made of a table the
+/// plan laid out and of nothing else, so a part of a kind the plan laid out no table for is
+/// refused, never made on the heap (`OnLent`'s cells).
+pub(in crate::engine) fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
+    #[cfg(wz_links_lent)]
+    let buffers = wz_runtime_coop::link_storage::LentBuffers::lent(records.tables);
+    #[cfg(wz_link_pipeline)]
+    let buffers = records.buffers;
+    links.lend_buffers(buffers);
+    links.lend_cells(records.cells.into());
 }
 
 /// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
@@ -250,7 +241,6 @@ pub(in crate::engine) fn lend_session<
         links,
         #[cfg(feature = "group")]
         groups,
-        cells,
         // The faces' rows are lent their Routers, or their links their own buffers, over the
         // session's chain buffers, which the engine keeps apart from its state (`face_chains`).
         reassembly,
@@ -310,10 +300,7 @@ pub(in crate::engine) fn lend_session<
             links,
             #[cfg(feature = "group")]
             groups,
-            form: FormBeside {
-                cells,
-                runtime: Some(runtime),
-            },
+            runtime: Some(runtime),
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -428,7 +415,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         clock: C,
     ) -> Result<(CoopRuntime<C>, CoopLocalSet<C>), ArenaRefused> {
         self.beside
-            .form
             .runtime
             .take()
             .and_then(|place| tables.runtime(clock, place))

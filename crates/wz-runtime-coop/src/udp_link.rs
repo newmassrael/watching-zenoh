@@ -47,6 +47,7 @@ use wz_session_core::byte_cells::LentByteCells;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
+use wz_session_core::link::records::TxLane;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxLent, TxSlot, DEFAULT_LINK_MTU,
     UDP_LINK_MTU,
@@ -60,7 +61,6 @@ use wz_session_core::runtime_cell::FlagCell;
 
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault};
-use crate::link_region::TxLane;
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;

@@ -416,7 +416,7 @@ SECTIONS
     *(.text._RINvXs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_6LinkRx*ENtNtNtCs*_15wz_session_core9face_read4walk6FaceRx9take_held*E* .text.unlikely._RINvXs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_6LinkRx*ENtNtNtCs*_15wz_session_core9face_read4walk6FaceRx9take_held*E*)
     *(.text._RNCINvMs*_NtCs*_15wz_runtime_coop13session_driveINtB*_11LinkSession*E10take_input*E0* .text.unlikely._RNCINvMs*_NtCs*_15wz_runtime_coop13session_driveINtB*_11LinkSession*E10take_input*E0*)
     *(.text._RNCNvMs*_NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E16flush_open_batch0* .text.unlikely._RNCNvMs*_NtCs*_15wz_session_core15session_actionsINtB*_18SessionLinkActions*E16flush_open_batch0*)
-    *(.text._RNvMs*_NtCs*_15wz_runtime_coop11link_regionINtB*_8TxRegion*E4lend* .text.unlikely._RNvMs*_NtCs*_15wz_runtime_coop11link_regionINtB*_8TxRegion*E4lend*)
+    *(.text._RNvMs*_NtNtCs*_15wz_session_core4link7recordsINtB*_8TxRegion*E4lend* .text.unlikely._RNvMs*_NtNtCs*_15wz_session_core4link7recordsINtB*_8TxRegion*E4lend*)
     *(.text._RNvMs*_NtCs*_15wz_runtime_coop13session_driveINtB*_11LinkSession*E7init_in* .text.unlikely._RNvMs*_NtCs*_15wz_runtime_coop13session_driveINtB*_11LinkSession*E7init_in*)
     *(.text._RNvMs*_NtCs*_15wz_runtime_coop5facesINtB*_13EndpointTexts*E4text* .text.unlikely._RNvMs*_NtCs*_15wz_runtime_coop5facesINtB*_13EndpointTexts*E4text*)
     *(.text._RNvMs*_NtCs*_15wz_runtime_coop5facesINtB*_13EndpointTexts*E5write* .text.unlikely._RNvMs*_NtCs*_15wz_runtime_coop5facesINtB*_13EndpointTexts*E5write*)

@@ -602,14 +602,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::arena",
-      "fact": "link-records",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "TransportTables.cells"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine",
       "fact": "face-send",
       "to": "docs/c-abi-architecture.md section 5 step 6c",
@@ -701,14 +693,6 @@
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
         "GapLost.ids"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::engine::open::region",
-      "fact": "link-session",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "FormBeside.cells"
       ]
     },
     {
@@ -1135,23 +1119,6 @@
       ]
     },
     {
-      "module": "wz-runtime-coop::link_region",
-      "fact": "link-records",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "RxBytes::Pool.pool"
-      ]
-    },
-    {
-      "module": "wz-runtime-coop::link_storage",
-      "fact": "link-records",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "LinkTables.rx",
-        "LinkTables.tx"
-      ]
-    },
-    {
       "module": "wz-runtime-coop::reassembly_rx",
       "fact": "reassembly",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
@@ -1174,6 +1141,8 @@
     "wz-capi-coop::arena::PlaceTables.abi_value",
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
+    "wz-capi-coop::arena::TransportTables.cells",
+    "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
@@ -1188,6 +1157,9 @@
     "wz-capi-coop::engine::router_role::RoutedTokens.remote",
     "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
-    "wz-capi-coop::engine::router_role::RouterRole.advertised"
+    "wz-capi-coop::engine::router_role::RouterRole.advertised",
+    "wz-runtime-coop::link_region::RxBytes::Pool.pool",
+    "wz-runtime-coop::link_storage::LinkTables.rx",
+    "wz-runtime-coop::link_storage::LinkTables.tx"
   ]
 }

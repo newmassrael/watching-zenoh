@@ -888,8 +888,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/link_body.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_body/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/link_cells.rs` | S5 | |
-| `crates/wz-runtime-coop/src/link_lanes.rs` | S5 | |
-| `crates/wz-runtime-coop/src/link_region.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
@@ -1304,6 +1302,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/limits_generated.rs` | S10 | |
 | `crates/wz-session-core/src/link.rs` | S1 | |
 | `crates/wz-session-core/src/link/interface_names.rs` | S1 | |
+| `crates/wz-session-core/src/link/lanes.rs` | S5 | |
+| `crates/wz-session-core/src/link/records.rs` | S5 | |
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |

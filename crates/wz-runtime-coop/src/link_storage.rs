@@ -3,19 +3,23 @@
 
 //! The buffers a link of this crate takes when it opens: from the tables a session lays out in the
 //! memory it reserves when it opens ([`LinkTables`]), from the heap, or from a table the image
-//! declares; and the copying send every link of this crate writes its byte entries by. What the buffers are, and the lending of outbound slots from them, is the regions' alone
-//! (`crate::link_region`: [`RxRegion`], [`TxRegion`]), written once whatever carries the frame.
+//! declares; and the copying send every link of this crate writes its byte entries by. What the
+//! buffers are, the tables they come from and the lending of outbound slots from them, is the
+//! transport's alone (`wz_session_core::link::records`: [`RxRegion`], [`TxRegion`],
+//! [`LinkTables`]), written once whatever carries the frame.
 
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use core::cell::Cell;
 
-use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxLent, TxSlot, STREAM_BATCH_LENGTH_BYTES,
 };
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use crate::link_region::TxAsk;
-pub use crate::link_region::{RxRegion, TxRegion};
+pub use wz_session_core::link::records::TxAsk;
+pub use wz_session_core::link::records::{LinkTables, RxRegion, TxRegion};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -23,98 +27,6 @@ use wz_session_core::reliability::Reliability;
 use crate::link_cells::CountKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::transport_refusal::LinkOpenError;
-
-/// The buffers a session's links take from the memory the session reserved when it opened: a pool
-/// of receive buffers the links share, and an outbound buffer for every link the session may hold
-/// at once, the link's transmit ring of frames of up to `slot_len` bytes ([`TxRegion`]). A link
-/// claims its outbound buffer when it opens and gives it back when it is dropped, so a link the
-/// tables have none left for is not opened, and the stack answers that it is exhausted; it takes a
-/// receive buffer of the pool only while that buffer holds something of its own
-/// (`RxRegion::pooled`). The session's links take what its arena holds and no link allocates a
-/// buffer.
-///
-/// A handle, as the tables are: copies name the same buffers. The tables' memory is the session's
-/// arena, which is given back once every link of the session is gone.
-///
-/// `F` is the form of the flags of the links' tables, the one the session counts its links'
-/// handles by: a link's buffers then move with the link to whichever thread holds it.
-#[derive(Debug)]
-pub struct LinkTables<F: CellFlag = Cell<bool>> {
-    rx: CountedByteCells<F>,
-    tx: LentByteCells<F>,
-    slot_len: usize,
-}
-
-// Not derived: a derive would ask `F: Copy`, and an atomic flag is not; the tables hold handles
-// on the flags, which are.
-impl<F: CellFlag> Clone for LinkTables<F> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<F: CellFlag> Copy for LinkTables<F> {}
-
-impl<F: CellFlag> LinkTables<F> {
-    /// The links' pool of receive buffers in `rx` and their outbound buffers in `tx`, each one
-    /// link's ring of frames of up to `slot_len` bytes.
-    pub const fn new(rx: CountedByteCells<F>, tx: LentByteCells<F>, slot_len: usize) -> Self {
-        Self { rx, tx, slot_len }
-    }
-
-    /// The receive and the outbound storage of one link, or `None` when the tables have none
-    /// left for another link: in a build that accepts links, whose sessions hold many, a place in
-    /// the receive pool they share ([`RxRegion::pooled`]).
-    #[cfg(feature = "session-unicast-accept")]
-    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
-        let tx = TxRegion::slotted(self.tx.claim()?, self.slot_len);
-        Some((RxRegion::pooled(self.rx), tx))
-    }
-
-    /// The receive buffer and the outbound storage of one link, or `None` when either table has
-    /// none left; a receive buffer claimed for a link the other table could not serve is back in
-    /// its table when this returns. In a build that only dials, whose session holds its dial and
-    /// the faces it attaches, the receive buffer is the link's own for its life, with none of a
-    /// pool's bookkeeping.
-    #[cfg(not(feature = "session-unicast-accept"))]
-    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
-        let rx = self.rx.claim()?;
-        let tx = self.tx.claim()?;
-        Some((RxRegion::counted(rx), TxRegion::slotted(tx, self.slot_len)))
-    }
-
-    /// The outbound storage of one link whose socket lends what it reads, which takes no receive
-    /// buffer: [`Self::claim`]'s other half, or `None` when the tables have none left.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn claim_sending(&self) -> Option<TxRegion<F>> {
-        Some(TxRegion::slotted(self.tx.claim()?, self.slot_len))
-    }
-
-    /// How many links the tables hold storage for.
-    pub const fn links(&self) -> usize {
-        self.tx.capacity()
-    }
-
-    /// The length of every receive buffer: the largest batch a link of these tables takes.
-    pub const fn rx_len(&self) -> usize {
-        self.rx.size()
-    }
-
-    /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
-    pub const fn rx(&self) -> CountedByteCells<F> {
-        self.rx
-    }
-
-    /// How many links hold buffers of these tables now.
-    pub fn in_use(&self) -> usize {
-        self.tx.in_use()
-    }
-
-    /// How many receive buffers of the pool links hold now.
-    pub fn rx_in_use(&self) -> usize {
-        self.rx.in_use()
-    }
-}
 
 /// The least bytes a link's receive buffer and each of its outbound slots hold for a link of any
 /// framing this build carries to send a message of `message` bytes as a batch of its own, and to
@@ -714,6 +626,7 @@ pub(crate) mod tests {
     extern crate std;
 
     use super::*;
+    use core::cell::Cell;
     use core::ptr::NonNull;
     use wz_session_core::bounded::{Arena, ARENA_ALIGN};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

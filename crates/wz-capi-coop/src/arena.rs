@@ -143,13 +143,12 @@ use core::ptr::NonNull;
 use wz_runtime_coop::faces::EndpointTexts;
 #[cfg(all(feature = "group", wz_on_use))]
 use wz_runtime_coop::group_transport::HeapGroups;
+#[cfg(any(feature = "group", wz_on_use))]
 use wz_runtime_coop::link_cells::CountKind;
 #[cfg(all(wz_on_use, not(wz_link_pipeline)))]
 use wz_runtime_coop::link_storage::HeapBuffers;
 #[cfg(wz_link_pipeline)]
 use wz_runtime_coop::link_storage::PipelineBuffers;
-#[cfg(wz_links_lent)]
-use wz_runtime_coop::link_storage::{LentBuffers, LinkTables};
 #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_runtime_coop::reassembly_rx::HeapChains;
 #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
@@ -177,6 +176,8 @@ use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
+#[cfg(wz_links_lent)]
+use wz_session_core::link::records::{LinkRecords, LinkRows};
 use wz_session_core::link::UDP_LINK_MTU;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
@@ -1497,17 +1498,27 @@ pub struct TransportRows {
 #[cfg(not(wz_on_use))]
 pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
 
-/// What the session's links take their buffers through: the source their kind names
-/// (`wz_runtime_coop::link_cells::CountKind::Buffers`), the tables the arena lends, or the heap
-/// where the tables take their memory on use.
-type LinkSource = <crate::LinkCount as CountKind>::Buffers;
+/// What the session's links take their parts through: the records the arena lends the transport;
+/// their pipelines' buffers and the cells it lends their drivers; or the heap where the tables
+/// take their memory on use.
+#[cfg(wz_links_lent)]
+pub(crate) type LinkSource = LinkRecords<LinkCellFlag>;
+#[cfg(all(wz_link_pipeline, not(wz_on_use)))]
+pub(crate) struct LinkSource {
+    /// Where each link's buffers come from, the heap in its pipeline's shape.
+    pub(crate) buffers: PipelineBuffers<LinkCellFlag>,
+    /// The cells of the links' drivers, `None` for a plan with no such table.
+    pub(crate) cells: Option<LentByteCells<LinkCellFlag>>,
+}
+#[cfg(wz_on_use)]
+pub(crate) type LinkSource = <crate::LinkCount as CountKind>::Buffers;
 
 /// The tables a session's transport is lent (`TransportRows::lent_from`), or, where the tables take
 /// their memory on use, counted from its rows (`TransportRows::counted`).
 pub(crate) struct TransportTables {
-    /// Where the links take their buffers (`SessionLinks::lend_buffers`): the tables of their
-    /// buffers and, where the links share pools, their places; where the tables take their memory
-    /// on use, the heap, each link a buffer and slots of the session's batch of its own.
+    /// Where the links take their parts: the tables of their buffers and the cells of their
+    /// drivers; where the tables take their memory on use, the heap, each link a buffer and slots
+    /// of the session's batch of its own.
     pub(crate) links: LinkSource,
     /// Where the receive buffers of the groups the session may join come from, as the links' kind
     /// names it (`wz_runtime_coop::link_cells::CountKind::Groups`): a buffer of the arena for each
@@ -1515,12 +1526,6 @@ pub(crate) struct TransportTables {
     /// memory on use, each group's own of the plan's group batch, taken as it is joined.
     #[cfg(feature = "group")]
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
-    /// The cells of the links' drivers, `None` for a plan with no such table: the table's hold the
-    /// one the session's lock kind counts a link's handles by, so a handle let go of on any thread
-    /// that may hold it gives its cell back. None where the tables take their memory on use, whose
-    /// links' parts are made on the heap.
-    #[cfg(not(wz_on_use))]
-    pub(crate) cells: Option<LentByteCells<LinkCellFlag>>,
     /// What each of the session's reassembly Routers stages its chains as, with the most chains
     /// one holds open at once: the table of buffers the links share, lent; where the tables take
     /// their memory on use, the length of a chain's own buffer, taken at its first fragment.
@@ -1573,13 +1578,9 @@ impl TransportRows {
     ) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
-            #[cfg(wz_links_lent)]
-            links: LentBuffers::lent(self.links_from(lend)),
-            #[cfg(wz_link_pipeline)]
-            links: PipelineBuffers::sized(self.link_bytes),
+            links: self.links_from(lend),
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
-            cells: self.cells_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
             #[cfg(not(feature = "grow-with-peers"))]
@@ -1648,14 +1649,6 @@ impl TransportRows {
         )
     }
 
-    /// The cells of the links' drivers, lent by `lend` after the links' buffers, the groups' and
-    /// the ports' slots: `None` for a plan that holds no table of them.
-    #[cfg(not(wz_on_use))]
-    fn cells_from(&self, lend: &mut TableLender<'_>) -> Option<LentByteCells<LinkCellFlag>> {
-        (self.cell_bytes != 0)
-            .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.cell_count()))
-    }
-
     /// The cells of the links' table: one for each link the session may hold, and one for each
     /// `udp/` port it listens on, whose port is placed in a cell of the table as a link is, so a
     /// port listened on again after the open takes nothing of the heap.
@@ -1670,15 +1663,37 @@ impl TransportRows {
         }
     }
 
-    /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
-    /// share, each held by a link only while it holds something of its own in it, and a transmit
-    /// ring for each link the session may hold ([`LINK_TX_SLOTS`] slots of `slot_bytes`), which
-    /// the session's links claim as they open and give back as they go.
+    /// The rows the links' records are lent from: the pool of receive buffers the links share,
+    /// each held by a link only while it holds something of its own in it, a transmit ring for
+    /// each link the session may hold ([`LINK_TX_SLOTS`] slots of `slot_bytes`), which the links
+    /// claim as they open and give back as they go, and the cells of their drivers.
     #[cfg(wz_links_lent)]
-    pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
-        let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
-        let tx = lend.byte_cells_of::<LinkCellFlag>(self.slot_bytes, self.links);
-        LinkTables::new(rx, tx, self.slot_bytes)
+    pub(crate) const fn link_rows(&self) -> LinkRows {
+        LinkRows {
+            links: self.links,
+            rx_buffers: self.rx_buffers,
+            rx_len: self.link_bytes,
+            slot_len: self.slot_bytes,
+            cells: self.cell_count(),
+            cell_bytes: self.cell_bytes,
+        }
+    }
+
+    /// The links' records, lent by `lend` ([`LinkRows::lent_from`]).
+    #[cfg(wz_links_lent)]
+    pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkSource {
+        self.link_rows().lent_from(lend)
+    }
+
+    /// The links' buffers, each link's its pipeline's, and the cells of their drivers lent by
+    /// `lend`.
+    #[cfg(all(wz_link_pipeline, not(wz_on_use)))]
+    pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkSource {
+        LinkSource {
+            buffers: PipelineBuffers::sized(self.link_bytes),
+            cells: (self.cell_bytes != 0)
+                .then(|| lend.byte_cells_of(self.cell_bytes, self.cell_count())),
+        }
     }
 
     /// The receive buffers of the groups the session may join, lent by `lend` after the links'
@@ -3028,7 +3043,7 @@ pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize>
 
 /// The receive buffers of `links` links under `limits`. A build that listens lends a pool the
 /// links share, each holding a buffer only while it holds part of a batch or something it was
-/// asked to keep (`wz_runtime_coop::link_region::RxRegion::pooled`): the pool's limit, and no more
+/// asked to keep (`wz_session_core::link::records::RxRegion::pooled`): the pool's limit, and no more
 /// than the links, as a buffer no link can take is memory nothing uses. A build that only dials
 /// holds its dial and the faces it attaches, and lends each link a buffer of its own.
 const fn receive_buffers(links: usize, limits: &SessionLimits) -> Result<usize, ArenaRefused> {
@@ -4953,7 +4968,7 @@ mod tests {
     /// each link, laid and lent alike, so a port listened on again after the open takes its cell
     /// of the table. CONTROL: a plan with no port lays one for each link alone. Turned red by a
     /// table that counts the links alone (`TransportRows::cell_count`).
-    #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
+    #[cfg(all(feature = "udp-listen", wz_links_lent))]
     #[test]
     fn a_plan_lays_out_a_cell_for_each_udp_port_beside_the_links() {
         let mut alone = empty_plan();
@@ -4970,38 +4985,47 @@ mod tests {
         plan.transport.udp_ports = 2;
         plan.holding_cells(48).expect("the cells fit");
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(5));
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
-        let mut lend = arena.lender();
-        let lent = plan.transport().cells_from(&mut lend);
-        assert_eq!(
-            lent.as_ref().map(|cells| (cells.size(), cells.capacity())),
-            Some((48, 5))
-        );
+        let rows = plan.transport().link_rows();
+        assert_eq!((rows.cell_bytes, rows.cells), (48, 5));
     }
 
     /// The table of the links' drivers' cells is lent where the plan holds it, a cell of its size
     /// for each link, and not where it holds none. Turned red by a lend that skips the table, or
     /// lends one the plan does not hold.
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     #[test]
     fn the_cells_held_are_lent_and_none_where_none_are_held() {
-        let mut plan = empty_plan();
-        plan.transport.links = 3;
+        let links = || {
+            let mut plan = empty_plan();
+            plan.transport.links = 3;
+            plan.transport.rx_buffers = 1;
+            plan.transport.link_bytes = 16;
+            plan.transport.slot_bytes = 8;
+            plan.put(ArenaPart::LinkReceiveBuffers, 1, 16);
+            plan.put(ArenaPart::LinkReceiveHeads, 1, CELL_HEAD);
+            plan.put_table(
+                [ArenaPart::LinkTransmitRecord, ArenaPart::LinkTransmitSlots],
+                3,
+                8,
+            );
+            plan
+        };
+        let mut plan = links();
         plan.holding_cells(48).expect("the cells fit");
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
         let mut lend = arena.lender();
-        let lent = plan.transport().cells_from(&mut lend);
+        let records = plan.transport().links_from(&mut lend);
+        lend.finish().expect("the plan lays the links out");
         assert_eq!(
-            lent.as_ref().map(|cells| (cells.size(), cells.capacity())),
+            records.cells.map(|cells| (cells.size(), cells.capacity())),
             Some((48, 3))
         );
 
-        let mut none = empty_plan();
-        none.transport.links = 3;
-        none.put(ArenaPart::LinkReceiveBuffers, 2, 16);
+        let none = links();
         let mut arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
         let mut lend = arena.lender();
-        assert!(none.transport().cells_from(&mut lend).is_none());
+        assert!(none.transport().links_from(&mut lend).cells.is_none());
+        lend.finish().expect("the plan lays the links out");
     }
 
     /// Each kind's build bound is what the session's rows of it are at the build's limits, the

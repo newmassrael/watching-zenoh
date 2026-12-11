@@ -14,16 +14,11 @@ use crate::engine::state_places::OwnVacant;
 #[cfg(feature = "lookup-walk")]
 pub(super) type LookupPlace = Option<crate::arena::OwnHandle>;
 
-/// What the on-use lend hands back beside the engine that no other form lends: nothing, as the
-/// links' parts and the session's runtime are made of the allocator.
-pub(in crate::engine) struct FormBeside;
-
-impl FormBeside {
-    /// The cells the links' parts are made in: every part of a link is made on the heap as the
-    /// link opens, the plan having laid out no table of cells, and the links' kind names none.
-    pub(in crate::engine) fn cells(self) -> wz_runtime_coop::link_cells::HeapCells {
-        wz_runtime_coop::link_cells::HeapCells
-    }
+/// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
+/// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
+pub(in crate::engine) fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
+    links.lend_buffers(source);
+    links.lend_cells(wz_runtime_coop::link_cells::HeapCells);
 }
 
 /// The layout of the block an open takes for its session's image, its head alone: the tables
@@ -237,7 +232,6 @@ pub(in crate::engine) fn lend_session<
             links,
             #[cfg(feature = "group")]
             groups,
-            form: FormBeside,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"

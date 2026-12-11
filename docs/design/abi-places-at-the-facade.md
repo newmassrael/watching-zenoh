@@ -18,16 +18,16 @@ The fact register (`deploy/fact_owners.json`) files seven rows under step 6a:
 | module | fact | sites | step of this note |
 |---|---|---|---|
 | `wz-capi-coop::arena` | abi-places | `HeldPlaces.entities`, `EntityPlaces.cells`, `EntityPlaces.kinds`, `PlaceTables.handle`, `PlaceTables.abi_value`, `PlaceTables.lookup` | 6a-1, all six paid there (section 3.5) |
-| `wz-capi-coop::arena` | link-records | `TransportTables.cells` | 6a-2 |
-| `wz-runtime-coop::link_region` | link-records | `RxBytes::Pool.pool` | 6a-2 |
-| `wz-runtime-coop::link_storage` | link-records | `LinkTables.rx`, `LinkTables.tx` | 6a-2 |
-| `wz-capi-coop::engine::open::region` | link-session | `FormBeside.cells` | 6a-2 |
+| `wz-capi-coop::arena` | link-records | `TransportTables.cells` | 6a-2, paid there (section 5) |
+| `wz-runtime-coop::link_region` | link-records | `RxBytes::Pool.pool` | 6a-2, paid there |
+| `wz-runtime-coop::link_storage` | link-records | `LinkTables.rx`, `LinkTables.tx` | 6a-2, paid there |
+| `wz-capi-coop::engine::open::region` | link-session | `FormBeside.cells` | 6a-2, paid there |
 | `wz-capi-coop::engine::open::region` | replay | `StateTables.cache` | 6a-1d, paid there (section 3.6) |
 | `wz-capi-coop::region` | keys | `StateRegion.keys` | 6a-3 |
 
 This note designs 6a-1 in full and fixes the frame 6a-2 and 6a-3 follow. The coordinator's
-rulings on its three questions (2026-12-09) are in section 9 and written through the note. 6a-2 moves with 6b (the
-links' records are the face lifecycle's), and gets its own note there.
+rulings on its three questions (2026-12-09) are in section 9 and written through the note. 6a-2
+follows 6b's steps, all of which are built (`docs/c-abi-migration/arch-l0-driver.md`).
 
 ## 2. What stands today
 
@@ -237,11 +237,14 @@ Software: Practice and Experience 20(1), 1990): one block per lifetime, each par
 
 Each layer's rows lend its own tables, the same way:
 
-- **L2** (6a-2): `TransportRows` lends `TransportTables` today inside `wz-capi-coop::arena`
-  (`arena.rs` @ `pub(crate) struct TransportTables {`). Its lend moves to the transport's crate
-  beside `LinkTables` and `RxBytes` (`wz-runtime-coop`), which keep the tables they are lent
-  rather than the engine handing them in. It changes with 6b's link lifecycle and is designed
-  there.
+- **L2** (6a-2): the links' records are L2's, so they lie where L2 does: what a link reads into
+  and encodes into (`RxRegion`, `TxRegion`), the tables a session lends them from (`LinkTables`)
+  and the rows those are lent by (`LinkRows`) are `wz_session_core::link::records`. The rows lend
+  one value (`LinkRecords`: the tables and the cells of the links' drivers), which the open hands
+  the links whole, so the cells are no field of the engine's. The engine's plan counts the rows
+  (`TransportRows::link_rows`) beside the transport's others, whose tables are 6b's and 6c's
+  facts (the Routers' chains, the endpoints' texts, the kept publishes). It moves no byte of the
+  image on purpose: the same bodies in the crate that owns the fact.
 - **L3** (6a-3): `SessionRows` lends the key arena; its table moves to `wz-session-core`, which
   already owns `KeySpace` (`wz_session_core::key_arena`). The advanced caches' memory the same
   rows lend today is not L3's: it goes to the pico ABI's places in 6a-1d (section 3.6).
@@ -305,7 +308,8 @@ imports of `EntityKind`, so it may land before m2b2; whichever lands second take
   `REPAY_CEILING` lowered by six in the same commit, the lookup's among them (section 3.5).
 - **6a-1d.** After m2b2: the advanced caches' chunk table becomes a kind of the pico ABI's
   places, the port's chunk trait absorbed, the register's replay row paid (section 3.6). Built.
-- **6a-2, 6a-3** as section 5, each with its note.
+- **6a-2** as section 5: the links' records in L2's crate, the register's four link rows paid.
+  Built. **6a-3** as section 5.
 - **6b** moves the lookup's row with the dial walk (section 3.5).
 
 ## 9. Rulings (coordinator, 2026-12-09)
