@@ -16039,6 +16039,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_prepared_puts)]
         let told = unsafe { self.lane.told(told) };
         tables_mut(&mut held.0.app).publish_rows_to(told);
+        // The faces' links and their peers' declarations are counted where they are written, and
+        // each count moves the word as it counts.
+        // SAFETY: as the tables' word above.
+        #[cfg(wz_prepared_puts)]
+        unsafe {
+            held.0.engine.transport.links.tell_lane(&self.lane);
+            held.0.matching.tell_lane(&self.lane);
+        }
     }
 
     /// How many places of the faces' rooms are made, and how many rows their table counts

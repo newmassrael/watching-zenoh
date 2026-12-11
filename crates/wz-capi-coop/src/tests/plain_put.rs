@@ -878,11 +878,18 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
 /// kept against does not stand after the write, and the next bare put is not sent as prepared but
 /// takes the session. One row a kind of write, each made through the engine as a program makes
 /// it. Turned red by a kind whose write leaves the word where it was (`LaneTold`'s tellings, the
-/// subscribers' rows told by `SessionTables::publish_rows_to` and after it), or by a put sent from a
-/// plan its hold did not forget (`Declarations::publish_verdicts`).
+/// subscribers' rows told by `SessionTables::publish_rows_to` and after it; the counts of the faces'
+/// links and of their peers' declarations, `LaneCount::wrote`), or by a put sent from a plan its
+/// hold did not forget (`Declarations::publish_verdicts`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
+    // Where a second router accepts, a node of its own.
+    #[cfg(feature = "listen")]
+    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -895,7 +902,9 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
             );
         };
         let subscriber = std::cell::Cell::new(None);
-        let writes: [(&str, &dyn Fn()); 2] = [
+        #[cfg(feature = "listen")]
+        let second = std::cell::RefCell::new(None);
+        let writes: &[(&str, &dyn Fn())] = &[
             ("a subscriber of the session declared", &|| {
                 let row = engine
                     .declare_entity_on_wire(
@@ -914,8 +923,33 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                 let row = subscriber.take().expect("declared by the row before");
                 engine.undeclare_entity(row);
             }),
+            ("a peer declared a subscriber", &|| {
+                let (_, written, _) = engine.epoch_parts();
+                router.send(Command::DeclareSubscriber(7, "other/**"));
+                sim.reads_until(&engine, "the peer's declaration to be read", || {
+                    engine.epoch_parts().1 != written
+                });
+            }),
+            #[cfg(feature = "listen")]
+            ("a face came up", &|| {
+                let stand_in = sim.stand_in_as(SECOND_AT, 0xc4, CatchAll::None);
+                engine
+                    .attach_face(&format!("udp/{SECOND_AT}"))
+                    .expect("the second router is dialled");
+                sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+                *second.borrow_mut() = Some(stand_in);
+            }),
+            #[cfg(feature = "listen")]
+            ("a face went", &|| {
+                let stand_in = second.borrow_mut().take().expect("up by the row before");
+                stand_in.send(Command::Close);
+                drop(stand_in);
+                sim.reads_until(&engine, "the second face to be lost", || {
+                    engine.faces_up() == 1
+                });
+            }),
         ];
-        for (what, write) in writes {
+        for &(what, write) in writes {
             for _ in 0..3 {
                 bare_put();
             }

@@ -36,6 +36,13 @@
 //! *table = 4;
 //! ```
 //!
+//! and a count of a table's writes moves no word but the one [`LaneCount::tell`] names:
+//!
+//! ```compile_fail,E0451
+//! use wz_session_core::lane_epoch::LaneCount;
+//! let _ = LaneCount { count: core::cell::Cell::new(0), epoch: None };
+//! ```
+//!
 //! and no handle names the word but the one [`LaneEpoch::told`] makes:
 //!
 //! ```compile_fail,E0451
@@ -44,6 +51,7 @@
 //! let _ = LaneTold { epoch: None, rows: Unpublished };
 //! ```
 
+use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
@@ -196,6 +204,46 @@ unsafe impl<Row, P: RowsPublished<Row>> RowsPublished<Row> for LaneTold<P> {
     }
 }
 
+/// The count of the writes of a table that keeps its own count, which a reader under the session's
+/// lock compares as it reads the table: counted only through [`Self::wrote`], which moves the word
+/// once after, a generation on, so a writer of the table that counts its write moves the word too.
+/// No reader reads such a table with nothing held, so a write of it has no state under way for one
+/// to see. A count told no word ([`Default`]) moves none.
+#[derive(Debug, Default)]
+pub struct LaneCount {
+    count: Cell<u64>,
+    epoch: Option<NonNull<LaneEpoch>>,
+}
+
+// SAFETY: it names a word that is `Sync`, which outlives the count (`LaneCount::tell`).
+unsafe impl Send for LaneCount {}
+
+impl LaneCount {
+    /// The count of the table's writes. Wraps; only its change is read.
+    #[inline]
+    pub fn get(&self) -> u64 {
+        self.count.get()
+    }
+
+    /// Count one write of the table, and move the word it was told.
+    #[inline]
+    pub fn wrote(&self) {
+        self.count.set(self.count.get().wrapping_add(1));
+        if let Some(epoch) = self.epoch {
+            // SAFETY: the word outlives the count (`Self::tell`).
+            unsafe { epoch.as_ref() }.moved();
+        }
+    }
+
+    /// Move `epoch` at every write counted from here on.
+    ///
+    /// # Safety
+    /// The word stays where it is, and outlives this count.
+    pub unsafe fn tell(&mut self, epoch: &LaneEpoch) {
+        self.epoch = Some(NonNull::from(epoch));
+    }
+}
+
 /// A write of a watched table under way, from [`LaneEpoch::writing`] alone: a writer of a table
 /// held in its own atomics takes one, so no write of it leaves the word where it was.
 #[derive(Debug)]
@@ -271,7 +319,7 @@ impl<T> DerefMut for Written<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaneEpoch, LaneTold, Watched, STEP};
+    use super::{LaneCount, LaneEpoch, LaneTold, Watched, STEP};
     use crate::session_tables::{RowsPublished, Unpublished};
 
     /// A thread that holds nothing reads the word while another holds the tables that tell through
@@ -442,5 +490,31 @@ mod tests {
         *table.write(&epoch) += 1;
         assert_eq!(*table, 4);
         assert!(!epoch.stands(at), "the write moved the word");
+    }
+
+    /// A count told the word moves it a generation at every write it counts, and one told none
+    /// counts alone. Turned red by a count whose write leaves the word where it was
+    /// (`LaneCount::wrote`).
+    #[test]
+    fn a_count_told_the_word_moves_it_at_every_write() {
+        let epoch = LaneEpoch::new();
+        let alone = LaneCount::default();
+        alone.wrote();
+        assert_eq!(alone.get(), 1, "a count told no word counts");
+        assert_eq!(epoch.now(), 0, "and moves no word");
+        let mut count = LaneCount::default();
+        // SAFETY: the word outlives the count, both on this frame.
+        unsafe { count.tell(&epoch) };
+        for writes in 1..=3 {
+            let at = epoch.now();
+            count.wrote();
+            assert_eq!(count.get(), writes);
+            assert!(!epoch.stands(at), "write {writes} moved the word");
+            assert_eq!(
+                epoch.now(),
+                at + STEP,
+                "a generation on, with no write under way"
+            );
+        }
     }
 }
