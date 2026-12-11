@@ -159,7 +159,9 @@
 #                                             probe under perf's record of its page faults (perf_matrix.py run
 #                                             --fault-trace), read by scripts/lib/text_faults.py report. Left under
 #                                             target/pico-compare/perf-runs/faults-<time>/ (run/, profiles/); exit 0
-#                                             when none lies outside, 1 when one does, 2 refused, 3 none read
+#                                             when none lies outside, 1 when one does, 2 refused, 3 none read; with
+#                                             PICO_CMP_RUN_TEXT=committed PICO_CMP_FAULT_ADD=1 those outside are
+#                                             appended to crates/wz-capi-pico/link/run-text.ld (text_faults.py add)
 #   scripts/pico-compare.sh batch [sizes] [count]
 #                                             the unicast batch size on the wire: zenoh-pico built once per size
 #                                             (BATCH_UNICAST_SIZE, default sizes 512,2048,8192) against one
@@ -3851,10 +3853,18 @@ perf_run_text() {
 # (perf_build_laid); every cell of arm W runs once, at the measured run's pace and length, with each probe under
 # perf's record of its page faults (perf_matrix.py run --fault-trace: nothing judges the figures); then each library's
 # faults are read from the profiles of the cells that loaded it (scripts/lib/text_faults.py report): lib-W of tcp and
-# multicast, lib-Wudp of udp, lib-Wapp of program. The exit is 2 when an input was refused, else 1 when a function
-# outside a library's run faulted, else 0 when a profile named a library's code, else 3.
+# multicast, lib-Wudp of udp, lib-Wapp of program. With PICO_CMP_FAULT_ADD=1 the functions outside are appended to
+# the committed list, crates/wz-capi-pico/link/run-text.ld (text_faults.py add), which only the committed layout
+# links by. The exit is 2 when an input was refused, else 1 when a function outside a library's run faulted (0 once
+# the list was written), else 0 when a profile named a library's code, else 3.
 perf_text_faults() {
-    local dir="$out/perf" trace pair transport profile held verdict=3 profiles
+    local dir="$out/perf" trace pair transport profile held verdict=3 profiles mode=report
+    local list="$root/crates/wz-capi-pico/link/run-text.ld"
+    if [ "${PICO_CMP_FAULT_ADD:-0}" = 1 ]; then
+        [ "${PICO_CMP_RUN_TEXT:-own}" = committed ] \
+            || perf_fail "PICO_CMP_FAULT_ADD=1 widens the committed list, which only PICO_CMP_RUN_TEXT=committed links by"
+        mode=add
+    fi
     bench_build_locked perf_build_laid "$dir"
     trace="$out/perf-runs/faults-$(date -u +%Y%m%dT%H%M%S)-$$"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$trace/run" --reps 1 \
@@ -3876,8 +3886,13 @@ perf_text_faults() {
         fi
         echo "pico-compare: lib-${pair%%:*} (${pair#*:})"
         held=0
-        python3 -I "$root/scripts/lib/text_faults.py" report "$dir/lib-${pair%%:*}/libwz_capi_pico.so" \
-            "${profiles[@]}" || held=$?
+        if [ "$mode" = add ]; then
+            python3 -I "$root/scripts/lib/text_faults.py" add "$dir/lib-${pair%%:*}/libwz_capi_pico.so" "$list" \
+                "${profiles[@]}" || held=$?
+        else
+            python3 -I "$root/scripts/lib/text_faults.py" report "$dir/lib-${pair%%:*}/libwz_capi_pico.so" \
+                "${profiles[@]}" || held=$?
+        fi
         case "$held" in
             0) if [ "$verdict" -eq 3 ]; then verdict=0; fi ;;
             1) if [ "$verdict" -ne 2 ]; then verdict=1; fi ;;
