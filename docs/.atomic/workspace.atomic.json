@@ -8324,6 +8324,209 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5200": {
+      "decision_summary": "Compile the runtime's items whichever crate enabled them.",
+      "changes_bullets": [
+        "fix(capi-core): Import LinkRestriction only where liveliness uses it.",
+        "fix(capi-coop): Write the runtime's items whichever crate enabled them."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5201": {
+      "decision_summary": "Repair the zenoh-ext and zenoh surface reds: the serializer's quota door behind its feature, FEATURES hidden as upstream hides it.",
+      "changes_bullets": [
+        "fix(ci): Find an upstream crate where the pin's workspace puts it.",
+        "fix(zenoh): Hide FEATURES from the documentation as upstream does.",
+        "fix(zenoh-ext): Keep the serializer's quota door behind its feature."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5202": {
+      "decision_summary": "Read and hold the session's dues in microseconds through one clock.",
+      "changes_bullets": [
+        "test(wz-capi-coop): Hold the rows' bound under each link's due.",
+        "test(wz-capi-coop): Have a link's lend lower the bound a wait reads.",
+        "refactor(wz-capi-coop): One bound over the rows' dues and link words.",
+        "docs(size): Put S1-4a on the branch and S1-4b into R1b.",
+        "test(wz-runtime-coop): End a read's sleep at the face's own microsecond.",
+        "refactor(wz-runtime-coop): Ask the links' waits in microseconds.",
+        "test(wz-runtime-zephyr): State the waits' test bounds in microseconds.",
+        "docs(size): Put irb-R1a on the branch, render the view.",
+        "test(wz-capi-coop): End a read's wait at a get's deadline to the us.",
+        "test(wz-capi-coop): Let a get's test move the sim clock by microseconds.",
+        "refactor(wz-capi-coop): Read the session's dues to the microsecond.",
+        "docs(size): Put irb-R1b's first part on the branch."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5203": {
+      "decision_summary": "The size ledger's keys hold the allocator tree they read.",
+      "changes_bullets": [
+        "fix(size-ledger): Hold the allocator tree in the keys that read it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5204": {
+      "decision_summary": "Retire the miss listener self-retract switch, admit every advanced source through one row, and hand the core a get as one borrowed value.",
+      "changes_bullets": [
+        "docs(size): Read the edge steps again on today's bodies.",
+        "test(capi-pico): Hold a hello's clone and take to the shared keep.",
+        "refactor(capi-pico): Keep a hello through the one element keep.",
+        "docs(size): Mark the hello doors step on its branch.",
+        "test(capi-pico): Hold a kept sample to a share of its counted payload.",
+        "refactor(capi-pico): Keep a sample's counted payload by a share.",
+        "test(capi-pico): Drop no marshal that holds nothing to drop.",
+        "docs(size): Mark the kept sample step on its branch.",
+        "test(capi-pico): Hold a refused publisher put to spend its attachment.",
+        "refactor(capi-pico): Write a put or a delete through one family body.",
+        "docs(size): Mark the write family step on its branch.",
+        "test(capi-pico): Hold each filtered entity to a filter of its own."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5205": {
+      "decision_summary": "A landing asks the hook's cheap gates and reads the merged bx.toml as the integrator does before an item is queued, so a declaration the integrator refuses is stopped at the submitter.",
+      "changes_bullets": [
+        "fix(land): Submit only a named commit that has work of its own.",
+        "fix(gates): Count land.sh as run by a lane's selftest.",
+        "docs(land): Say why a landing names its commit.",
+        "fix(land): Say the base by the name land.sh asked by.",
+        "fix(hooks): End a refused push in 1, however many gates refused.",
+        "feat(land): Ask the hook's cheap gates before an item is queued.",
+        "fix(size): Call the register check with its own arguments.",
+        "feat(land): Leave what every landing derives out of gate 0m.",
+        "feat(land): Read the merged bx.toml as the integrator reads it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. Its preflight refused the very bx.toml that stopped the queue."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5206": {
+      "decision_summary": "A history is handed out by the one walk of the one hand-out.",
+      "changes_bullets": [
+        "docs(size): Put D1-left on its branch.",
+        "refactor(capi-coop): Hand a history by one walk of the one hand-out.",
+        "docs(size): Record D1-L1's reading, api down 255 bytes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5207": {
+      "decision_summary": "One writer sends what a link is owed; held replies and kept Requests stay apart.",
+      "changes_bullets": [
+        "docs(size): Take AX-2a on the merged get branch.",
+        "refactor(capi-coop): Keep the reader's debts in one log.",
+        "test(capi-coop): Pin the Finals owed within the rows across links.",
+        "docs(size): Bound the log's Finals and file the group Final drop.",
+        "refactor(capi-coop): Keep held replies and kept Requests apart.",
+        "test(capi-coop): Leave the Finals unsent in the read that owes them.",
+        "docs(size): Record that the one log grew the API twin.",
+        "refactor(capi-coop): Send what a link is owed by one writer.",
+        "test(capi-coop): Count the walk's wait for an owed face's place.",
+        "docs(size): Record the one writer of what a link is owed.",
+        "docs(size): Withdraw the group's Final row, close the get rows.",
+        "docs(size): Record the one writer's bytes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5208": {
+      "decision_summary": "A face's owner may look for input awake, a peer's retry timer steps as it yields, and a router's faces are read at once on both engines.",
+      "changes_bullets": [
+        "feat(capi-coop): Let a face's owner look for input awake.",
+        "fix(capi-coop): Count an owner's skipped looks without overflow.",
+        "fix(runtime-tokio): Give a peer's retry timer the step it yields.",
+        "test(host-bench): Read a router's faces at once on both engines."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5209": {
+      "decision_summary": "A peer keeps its transport from its first link to its close.",
+      "changes_bullets": [
+        "test(capi-coop): A peer keeps its transport past its only link's loss.",
+        "fix(capi-coop): Keep a peer's transport from its first link to close.",
+        "test(capi-coop): Cite lines zenoh-pico holds once in peer-loss tests.",
+        "docs(design): Anchor the size ledger note's upstream citations.",
+        "test(capi-pico): Gate the peer-loss test on the link it opens."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
