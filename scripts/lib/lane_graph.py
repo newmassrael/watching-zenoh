@@ -764,6 +764,8 @@ class Dep(NamedTuple):
     optional: bool
     default: bool
     features: tuple[str, ...]
+    #: the `[target.<spec>]` it is declared under, None for every target
+    target: str | None = None
 
 
 class FeatureModel(NamedTuple):
@@ -810,23 +812,23 @@ def _read_feature_model(text: str, workspace_text: str) -> FeatureModel | None:
         if not isinstance(raw, dict):
             return None
         features = {str(k): _strings(v) for k, v in raw.items()}
-        tables = [(kind, doc.get(name)) for kind, name in _DEP_TABLES]
+        tables = [(kind, doc.get(name), None) for kind, name in _DEP_TABLES]
         targets = doc.get("target") or {}
         if not isinstance(targets, dict):
             return None
-        for spec in targets.values():
+        for target, spec in targets.items():
             if not isinstance(spec, dict):
                 return None
-            tables += [(kind, spec.get(name)) for kind, name in _DEP_TABLES]
+            tables += [(kind, spec.get(name), target) for kind, name in _DEP_TABLES]
         deps: list[Dep] = []
-        for kind, table in tables:
+        for kind, table, target in tables:
             if table is None:
                 continue
             if not isinstance(table, dict):
                 return None
             for name, spec in table.items():
                 if isinstance(spec, str):
-                    deps.append(Dep(name, name, kind, False, True, ()))
+                    deps.append(Dep(name, name, kind, False, True, (), target))
                     continue
                 if not isinstance(spec, dict):
                     return None
@@ -845,7 +847,7 @@ def _read_feature_model(text: str, workspace_text: str) -> FeatureModel | None:
                 if not isinstance(package, str):
                     return None
                 deps.append(Dep(name, package, kind, _flag(own.get("optional"), False), default,
-                                _strings(own.get("features", []))))
+                                _strings(own.get("features", [])), target))
         return FeatureModel(features, tuple(deps))
     except TomlError:
         return None
