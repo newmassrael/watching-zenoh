@@ -197,6 +197,8 @@ impl Call {
 
 /// The variable that starts a run: `<call>:<point>`, the point 0 for the run with no failure.
 const RUN_VARIABLE: &str = "WZ_ALLOC_FAULT_RUN";
+/// Set beside `RUN_VARIABLE`, the run writes the stack of its failing allocation to stderr.
+const SITE_VARIABLE: &str = "WZ_ALLOC_FAULT_SITE";
 /// The line a run prints its verdict on.
 const VERDICT_PREFIX: &str = "allocation-fault-run:";
 /// The prefix of the line a run writes to stderr as it passes each part of its run, so a run that
@@ -245,6 +247,7 @@ fn end_at_once_on_abort() {}
 fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
+    pipe_pair::name_failed_allocation(std::env::var_os(SITE_VARIABLE).is_some());
     unsafe {
         // For z_open, a pair opened and closed first: what the process makes once for its life at
         // a session's first dial (the runtime's threads for it, a lock table grown to their
