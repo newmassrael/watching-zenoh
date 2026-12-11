@@ -11525,6 +11525,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5376": {
+      "decision_summary": "The dissect tests read each document revision from its history, and the C consumer keeps its own pins current.",
+      "changes_bullets": [
+        "test(wz-capi-dissect): Pin a revision once, in the C consumer."
+      ],
+      "verification_bullets": [
+        "wz-capi-dissect lib tests by name: 10 passed; clippy -p wz-capi-dissect --all-targets -D warnings rc 0. Fixes two stale C consumer pins (fields 101, transfers 2) that would turn C1bo red next run. The C consumer leg runs in hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
