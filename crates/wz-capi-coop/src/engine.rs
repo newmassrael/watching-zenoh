@@ -18289,8 +18289,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             let outcome = match &leg {
                 Some(leg) => {
-                    // What the link is owed of the declarations leaves before the put.
-                    #[cfg(not(wz_plans))]
+                    // What the link is owed of the declarations leaves before the put; a build
+                    // that tells each change as it is made owes it nothing.
+                    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
                     self.write_told_under(&mut core.0, tx);
                     self.send_on_dial(&core.0, leg, tx)
                 }
@@ -19873,7 +19874,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((at, wire)) = core.up_wires_on(leg.put.reach).next() else {
             return Ok(0);
         };
-        #[cfg(not(wz_plans))]
+        #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
         if self.told_owes(at) {
             return Ok(0);
         }
