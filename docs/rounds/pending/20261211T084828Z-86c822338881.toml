@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three 32-bit fixes: a lent block aligned by align_of, a stream wait counted in microseconds, and a bound that compiles on i686.
+'''
+changes = '''
+- test(capi-port): Lay the carved parts by the target's alignments.
+- test(runtime-posix): Ask the stream link's waits in microseconds.
+- test(session-core): Name a size past 32 bits only where usize does.
+'''
+verification = '''
+- validate-workspace: inventory 438 -> 439, entries, sections and orphans unchanged.
+'''
+carry = '''
+- None.
+'''
