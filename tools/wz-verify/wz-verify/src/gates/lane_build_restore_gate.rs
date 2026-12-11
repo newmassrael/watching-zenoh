@@ -92,12 +92,6 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
         "three one-feature demo builds close the lane; nothing runs after them",
     ),
     (
-        "layer_c1bp_plugin_dynamic_loading",
-        "wz-ap-demo",
-        "staged",
-        "the pico legs run on preset-ap-full, then the config-write leg on its zenoh-config build",
-    ),
-    (
         "layer_c1k_cargo_test_scouting_static",
         "wz-runtime-coop",
         "compiles",
