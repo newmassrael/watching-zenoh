@@ -13782,9 +13782,9 @@ layer_z8_upstream_suite() {
 # stock zenohd, zenoh-pico in the library's place first as the control
 # (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; release-proof row
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
-# itself fails them there (HOST_CANNOT_CARRY: the perf pair, the multicast peer test, the examples
-# MSVC's cl cannot compile), so the Windows night reads the host and not the library, and this
-# host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# itself fails them there (each declared, with why, in HOST_CANNOT_CARRY of
+# scripts/lib/pico_upstream_programs.py), so the Windows night reads the host and not the library,
+# and this host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
 # the script that owns its pin, and ends its last play before the deadline
 # (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
 # play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
