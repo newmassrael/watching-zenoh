@@ -6602,6 +6602,19 @@
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-fragment-credit" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-held-wait" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-lend-only" = ""
+
+# A Request its sink leaves where it lies is read again from its datagram: the in-place receive of
+# a build that hands a Push and a Request to one sink.
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d" = "wz-session-core|hook|session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram|"
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-keep-alive" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-request" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d rx-push" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d storage-profile" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3" = "wz-session-core|hook|session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key|"
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 -default" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 alloc" = ""
