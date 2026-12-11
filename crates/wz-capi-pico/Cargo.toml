@@ -1286,6 +1286,12 @@ placed-channels = []
 # zenoh-pico keeps its Hellos on the heap and has no such door. The doors are the scouting plane's,
 # so a build with neither `scout` nor `scout-mcu` has none.
 scout-storage = []
+# `config-plan`: `zext_config_get_plan`, what an open of a config takes of the program's memory
+# and the limits that refuse it, asked before anything is opened (`src/config_plan.rs`). The open's
+# own path states it, so the door holds no reckoning of its own, and a library without it carries no
+# step of one. Off by default, as zenoh-pico has no such door and takes its memory from the heap as
+# its session runs.
+config-plan = []
 # wz's own doors that zenoh-pico has no switch for and that no build had before they were made, each
 # its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
 # none of them (`docs/design/zext-publication-options.md`).
@@ -1545,6 +1551,7 @@ pinning-lock = [
     "link-accessors",
     "placed-channels",
     "scout-storage",
+    "config-plan",
     "locality-check",
     "encoding-parts",
     "publication-options",

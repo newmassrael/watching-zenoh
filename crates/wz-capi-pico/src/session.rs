@@ -57,6 +57,7 @@ use crate::ffi::guarded;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
+use crate::open_purpose::OpenOf;
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_EINVAL;
 #[cfg(feature = "multi-thread")]
@@ -1117,7 +1118,21 @@ pub(crate) unsafe fn requested(
     // or bound, so a handshake that takes long holds no place of the program's configs: the
     // tokio engine's as the request is made, the cooperative engine's once its open has
     // written the config's texts into its rows.
-    open_request(cfg, options)
+    open_request(OpenOf::Session(cfg), options)
+}
+
+/// Run [`z_open`]'s path for the plan `of` states, as far as its session's memory, which gives none
+/// and refuses it (`crate::config_plan`): the code it answered.
+///
+/// # Safety
+/// The config `of` lends is live and unchanged for the call.
+#[cfg(feature = "config-plan")]
+pub(crate) unsafe fn plan_open(of: OpenOf) -> ZResult {
+    // An open refused its memory writes no session, so none is handed to write.
+    match open_request(of, core::ptr::null()) {
+        Ok(request) => open_on_coop(core::ptr::null_mut(), request, None),
+        Err(code) => code,
+    }
 }
 
 /// [`z_open`] on the cooperative engine with `before` run on the session before its links are
@@ -1582,10 +1597,11 @@ pub(crate) fn read_open<'cfg>(
 /// As [`z_open`]'s: `options` is null or valid.
 #[inline(never)]
 unsafe fn open_request(
-    placed: crate::object_slot::Placed<ConfigState>,
+    placed: OpenOf,
     options: *const z_open_options_t,
 ) -> Result<OpenRequest, ZResult> {
     let cfg: &ConfigState = &placed;
+    let purpose = placed.purpose();
     // pico reads the options only when they are given and otherwise takes
     // `z_open_options_default`, whose read task starts.
     #[cfg(feature = "multi-thread")]
@@ -1649,8 +1665,17 @@ unsafe fn open_request(
         app_transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
-    crate::process_pool::admit_open(&stated.held)
+    purpose
+        .admit_held(&stated.held)
         .map_err(crate::process_pool::OpenRefusal::code)?;
+    // A plan makes its links' channel without the material the reading judged: made with it, the
+    // channel starts the TLS library, which takes its memory for the process.
+    #[cfg(feature = "tls-mbedtls")]
+    let tls = if purpose.opens() {
+        tls
+    } else {
+        SessionTls::default()
+    };
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "shared-key-ids")]
         key_ids,
@@ -2904,7 +2929,7 @@ mod open_snapshot_tests {
 pub(crate) struct OpenRequest {
     /// The moved config, whose texts the cooperative engine's open writes into its rows, its
     /// place given back once they are written, before anything is dialled or bound.
-    config: crate::object_slot::Placed<ConfigState>,
+    config: OpenOf,
     /// Where the walk takes its endpoints: those the config names, or those of the node its
     /// lookup finds, for a config that names none.
     dial_from: wz_capi_coop::DialFrom,
@@ -3764,6 +3789,22 @@ const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
     feature = "link-settings"
 ))]
 const PRESET_BOTH: PresetRegions = preset_over::<PicoLinks>();
+
+/// The build's regions over each stack of links it opens on, as the plan it states of itself
+/// numbers the stacks: the host's, the program's transport, both.
+#[cfg(all(wz_preset_regions, feature = "config-plan"))]
+pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
+    &PRESET,
+    #[cfg(feature = "app-transport")]
+    &PRESET_APP,
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    &PRESET_BOTH,
+];
+
+/// How many of each stack's regions are of the policy the build opens by, the first of them
+/// ([`preset_layouts`]): the plan the build states of itself gives those.
+#[cfg(all(wz_preset_regions, feature = "config-plan"))]
+pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES;
 
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
 // when it is compiled, not at every open of that shape.
@@ -4626,6 +4667,7 @@ unsafe fn open_on_coop(
     // `open_config` reads them by: `open_request` read the config so and took its mode, which is
     // not judged again.
     let config = request.config;
+    let purpose = config.purpose();
     let (stated, listen) = endpoint_keys(&config);
     // The locator pico opens its one transport on, when it names a group, is joined as that
     // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
@@ -4716,7 +4758,7 @@ unsafe fn open_on_coop(
     let max_faces = match faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, &limits)
     {
         Ok(faces) => faces,
-        Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(refused)),
+        Err(refused) => return purpose.refused(&wz_capi_coop::OpenError::Arena(refused)),
     };
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
@@ -4729,7 +4771,7 @@ unsafe fn open_on_coop(
     );
     let accept_pending = match wz_capi_coop::arena::admitted_handshakes(&limits) {
         Ok(handshakes) => handshakes,
-        Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(refused)),
+        Err(refused) => return purpose.refused(&wz_capi_coop::OpenError::Arena(refused)),
     };
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
@@ -4810,8 +4852,11 @@ unsafe fn open_on_coop(
     // application-driven session holds bound, whose read task would call it from its own thread.
     #[cfg(feature = "multi-thread")]
     let app_driven = request.drive == crate::drive_mode::Drive::Application;
+    // A plan calls the transport from no thread, so it binds none and is refused for none.
     #[cfg(all(feature = "multi-thread", feature = "app-transport"))]
-    let drive_thread = if app_driven {
+    let drive_thread = if !purpose.opens() {
+        None
+    } else if app_driven {
         match crate::drive_mode::DriveThread::bind(request.app_transport.as_ref()) {
             Ok(drive_thread) => Some(drive_thread),
             Err(code) => return code,
@@ -4827,7 +4872,7 @@ unsafe fn open_on_coop(
         None
     };
     #[cfg(all(feature = "multi-thread", not(feature = "app-transport")))]
-    let drive_thread = if app_driven {
+    let drive_thread = if app_driven && purpose.opens() {
         match crate::drive_mode::DriveThread::bind() {
             Ok(drive_thread) => Some(drive_thread),
             Err(code) => return code,
@@ -4879,7 +4924,11 @@ unsafe fn open_on_coop(
     // one held by another open or a session refuses this one before anything is bound or dialled,
     // as a memory with none to give does.
     #[cfg(feature = "object-pool-region")]
-    let (storage, _region_claim) = match config.region.map(|region| region.claim()) {
+    let (storage, _region_claim) = match config
+        .region
+        .filter(|_| purpose.opens())
+        .map(|region| region.claim())
+    {
         None => (storage, None),
         Some(Some((memory, claim))) => (
             wz_capi_coop::arena::OpenStorage {
@@ -4889,6 +4938,10 @@ unsafe fn open_on_coop(
             Some(claim),
         ),
         Some(None) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    };
+    let storage = wz_capi_coop::arena::OpenStorage {
+        memory: purpose.memory(storage.memory),
+        plan: storage.plan,
     };
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
@@ -4958,7 +5011,7 @@ unsafe fn open_on_coop(
                 limits,
                 // The process's snapshot, which `zext_runtime_limits_apply_document` states before
                 // the first machine and this open takes.
-                process_rows: wz_session_core::process_limits::snapshot::take(),
+                process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
                 // after its replay (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
@@ -5083,7 +5136,7 @@ unsafe fn open_on_coop(
         .map(wz_capi_coop::Session::into_drive);
     let drive = match opened {
         Ok(drive) => drive,
-        Err(refused) => return coop_open_refusal(&refused),
+        Err(refused) => return purpose.refused(&refused),
     };
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.
@@ -5227,7 +5280,7 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 /// (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`).
 /// Either way the engine
 /// bound and dialled nothing, and reserved no place for the handle, which its arena holds.
-fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
+pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
     match refused {

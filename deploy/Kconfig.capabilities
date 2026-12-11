@@ -786,6 +786,13 @@ config WZ_CAP_SCOUT_STORAGE
 	  A scout whose window, its table of Hellos and its read buffer, lies in memory the program lends for the call, and the bytes it takes for a config (zext_scout_in, zext_scout_storage_size, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_CONFIG_PLAN
+	bool "config-plan"
+	default n
+	help
+	  What an open of a config takes of the program's memory, to the byte, and each limit that refuses it, asked before anything is opened (zext_config_get_plan, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_SHARED_KEY_IDS
 	bool "shared-key-ids"
 	default n
