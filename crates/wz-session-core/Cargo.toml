@@ -1156,6 +1156,13 @@ e2e-supervision = ["dep:sce-rust-runtime"]
 # pulls the SCE runtime and nothing else.
 replay-cache = ["dep:sce-rust-runtime"]
 
+# transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three
+# machines of the procedure (`sources/session/transfer_{peer,sending,receiving}.scxml`): one
+# receiver of a message being sent, the message over all of its receivers, and a place a message
+# received is joined in; and the module that drives them. Engine-free and allocation-free like the
+# other generated machines, so it pulls the SCE runtime and nothing else.
+transfer-endpoint = ["dep:sce-rust-runtime"]
+
 # app-link (a transport the program supplies) — the app-link statechart
 # (`sources/session/app_link.scxml`): the lifecycle of one link over the program's own network
 # stack (Opening / Open / Blocked / Closing / Closed), and the table of a transport's links that

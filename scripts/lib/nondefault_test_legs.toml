@@ -5565,6 +5565,7 @@
 "wz-session-core:*:991a4e99 session-unicast-open" = ""
 "wz-session-core:*:991a4e99 supervision" = ""
 "wz-session-core:*:991a4e99 switchboard" = ""
+"wz-session-core:*:991a4e99 transfer-endpoint" = ""
 "wz-session-core:*:991a4e99 transport-batching" = ""
 "wz-session-core:*:991a4e99 transport-compose" = ""
 "wz-session-core:*:991a4e99 transport-compression" = ""

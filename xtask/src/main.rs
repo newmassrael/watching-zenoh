@@ -493,7 +493,8 @@ fn regen_codec_deployment(
 ///                      session_fsm_multicast, multicast_peer,
 ///                      peer_connection, clock_quality, supervision,
 ///                      stream_activation, app_link, replay_round,
-///                      replay_serving, unicast_link (statecharts);
+///                      replay_serving, unicast_link, transfer_peer,
+///                      transfer_sending, transfer_receiving (statecharts);
 ///                      tick_elapsed, tick_until_due, stream_deadline, declaration_stall_deadline,
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
@@ -561,6 +562,11 @@ fn regen_statecharts_and_pools(root: &Path) {
         // The life of the one link of a session that holds one face: dialled, up, lost and
         // dialled again, or given up.
         "unicast_link",
+        // A message moved over a transfer protocol: each of its receivers, the message, and a
+        // place one received is joined in.
+        "transfer_peer",
+        "transfer_sending",
+        "transfer_receiving",
     ] {
         codegen.emit_statechart(stem, &session, &sc_out);
     }

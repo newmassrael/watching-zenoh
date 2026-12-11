@@ -32,6 +32,7 @@
   <sce:feature name="carries-dial-in-flight"/>
   <sce:feature name="carries-ext-body-rules"/>
   <sce:feature name="carries-handshake-regions"/>
+  <sce:feature name="carries-handshake-sieve"/>
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
   <sce:feature name="carries-link-admission"/>
@@ -212,6 +213,7 @@
   <sce:feature name="storage-profile"/>
   <sce:feature name="supervision"/>
   <sce:feature name="switchboard" requires="codec-push"/>
+  <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
   <sce:feature name="transport-closed-whole" requires="face-departures"/>
   <sce:feature name="transport-compose" requires="alloc codec-close codec-fragment codec-frame codec-init-body codec-keep-alive codec-open-body reassembly transport-qos"/>

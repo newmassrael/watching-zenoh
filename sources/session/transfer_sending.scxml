@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Transfer sending - one message being sent over a transfer protocol.
+
+  A message goes to its receivers in one TRANSFER, under one id, or in several one after another:
+  the receivers that were busy while another took the message are asked again in the next. This
+  machine is the message, over all of its receivers; each receiver's part is a `transfer_peer`.
+
+  The states:
+    Gathering - a transfer was started: its receivers are being asked.
+    Moving    - one receiver at least took the message and none is being asked: the pieces go out.
+    Releasing - every piece is sent: the receivers are asked to say they have the message.
+    Over      - every receiver has come to its end.
+
+  Division of labour with the host:
+    - The receivers, their count and their ends are the host's table. After each event of a
+      receiver it raises the one event the table comes to, when it comes to one.
+    - A message given up is every receiver given up, after which no receiver is left.
+
+  Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
+  `TransferSendingPolicy<A>` carries no `IScriptEngine` and compiles `no_std`.
+
+  Host duties (the generated `TransferSendingActions` trait):
+    begin_transfer - Gathering.onentry: take the next id, and offer the message under it to every
+                     receiver that has not come to its end.
+    begin_pieces   - Moving.onentry: defer the receivers that are busy, agree on the size of a
+                     piece and send from the first.
+    begin_release  - Releasing.onentry: ask every receiver the pieces went to.
+    finish         - Over.onentry: the message's bytes are the program's again.
+
+  Events raised by the host:
+    receivers.ready - a receiver accepted, and none is being asked.
+    pieces.sent     - the last piece is sent.
+    transfer.next   - no receiver of this transfer is left, and one was deferred.
+    message.over    - no receiver is left.
+-->
+<!--
+  Queue depth: the host raises one event at a time and no transition raises or sends another, so
+  each queue holds one event at most (`sce:capacity`, as peer_connection.scxml says why).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="statechart"
+       sce:capacity="2"
+       name="transfer_sending"
+       version="1.0"
+       initial="Gathering">
+
+  <state id="Gathering">
+    <onentry>
+      <sce:action name="begin_transfer" effect="duty"/>
+    </onentry>
+    <transition event="receivers.ready" target="Moving"/>
+    <transition event="message.over" target="Over"/>
+  </state>
+
+  <state id="Moving">
+    <onentry>
+      <sce:action name="begin_pieces" effect="duty"/>
+    </onentry>
+    <transition event="pieces.sent" target="Releasing"/>
+    <transition event="transfer.next" target="Gathering"/>
+    <transition event="message.over" target="Over"/>
+  </state>
+
+  <state id="Releasing">
+    <onentry>
+      <sce:action name="begin_release" effect="duty"/>
+    </onentry>
+    <transition event="transfer.next" target="Gathering"/>
+    <transition event="message.over" target="Over"/>
+  </state>
+
+  <final id="Over">
+    <onentry>
+      <sce:action name="finish" effect="duty"/>
+    </onentry>
+  </final>
+
+</scxml>
