@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A replay turn that finds no room for a change ends that one link, named Resync, so its peer is told the change again over the next link, instead of the reader waiting on a full ring.
+'''
+changes = '''
+- fix(session-core): Compile the link's wait with a transport's sends.
+- feat(link-cause): Name a link ended to tell its peer again.
+- fix(capi-coop): End the one link for a change it has no room for.
+- fix(capi-pico): Read no sized struct where only links tell a cause.
+'''
+verification = '''
+- size vs 268e831f1b: nostd -327, api 0, pdef 0; reader_room 3 and told_at_once 4 in std,c-library-form(,connectivity); clippy -D two forms; prose_feature, facade_forward, capi_abi_baseline (rev 65) PASS; 14 static gates rc 0
+'''
+carry = '''
+- None.
+'''
