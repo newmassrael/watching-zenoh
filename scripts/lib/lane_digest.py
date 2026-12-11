@@ -11276,7 +11276,8 @@ def main() -> int:
              args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
-        return selftest()
+        with wz_jobs.fixed(2):
+            return selftest()
     if args.check:
         try:
             return check(args.root)

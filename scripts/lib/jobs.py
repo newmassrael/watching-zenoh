@@ -47,7 +47,7 @@ import re
 import signal
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -245,10 +245,29 @@ def say(line: str) -> None:
         print(line, file=sys.stderr, flush=True)
 
 
+#: The count every pool of this process takes inside `fixed`; None outside it.
+_FIXED: int | None = None
+
+
+@contextlib.contextmanager
+def fixed(n: int) -> Iterator[None]:
+    """Inside it every pool of this process takes `n` workers and says nothing: a selftest whose
+    pools take what the machine's memory leaves says another line every run."""
+    global _FIXED
+    was, _FIXED = _FIXED, n
+    try:
+        yield
+    finally:
+        _FIXED = was
+
+
 def jobs(env: Mapping[str, str] | None = None, given: Limits | None = None) -> int:
     """How many workers a pool starts (`derive` of `WZ_JOBS`, `BX_GRANT_CORES` and `given`,
-    else `limits`). Counted from this process's own environment, it is said on stderr (`say`)."""
+    else `limits`). Counted from this process's own environment, it is said on stderr (`say`), or
+    it is the count `fixed` gives."""
     own = env is None
+    if own and _FIXED is not None:
+        return _FIXED
     env = os.environ if env is None else env
     n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given)
     if own:
@@ -520,6 +539,14 @@ def selftest() -> int:
     widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {JOBS_ENV: "1"})]
     expect("a pool has no more workers than items, and at least one",
            widths == [1, min(2, mask), 1], widths)
+    with fixed(mask + 7), fixed(mask + 8):
+        inner = (jobs(), workers(mask + 9), jobs({JOBS_ENV: "1"}))
+    with fixed(mask + 7):
+        outer = jobs()
+    # Red if a fixed count is read from the machine, outlives its scope, or stands in for a count
+    # asked of an environment handed in.
+    expect("a fixed count is every pool's of this process, inside its scope alone",
+           (inner, outer, _FIXED) == ((mask + 8, mask + 8, 1), mask + 7, None), (inner, outer, _FIXED))
     ran: list[int] = []
 
     def note(item: int, add: int = 0) -> int:
