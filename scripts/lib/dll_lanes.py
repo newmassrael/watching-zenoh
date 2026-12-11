@@ -193,6 +193,8 @@ PLAN_STORE_ENV = "WZ_PLAN_STORE"
 #: was started by one, read before it holds itself.
 HELD_ENV = "WZ_TOOL_MEMORY_HELD"
 INSIDE = HELD_ENV in os.environ
+#: The variable a traced measurement gives what it runs (`tool_memory.SITES_ENV`).
+SITES_ENV = "WZ_TOOL_MEMORY_SITES"
 
 
 class Refusal(Exception):
@@ -365,11 +367,13 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
 def run_whole(argv: list[str], cwd: Path, env: Mapping[str, str]) -> tuple[int, str, str]:
     """The status of the program `argv` and what it wrote on stdout and stderr, once it ends and
     with what it left running ended too. It writes to files: a pipe ends when the last process that
-    holds it does, and a worker the program left behind held one for hours after it."""
+    holds it does, and a worker the program left behind held one for hours after it. One whose memory
+    is traced (`SITES_ENV`) writes on this process's stderr: a measurement that is ended asks each
+    for its lines and ends this process first."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # A session of its own, whose processes can be ended together.
-        proc = subprocess.Popen(argv, cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=None if env.get(SITES_ENV) else err, start_new_session=True)
         try:
             # Waited for and not yet reaped, so its number still names its group.
             os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
@@ -1745,6 +1749,12 @@ def selftest() -> int:
             time.sleep(0.02)
     expect("a derivation that dies is refused at once, what it left running ended with it",
            "failed (-9)" in refused_as and "some" in refused_as and took < 60 and gone, (refused_as, took, gone))
+    traced = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dll_lanes, os, pathlib; "
+         "print(dll_lanes.run_whole(['sh', '-c', 'echo lines >&2'], pathlib.Path('/'), os.environ))", str(running_lib())],
+        capture_output=True, text=True, env={**os.environ, SITES_ENV: "1"})
+    expect("a traced part's lines are written as it writes them, not held for this process to say",
+           (traced.stdout, traced.stderr) == ("(0, '', '')\n", "lines\n"), (traced.stdout, traced.stderr))
     expect("a derivation is told the process it ends with", f"--parent {os.getpid()}" in told, told)
     # Red if a derivation does not ask to end with that process: one that is gone already ends it.
     orphan = subprocess.run([sys.executable, __file__, "--derive", sha, "--root", "/nonexistent", "--parent", "1"],
