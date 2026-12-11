@@ -21352,13 +21352,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tables.declare(&ask, entity, make, &mut stepped, usable)
                 }) {
                     Ok(declared) => declared,
-                    // What the give-back let go of last, and a retired declaration a full table
-                    // evicted on the way, are retracted.
-                    Err(why) => {
-                        for gone in why.gone {
+                    // A retired declaration a full table evicted on the way, and what the
+                    // give-back let go of last, are retracted.
+                    Err(at) => {
+                        for gone in stepped.gone {
                             core.retract_keyexpr(gone, legs);
                         }
-                        return Err(step_refusal(why.at));
+                        return Err(step_refusal(at));
                     }
                 };
                 // Each group a write filter asks names its key as its own declaration does.
@@ -21400,7 +21400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ask = None;
                 // The key's declarations the step made or moved to the wire go first, in the order
                 // the step made them, then the entity.
-                let told = core.tell_keys(stepped.evicted, stepped.again, &stepped.tell, legs);
+                let told = core.tell_keys(stepped.gone[0], stepped.again, &stepped.tell, legs);
                 if told < stepped.tell.len() || (!interest && core.announce_whole(row, ask, legs)) {
                     // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                     // client takes back a subscription its one transport refused and answers the
@@ -25351,20 +25351,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
             let set = link_sets::of_set(links);
-            let own = match key_step(core, |tables, usable| {
-                tables.declare_own(keyexpr, set, usable)
+            let mut own = KeyNamed::default();
+            let declared = match key_step(core, |tables, usable| {
+                tables.declare_own(keyexpr, set, usable, &mut own)
             }) {
-                Ok(own) => own,
-                Err(refused) => {
-                    core.retract_keyexpr(refused.evicted, legs);
-                    return Err(declined(step_refusal(refused.at)));
+                Ok(declared) => declared,
+                Err(why) => {
+                    core.retract_keyexpr(own.gone[0], legs);
+                    return Err(unnamed(why));
                 }
             };
-            if core.tell_keys(own.evicted, own.again, &[own.tell], legs) == 0 {
-                tables_mut(&mut core.app).undeclare_keyexpr(own.declared.handle);
+            if core.tell_keys(own.gone[0], own.again, &own.tell[..1], legs) == 0 {
+                tables_mut(&mut core.app).undeclare_keyexpr(declared.handle);
                 return Err(Declined::ExceedsCapacity);
             }
-            let declared = own.declared;
             if declared.new {
                 made = Some(declared.handle);
             }
