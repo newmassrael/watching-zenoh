@@ -1138,27 +1138,46 @@ pub unsafe extern "C" fn z_timestamp_new(
             id: crate::zid::z_id_t::empty(),
             time: 0,
         };
-        // The session's node clock, lent for the call by the engine that keeps it.
-        #[cfg(any(feature = "advanced", feature = "clock-source"))]
-        let clock = state.ext.clock.view(crate::session::engine_ref(state));
-        // A registered clock that cannot say what time it is leaves no time to give: pico's own
-        // answer to a time it cannot read, and the system clock is not the fallback of a clock the
-        // program chose.
-        #[cfg(feature = "clock-source")]
-        let reading = if wz_node_time::instruments::clocks().is_empty() {
-            Some(wall_clock_ntp64())
-        } else {
-            clock_reading(clock)
-        };
-        #[cfg(not(feature = "clock-source"))]
-        let reading = Some(wall_clock_ntp64());
-        // The node clock learns every time the session gives, where the session has one.
-        #[cfg(any(feature = "advanced", feature = "clock-source"))]
-        let give = |reading| state.ext.time.give_learned(reading, clock);
-        #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
-        let give = |reading| state.ext.time.give(reading);
-        session_timestamp(reading, give, state.drive.zid(), &mut *ts)
+        session_stamp(
+            engine_ref(state),
+            &state.ext.time,
+            state.drive.zid(),
+            &mut *ts,
+        )
     })
+}
+
+/// Write into `ts` the next time of the session whose engine is `engine`, whose times are
+/// `time` and whose id is `zid`: what [`z_timestamp_new`] gives a program, and a publisher that
+/// timestamps its writes each of them ([`session_timestamp`]).
+fn session_stamp(
+    engine: &crate::session::Engine,
+    time: &crate::last_timestamp::SessionTime,
+    zid: [u8; crate::zid::Z_ID_SIZE],
+    ts: &mut z_timestamp_t,
+) -> ZResult {
+    // The session's node clock, lent for the call by the engine that keeps it.
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    let clock = engine.node_clock().view();
+    #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+    let _ = engine;
+    // A registered clock that cannot say what time it is leaves no time to give: pico's own
+    // answer to a time it cannot read, and the system clock is not the fallback of a clock the
+    // program chose.
+    #[cfg(feature = "clock-source")]
+    let reading = if wz_node_time::instruments::clocks().is_empty() {
+        Some(wall_clock_ntp64())
+    } else {
+        clock_reading(clock)
+    };
+    #[cfg(not(feature = "clock-source"))]
+    let reading = Some(wall_clock_ntp64());
+    // The node clock learns every time the session gives, where the session has one.
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    let give = |reading| time.give_learned(reading, clock);
+    #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+    let give = |reading| time.give(reading);
+    session_timestamp(reading, give, zid, ts)
 }
 
 /// Write into `ts` what [`z_timestamp_new`] gives a session whose times are given by `give` (the
@@ -1831,8 +1850,8 @@ impl PublisherQos {
 
 /// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
-/// with an encoding (bit 9), that encoding's packed id (bits 10 to 30) and whether its session
-/// lets a publish state a retry (bit 31). Changed only whole, and read with no lock: a put decides
+/// with an encoding (bit 9), that encoding's packed id (bits 10 to 29), whether it timestamps its
+/// writes (bit 30) and whether its session lets a publish state a retry (bit 31). Changed only whole, and read with no lock: a put decides
 /// whether it may be dropped and whether it leaves the session before it takes any, so the facts
 /// it decides by have no other home. The encoding's schema, which no word holds, lies in the
 /// filter's row.
@@ -1849,9 +1868,22 @@ const ENCODING_AT: u32 = 10;
 /// declared: the policy stands for the session's life, and a door on a publisher reaches the
 /// publisher and not its session.
 const ADMITS_RETRY: u32 = 1 << (u32::BITS - 1);
+/// The bit that says each write of the publisher carries the session's time, as a change of its
+/// settings last left it (`crate::publisher_settings`).
+const TIMESTAMPS: u32 = 1 << (u32::BITS - 2);
 /// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
-/// `ADMITS_RETRY`.
-const ENCODING_BITS: u32 = u32::BITS - 1 - ENCODING_AT;
+/// `TIMESTAMPS`.
+const ENCODING_BITS: u32 = u32::BITS - 2 - ENCODING_AT;
+
+/// What a live publisher's settings change (`crate::publisher_settings`).
+#[cfg(feature = "publisher-settings")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LiveSettings {
+    /// The QoS and the destination it sends with.
+    pub(crate) levels: QosLevels,
+    /// Whether each of its writes carries the session's time.
+    pub(crate) timestamps: bool,
+}
 
 impl PublisherBits {
     /// The bits a publisher declared with `declared` sends with: `Z_EINVAL` for an encoding whose
@@ -1881,7 +1913,33 @@ impl PublisherBits {
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
     fn encoding(self) -> Option<u32> {
-        (self.0 & HAS_ENCODING != 0).then_some((self.0 & !ADMITS_RETRY) >> ENCODING_AT)
+        (self.0 & HAS_ENCODING != 0)
+            .then_some((self.0 & !(ADMITS_RETRY | TIMESTAMPS)) >> ENCODING_AT)
+    }
+
+    /// The same bits, each write of the publisher carrying the session's time where `stamps`.
+    #[cfg(feature = "publisher-settings")]
+    fn timestamping(self, stamps: bool) -> Self {
+        if stamps {
+            Self(self.0 | TIMESTAMPS)
+        } else {
+            Self(self.0 & !TIMESTAMPS)
+        }
+    }
+
+    /// Whether each write of the publisher carries the session's time.
+    #[cfg(feature = "publisher-settings")]
+    fn timestamps(self) -> bool {
+        self.0 & TIMESTAMPS != 0
+    }
+
+    /// What a change of the publisher's settings moves of these.
+    #[cfg(feature = "publisher-settings")]
+    fn live(self) -> LiveSettings {
+        LiveSettings {
+            levels: self.levels(),
+            timestamps: self.timestamps(),
+        }
     }
 
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
@@ -1993,9 +2051,15 @@ impl PlainPublisher {
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
-    /// carried, read off its own bits with no lock taken, and its encoding when the call carried
-    /// none. The filter's row is read for the encoding's schema alone, when it has one.
-    fn apply<'a>(&'a self, engine: &crate::session::EngineHold, opts: &mut PublishOptions<'a>) {
+    /// carried, read off its own bits with no lock taken, its encoding when the call carried none,
+    /// and the session's time when it timestamps its writes and the call carried no time. The
+    /// filter's row is read for the encoding's schema alone, when it has one. Refused where the
+    /// session has no time to give, with `z_timestamp_new`'s code.
+    fn apply<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+        opts: &mut PublishOptions<'a>,
+    ) -> Result<(), ZResult> {
         // One read of the word, so the write is sent wholly with the settings before a change or
         // wholly with those after it.
         let bits = self.bits();
@@ -2004,6 +2068,36 @@ impl PlainPublisher {
             if let Some(encoding) = self.encoding_of(bits, engine) {
                 opts.set_encoding_ref(encoding);
             }
+        }
+        #[cfg(feature = "publisher-settings")]
+        if bits.timestamps() && opts.timestamp.is_none() {
+            opts.timestamp = Some(Self::stamp(engine)?);
+        }
+        Ok(())
+    }
+
+    /// The next time of the session `engine` runs, as `z_timestamp_new` gives it, or its code.
+    // Out of line: only a publisher set to timestamp its writes takes one.
+    #[cfg(feature = "publisher-settings")]
+    #[inline(never)]
+    fn stamp(
+        engine: &crate::session::EngineHold,
+    ) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
+        let value = crate::session_value::SessionValue::of(engine).ok_or(Z_ERR_GENERIC)?;
+        let mut ts = z_timestamp_t {
+            valid: false,
+            id: crate::zid::z_id_t::empty(),
+            time: 0,
+        };
+        match session_stamp(
+            crate::session::EngineHold::as_ref(engine),
+            value.time(),
+            engine.zid(),
+            &mut ts,
+        ) {
+            // SAFETY: a live local.
+            Z_OK => unsafe { timestamp_hint_of(&ts) }.ok_or(Z_ERR_GENERIC),
+            code => Err(code),
         }
     }
 
@@ -2069,7 +2163,9 @@ impl PlainPublisher {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
         if let Some(opts) = opts.as_deref_mut() {
-            self.apply(engine, opts);
+            if let Err(code) = self.apply(engine, opts) {
+                return code;
+            }
             if let Some(stated) = stated {
                 stated.apply(opts);
             }
@@ -2100,7 +2196,9 @@ impl PlainPublisher {
             // the general way, with the options it was declared with.
             FilteredPut::NotPlain => {
                 let mut bare = put_options();
-                self.apply(engine, &mut bare);
+                if let Err(code) = self.apply(engine, &mut bare) {
+                    return code;
+                }
                 match filter.publish(engine, payload, FilteredWrite::Options(&bare)) {
                     FilteredPut::Sent(result) => sent(result),
                     FilteredPut::Suppressed => held_back(),
@@ -2194,35 +2292,45 @@ impl PlainPublisher {
         PublisherBits(self.bits.load(Ordering::Relaxed))
     }
 
-    /// The QoS and the destination it sends with.
+    /// What its settings have it send its writes with.
     #[cfg(feature = "publisher-settings")]
-    fn levels(&self) -> QosLevels {
-        self.bits().levels()
+    fn settings(&self) -> LiveSettings {
+        self.bits().live()
     }
 
-    /// Send every write from the next on with what `change` makes of the levels it sends with,
+    /// Send every write from the next on with what `change` makes of the settings it sends with,
     /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
-    /// its code is answered. Levels `change` leaves as they were change nothing. Otherwise the
+    /// its code is answered. Settings `change` leaves as they were change nothing. Otherwise the
     /// plain form its filter's row keeps, worked out from the settings it was declared with, is
     /// withdrawn before the word is stored, so a bare write made once this returns goes the
-    /// general way with the new levels, and one in flight is sent wholly with the levels it read.
+    /// general way with the new ones, and one in flight is sent wholly with those it read.
     /// Two changes on two threads are each laid over the other's, as the word is stored only over
     /// the word `change` read.
+    ///
+    /// A change of the destination is told to the filter's row too, which its matching listeners
+    /// and its status count by, once the word holds it: a write reads its reach in the word and
+    /// the engine judges it by that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`),
+    /// so the row only has to end at the destination the word ends at. Each telling reads the word
+    /// anew under the engine's hold, and is told again while the word moved past it, so of two
+    /// changes on two threads the row keeps the one the word keeps.
     #[cfg(feature = "publisher-settings")]
-    fn change_levels(
+    fn change_settings(
         &self,
         engine: &crate::session::EngineHold,
-        change: impl Fn(QosLevels) -> Result<QosLevels, ZResult>,
+        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
         let mut seen = self.bits();
         loop {
-            let levels = change(seen.levels())?;
-            if levels == seen.levels() {
+            let next = change(seen.live())?;
+            if next == seen.live() {
                 return Ok(());
             }
+            let LiveSettings { levels, timestamps } = next;
             // The encoding's id fitted the word when the publisher was declared, and the levels
             // fit their nine bits whatever they are, so the word always holds them.
-            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_EINVAL)?;
+            let bits = PublisherBits::of(levels, seen.encoding())
+                .ok_or(Z_EINVAL)?
+                .timestamping(timestamps);
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.admits_retry());
@@ -2231,9 +2339,30 @@ impl PlainPublisher {
                 .bits
                 .compare_exchange(seen.0, bits.0, Ordering::Relaxed, Ordering::Relaxed)
             {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    if levels.destination != seen.levels().destination {
+                        self.reach_as_the_word(engine);
+                    }
+                    return Ok(());
+                }
                 Err(now) => seen = PublisherBits(now),
             }
+        }
+    }
+
+    /// Tell the filter's row the destination the word holds, until the word holds the one told:
+    /// a change on another thread that stored its word after this read it tells its own, or this
+    /// loop tells it again.
+    #[cfg(feature = "publisher-settings")]
+    fn reach_as_the_word(&self, engine: &crate::session::EngineHold) {
+        let mut told = self.bits().levels().destination;
+        loop {
+            self.filter.reach(engine, told);
+            let now = self.bits().levels().destination;
+            if now == told {
+                return;
+            }
+            told = now;
         }
     }
 
@@ -2299,20 +2428,26 @@ pub(crate) unsafe fn publisher_at<'a>(block: *const c_void) -> Option<&'a Publis
 }
 
 impl PublisherHandle {
-    /// The QoS and the destination the publisher sends with ([`PlainPublisher::levels`]).
+    /// What the publisher's settings have it send its writes with ([`PlainPublisher::settings`]).
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn levels(&self) -> QosLevels {
-        self.publisher.levels()
+    pub(crate) fn settings(&self) -> LiveSettings {
+        self.publisher.settings()
     }
 
-    /// Send the publisher's writes from the next on with what `change` makes of its levels
-    /// ([`PlainPublisher::change_levels`]).
+    /// Send the publisher's writes from the next on with what `change` makes of its settings
+    /// ([`PlainPublisher::change_settings`]).
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn change_levels(
+    pub(crate) fn change_settings(
         &self,
-        change: impl Fn(QosLevels) -> Result<QosLevels, ZResult>,
+        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
-        self.publisher.change_levels(&self.engine, change)
+        self.publisher.change_settings(&self.engine, change)
+    }
+
+    /// Whether every write of the publisher is addressed to one node, as it was declared.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn addressed(&self) -> bool {
+        self.publisher.filter.addressed(&self.engine)
     }
 
     /// The encoding the publisher was declared with ([`PlainPublisher::declared_encoding`]).
@@ -5941,6 +6076,38 @@ mod tests {
         );
     }
 
+    /// Whether a publisher timestamps its writes is kept in a bit of its own: set and cleared, it
+    /// leaves the QoS, the encoding and the retry bit as they were, the widest encoding id among
+    /// them, and it is read back as it was set. Turned red by the bit laid over another field's,
+    /// or an encoding read with the bit in it.
+    #[cfg(feature = "publisher-settings")]
+    #[test]
+    fn a_publishers_timestamp_bit_lies_apart_from_its_other_settings() {
+        let levels = QosLevels::stated(
+            crate::qos::Z_PRIORITY_DEFAULT,
+            crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            true,
+            Z_RELIABILITY_RELIABLE,
+            Locality::Remote,
+        );
+        for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
+            let bits = PublisherBits::of(levels, encoding).expect("fits");
+            assert!(!bits.timestamps(), "a publisher is declared stamping none");
+            let stamping = bits.timestamping(true);
+            assert_eq!(
+                stamping.live(),
+                LiveSettings {
+                    levels,
+                    timestamps: true
+                }
+            );
+            assert_eq!(stamping.encoding(), encoding);
+            #[cfg(feature = "publish-retry")]
+            assert!(!stamping.admits_retry());
+            assert_eq!(stamping.timestamping(false), bits, "cleared again");
+        }
+    }
+
     /// Whether a publisher's session lets a publish state a retry is kept in a bit of its own:
     /// set and cleared, it leaves the QoS and the encoding as they were, the widest encoding id
     /// among them, and it is read back as it was set. Turned red by the bit laid over the
@@ -6164,7 +6331,7 @@ mod tests {
             "the row keeps the schema as given"
         );
         let mut opts = put_options();
-        publisher.apply(&engine, &mut opts);
+        assert_eq!(publisher.apply(&engine, &mut opts), Ok(()));
         let Some(wz_session_core::publish_options::PublishEncoding::Lent(sent)) = opts.encoding
         else {
             panic!("the declared encoding is laid over the put, lent");

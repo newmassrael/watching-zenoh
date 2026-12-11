@@ -227,10 +227,24 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
     }
 }
 
-/// A plain put whose destination admits no peer is answered as sent, to none, under one take for
-/// its filter's answer, and reaches no link. CONTROL: the same put to any destination reaches the
-/// router. Turned red by a plain put sent to the links its destination does not admit, or by one
-/// that takes the session twice for its answer.
+/// What a put for the session alone is answered through a filter a peer's subscriber alone opened,
+/// with no subscriber of the session's own, and how many takes of the session it costs: held back
+/// by its filter's word, with nothing taken, where a build's filters count the session's entities
+/// and the peers apart; where every filter counts the peers, let through under the one take that
+/// answers it.
+fn answer_to_the_session_alone() -> (FilteredPut, usize) {
+    if wz_session_core::session_tables::WRITE_FILTERS_KEEP_PEERS {
+        (FilteredPut::Suppressed, 0)
+    } else {
+        (FilteredPut::Sent(Ok(0)), 1)
+    }
+}
+
+/// A plain put whose destination admits no peer is answered by the reach it states
+/// ([`answer_to_the_session_alone`]), a filter a peer opened beside it, and reaches no link.
+/// CONTROL: the same put to any destination reaches the router. Turned red by a plain put sent to
+/// the links its destination does not admit, or by one that takes the session more than its answer
+/// asks.
 #[test]
 fn a_plain_put_for_the_session_alone_reaches_no_link() {
     let router = Router::start(CatchAll::None);
@@ -248,11 +262,9 @@ fn a_plain_put_for_the_session_alone_reaches_no_link() {
         .plain_put_params()
         .expect("a plain put");
     let before = takes(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &local),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(takes(&engine) - before, 1, "one take for its answer");
+    let (answer, taken) = answer_to_the_session_alone();
+    assert_eq!(engine.put_plain_filtered(filter, b"v", &local), answer);
+    assert_eq!(takes(&engine) - before, taken, "the takes its answer asks");
 
     let any = PublishOptions::put()
         .plain_put_params()
@@ -1138,7 +1150,8 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 
 /// A put with options for the session alone, whose destination admits no peer, is answered by its
 /// write filter's word with nothing taken: held back, it answers `Suppressed` and reaches no link.
-/// CONTROL: once a peer's subscriber opens the filter, the same put is answered as sent. Turned
+/// CONTROL: once a peer's subscriber opens the filter, the same put is answered as the reach it
+/// states ([`answer_to_the_session_alone`]), and one to any destination as sent. Turned
 /// red by a put no face's take decided that is answered as sent without its filter's word
 /// (`Session::put_on_links`, `Session::way_of`), or that asks it under a take.
 #[test]
@@ -1162,14 +1175,20 @@ fn a_put_no_face_decides_is_answered_by_its_filters_word() {
     until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
     });
-    assert!(
-        matches!(
-            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
-            FilteredPut::Sent(Ok(_))
-        ),
-        "CONTROL: the open filter lets it through"
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
+        answer_to_the_session_alone().0,
+        "by the reach it states"
     );
     assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
+    let any = PublishOptions::put();
+    assert!(
+        matches!(
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&any)),
+            FilteredPut::Sent(Ok(_))
+        ),
+        "CONTROL: the open filter lets one to any destination through"
+    );
 }
 
 /// A router stand-in and a session open to it under `aggregate-filter-match` at `rule`.

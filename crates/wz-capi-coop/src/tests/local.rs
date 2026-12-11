@@ -1682,3 +1682,94 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
     );
     drop(kept);
 }
+
+/// A publisher's reach changed under its write filter (`Session::reach_write_filter`) moves what
+/// the filter counts and tells its listener, and a put is judged by the reach it states whatever
+/// the row keeps: a filter for the peers alone, with no peer declaring and the session's own
+/// subscriber beside it, holds back; changed to every destination it is opened by that subscriber,
+/// and its listener is told the match; a plain put made with the reach before is still held back,
+/// one made with the new reach is not; changed back, it holds back again and the listener is told.
+/// A filter the session does not hold is passed over. CONTROL: the plain put of the reach before,
+/// held back before the change. Turned red by a change that leaves the row's counts as they were,
+/// tells no listener, or a put judged by the row's reach rather than its own.
+#[test]
+fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/l/r",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/l/r"),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let into = told.clone();
+    engine
+        .declare_filter_matching_listener(
+            filter,
+            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+        )
+        .expect("a session with rows left declares");
+    let (_, heard) = subscribe(&engine, "demo/l/**", Locality::Any);
+    let params = |destination| {
+        PublishOptions::put()
+            .with_locality(destination)
+            .plain_put_params()
+            .expect("a plain put")
+    };
+    let remote = params(Locality::Remote);
+    assert!(
+        engine.write_filter_active(filter),
+        "for the peers alone, none declares"
+    );
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &remote),
+        wz_capi_port::FilteredPut::Suppressed,
+        "CONTROL: held back by the reach the filter was declared with"
+    );
+
+    engine.reach_write_filter(filter, Locality::Any);
+    assert!(
+        !engine.write_filter_active(filter),
+        "the session's own subscriber opens it"
+    );
+    until(&engine, "the listener to be told the match", || {
+        told.lock().unwrap().last() == Some(&true)
+    });
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &remote),
+        wz_capi_port::FilteredPut::Suppressed,
+        "a put made with the reach before is judged by it"
+    );
+    assert_ne!(
+        engine.put_plain_filtered(filter, b"v", &params(Locality::Any)),
+        wz_capi_port::FilteredPut::Suppressed,
+        "a put made with the new reach goes"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        0,
+        "a plain put hands nothing to the session"
+    );
+
+    engine.reach_write_filter(filter, Locality::Remote);
+    assert!(engine.write_filter_active(filter), "changed back");
+    until(&engine, "the listener to be told the end", || {
+        told.lock().unwrap().last() == Some(&false)
+    });
+    engine.undeclare_write_filter(filter);
+    engine.reach_write_filter(filter, Locality::Any);
+    assert!(
+        !engine.write_filter_addressed(filter),
+        "a filter gone is no one's"
+    );
+}

@@ -2934,8 +2934,12 @@ mod sessions {
                 };
                 assert_eq!(
                     zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
-                    ZEXT_ERR_UNSUPPORTED,
-                    "its reach is not changed"
+                    if cfg!(feature = "local-subscriber") {
+                        Z_EINVAL
+                    } else {
+                        ZEXT_ERR_UNSUPPORTED
+                    },
+                    "a publisher for one node is given no reach of the session's own"
                 );
             }
 
