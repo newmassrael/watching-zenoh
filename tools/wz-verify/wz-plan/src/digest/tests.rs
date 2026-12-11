@@ -2796,6 +2796,47 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
 }
 
 #[test]
+fn digest_a_program_lists_what_it_reads_as_a_units_inputs() {
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(open(NOTES).read())\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
+    let mut files = fixture();
+    files.push(("scripts/lib/q.py".into(), prog.into()));
+    files.push(("scripts/lib/d.py".into(), in_dir.into()));
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let env = Env::from([("PATH".to_string(), "/bin".to_string())]);
+    let inputs = |dg: &mut Digester, path: &str| {
+        let argv: Vec<String> = vec!["python3".into(), path.into()];
+        dg.program_inputs(&base, path, &argv, "", &env)
+            .expect("a program's inputs")
+    };
+    let q = inputs(&mut dg, "scripts/lib/q.py").expect("q.py has inputs");
+    // Red if the program, a file it names or a manifest of the graph it reads is not an input, or
+    // a source it does not read is one.
+    for read in ["scripts/lib/q.py", "docs/notes/a.md", "tool/Cargo.toml"] {
+        assert!(q.iter().any(|p| p == read), "{read} not in {q:?}");
+    }
+    assert!(!q.iter().any(|p| p == "crates/core/src/inner.rs"), "{q:?}");
+    let mut sorted = q.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(q, sorted);
+    // Red if a directory a program names is not an input by its entries, and its files by their text.
+    let d = inputs(&mut dg, "scripts/lib/d.py").expect("d.py has inputs");
+    assert!(d.iter().any(|p| p == "crates/core/src/"), "{d:?}");
+    assert!(d.iter().any(|p| p == "crates/core/src/inner.rs"), "{d:?}");
+    // Red if a path that is no python program of the tree has inputs.
+    assert_eq!(inputs(&mut dg, "scripts/lib/none.py"), None);
+    assert_eq!(inputs(&mut dg, "docs/other.md"), None);
+}
+
+#[test]
 fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration() {
     let one = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
