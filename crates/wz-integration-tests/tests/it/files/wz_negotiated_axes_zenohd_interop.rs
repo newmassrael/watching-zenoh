@@ -255,7 +255,8 @@ struct ArmOutcome {
     negotiated_qos: bool,
     /// The negotiated batch, as the arm checked it.
     negotiated_batch: usize,
-    /// The length of each batch wz wrote toward zenohd, read by the relay.
+    /// The length of each batch wz wrote toward zenohd past the handshake, read by the relay:
+    /// the batches the negotiated size binds.
     wz_batches: Vec<usize>,
     /// The two identities the ring origin is derived from. Carried out of the
     /// arm rather than re-fetched by the caller so the recomputation runs on
@@ -564,7 +565,7 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
         }
     };
     let frame_sns = relay.dialer_to_acceptor_frame_sns();
-    let wz_batches = relay.batch_lengths(Side::FromDialer);
+    let wz_batches = relay.session_batch_lengths(Side::FromDialer);
 
     drop(publisher);
     let _ = wz.close().wait();

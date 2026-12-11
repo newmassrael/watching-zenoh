@@ -42,9 +42,8 @@
 //! bytes — which is exactly the synthetic witness item 575 exists to replace.
 //!
 //! MEASURED, not deduced: on the arm below whose stall outlasts upstream's
-//! budget, the router's direction carries EXACTLY ONE zero-length batch and it
-//! is the last thing the router writes. On the twin, whose stall is shorter
-//! than the same budget, there is none.
+//! budget, the router's direction carries EXACTLY ONE zero-length batch. On the
+//! twin, whose stall is shorter than the same budget, there is none.
 //!
 //! ⚠ R2271 (open-debt item 577) CHANGED THE SECOND HALF OF THAT SENTENCE. It
 //! used to end "wz then reports `ParseError(Empty)` and `LinkLost(PeerClosed)`",
@@ -156,9 +155,10 @@
 //!     zero-length batches it wrote. Without a reader outside the census the
 //!     leg would be asking wz's counter to vouch for wz's counter.
 //!   * the CENSUS over the same bytes says a chain had `begun`, and that no
-//!     abort was misfiled — `aborted_out_of_order` is a lossy link and
-//!     `aborted_superseded` is a restart, and a document reporting either would
-//!     send a consumer to a diagnosis the wire does not support.
+//!     abort was misfiled — `aborted_out_of_order` is a lossy link, which the
+//!     wire never shows here, and `aborted_superseded` is a restart over an
+//!     open chain, which it shows exactly when the router starts a chain after
+//!     the one it abandoned.
 //!
 //! ## ⚠ The wz-side consequence — filed, then SETTLED, elsewhere
 //!
@@ -291,6 +291,9 @@ struct ArmOutcome {
     /// Zero-length batches the router put on the wire — upstream's actual
     /// signature for reaching its abandon path. See the module docs.
     empty_batches: usize,
+    /// Whether the router wrote a chain start after its first zero-length
+    /// batch, over the chain that batch abandoned.
+    restarted_after_abandon: bool,
     /// Fragment-tagged batches the relay counted on the router's direction.
     fragment_batches: usize,
     /// How many times the stall fault actually held.
@@ -308,7 +311,8 @@ struct ArmOutcome {
 /// See that module's docs for what the control group is for and for the
 /// mutation that survives every assertion in this file.
 use wz_integration_tests::fragment_ext::{
-    drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP, EXT_ID_FIRST,
+    chain_started_after_empty_batch, drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP,
+    EXT_ID_FIRST,
 };
 
 /// Drive one arm: a genuine publisher, a real zenohd whose tx path is shallow,
@@ -432,6 +436,7 @@ fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         .filter(|(side, _)| *side == Side::FromListener)
         .filter(|(_, segment)| segment.len() <= 2)
         .count();
+    let restarted_after_abandon = chain_started_after_empty_batch(&recording, T_MID_FRAGMENT);
     let sizes: Vec<usize> = recording
         .iter()
         .filter(|(side, _)| *side == Side::FromListener)
@@ -441,6 +446,7 @@ fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         .collect();
     eprintln!(
         "  last router MIDs (newest first): {tail:?}; empty_batches={empty_batches}; \
+         restarted_after_abandon={restarted_after_abandon}; \
          last sizes (newest first): {sizes:?}"
     );
     eprintln!(
@@ -459,6 +465,7 @@ fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         drop_reader_seen_on_router_bytes: drop_reader_alive_on(&recording, T_MID_FRAGMENT)
             .unwrap_or(false),
         empty_batches,
+        restarted_after_abandon,
         fragment_batches,
         stalls,
         delivered: delivered.load(Ordering::SeqCst),
@@ -587,10 +594,14 @@ fn wz_counts_a_chain_a_genuine_zenohd_abandoned() {
 
     // ── NOR WAS THE ABANDON MISFILED AS SOMETHING ELSE ────────────────────
     //
-    // The register's completion condition ④, and it still holds and still
-    // matters: whatever the router did, the document must not report it as a
-    // lossy link or as a restart. Both would send a consumer to a diagnosis
-    // the wire does not support.
+    // The register's completion condition ④: the document reports what the
+    // wire shows and nothing else. An abandoning sender is not a lossy link.
+    // A restart is what the wire shows once the router starts its next chain
+    // over the one it abandoned, the marker having never left: upstream's own
+    // receiver gives the open chain up at that start
+    // (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    // `if ext_first.is_some() {`), and so does the census, once. With no
+    // chain start after the empty batch, nothing restarted.
     census_says(
         &arm.census,
         "aborted_out_of_order",
@@ -600,8 +611,13 @@ fn wz_counts_a_chain_a_genuine_zenohd_abandoned() {
     census_says(
         &arm.census,
         "aborted_superseded",
-        "0",
-        "nor a restart over an open chain",
+        if arm.restarted_after_abandon {
+            "1"
+        } else {
+            "0"
+        },
+        "the abandoned chain is superseded exactly when the router started \
+         another after it",
     );
 }
 

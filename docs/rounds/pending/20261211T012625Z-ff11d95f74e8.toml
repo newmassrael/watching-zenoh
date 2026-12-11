@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Interop legs hold their batches past the handshake and wait for a probe's child with a bound.
+'''
+changes = '''
+- test(wz-integration-tests): Wait for a guard probe's child with a bound.
+- test(wz-integration-tests): Hold pico legs' batches past the handshake.
+- test(integration): Read the tokio leg's sample id as its own half's.
+- test(wz-integration-tests): Hold zenohd legs' batches past the handshake.
+- test(wz-integration-tests): Read a restart after zenohd's abandon.
+- test(wz-integration-tests): Read a restart after an abandon in the lib.
+- docs(wz-integration-tests): Root the relay's second upstream citation.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

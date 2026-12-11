@@ -23,9 +23,11 @@
 //! is 2048, so the negotiated batch is 64 and any Put over it leaves pico as a fragment chain.
 //! wz's read is not bounded by the negotiated batch (an unfragmented frame would be received as
 //! well), so the delivery alone does not prove pico fragmented: the link runs through a counting relay
-//! (`spawn_counting_relay`), and each case holds what pico sent: every batch at most 64 bytes, and at least
-//! two of them FRAGMENT messages. Both cases assert a byte-exact payload and exactly one
-//! delivery.
+//! (`spawn_counting_relay`), and each case holds what pico sent once the handshake agreed the
+//! batch: every batch at most 64 bytes, and at least two of them FRAGMENT messages. pico writes its
+//! OpenSyn, which echoes the peer's cookie, whole and over 64 bytes, as the handshake goes before the
+//! batch is agreed, so that batch is not held. Both cases assert a byte-exact payload and exactly
+//! one delivery.
 //!
 //! ## Harness shape
 //!
@@ -70,7 +72,7 @@ fn shell_safe_payload(len: usize) -> String {
 
 /// What one pico `z_put` against the wz peer delivered, and what pico sent on the wire.
 struct InteropOutcome {
-    /// The length of each batch pico wrote.
+    /// The length of each batch pico wrote past the handshake.
     lengths: Vec<usize>,
     /// How many of them open with a FRAGMENT message.
     fragments: usize,
@@ -169,7 +171,7 @@ fn run_pico_put_against_wz_peer(payload: &str) -> InteropOutcome {
         "pico z_put did not exit after its one Put"
     );
     InteropOutcome {
-        lengths: relay.batch_lengths(Side::FromDialer),
+        lengths: relay.session_batch_lengths(Side::FromDialer),
         fragments: relay.dialer_to_acceptor_count(),
         deliveries: deliveries.load(Ordering::SeqCst),
         byte_exact: byte_exact.load(Ordering::SeqCst),
