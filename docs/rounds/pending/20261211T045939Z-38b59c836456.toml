@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine swap table says which cells no machine can read, and the router cells read on main are filled in.
+'''
+changes = '''
+- fix(session-core): Read a link's class with no lock of the link.
+- test(host-bench): Mark a swap cell no machine can read as unread.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
