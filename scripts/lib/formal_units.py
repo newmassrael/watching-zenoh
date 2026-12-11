@@ -64,6 +64,8 @@ PRODUCT_SCHEMA = "wz-formal-units/1"
 PRODUCT_ACTION = "formal-units"
 PRODUCT_DIR = "products/formal-units"
 PRODUCT_FILE = "units.json"
+#: The flag of bx that lays a product (bx docs/rfc/0105).
+PRODUCT_FLAG = "--product"
 #: The lane, the directory of its models and the part of its trace checker.
 LANE = "FM"
 FORMAL_ROOT = "docs/formal/"
@@ -286,13 +288,26 @@ _AT: dict[str, list[Unit]] = {}
 def bx_product(root: Path, commit: str, into: Path) -> Path:
     """The product of `commit` laid into `into` by bx, which makes it once for its key and keeps
     it (`bx --product`, bx docs/rfc/0105): the path of its file."""
-    argv = ["bx", "--product", PRODUCT_ACTION, "--at", commit, "--into", str(into)]
+    argv = ["bx", PRODUCT_FLAG, PRODUCT_ACTION, "--at", commit, "--into", str(into)]
     if shutil.which(argv[0]) is None:
         raise Unavailable(f"no bx on PATH here to have the product of {commit[:12]} made or read")
     done = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise Refused(f"`{' '.join(argv)}` failed (exit {done.returncode}): {(done.stderr or done.stdout).strip()}")
+        said = f"`{' '.join(argv)}` failed (exit {done.returncode}): {(done.stderr or done.stdout).strip()}"
+        if not _makes_products("bx", root):
+            raise Unavailable(f"the bx here makes no product (its usage names no --product): {said}")
+        raise Refused(said)
     return into / PRODUCT_DIR / PRODUCT_FILE
+
+
+def _makes_products(bx: str, root: Path) -> bool:
+    """Whether the bx `bx` runs takes `--product`, as its usage says (`bx --help`): one that does
+    not is a machine the product cannot be had on, not a tree it cannot be made of."""
+    try:
+        done = subprocess.run([bx, "--help"], cwd=root, capture_output=True, text=True, check=False)
+    except OSError:
+        return False
+    return done.returncode == 0 and PRODUCT_FLAG in done.stdout
 
 
 #: How `units_at` has a commit's product laid: `bx_product`, or a selftest's.
@@ -604,6 +619,16 @@ def selftest() -> int:
             _AT.clear()
             expect("a kept product that does not read is refused", "no JSON" in refused(lambda: units_at(here, model, store=store)))
             LAY = lay
+            # Red if a bx whose usage names no --product is read as one that takes it (the tree
+            # would be refused), or one that names it as one that does not (the lane left unjudged).
+            fakes = here / "fakes"
+            fakes.mkdir()
+            for name, usage in (("old", "bx --land, bx --log"), ("new", "bx --land, bx --product ACTION")):
+                (fakes / name).write_text(f"#!/bin/sh\necho '{usage}'\n", encoding="utf-8")
+                (fakes / name).chmod(0o755)
+            expect("a bx whose usage names no --product makes none", not _makes_products(str(fakes / "old"), here))
+            expect("a bx whose usage names --product makes one", _makes_products(str(fakes / "new"), here))
+            expect("a bx that cannot be run makes none", not _makes_products(str(fakes / "gone"), here))
             expect("a model moves the product's name, a file elsewhere does not",
                    product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
             LAY = lambda at, c, into: into / "none"  # noqa: E731

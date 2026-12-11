@@ -21,6 +21,8 @@ pub const PRODUCT_ACTION: &str = "formal-units";
 /// `PRODUCT_DIR` and `PRODUCT_FILE`: where the action lays the units.
 pub const PRODUCT_DIR: &str = "products/formal-units";
 pub const PRODUCT_FILE: &str = "units.json";
+/// The flag of bx that lays a product (bx docs/rfc/0105).
+pub const PRODUCT_FLAG: &str = "--product";
 /// `FORMAL_ROOT`: the directory of the models.
 pub const FORMAL_ROOT: &str = "docs/formal/";
 /// `API_TRACE_PART`: the part of the lane's trace checker.
@@ -307,7 +309,7 @@ pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Ref
     let into_text = into.to_string_lossy();
     let argv = [
         "bx",
-        "--product",
+        PRODUCT_FLAG,
         PRODUCT_ACTION,
         "--at",
         commit,
@@ -321,21 +323,44 @@ pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Ref
         .output()
         .map_err(|err| refused(format!("`{}` failed: {err}", argv.join(" "))))?;
     if !done.status.success() {
-        let said = if done.stderr.is_empty() {
+        let said_by = if done.stderr.is_empty() {
             &done.stdout
         } else {
             &done.stderr
         };
-        return Err(refused(format!(
+        let said = format!(
             "`{}` failed (exit {}): {}",
             argv.join(" "),
             done.status
                 .code()
                 .map_or("-1".to_string(), |c| c.to_string()),
-            String::from_utf8_lossy(said).trim()
-        )));
+            String::from_utf8_lossy(said_by).trim()
+        );
+        if !makes_products(Path::new("bx"), root) {
+            return Err(Refused {
+                message: format!(
+                    "the bx here makes no product (its usage names no {PRODUCT_FLAG}): {said}"
+                ),
+                unavailable: true,
+            });
+        }
+        return Err(refused(said));
     }
     Ok(into.join(PRODUCT_DIR).join(PRODUCT_FILE))
+}
+
+/// `_makes_products`: whether the bx `bx` runs takes [`PRODUCT_FLAG`], as its usage says
+/// (`bx --help`): one that does not is a machine the product cannot be had on, not a tree it
+/// cannot be made of.
+fn makes_products(bx: &Path, root: &Path) -> bool {
+    Command::new(bx)
+        .arg("--help")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|done| {
+            done.status.success() && String::from_utf8_lossy(&done.stdout).contains(PRODUCT_FLAG)
+        })
 }
 
 /// The plan store a planner keeps the products it read in (`plan_store.store` of
@@ -609,5 +634,26 @@ mod tests {
             format!("{}.json", sha(b"k1")),
             "a product is kept where the Python keeps it"
         );
+    }
+
+    /// Red if a bx whose usage names no `--product` is read as one that takes it, or one that
+    /// names it is read as one that does not: the first leaves the lane unjudged, the second
+    /// refuses the tree.
+    #[cfg(unix)]
+    #[test]
+    fn formal_units_read_whether_a_bx_makes_products() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = wz_corpus::scratch::TempDir::new("wz-formal-units-bx-").unwrap();
+        let fake = |name: &str, usage: &str| -> PathBuf {
+            let path = dir.path.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho '{usage}'\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let old = fake("old", "bx --land, bx --log");
+        let new = fake("new", "bx --land, bx --product ACTION --at COMMIT");
+        assert!(!makes_products(&old, &dir.path));
+        assert!(makes_products(&new, &dir.path));
+        assert!(!makes_products(&dir.path.join("gone"), &dir.path));
     }
 }
