@@ -19812,7 +19812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `SendWait::of(droppable)`) and asks every face again; once the wait is spent no face is
     /// sent the put. A droppable put whose first pass finds a face's place held by another sender
     /// is dropped on every face, as its queue profile drops it on that one
-    /// (`Self::on_face_legs`). A face of the set lost since the take, or whose link's egress gate
+    /// (`Self::on_face_legs`), and under `every-face` one a send waiting for room on any face drops
+    /// before any face is asked (`Self::nodes_dropped_whole`). A face of the set lost since the take, or whose link's egress gate
     /// refuses the Push, leaves every face unsent. A face lost after every promise was made is
     /// lost after the send, as it is for any put.
     #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
@@ -19824,6 +19825,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> atomic::NodesPass {
         use atomic::NodesPass;
         use wz_session_core::atomic_tx::{decide_set, SetVerdict};
+        #[cfg(wz_drops_whole)]
+        if self.nodes_dropped_whole(droppable) {
+            return NodesPass::Held(true);
+        }
         let reliable = leg.put.send.reliable;
         let expected = reached.len();
         // Each face's gate is asked whole once in the publish, however many passes ask it.
@@ -19873,6 +19878,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// Whether a droppable put addressed to a set of nodes is dropped on every face before any is
+    /// asked for its promise, as every droppable put is judged under `every-face`
+    /// (`BehindWaiters::judges_whole`): whatever nodes the set names, a send waiting for room on
+    /// any face of the session drops it, counted once.
+    #[cfg(all(feature = "publish-targets", wz_promises, wz_drops_whole))]
+    fn nodes_dropped_whole(&self, droppable: bool) -> bool {
+        let dropped = droppable
+            && self.drops_whole()
+            && BehindWaiters::new(true, self.wait_before_drop_us).judges_whole(&self.rooms);
+        if dropped {
+            self.count_unsent_drop();
+        }
+        dropped
+    }
+
     /// What a put addressed to a set of nodes answers and came to, by what its passes came to
     /// (`Self::nodes_on_faces`, `Self::nodes_on_links`): the key it went on once every face of
     /// the set was sent it. One sent to none for want of room is answered dropped, handed to none
@@ -19903,7 +19923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 (Answer::Dropped, sent)
             }
-            #[cfg(wz_face_places)]
+            #[cfg(any(wz_face_places, wz_drops_whole))]
             NodesPass::Held(told) => {
                 let sent = if told {
                     Err(FanoutError::HeldConduit)
@@ -20079,6 +20099,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> atomic::NodesPass {
         use atomic::NodesPass;
         use wz_session_core::atomic_tx::{decide_set, SetVerdict};
+        #[cfg(wz_drops_whole)]
+        if self.nodes_dropped_whole(droppable) {
+            return NodesPass::Held(true);
+        }
         let reliable = put.body.send.reliable;
         let mut held = Some(core);
         // How many faces the first pass found, under the take that judged the set.
