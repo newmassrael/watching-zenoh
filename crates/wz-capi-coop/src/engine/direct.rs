@@ -8601,6 +8601,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once, for the wait and the entry together. The entry is served at `read_us`, the last
     /// reading of the clock a face's look in the pass made, or else the pass's own: the clock is
     /// read for it only where the pass read it not at all.
+    // Inlined into its one caller, the read's pass: out of line, its call cost every received
+    // message about twenty-three instructions more (pc5 receive profile).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn end_pass(
         &self,
@@ -8857,7 +8859,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accepts: core.engine.transport.links.ports_to_ask()
                 || core.engine.transport.links.port_due_again(now_us).is_some(),
             #[cfg(feature = "listen")]
-            besides: core.besides_due().is_some(),
+            besides: matches!(core.engine.besides, faces_added::Besides::Due),
             #[cfg(feature = "gossip")]
             gossip: core.engine.gossip_owes(),
             #[cfg(feature = "router")]
@@ -10389,6 +10391,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "listen")]
                         settled: settled_without_link(&place.row.life),
                     };
+                    // The dial role's life moves at its look alone: the endpoints besides it are
+                    // owed their faces as this look left it (`Besides::look_at`).
+                    #[cfg(feature = "listen")]
+                    if dials {
+                        core.engine.besides.look_at(place.row.life.phase());
+                    }
                 }
                 self.after_look(face, looked, placed.between.then_some(now_us))
             } else {
@@ -10994,6 +11002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = pump_of(slot) else {
             return;
         };
+        // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
+        #[cfg(all(test, any(feature = "listen", feature = "group")))]
+        if wz_session_core::due_word::wait_due_ms(&face.due_word.0) == 0 {
+            self.takes.rearms_read.fetch_add(1, Ordering::Relaxed);
+        }
         // A link that owes answers it had no room for is sent them first. Its input is read
         // whether it still owes or not, so its peer's stream drains and the peer finds room for
         // what it owes in turn; the Requests read meanwhile are kept (`DirectSink::keep_request`)

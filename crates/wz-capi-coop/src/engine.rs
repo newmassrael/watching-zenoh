@@ -2908,6 +2908,11 @@ pub(crate) struct Takes {
     /// The looks at a face's life a turn made after its step, each where the step moved the link
     /// (its session established, its pump ended) or the life's time came (`direct`).
     pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
+    /// The steps of a face's pump that found its link's due word to be read anew (re-armed since
+    /// the last step read it, or never read), each a step that reads it and holds it again
+    /// (`direct`'s `walk`): what a wait bounded at nothing for such a word is spent on.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) rearms_read: core::sync::atomic::AtomicUsize,
     /// The steps of a group's session made at a reading of the clock of their own, no read's
     /// reading handed to them (`direct`).
     #[cfg(feature = "group")]
@@ -3008,7 +3013,8 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_wait_bound_us: AtomicU64,
     /// The waits a quiet pass began bounded at nothing: a look the whole read makes again, which
-    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_us`).
+    /// a read task between two batches makes for a link's due word to be read anew
+    /// (`Self::rearms_read`) and otherwise only where it spins (`direct`'s `kept_wait_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The rows whose faces a read steps now, a bit for each of the first 64, where reads lead
@@ -3083,7 +3089,7 @@ pub(crate) struct Takes {
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_ends_ready: core::sync::atomic::AtomicUsize,
-    /// The waits of a quiet pass that ended at their bound, finding nothing ready.
+    /// The waits of a quiet pass that ended at a bound past their start, finding nothing ready.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
     /// The reads of the read task that ended where a wait on the kept set spent the session's
@@ -3454,15 +3460,21 @@ impl Takes {
         self.quiet_wait_ended(!wait.found().is_empty());
     }
 
-    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound.
+    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound. A
+    /// wait bounded at nothing that found nothing (`Self::quiet_zero_waits`) is a poll, which ran
+    /// to no deadline: a due to be read anew asks for one, which the next step reads.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_wait_ended(&self, found: bool) {
         let ended = if found {
-            &self.quiet_ends_ready
+            Some(&self.quiet_ends_ready)
+        } else if self.quiet_wait_bound_us.load(Ordering::Relaxed) == 0 {
+            None
         } else {
-            &self.quiet_ends_at_deadline
+            Some(&self.quiet_ends_at_deadline)
         };
-        ended.fetch_add(1, Ordering::Relaxed);
+        if let Some(ended) = ended {
+            ended.fetch_add(1, Ordering::Relaxed);
+        }
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
     }
 
@@ -11127,7 +11139,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    // Out of line: a port refused is rare, and inlined it carried the supervisor's pacing into the
+    // session's turn.
     #[cfg(feature = "listen")]
+    #[inline(never)]
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
@@ -13187,7 +13202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Endpoints owed their faces are dialled where the session's own entry is served
         // (`Session::session_turn`).
         #[cfg(feature = "listen")]
-        let owed = owed || self.besides_due().is_some();
+        let owed = owed || matches!(self.engine.besides, faces_added::Besides::Due);
         #[cfg(feature = "liveliness")]
         let owed = owed || self.faces.retracting();
         // What the session's gossip answered is carried out where its own entry is served.

@@ -117,3 +117,60 @@ fn an_attached_dial_never_answered_is_given_up_in_its_time() {
         SessionDrive::close(&*engine);
     });
 }
+
+/// Where the second stand-in accepts, beside the first's address, and the node it answers as.
+#[cfg(feature = "listen")]
+const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+    7447,
+);
+#[cfg(feature = "listen")]
+const SECOND_ZID: u8 = 0xc5;
+
+/// An attach whose dial is refused as it begins leaves the place it was to take, and the read's
+/// row made there, as a face that went leaves them: the read walks no row more, and the next
+/// attach takes that place where `max_faces` admits one face beside the dial role's. CONTROL: the
+/// next attach's face is placed there and comes up. Turned red by an attach that holds its place
+/// or its row before its dial begins and keeps them on the refusal (`AddedFaces::dial_face`).
+#[cfg(feature = "listen")]
+#[test]
+fn an_attach_refused_as_its_dial_begins_leaves_its_place_to_the_next() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(
+            CoopConfig {
+                max_faces: 1,
+                ..sim.config()
+            },
+            &dials,
+        );
+        let second = format!("udp/{SECOND_AT}");
+        #[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+        let walked = engine.walked_rows();
+
+        dials.plan(DialPlan::HeldThenRefused(0));
+        assert!(
+            engine.attach_face(&second).is_err(),
+            "seed {seed:#x}: the dial is refused as it begins"
+        );
+        assert_eq!(engine.face_phase(1), None, "no face holds the place");
+        #[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+        assert_eq!(engine.walked_rows(), walked, "the read walks no row more");
+
+        dials.plan(DialPlan::Made);
+        engine
+            .attach_face(&second)
+            .expect("the next attach is given the place");
+        assert!(
+            engine.face_phase(1).is_some(),
+            "CONTROL: the next attach's face holds the place"
+        );
+        sim.steps_until(&engine, 0, "the attached face up", || {
+            engine.faces_up() == 2
+        });
+        SessionDrive::close(&*engine);
+    });
+}

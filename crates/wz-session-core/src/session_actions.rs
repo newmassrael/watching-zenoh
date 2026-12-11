@@ -2262,6 +2262,13 @@ impl<R: SessionRuntime> LinkState<R> {
         self.due_ms.held()
     }
 
+    /// The link's due as a reader of it reads it, which writes nothing: `0` where it is to be read
+    /// anew by the next step, [`crate::due_word::NO_DUE`] where none is held.
+    #[inline]
+    pub(crate) fn wait_due_ms(&self) -> u64 {
+        self.due_ms.wait_due_ms()
+    }
+
     /// Mark the due as being read, before the deadlines are: a re-arm written while they are read
     /// takes the mark away, so [`Self::hold_due`] leaves the due to be read anew. The reads after
     /// it see every write a re-arm before it covered.

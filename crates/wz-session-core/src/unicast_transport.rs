@@ -6,9 +6,9 @@
 //!
 //! Its owner dials or accepts the link, ends it and holds the wait, and hands this value what
 //! happened: a datagram the link lent (`UnicastTransport::on_datagram`, with `rx-in-place`) and
-//! the time ([`UnicastTransport::on_time`]). It
-//! asks when to look again ([`UnicastTransport::due_ms`]). Every order that matters (what is
-//! raised before a datagram is read, and that the lease is judged after it) is written once, here,
+//! the time ([`UnicastTransport::on_time`]), and reads when to look again in the link's due word
+//! ([`crate::transport_timers::due_ms`]). Every order that matters (what is raised before a
+//! datagram is read, and that the lease is judged after it) is written once, here,
 //! so two owners of a transport cannot keep it in two orders. An owner whose link lends a datagram
 //! only inside a call of its own reads it through a turn ([`UnicastTransport::begin_input`],
 //! [`InputTurn`]), which keeps the same order across that call.
@@ -24,7 +24,6 @@
 //!
 //! [`UnicastTransport`]: crate::unicast_transport::UnicastTransport
 //! [`UnicastTransport::on_time`]: crate::unicast_transport::UnicastTransport::on_time
-//! [`UnicastTransport::due_ms`]: crate::unicast_transport::UnicastTransport::due_ms
 //! [`UnicastTransport::begin_input`]: crate::unicast_transport::UnicastTransport::begin_input
 //! [`InputTurn`]: crate::unicast_transport::InputTurn
 //! [`UnicastRx`]: crate::unicast_rx::UnicastRx
@@ -93,20 +92,6 @@ impl<Router> UnicastTransport<Router> {
     /// The receive of the session the link carries.
     pub fn rx(&self) -> &UnicastRx<Router> {
         &self.rx
-    }
-
-    /// The first instant, in the session's monotonic milliseconds, at which the transport is to be
-    /// looked at again though no input came: the first of the session's timers
-    /// ([`TransportTimers::next_due_ms`]), `None` when none is armed. A state of the machine the
-    /// timers see for the first time has its handshake deadline armed from the end of the
-    /// millisecond `now_ms` names.
-    pub fn due_ms<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        engine: &SessionEngine<R, T>,
-        actions: &SessionLinkActions<R, T>,
-        now_ms: u64,
-    ) -> Option<u64> {
-        self.timers.next_due_ms(engine, actions, now_ms)
     }
 }
 

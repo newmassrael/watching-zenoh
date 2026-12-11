@@ -2787,8 +2787,10 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
 /// earlier one's going leaves its row due never, and the read, once the bound that row left has
-/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, and the
-/// read waits no later than it. Turned red by a link let go of with its row's entries armed
+/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// step after each face's coming up read its link's due (a due re-armed is due at once, read by
+/// the next step), and the read waits no later than it. Turned red by a link let go of with its
+/// row's entries armed
 /// (`DirectFace::drop_pump` without its clear), which holds the read's wait at the due of the
 /// face that went. Run under each seed of `SEEDS`, every session handed to the world.
 #[test]
@@ -2802,7 +2804,9 @@ fn the_earliest_due_moves_when_a_row_goes() {
         sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
         sim.advance_ms(GAP_MS);
         let second = world_client(&sim, &endpoint, 5, 0xc2);
-        sim.turns_until("CONTROL: the second face", || listener.faces_up() == 2);
+        sim.turns_until("CONTROL: the second face, its due read by its step", || {
+            listener.faces_up() == 2 && listener.row_dues()[2] > sim.clock().now_us()
+        });
         let dues = listener.row_dues();
         let (first_due, second_due) = (dues[1], dues[2]);
         assert!(
