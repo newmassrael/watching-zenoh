@@ -28,9 +28,9 @@ decided, and what it stands on moves an epoch the hit reads.
 
 | step | what | saves | put after |
 |---|---|---|---|
-| P1 | a payload no deleter releases is held by a block that stands for every such payload: none taken, none given back | 350 | 1,950 |
+| P1 | a payload no deleter releases holds no block: its own words say its bytes stand, so none is taken or given back, and its clone reads on where they lie | 350 | 1,950 |
 | P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of; in the form whose faces each keep a place to send under (`face-send-places`) | 890 | 1,060 |
-| P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out | 150 | 910 |
+| P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form whose faces each keep a place to send under | 150 | 910 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
@@ -48,7 +48,8 @@ whole leaves it to the general path.
 
 The two are one piece of code (`engine/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
 records asks its host what it knows of the bytes it stands at before it reads a record
-(`EventSink::take_repeats`), so a hit runs none of the reader. Built where a read task beside the
+(`walk_lent_repeats`, `RepeatSink::take_repeats`), so a hit runs none of the reader; the walk of
+every other host is the one beside it, which asks nothing. Built where a read task beside the
 program's calls reads a host's faces, each with a place of its own, with no second link to join.
 
 Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
@@ -68,8 +69,8 @@ A frame whose records hit none of the four learns at most four of them and reads
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
-images (`size_verdict`) says. P1 and P2 are the common code's and are weighed there; R1 and R2
-are gated by `wz_push_runs`.
+images (`size_verdict`) says. P1 is the common code's and is weighed there; P2 and P3 are the
+form's whose faces each keep a place to send under, and R1 and R2 are gated by `wz_push_runs`.
 
 ## What is not this document's
 
