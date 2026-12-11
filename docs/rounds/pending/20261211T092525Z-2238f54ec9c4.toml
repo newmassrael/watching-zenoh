@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The formal-model lane runs as sized, streamed shards its lanes.toml entry declares, and dll_lanes judges a lane named with --lane.
+'''
+changes = '''
+- feat(fm): run the formal models as sized, streamed shards.
+- feat(dll): judge the lanes a caller names with --lane.
+- fix(plan): mirror the planner's sanitizer and TLC rows in Rust.
+- test(lanes): name the sized entries' type by inference.
+'''
+verification = '''
+- bash -n run-ci.sh ok; shellcheck warnings equal to base (5); worker ran lane_decl, runci_plan, lane_digest, lanes_gate, jobs, dll_lanes selftests, runci_plan/dll_lanes/lane_digest --check, wz-plan tests 46 and clippy.
+'''
+carry = '''
+- None.
+'''
