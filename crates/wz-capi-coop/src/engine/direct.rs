@@ -5082,28 +5082,6 @@ fn note_group_waiting<
     }
 }
 
-/// Have the pump column of the group's row `face`, which `slot` holds, build the session of the
-/// join it holds unbuilt once the stack said whether it joined (`group::GroupPump::seat`), told to
-/// the group's face, whose replies are tried through the row's send place from the session's first
-/// step: the join's send part, for the caller to place in that send place with the session let go
-/// of. `None` while the stack has not answered, or where the column holds no join unbuilt.
-#[cfg(feature = "group")]
-fn build_answered_join<
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(
-    state: &mut EngineState<L, C, Abi>,
-    face: &DirectFace<L, C, Abi>,
-    slot: &mut RowRead<L, C, Abi>,
-) -> Option<GroupTxOf<L, C>> {
-    let group = group_at_mut(&state.faces, &mut state.engine.groups, face.at())?;
-    let (opened, tx) = slot.rx_mut().column.group_mut()?.seat()?;
-    group.seated(opened);
-    group.seat_row(face);
-    Some(tx)
-}
-
 /// A word of a face row's read half (`ReadHalf`): the atomic word where the read task and the
 /// program's reads load it from several threads, and a cell where one thread makes every read.
 #[cfg(feature = "threads")]
@@ -9327,7 +9305,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of its last session read, a join again whose time came given the row's pump column,
     /// `LinkRx::group_column`), then has the column build the session of a join the stack
     /// answered, its send part placed in the row's send place once the session is let go of
-    /// (`build_answered_join`). A look
+    /// (`group::GroupPump::seat`). A look
     /// after a step that ended the session closes its link under the row's send place, lets the
     /// session go, its place kept in the row for the group's next join, and reads its end; a look
     /// after a step that ran on reads nothing of the upkeep. Every look writes the row's due, and a
@@ -9434,8 +9412,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return None;
             }
         }
-        // A group keeps its place across its joins.
-        let joined = build_answered_join(state, face, slot);
+        // A group keeps its place across its joins. A join the stack answered has its session
+        // built where it lies (`group::GroupPump::seat`) and told to the group's face, whose
+        // replies are tried through the row's send place from the session's first step; its send
+        // part is placed in that place with the session let go of, below. None while the stack has
+        // not answered, or where the column holds no join unbuilt.
+        let joined =
+            group_at_mut(&state.faces, &mut state.engine.groups, place).and_then(|group| {
+                let (opened, tx) = slot.rx_mut().column.group_mut()?.seat()?;
+                group.seated(opened);
+                group.seat_row(face);
+                Some(tx)
+            });
         // A join is joined once its session went past its first step, which a look after a step
         // that did not end it reads.
         let went_on = after == Some(false)
@@ -9457,18 +9445,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A first look that a step follows arms none: the look after the step arms what the
         // step left, and an arm lowers the timers' bound for good until a walk settles it, so a
         // due of the step about to be made would end the next wait at once.
-        let steps = after.is_none()
-            && slot
-                .rx()
-                .column
-                .group()
-                .is_some_and(|pump| pump.holds_session());
+        let pump = slot.rx().column.group();
+        let steps = after.is_none() && pump.is_some_and(|pump| pump.holds_session());
         if !steps {
-            let owes_answer = slot
-                .rx()
-                .column
-                .group()
-                .is_some_and(super::group::GroupPump::owes_answer);
+            let owes_answer = pump.is_some_and(super::group::GroupPump::owes_answer);
             let due_us = group.and_then(|group| group.due_us(owes_answer));
             self.arm_pump(face, due_us.unwrap_or(u64::MAX));
         }
@@ -9894,11 +9874,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's seat, so no read holds a row's slot: the group's row of the reads made at its
     /// place (`Self::make_row`), then, with the row's read slot held before the session's lock as a
     /// read takes it, the group joined into the row's pump column (`Groups::join_group_face`) and
-    /// judged as the open judges a port it could not listen on (`Groups::group_judged`), the row
-    /// marked the group's, the join's session built where the stack answered (`build_answered_join`), and,
-    /// with the session let go of, its send part placed in the row's send place: the join is the
-    /// row's open, made where it lies. [`OpenError::Group`] for the first group whose judgment ends
-    /// the open.
+    /// judged as the open judges a port it could not listen on (`Groups::group_judged`), and the
+    /// row marked the group's: the join is the row's open, made where it lies. The join's session
+    /// is built, and its send part placed in the row's send place, by the row's first turn
+    /// (`Self::first_group_steps`), as by every turn that finds a join the stack answered. Every
+    /// group is joined before any is stepped, so a group whose first step fails is judged with
+    /// the groups after it held. [`OpenError::Group`] for the first group whose judgment ends the
+    /// open.
     #[cfg(feature = "group")]
     fn open_groups(&self) -> Result<(), OpenError> {
         #[cfg(feature = "interceptors")]
@@ -9926,26 +9908,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             };
             let mut held = face.hold_slot();
-            let tx = {
-                let mut core = self.lock_called();
-                let core = &mut core.0;
-                let joined = core.plan_group(at).and_then(|()| {
-                    core.join_group_face(at, at_place, &mut held.0.rx_mut().group_column(face))
-                });
-                core.group_judged(at, joined)?;
-                // A group passed over holds no join.
-                if group_at(&core.faces, &core.engine.groups, at_place).is_none() {
-                    continue;
-                }
-                // The row is the group's from its join on, which its read walks to.
-                self.direct.hold_group(at_place);
-                note_group_waiting(core, at_place, &held.0);
-                build_answered_join(core, face, &mut held.0)
-            };
-            if let Some(tx) = tx {
-                let turn = self.place_turn();
-                face.place_group_tx(turn.key(), tx);
+            let mut core = self.lock_called();
+            let core = &mut core.0;
+            let joined = core.plan_group(at).and_then(|()| {
+                core.join_group_face(at, at_place, &mut held.0.rx_mut().group_column(face))
+            });
+            core.group_judged(at, joined)?;
+            // A group passed over holds no join.
+            if group_at(&core.faces, &core.engine.groups, at_place).is_none() {
+                continue;
             }
+            // The row is the group's from its join on, which its read walks to.
+            self.direct.hold_group(at_place);
+            note_group_waiting(core, at_place, &held.0);
         }
         Ok(())
     }
@@ -9961,7 +9936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.joins_groups {
             return Ok(());
         }
-        // Each group names the config's row it was joined by.
+        // Each group names the config's row it was joined by, which its place is.
         let did_not_open = |row| {
             OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
@@ -9972,12 +9947,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut walk = RowWalk::new(None, None);
         for (_, row) in self.direct.group_rows() {
             let mut held = row.hold_slot();
-            // Read before the turn, whose end of the session lets the group go.
-            let named = self.live().and_then(|live| {
-                group_at(&live.0.faces, &live.0.engine.groups, row.at()).map(GroupFace::row)
-            });
             if self.group_row_turn(row, &mut held.0, &mut walk).is_none() {
-                return Err(named.map_or(OpenError::NoEndpoint, did_not_open));
+                return Err(
+                    super::group::group_row(row.at()).map_or(OpenError::NoEndpoint, did_not_open)
+                );
             }
         }
         Ok(())

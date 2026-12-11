@@ -5508,6 +5508,35 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
+    /// A group joined at the open has its join's session built, its send part placed in the row's
+    /// send place and its first JOIN sent by the open's one turn of the group's row, as any turn
+    /// builds a join the stack answered: the open joins every group first and builds none apart
+    /// from that turn. CONTROL: the stack was asked to join once. Turned red by a first turn that
+    /// leaves an answered join unbuilt (`Session::group_look` not seating it), whose first JOIN
+    /// then waits for a read, or by an open that turns a row more than once.
+    #[test]
+    fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let network = Arc::new(Network::default());
+        let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        assert_eq!(
+            network.joins_of(1),
+            1,
+            "CONTROL: the stack was asked to join once"
+        );
+        assert_eq!(
+            member.takes.group_row_turns.load(SeqCst),
+            1,
+            "the open turned the group's row once"
+        );
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "and that turn built the join's session, which sent its first JOIN"
+        );
+        SessionDrive::close(&*member);
+    }
+
     /// A member whose group link is lost has its group moved on by the turns of the group's row:
     /// the turn that steps the lost session reads its end, and the row's next turn joins the group
     /// again, builds the new join's session in the row and steps it, whose first step sends its
