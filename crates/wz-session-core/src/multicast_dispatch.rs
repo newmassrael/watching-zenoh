@@ -848,6 +848,8 @@ impl<W: WordCell> PeerSlot<W> {
     ///
     /// The row is reused, not rebuilt: its machine is the chart's pool slot, reused across peers
     /// (`sources/session/multicast_peer.scxml`), and a rebuild writes the whole machine again.
+    // Out of line: a departure and a release free a row by this one body, which each inlined.
+    #[inline(never)]
     fn leave(&mut self) -> bool {
         self.engine.process_event(MulticastPeerEvent::PeerLost);
         let owed = self.take_duties().has(PeerBinding::PEER_LOST);
@@ -1855,6 +1857,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// The release frees every row a member stands in, by the body a departure frees one by
     /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
     /// is a Close's or a lease's, so none is reported for them.
+    // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
+    // two of them each.
+    #[inline(never)]
     fn session_duties(&mut self) -> MulticastLinkDuties {
         let duties = self.session.policy().actions().duties.take();
         if duties.has(SessionBinding::ENTER_RUNNING) {

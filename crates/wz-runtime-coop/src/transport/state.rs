@@ -47,8 +47,6 @@ use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
-#[cfg(feature = "group")]
-use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -870,7 +868,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`Self::plan_group`]): no join reads the endpoint's text again.
+    /// ([`Self::plan_group`]): no join reads the endpoint's text again. The stack's refusal is
+    /// answered as the stack gave it, so the halves reach the join that holds them in the one
+    /// result the stack made them in.
     #[cfg(feature = "group")]
     // Out of line: the opening of the stack's sockets is the stack's, one body however the
     // session's join that asks for them is built.
@@ -878,12 +878,15 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn open_group(
         &self,
         plan: &GroupPlan,
-    ) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
+    ) -> Result<GroupHalves<GroupTransportOf<T>>, LinkOpenError> {
         let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
+        // A group's session answers a member inside the read that delivered the ask, and a read
+        // that held the transport its answer is sent on would refuse the answer: the stack joins a
+        // group with its two halves apart.
         #[cfg(feature = "link-settings")]
-        let joined = self.links.links().open_group_on(
+        return self.links.links().open_group_on(
             endpoint,
             &plan.locator,
             plan.options,
@@ -891,18 +894,9 @@ impl<T: TransportFaces> TransportState<T> {
                 .map_or(LinkCarrier::Config, |stated| stated.carrier),
         );
         #[cfg(not(feature = "link-settings"))]
-        let joined = self
-            .links
+        self.links
             .links()
-            .open_group(endpoint, &plan.locator, plan.options);
-        let mut transport = joined.map_err(Refusal::Link)?;
-        // A group's session answers a member inside the read that delivered the ask, and a read
-        // that held the transport its answer is sent on would refuse the answer: a stack's group
-        // is joined with its two halves apart, as every stack of this engine gives them.
-        let receive = transport
-            .split_receive()
-            .ok_or(Refusal::Link(LinkOpenError::Unsupported))?;
-        Ok(GroupHalves { transport, receive })
+            .open_group(endpoint, &plan.locator, plan.options)
     }
 
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:
