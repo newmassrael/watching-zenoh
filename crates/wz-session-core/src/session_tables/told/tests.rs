@@ -1128,6 +1128,52 @@ fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
     assert_eq!(tables.told.first_gone(0), None);
 }
 
+/// Each write of a told set answers whether the row is told to a face as `told` then reads, and
+/// marks its place named the same: a face told, one of two untold, the last untold, a set handed
+/// over, and a write of a new generation, which keeps none of the old one's faces. The CONTROL is
+/// the first tell. Turned red by a write that answers off the set as it was before it, or one
+/// whose answer and named mark part.
+#[test]
+fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
+    let mut tables = faces_up();
+    let sub = subscribe(&mut tables, "demo/held");
+    let handle = sub.handle.erase();
+    let (table, place, generation) = (ToldTable::Entities, handle.place(), handle.generation());
+    let told = &mut tables.told;
+    let named = |rows: RowPlaces| rows.places().any(|at| at == (table, place));
+    assert!(told.tell(table, place, generation, 0), "CONTROL");
+    assert!(told.told(table, place, generation).has(0));
+    assert!(named(told.named()));
+    assert!(told.tell(table, place, generation, 1));
+    assert!(
+        told.untell(table, place, generation, 0),
+        "face 1 holds it still"
+    );
+    assert!(named(told.named()));
+    assert!(
+        !told.untell(table, place, generation, 1),
+        "no face holds it"
+    );
+    assert!(told.told(table, place, generation).is_empty());
+    assert!(!named(told.named()));
+    assert!(!told.tell_faces(table, place, generation, FaceBits::NONE));
+    assert!(!named(told.named()));
+    let mut faces = FaceBits::<1>::NONE;
+    faces.set(2);
+    assert!(told.tell_faces(table, place, generation, faces));
+    assert!(named(told.named()));
+    let next = generation.wrapping_add(1);
+    assert!(told.tell(table, place, next, 3));
+    let now = told.told(table, place, next);
+    assert!(
+        now.has(3) && !now.has(2),
+        "the old generation's faces are gone"
+    );
+    assert!(told.told(table, place, generation).is_empty());
+    told.untell_all(table, place, next);
+    assert!(!named(told.named()));
+}
+
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
 /// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
 /// row handed from the start. Turned red by a walk that starts again from the first row
