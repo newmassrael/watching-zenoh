@@ -6491,9 +6491,20 @@ layer_c1mc_model_checked_sessions() {
 # Java it runs on, held to its pin, and fetched only when the pinned one is not in place), so a
 # missing tool is one that could not be had, never a reason to skip.
 #
+# ONE RUN A CALL. The judge prints its report when it has judged every run it took, so a call that
+# takes many says nothing of what each cost, and one that is cancelled names no run it was in. The
+# lane asks for the parts of a plan of 120 (`--shard j/120`), one call each, and prints each call's
+# time: the judge's plan gives one run to each part, heaviest first, while there are no more runs
+# than parts, so the first part with none is past the last run. Every call checks the declaration
+# whole, which starts no tool.
+#
 # Hosted, once a night (nightly.yml, `formal-models`). `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
-# (0 <= K < N) judges the part K+1 of N of each manifest's runs (`--shard`), as each job of the
-# matrix does; every part checks each declaration whole.
+# (0 <= K < N), as each job of the matrix sets, takes the parts in rounds of N, the K-th of each
+# round counted forward in even rounds and back in odd ones, so the N jobs take every run once and
+# each takes one of every N from the heaviest down. The judge weighs every run that ends in a
+# violation as one, though some search the whole graph to find theirs, and deals those by the order
+# of their names; a plan of N parts put docs/formal/conn-events' together in one job, which ran out
+# of its 60 minutes (runs 48069693628 and 48298372495).
 layer_fm_formal_models() {
     sce_codegen_ensure "Layer FM"
     case $? in
@@ -6503,11 +6514,14 @@ layer_fm_formal_models() {
     esac
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
-    local bin manifest name fm_shard_args=()
-    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
-    if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
-        fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    local bin manifest name fm_parts=120 fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}"
+    if ! [[ "$fm_shards" =~ ^[1-9][0-9]*$ && "$fm_shard" =~ ^[0-9]+$ ]] ||
+        (( fm_shard >= fm_shards || fm_parts % fm_shards != 0 )); then
+        echo "Layer FM FAIL: WZ_FM_SHARD=$fm_shard is no shard of WZ_FM_SHARDS=$fm_shards, a count that" \
+            "divides the $fm_parts parts of each manifest's plan" >&2
+        return 1
     fi
+    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
     # with the TLC the judge installed (formal_tools.py reads the same cache). Exit 2 is "a tool is
     # missing", read as 15 is below.
@@ -6522,17 +6536,38 @@ layer_fm_formal_models() {
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
-    # One manifest's models through the pinned tools; 15 is a pinned tool missing.
+    # One manifest's models through the pinned tools, a call for each of this shard's parts; 15 is a
+    # pinned tool missing, and a failure that names no part is the declaration's, which every other
+    # part checks alike.
     _fm_models() {
-        local manifest="$1" rc=0
-        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}" || rc=$?
-        case $rc in
-            0) ;;
-            15) echo "Layer FM FAIL: $manifest: a pinned formal tool is missing although the lane" \
-                    "installed them (the install legs say why)" >&2
-                return 1 ;;
-            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; return 1 ;;
-        esac
+        local manifest="$1" fm_round fm_part fm_out fm_runs fm_started rc fm_failed=0
+        fm_out="$(_runci_lane_mktemp)" || return 1
+        for ((fm_round = 0; fm_round < fm_parts / fm_shards; fm_round++)); do
+            if (( fm_round % 2 == 0 )); then
+                fm_part=$(( fm_round * fm_shards + fm_shard + 1 ))
+            else
+                fm_part=$(( (fm_round + 1) * fm_shards - fm_shard ))
+            fi
+            fm_started=$SECONDS
+            rc=0
+            "$bin" formal models --manifest "$manifest" --shard "$fm_part/$fm_parts" >"$fm_out" 2>&1 || rc=$?
+            fm_runs="$(sed -n "s|^shard $fm_part of $fm_parts, \([0-9]*\) run(s)\$|\1|p" "$fm_out")"
+            if [[ "$rc" == 0 && "$fm_runs" == 0 ]]; then
+                break
+            fi
+            cat "$fm_out"
+            echo "Layer FM: $manifest part $fm_part of $fm_parts, ${fm_runs:-?} run(s), $(( SECONDS - fm_started ))s"
+            case $rc in
+                0) ;;
+                15) echo "Layer FM FAIL: $manifest: a pinned formal tool is missing although the lane" \
+                        "installed them (the install legs say why)" >&2
+                    return 1 ;;
+                *) echo "Layer FM FAIL: $manifest part $fm_part of $fm_parts (exit $rc)" >&2
+                    fm_failed=1
+                    [[ -n "$fm_runs" ]] || return 1 ;;
+            esac
+        done
+        return "$fm_failed"
     }
     _runci_legs_open FM || return 1
     # The pinned tools are fetched first, each held to its pin by the installer, which fetches
@@ -6542,7 +6577,7 @@ layer_fm_formal_models() {
     _runci_leg install.tlc -- "$bin" formal install --tool tlc
     _runci_leg install.apalache -- "$bin" formal install --tool apalache
     # Once: on the first part, or when the lane is not sharded.
-    if [[ "${WZ_FM_SHARD:-0}" == "0" ]]; then
+    if [[ "$fm_shard" == "0" ]]; then
         _runci_leg api-trace -- _fm_api_trace
     fi
     for manifest in docs/formal/models.json docs/formal/*/models.json; do
