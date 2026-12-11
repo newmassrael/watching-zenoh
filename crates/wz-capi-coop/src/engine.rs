@@ -20477,8 +20477,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leg that failed came to, else `Ok(0)`, which the caller answers by `wait`
     /// (`SendWait::answer`). A sender that waits for no room (`Self::waits_for_no_room`) is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
+    // In line: a put that finds room makes its one pass from its door's frame, as zenoh-pico's
+    // put writes its transport with no call between; only a wait for room is out of line.
     #[cfg(wz_send_lock)]
-    #[inline(never)]
+    #[inline(always)]
     fn walk_after_take(
         &self,
         leg: &LinkLeg<'_>,
