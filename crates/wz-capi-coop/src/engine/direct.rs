@@ -10484,6 +10484,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 self.after_look(face, looked, placed.between.then_some(now_us))
             } else {
+                // A look the ledger alone is owed, where the dial role's face serves the session's
+                // bookkeeping, still finds the paced turn of the replay that is due and a link a
+                // look before it brought up: only a look that moves the life reads the place above.
+                #[cfg(not(any(feature = "listen", feature = "group")))]
+                if let Some(place) = core
+                    .engine
+                    .transport
+                    .links
+                    .place_mut(&mut core.faces, face.at())
+                {
+                    placed.replays =
+                        place.up.brought_up || place.face.up.replay.turn_due(now_us / 1000);
+                    placed.brought_up = core::mem::take(&mut place.up.brought_up);
+                }
                 Ok(())
             };
             match moved {
