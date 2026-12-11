@@ -9061,6 +9061,24 @@
       "carry_forward_bullets": [
         "lane_digest --check stays red on C2 reading the whole deploy folder; the plan lane's tip repairs it."
       ]
+    },
+    "Round 5237": {
+      "decision_summary": "A submission's checks end in seconds: each gate has a deadline, nothing is built on the submitting machine, and only the queued items that touch the same paths are merged.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
