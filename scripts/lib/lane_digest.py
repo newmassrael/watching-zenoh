@@ -297,6 +297,7 @@ import ast
 import bisect
 import concurrent.futures
 import contextlib
+import copy
 import functools
 import hashlib
 import io
@@ -1485,13 +1486,13 @@ class _Flow:
         local: dict[int, set[str]] = {}
         declared: dict[int, set[str]] = {}
         self.globals: dict[int, set[str]] = {}
-        for node in nodes:
+        for node, names in _binders(self.module):
             if isinstance(node, (ast.Global, ast.Nonlocal)):
-                declared.setdefault(id(self.scope(node)), set()).update(node.names)
+                declared.setdefault(id(self.scope(node)), set()).update(names)
                 if isinstance(node, ast.Global):
-                    self.globals.setdefault(id(self.scope(node)), set()).update(node.names)
-            elif node is not self.module:
-                local.setdefault(id(self.scope(node)), set()).update(_bound_names(node))
+                    self.globals.setdefault(id(self.scope(node)), set()).update(names)
+            else:
+                local.setdefault(id(self.scope(node)), set()).update(names)
         self.local = {k: names - declared.get(k, set()) for k, names in local.items()}
         self.loads: dict[tuple[int, str], list[ast.Name]] = {}
         for node in nodes:
@@ -1632,12 +1633,8 @@ class _TempPaths:
     def __init__(self, parsed: _PyText, outside: frozenset[str] | None) -> None:
         self.parents = parsed.parents
         self.outside = outside
-        bindings: dict[str, int] = {}
-        self.dynamic = False
-        for node in parsed.nodes:
-            self.dynamic = self.dynamic or _dynamic(node)
-            for name in _bound_names(node):
-                bindings[name] = bindings.get(name, 0) + 1
+        bindings = _binding_counts(parsed.module)
+        self.dynamic = _any_dynamic(parsed.module)
         #: each name an import binds once to one of the two modules, or to a name of one
         self.modules: dict[str, str] = {}
         self.imported: dict[str, tuple[str, str]] = {}
@@ -1651,13 +1648,12 @@ class _TempPaths:
                     if bindings.get(a.asname or a.name) == 1:
                         self.imported[a.asname or a.name] = (node.module, a.name)
         self.str_free = "str" not in bindings
-        self.flow = _Flow(parsed.nodes, parsed.parents)
+        self.flow = _flow_of(parsed)
         #: every binding of each name, by the scope that holds it
         self.binds: dict[tuple[int, str], list[ast.AST]] = {}
-        for node in parsed.nodes:
-            if node is not parsed.module:
-                for name in _bound_names(node):
-                    self.binds.setdefault((id(self.flow.resolve(node, name)), name), []).append(node)
+        for node, names in _binders(parsed.module):
+            for name in names:
+                self.binds.setdefault((id(self.flow.resolve(node, name)), name), []).append(node)
         self._names: dict[tuple[int, str], bool] = {}
 
     def _of(self, f: ast.expr, module: str, names: frozenset[str] | set[str]) -> bool:
@@ -1793,6 +1789,54 @@ def _bound_names(node: ast.AST) -> list[str]:
     return [n for n in (name, rest) if isinstance(n, str)]
 
 
+#: What the reader asks of a module more than once, by what it is, while some reader holds the
+#: module: every run and importer of a text asks its own question of one parse.
+_OF_MODULE: weakref.WeakKeyDictionary[ast.Module, dict[str, object]] = weakref.WeakKeyDictionary()
+
+
+def _of_module(module: ast.Module, what: str, make: Callable[[], object]):
+    """What `make` gives of a module, once while the module lives. It must not hold the module
+    itself, which this would then hold for good."""
+    held = _OF_MODULE.setdefault(module, {})
+    if what not in held:
+        held[what] = make()
+    return held[what]
+
+
+def _nodes(module: ast.Module) -> list[ast.AST]:
+    """Every node of a module, in `ast.walk` order."""
+    return [module, *_of_module(module, "nodes", lambda: list(ast.walk(module))[1:])]
+
+
+#: The types of the nodes `_bound_names` gives a name of.
+_BINDERS = tuple(getattr(ast, name) for name in ("Name", "arg", "alias", "Global", "Nonlocal", "FunctionDef",
+                                                 "AsyncFunctionDef", "ClassDef", "ExceptHandler", "MatchAs",
+                                                 "MatchStar", "MatchMapping") if hasattr(ast, name))
+
+
+def _binders(module: ast.Module) -> list[tuple[ast.AST, list[str]]]:
+    """Each node of a module that binds a name, in `ast.walk` order, with the names."""
+    return _of_module(module, "binders", lambda: [(n, names) for n in _nodes(module) if isinstance(n, _BINDERS)
+                                                  and (names := _bound_names(n))])
+
+
+def _binding_counts(module: ast.Module) -> dict[str, int]:
+    """How many nodes of a module bind each name."""
+    def made() -> dict[str, int]:
+        out: dict[str, int] = {}
+        for _, names in _binders(module):
+            for name in names:
+                out[name] = out.get(name, 0) + 1
+        return out
+
+    return _of_module(module, "bindings", made)
+
+
+def _any_dynamic(module: ast.Module) -> bool:
+    """Whether a node of a module can reach its definitions by a computed name (`_dynamic`)."""
+    return _of_module(module, "dynamic", lambda: any(map(_dynamic, _nodes(module))))
+
+
 def _module_constants(module: ast.Module) -> dict[str, str]:
     """The names a module binds exactly once, by a top-level assignment of a string literal
     (`PACKAGE = "wz-x"`), with their strings; an argv list that names one spells that word. A
@@ -1804,12 +1848,9 @@ def _module_constants(module: ast.Module) -> dict[str, str]:
         value = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
         if isinstance(target, ast.Name) and isinstance(value, ast.Constant) and isinstance(value.value, str):
             once[target.id] = value.value
-    bindings: dict[str, int] = {}
-    for node in ast.walk(module):
-        if _dynamic(node):
-            return {}
-        for name in _bound_names(node):
-            bindings[name] = bindings.get(name, 0) + 1
+    if _any_dynamic(module):
+        return {}
+    bindings = _binding_counts(module)
     return {name: value for name, value in once.items() if bindings.get(name) == 1}
 
 
@@ -1821,10 +1862,7 @@ _WRAPPERS = {"functools": frozenset({"cache", "lru_cache"}), "contextlib": froze
 def _wrapper_test(module: ast.Module) -> Callable[[ast.expr], bool]:
     """Whether a decorator of the module is one of `_WRAPPERS` (called or not), read through an
     `import` of its module or a `from` import of it, each bound nowhere else in the module."""
-    bindings: dict[str, int] = {}
-    for node in ast.walk(module):
-        for name in _bound_names(node):
-            bindings[name] = bindings.get(name, 0) + 1
+    bindings = _binding_counts(module)
     mods = {a.asname or a.name: a.name for s in module.body if isinstance(s, ast.Import) for a in s.names
             if a.name in _WRAPPERS}
     funcs = {a.asname or a.name for s in module.body if isinstance(s, ast.ImportFrom) and not s.level
@@ -1934,10 +1972,7 @@ def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     module binds more than once is not one of these. What an inert value's strings name is read
     only by code that names what it binds (`_lib_reached`): a table of evidence rows lends a lane
     that calls one parser of the module none of the files the rows cite."""
-    bindings: dict[str, int] = {}
-    for node in ast.walk(module):
-        for name in _bound_names(node):
-            bindings[name] = bindings.get(name, 0) + 1
+    bindings = _binding_counts(module)
     typed = bindings.get("NamedTuple") == 1 and any(
         isinstance(s, ast.ImportFrom) and s.module == "typing" and not s.level
         and any(a.name == "NamedTuple" and a.asname is None for a in s.names) for s in module.body)
@@ -2096,6 +2131,8 @@ class _PyText(NamedTuple):
     #: the nodes its runs and importers reach, by the question (`_lib_reached_of`, `_py_reached_of`):
     #: what reads them compares them with `nodes` by identity, so they are this parse's
     reached: dict[tuple[str, frozenset[str]], list[ast.AST] | None]
+    #: what every question reads of it alike (`_flow_of`, `_read_names`)
+    shared: dict[str, object]
 
 
 #: The parses of the python texts read last, up to `_PARSED_CHARS` characters of text. A parse
@@ -2116,11 +2153,18 @@ def _parse_py(text: str) -> _PyText | None:
         module = ast.parse(text)
     except (SyntaxError, ValueError):
         return None
-    nodes = list(ast.walk(module))
+    nodes = _nodes(module)
     bare = frozenset(id(n.value) for n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
                      and isinstance(n.value.value, str))
     parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
-    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents, {})
+    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents, {}, {})
+
+
+def _flow_of(parsed: _PyText) -> _Flow:
+    """The `_Flow` of a parse."""
+    if "flow" not in parsed.shared:
+        parsed.shared["flow"] = _Flow(parsed.nodes, parsed.parents)
+    return parsed.shared["flow"]
 
 
 #: What a value of the environment is read by: a method of `os.environ` given its name.
@@ -2324,6 +2368,47 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
+class _ReadNames(NamedTuple):
+    """What each name of a text is, by the scope that holds it and the name: what every question
+    asked of the text (`_Reads`) reads alike."""
+    defs: dict[tuple[int, str], list[ast.AST]]
+    modules: dict[tuple[int, str], str]
+    imported: dict[tuple[int, str], tuple[str, str]]
+    #: the names bound once, to a pattern
+    regexes: frozenset[tuple[int, str]]
+    #: every name bound
+    bound: frozenset[tuple[int, str]]
+
+
+def _read_names(parsed: _PyText, flow: _Flow) -> _ReadNames:
+    """The `_ReadNames` of a parse."""
+    if "names" in parsed.shared:
+        return parsed.shared["names"]
+    out = _ReadNames({}, {}, {}, frozenset(), frozenset())
+    regexes: set[tuple[int, str]] = set()
+    bindings: dict[tuple[int, str], int] = {}
+    for node, names in _binders(parsed.module):
+        for name in names:
+            here = id(flow.scope(node)), name
+            bindings[here] = bindings.get(here, 0) + 1
+    for node in parsed.nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.defs.setdefault((id(flow.scope(node)), node.name), []).append(node)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                out.modules[(id(flow.scope(node)), (alias.asname or alias.name).split(".")[0])] = (
+                    alias.name if alias.asname else alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for alias in node.names:
+                out.imported[(id(flow.scope(node)), alias.asname or alias.name)] = (node.module, alias.name)
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and isinstance(node.value, ast.Call) and _dotted(node.value.func) == "re.compile"):
+            regexes.add((id(flow.scope(node)), node.targets[0].id))
+    got = parsed.shared["names"] = out._replace(regexes=frozenset(k for k in regexes if bindings.get(k) == 1),
+                                                bound=frozenset(bindings))
+    return got
+
+
 class _Reads:
     """Whether a value a text holds (a path it spells) is read from the tree: whether it can reach
     a call that may open, list, stat, run or keep it, read by its syntax and the scopes of its
@@ -2345,31 +2430,7 @@ class _Reads:
         self.module = parsed.module
         self.reached = None if reached is None else {id(n) for n in reached}
         self.outside = outside
-        self.defs: dict[tuple[int, str], list[ast.AST]] = {}
-        self.modules: dict[tuple[int, str], str] = {}
-        self.imported: dict[tuple[int, str], tuple[str, str]] = {}
-        regexes: set[tuple[int, str]] = set()
-        bindings: dict[tuple[int, str], int] = {}
-        for node in parsed.nodes:
-            if node is self.module:
-                continue
-            here = id(flow.scope(node))
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                self.defs.setdefault((here, node.name), []).append(node)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    self.modules[(here, (alias.asname or alias.name).split(".")[0])] = (
-                        alias.name if alias.asname else alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                for alias in node.names:
-                    self.imported[(here, alias.asname or alias.name)] = (node.module, alias.name)
-            for name in _bound_names(node):
-                bindings[(here, name)] = bindings.get((here, name), 0) + 1
-            if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                    and isinstance(node.value, ast.Call) and _dotted(node.value.func) == "re.compile"):
-                regexes.add((here, node.targets[0].id))
-        self.regexes = {key for key in regexes if bindings.get(key) == 1}
-        self.bound = set(bindings)
+        self.defs, self.modules, self.imported, self.regexes, self.bound = _read_names(parsed, flow)
         self._memo: dict[int, tuple[bool, frozenset]] = {}
 
     def _in(self, node: ast.AST) -> bool:
@@ -2716,7 +2777,6 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     found: list[tuple[str, bool]] = []
     cargo: list[tuple[str, tuple[str, ...] | None]] = []
     runs_lane = False
-    flow: _Flow | None = None
     # The names an import binds to a module, and what of each module the code uses.
     bound: dict[str, set[str]] = {}
     uses: dict[str, set[str] | None] = {}
@@ -2744,7 +2804,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
         # kept as data names nothing; one handed to another text waits for its verdict.
         nonlocal reads
         found.append((candidate, starts))
-        reads = reads or _Reads(parsed, reached, outside, _Flow(parsed.nodes, parsed.parents))
+        reads = reads or _Reads(parsed, reached, outside, _flow_of(parsed))
         read, conds = reads.ends(node)
         before = verdicts.get((candidate, starts), (False, frozenset()))
         verdicts[(candidate, starts)] = (True, frozenset()) if read or before[0] else (False, before[1] | conds)
@@ -2763,8 +2823,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             if argv is not None:
                 # A list is an argv only where it can reach a call: a row of data that holds
                 # the word is not one.
-                flow = flow or _Flow(parsed.nodes, parsed.parents)
-                if flow.reaches_call(node):
+                if _flow_of(parsed).reaches_call(node):
                     cargo.append(argv)
             # Recognises a lane call in a module's source and never makes one, so the decline
             # assertion (`WZ_DECLINED_EXPECT`) is not this reader's to arm or to drop.
@@ -2818,7 +2877,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
         elif isinstance(node, ast.Name) and node.id in bound and id(node) not in attr_bases:
             for mod in bound[node.id]:
                 use(mod, None)
-    reads = reads or _Reads(parsed, reached, outside, _Flow(parsed.nodes, parsed.parents))
+    reads = reads or _Reads(parsed, reached, outside, _flow_of(parsed))
     imports_read = tuple((mod, name, read, conds)
                          for (mod, name), (read, conds) in sorted(reads.imports_read(nodes).items()))
     params = tuple((fn.name, pos, name, read, conds)
@@ -2946,7 +3005,7 @@ def _argv_seams(module: ast.Module, line: _CommandLine) -> frozenset[int] | None
         for fn in fns:
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 owner.update((id(n), fn) for n in _own_nodes(fn))
-    walked = list(ast.walk(module))
+    walked = _nodes(module)
     todo: list[tuple[str, str]] = []
     for node in walked:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _PARSES
@@ -3058,10 +3117,8 @@ def _plain_sys(module: ast.Module) -> bool:
     """Whether the name `sys` is the module `sys` wherever it is read: every binding of it is an
     `import sys`, and nothing is imported of `sys` or as another name (`from sys import argv`,
     `import sys as s` read the command line by another name)."""
-    bindings = 0
     plain = 0
-    for node in ast.walk(module):
-        bindings += _bound_names(node).count("sys")
+    for node in _nodes(module):
         if isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
             return False
         if isinstance(node, ast.Import):
@@ -3069,7 +3126,7 @@ def _plain_sys(module: ast.Module) -> bool:
                 if a.name == "sys" and a.asname is not None:
                     return False
                 plain += a.name == "sys"
-    return bindings == plain > 0
+    return _binding_counts(module).get("sys", 0) == plain > 0
 
 
 def _ends_test(module: ast.Module):
@@ -3129,17 +3186,14 @@ class _CommandLine:
         self.spelled: set[int] = set()
         #: each name read that is such a list, by its id, and its level
         self._loads: dict[int, int] = {}
-        walked = list(ast.walk(module))
+        walked = _nodes(module)
         named_sys = any(isinstance(n, ast.Name) and n.id == "sys" for n in walked)
         self._plain = _plain_sys(module)
         self.readable = self._plain or not named_sys
         if not self.readable:
             return
         parents = {id(c): p for p in walked for c in ast.iter_child_nodes(p)}
-        bindings: dict[str, int] = {}
-        for node in walked:
-            for name in _bound_names(node):
-                bindings[name] = bindings.get(name, 0) + 1
+        bindings = _binding_counts(module)
         defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and bindings.get(s.name) == 1}
         # A function named other than as the function of a call is called by no site read here.
@@ -3171,11 +3225,10 @@ class _CommandLine:
                     key = (name, p.arg)
                     if key in params or name not in calls:
                         continue
-                    if sum(_bound_names(n).count(p.arg) for n in ast.walk(fn)) != 1:
-                        continue
                     values = [passed(c, fn, p.arg) for c in calls[name]]
                     levels = {None if v is None else self.level(v) for v in values}
-                    if len(levels) == 1 and None not in levels:
+                    if (len(levels) == 1 and None not in levels
+                            and sum(_bound_names(n).count(p.arg) for n in ast.walk(fn)) == 1):
                         params[key] = levels.pop()
                         self._loads.update((id(n), params[key]) for n in ast.walk(fn)
                                            if isinstance(n, ast.Name) and n.id == p.arg
@@ -3295,7 +3348,7 @@ class _CommandLine:
 def _parse_targets(module: ast.Module) -> set[str]:
     """The names an argparse parse of a command line binds its result to."""
     parsed: set[str] = set()
-    for node in ast.walk(module):
+    for node in _nodes(module):
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
                 and node.value.func.attr in _PARSES):
             for target in node.targets:
@@ -3308,10 +3361,7 @@ def _parse_targets(module: ast.Module) -> set[str]:
 def _string_tuples(module: ast.Module) -> dict[str, ast.Tuple]:
     """The names a top-level assignment binds to a tuple of string literals and nothing binds
     again, with their tuples."""
-    counts: dict[str, int] = {}
-    for node in ast.walk(module):
-        for name in _bound_names(node):
-            counts[name] = counts.get(name, 0) + 1
+    counts = _binding_counts(module)
     tuples: dict[str, ast.Tuple] = {}
     for stmt in module.body:
         target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
@@ -3328,7 +3378,7 @@ def _loop_strings(module: ast.Module, tuples: dict[str, ast.Tuple]) -> dict[int,
     body does not, by its id, with the tuple's name: `add_argument(flag)` in a loop over
     `MODE_FLAGS` declares an option of each of its strings."""
     out: dict[int, str] = {}
-    for node in ast.walk(module):
+    for node in _nodes(module):
         if not (isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, ast.Name)
                 and node.iter.id in tuples):
             continue
@@ -3363,7 +3413,7 @@ def _word_dests(module: ast.Module, consts: dict[str, str], tuples: dict[str, as
     single: set[str] = set()
     subs: set[str] = set()
     assigned: set[str] = set()
-    for node in ast.walk(module):
+    for node in _nodes(module):
         if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             assigned.add(node.attr)
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -3399,6 +3449,44 @@ def _dests_of(opts: PyOptions, word: str) -> set[str]:
     return got
 
 
+class _LineReading(NamedTuple):
+    """How a script reads its command line, whatever its run is given (`_line_reading`)."""
+    #: `_parse_targets`
+    parsed: set[str]
+    line: _CommandLine
+    #: `_argv_seams`
+    handed: frozenset[int]
+    #: the attributes code assigns
+    assigned: frozenset[str]
+    #: the ids of the nodes of the calls that declare an option, and of the strings a test spells
+    declared: frozenset[int]
+
+
+def _line_reading(module: ast.Module, word_dests: frozenset[str]) -> _LineReading:
+    """The `_LineReading` of a script whose dests `word_dests` only a word sets
+    (`PyOptions.word_dests`), which is the module's own."""
+    def made() -> _LineReading:
+        parsed = _parse_targets(module)
+        tuples = _string_tuples(module)
+        loops = _loop_strings(module, tuples)
+        line = _CommandLine(module, parsed, set(word_dests))
+        declared: set[int] = set(line.spelled)
+        assigned: set[str] = set()
+        for node in _nodes(module):
+            if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+                assigned.add(node.attr)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in ("add_argument", "add_parser", "add_subparsers")):
+                declared.update(id(n) for n in ast.walk(node))
+                if node.func.attr == "add_argument" and len(node.args) == 1 and id(node.args[0]) in loops:
+                    # The strings of a tuple a loop declares an option of each of declare them.
+                    declared.update(id(e) for e in tuples[loops[id(node.args[0])]].elts)
+        return _LineReading(parsed, line, _argv_seams(module, line) or frozenset(), frozenset(assigned),
+                            frozenset(declared))
+
+    return _of_module(module, "line " + ",".join(sorted(word_dests)), made)
+
+
 def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> list[ast.AST] | None:
     """The nodes a run of the script reaches when its command line holds the `store_true` options
     whose dests are `given` and no other, parents before their children: its module-level
@@ -3416,23 +3504,9 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     read, not where it is bound; a call that hands a parse a list made elsewhere (`_argv_seams`)
     gives every dest where it is reached. None, the whole text, when a reached node can reach a
     definition by a computed name (`_dynamic`)."""
-    dests = set(opts.flags.values())
-    parsed = _parse_targets(module)
-    tuples = _string_tuples(module)
-    loops = _loop_strings(module, tuples)
-    line = _CommandLine(module, parsed, set(opts.word_dests))
-    declared: set[int] = set(line.spelled)
-    handed = _argv_seams(module, line) or frozenset()
+    parsed, line, handed, assigned, declared = _line_reading(module, opts.word_dests)
+    dests = set(opts.flags.values()) - assigned
     every = set(opts.flags.values()) | {_WORD_DEST + w for w in opts.words}
-    for node in ast.walk(module):
-        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
-            dests.discard(node.attr)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr in ("add_argument", "add_parser", "add_subparsers")):
-            declared.update(id(n) for n in ast.walk(node))
-            if node.func.attr == "add_argument" and len(node.args) == 1 and id(node.args[0]) in loops:
-                # The strings of a tuple a loop declares an option of each of declare them.
-                declared.update(id(e) for e in tuples[loops[id(node.args[0])]].elts)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     ends = _ends_test(module)
     wrapper = _wrapper_test(module)
@@ -4998,8 +5072,10 @@ def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
-#: The latest analysis of each (lane, entry, part), with the commit it was made at.
-_LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
+#: The latest analyses of each (lane, entry, part), each with the commit it stood at, the latest
+#: first, `_STORE_DEPTH` at most: a run that plans several changes of one tree reads that tree's
+#: again after each.
+_LATEST: dict[tuple[str, bytes, str | None], list[tuple[str, Analysis]]] = {}
 #: Where this process's analyses came from: made, read from the store, carried from another
 #: commit of the run; the store files written and those that did not read back; the lists of
 #: parted lanes' parts run (`lanes`); and the units `told` told moved or unmoved without their
@@ -5037,16 +5113,69 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         return whole
     narrowed = (commit, lane, canon, asked)
     if narrowed not in _NARROWED:
-        _NARROWED[narrowed] = _narrow(ctx, lane, canon, asked, whole)
+        _NARROWED[narrowed] = _narrowed(ctx, lane, canon, asked, whole)
     return _NARROWED[narrowed]
 
 
 #: The analysis of each part of a lane `runci_plan.INPUT_PARTED` names, by (commit, lane, entry,
-#: part): made from the lane's whole analysis at that commit (`_narrow`) and never carried to
-#: another, since which of the crate's sources it reads is read from that commit's texts.
+#: part): made from the lane's whole analysis at that commit (`_narrowed`).
 _NARROWED: dict[tuple[str, str, bytes, str], Analysis] = {}
-#: What every part of one crate reads alike, by (commit, lane, entry, crate): `_CrateReach`.
-_CRATE_REACH: dict[tuple[str, str, bytes, str], "_CrateReach"] = {}
+
+
+class _NarrowedAt(NamedTuple):
+    """A part's analysis (`_narrow`), the commit it was made at and what it was made from."""
+    commit: str
+    whole: Analysis
+    #: the paths whose content decided what of `whole` the part reads, a Rust source through its
+    #: scan alone (`Analysis.reads`)
+    reads: frozenset[str]
+    #: those whose text did: its table of legs, or the sources `doc_part_sources` reads
+    texts: frozenset[str]
+    #: what making it asked of the tree's paths (`git_tree.probe`), but of those whose coming or
+    #: going is the context's
+    probes: tuple[tuple, ...]
+    narrowed: Analysis
+
+
+#: The latest of each (lane, entry, part), as `_LATEST` holds them.
+_NARROWED_AT: dict[tuple[str, bytes, str], list[_NarrowedAt]] = {}
+
+
+def _narrowed(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+    """`_narrow` of the part at ctx's tree, or the one made at another commit of the run from the
+    same `whole` where nothing that decided it differs: a plan of a change asks the parts of a
+    thousand legs at two commits, and one analysis that stands at both tells what moved without a
+    record (`told`)."""
+    tree = ctx.tree
+    held = _NARROWED_AT.setdefault((lane, canon, part), [])
+    for at in held:
+        if at.whole is whole and _narrowed_stands(Path(tree.root), at, tree.commit):
+            return at.narrowed
+    with git_tree.recording() as asked:
+        made, reads, texts = _narrow(ctx, lane, canon, part, whole)
+    probes = tuple(p for p in asked if not (p[0] == "at" and _context_path(p[1])))
+    held[:] = [_NarrowedAt(tree.commit, whole, reads, texts, probes, made), *held][:_STORE_DEPTH]
+    return made
+
+
+def _narrowed_stands(root: Path, at: _NarrowedAt, now: str) -> bool:
+    """Whether the part's analysis made at `at.commit` is the one at `now`, as `_carried` says it of
+    a lane's."""
+    if at.commit == now:
+        return True
+    d = delta(root, at.commit, now)
+    if d is None or d.context or not d.paths.isdisjoint(at.texts) or not d.shifted.isdisjoint(at.reads):
+        return False
+    if d.shifted and _shift(root, at.commit, now).moves(at.probes):
+        return False
+    return all(p.endswith(".rs") and lane_graph.reads_alike(_tree(root, at.commit), _tree(root, now), p,
+                                                           p in at.narrowed.views)
+               for p in d.paths & at.reads)
+
+
+#: What every part of one crate reads alike, by (commit, lane, entry, crate): `_CrateReach`, with
+#: what reading it asked of the tree's paths (`git_tree.kept`).
+_CRATE_REACH: dict[tuple[str, str, bytes, str], tuple["_CrateReach", tuple]] = {}
 
 
 class _CrateReach(NamedTuple):
@@ -5089,25 +5218,25 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
-    if memo in _CRATE_REACH and shaped:
-        return _CRATE_REACH[memo], feature
     found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if shaped and crate else []
     if len(found) != 1:
         shape = "<crate>" if by_member else "<crate>.<feature>"
         raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no {shape} "
                           f"of one member of crates/")
     root, key = found[0]
-    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-    local = _locally(ctx)
-    dirs = ctx.spaces[root].packages[key].dirs
-    sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
-    # A member's part keeps every source, so what each says is never asked.
-    read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
-    made = _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
-                       {p: c for p, c in whole.links.items() if p in reach_links},
-                       sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
-    _CRATE_REACH[memo] = made
-    return made, feature
+
+    def made() -> _CrateReach:
+        reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
+        local = _locally(ctx)
+        dirs = ctx.spaces[root].packages[key].dirs
+        sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
+        # A member's part keeps every source, so what each says is never asked.
+        read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
+        return _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
+                           {p: c for p, c in whole.links.items() if p in reach_links},
+                           sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+
+    return git_tree.kept(_CRATE_REACH, memo, made), feature
 
 
 class _LegReach(NamedTuple):
@@ -5115,13 +5244,15 @@ class _LegReach(NamedTuple):
     compiles and the ones those name, what it lists a dependency's source with in place of its
     blob (`lane_graph.test_free`), its gitlinks and its lock entries. `sources` are the Rust
     sources among them of each package the form compiles, by its key, and `named` those a source
-    names (`lane_graph.named_sources`): what `lane_graph.gated_off` narrows by the features."""
+    names (`lane_graph.named_sources`): what `lane_graph.gated_off` narrows by the features.
+    `reads` are the paths whose content decided it, as `Analysis.reads`."""
     files: frozenset[str]
     views: dict[str, str]
     links: frozenset[str]
     lock: list[str]
     sources: dict[str, list[str]]
     named: frozenset[str]
+    reads: frozenset[str]
 
 
 #: `_LegReach` by the hash of the commit, workspace root, package and packages the leg's form
@@ -5158,9 +5289,10 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_Leg
         return _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
                          sorted({f"{root}: {e}" for e in lock}),
                          lane_graph.package_sources(ctx.spaces, root, sets, kept),
-                         frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)))
+                         frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)),
+                         frozenset(paths) | {p for p in named if p.endswith((".rs", ".py"))})
 
-    reach = _LEG_REACH.take(memo, made)
+    reach = git_tree.kept(_LEG_REACH, memo, made)
     left_out: set[str] = set()
     for k, files in reach.sources.items():
         features = sets[k]
@@ -5172,23 +5304,40 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_Leg
     return reach, left_out
 
 
-def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
-    """The analysis of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
+#: The legs of the tables read last, by the table's text and the part each is (`_legs`).
+_LEGS = git_tree.Bounded(8 << 20, lambda key, legs: len(key) + git_tree.held_bytes(legs))
+
+
+def _legs(text: str) -> dict[str, row_table.Leg]:
+    """{part: its leg} of a table of legs, the first leg of a part where two name one; a
+    table's parts are asked one after another, and reading it takes longer than a part does."""
+    def made() -> dict[str, row_table.Leg]:
+        out: dict[str, row_table.Leg] = {}
+        for leg in row_table.legs(row_table.parse(text)):
+            out.setdefault(row_table.leg_part(leg.name), leg)
+        return out
+
+    return _LEGS.take(text, made)
+
+
+def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
+    """(the analysis, the sources its build's scans read, the table of legs) of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
     legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
     builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
-    for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
-    leg owns moves no other part. Everything else of the lane's key (its scripts, its
-    definitions, the files outside every local package) is the whole lane's. DigestError for a
-    part no leg of the table is, or of a package that is no one member of `crates/`."""
+    for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
+    of its blob, so a row another leg owns moves no other part. Everything else of the lane's key
+    (its scripts, its definitions, the files outside every local package) is the whole lane's.
+    DigestError for a part no leg of the table is, or of a package that is no one member of
+    `crates/`."""
     entry = ctx.decls.get(lane)
     table = entry.legs if entry is not None else ""
     try:
-        legs = row_table.legs(row_table.parse(ctx.tree.text(table) or "")) if table else []
+        legs = _legs(ctx.tree.text(table) or "") if table else {}
     except row_table.Malformed as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {table}: {err}") from err
-    leg = next((one for one in legs if row_table.leg_part(one.name) == part), None)
+    leg = legs.get(part)
     if leg is None:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
                           "(row_table.leg_part)")
@@ -5204,13 +5353,16 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
     files.discard(table)
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
-    return Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
-                    list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes)
+    return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
+                     list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes),
+            reach.reads, frozenset({table}))
 
 
-def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
-    """The analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane: its whole analysis
-    less what the part does not read. The part builds the crate alone, so of the files of local
+def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str,
+            whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
+    """(the analysis of a part `<crate>.<feature>` of an `INPUT_PARTED` lane, the paths whose
+    content decided it and those whose text did, as `_NarrowedAt` has them): the lane's whole
+    analysis less what the part does not read. The part builds the crate alone, so of the files of local
     packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
     under `src/` those `doc_part_sources.selected` names for the feature, or every one for a
     part `<crate>` of a lane of `runci_plan.CRATE_PARTED`; its gitlinks and its lock are the
@@ -5222,9 +5374,10 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> An
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
     files = set(crate.files - left_out)
-    return Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
-                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
-                    whole.probes)
+    return (Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
+                     {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
+                     whole.probes),
+            frozenset(), frozenset(crate.facts))
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -5258,13 +5411,13 @@ def _entry_key(ctx: Ctx, lane: str, part: str | None) -> tuple[str | None, bytes
 
 
 def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | None:
-    """An analysis made at another commit that stands at ctx's tree: the run's latest of the lane,
-    or else one the store holds, the one stored at this very commit first."""
+    """An analysis made at another commit that stands at ctx's tree: one of the run's latest of the
+    lane, or else one the store holds, the one stored at this very commit first."""
     commit = ctx.tree.commit
-    latest = _LATEST.get((lane, canon, part))
-    if latest is not None and _carried(ctx.tree.root, latest[0], commit, latest[1]):
-        COUNTS["carried"] += 1
-        return latest[1]
+    for then, latest in _LATEST.get((lane, canon, part), ()):
+        if _carried(ctx.tree.root, then, commit, latest):
+            COUNTS["carried"] += 1
+            return latest
     stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
     found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
     if found is not None:
@@ -5274,7 +5427,8 @@ def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | Non
 
 def _remember(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
     _ANALYSIS[(commit, lane, canon, part)] = a
-    _LATEST[(lane, canon, part)] = (commit, a)
+    held = _LATEST.setdefault((lane, canon, part), [])
+    held[:] = [(commit, a), *(e for e in held if e[0] != commit)][:_STORE_DEPTH]
 
 
 def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
@@ -5644,6 +5798,8 @@ def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Ana
 
 #: The collections of the analyses, by their type and a hash of what they hold: `_same`'s.
 _SAME: dict[tuple[type, int], list] = {}
+#: Each of them by its identity: what is held already is given back as it is.
+_SAME_ID: dict[int, object] = {}
 #: Past this many hashes `_SAME` starts over: an analysis keeps what it has, and shares it no more.
 #: The 493 analyses of a tree hold 5,200 different collections.
 _SAME_MOST = 1 << 16
@@ -5653,28 +5809,37 @@ def _same(value):
     """The one value equal to `value` every analysis holds, read and never written."""
     if isinstance(value, str):
         return sys.intern(value)
+    if _SAME_ID.get(id(value)) is value:
+        return value
     made: Any
     if isinstance(value, dict):
-        made = {_same(k): _same(v) for k, v in value.items()}
+        keys, values = _same_each(value), _same_each(value.values())
+        made = dict(zip(keys, values))
         # What it holds is held once, so what tells it from another is which objects they are.
-        told = hash(frozenset((id(k), id(v)) for k, v in made.items()))
+        told = hash(frozenset(zip(map(id, keys), map(id, values))))
     elif isinstance(value, (list, tuple)):
-        made = type(value)(map(_same, value))
+        made = type(value)(_same_each(value))
         told = hash(tuple(map(id, made)))
     elif isinstance(value, (set, frozenset)):
-        made = type(value)(map(_same, value))
+        made = type(value)(_same_each(value))
         told = hash(frozenset(made))
     else:
         return value
     if len(_SAME) > _SAME_MOST:
         _SAME.clear()
+        _SAME_ID.clear()
     held = _SAME.setdefault((type(made), told), [])
     # An id is another object's once its own has ended: the hash finds, and equality tells.
     for one in held:
         if one == made:
             return one
     held.append(made)
+    _SAME_ID[id(made)] = made
     return made
+
+
+def _same_each(values: Iterable) -> list:
+    return [sys.intern(v) if type(v) is str else _same(v) for v in values]
 
 
 def _shared(a: Analysis) -> Analysis:
@@ -5888,6 +6053,11 @@ class _Space:
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
 _BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+#: The types of the nodes that hold one: a lambda's or a conditional expression's `body` is one
+#: expression, no block.
+_BLOCK_NODES = tuple(getattr(ast, name) for name in (
+    "FunctionDef", "AsyncFunctionDef", "ClassDef", "For", "AsyncFor", "While", "If", "With", "AsyncWith", "Try",
+    "TryStar", "ExceptHandler", "Match", "match_case") if hasattr(ast, name))
 
 
 def _lines_of(node: ast.AST) -> tuple[int, int] | None:
@@ -5952,7 +6122,8 @@ def _read_reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple
     # What runs nothing is not held: a bare string (a docstring) unless a reached node reads
     # `__doc__`, and a top-level import none of whose names a reached node reads; a module of the
     # tree it imports is keyed as its own text, and `__future__` changes how the text compiles.
-    # Only nodes with a place: `Load` and the operators are one object each, shared by all.
+    # Only nodes with a place: `Load` and the operators are one object each, shared by all. A
+    # node inside a statement is reached through it (`_py_reached`, `_lib_reached`).
     seen = {id(n) for n in nodes if hasattr(n, "lineno")}
     wrapper = _wrapper_test(module)
     inert: set[int] = set()
@@ -5960,7 +6131,7 @@ def _read_reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple
         # A decorator of `_WRAPPERS` keeps a definition nowhere: loading it does nothing while
         # nothing reached calls what it decorates.
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and not any(
-                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+                id(b) in seen for b in stmt.body):
             for d in stmt.decorator_list:
                 if wrapper(d):
                     inert.update(id(n) for n in ast.walk(d))
@@ -5988,20 +6159,22 @@ def _read_reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple
         span = _lines_of(node)
         if span is None:
             continue
+        if not isinstance(node, _BLOCK_NODES):
+            held.update(range(span[0], span[1] + 1))
+            continue
         own = set(range(span[0], span[1] + 1))
         # A block's statements are held where they are reached: an `if` reached holds its test,
         # not the branch no run takes.
         for name in _BLOCKS:
             block = getattr(node, name, None)
-            # A lambda's or a conditional expression's `body` is one expression, no block.
             for child in block if isinstance(block, list) else ():
                 inner = _lines_of(child)
                 if inner is not None:
                     own.difference_update(range(inner[0], inner[1] + 1))
         held |= own
     for stmt in module.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.body and any(
-                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and any(
+                id(b) in seen for b in stmt.body):
             top = min([stmt.lineno] + [d.lineno for d in stmt.decorator_list])
             held.update(range(top, stmt.body[0].lineno))
     held -= set(imports)
@@ -6397,6 +6570,65 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                     r.unresolved.append(why)
 
 
+class _Built(NamedTuple):
+    """What the packages a lane builds read (`_built`)."""
+    #: the files of their closures (`lane_graph.inputs`)
+    paths: frozenset[str]
+    links: dict[str, str]
+    lock: frozenset[str]
+    #: those of `paths` the builds read (`lane_graph.test_free`), what one is listed with in place
+    #: of its blob, and what they name outside themselves (`lane_graph.named_reach`)
+    kept: frozenset[str]
+    views: dict[str, str]
+    named: frozenset[str]
+    named_links: dict[str, str]
+
+
+#: What the closures of a tree's builds hold, and what they name, by the hash of the commit, the
+#: packages built, what is asked of each and, for what they name, the files the lane names
+#: itself: the parts of a lane, and many lanes, build alike. Those read last, up to 64 MB each,
+#: each with what reading it asked of the tree's paths (`git_tree.kept`).
+_CLOSURES = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
+_BUILT = git_tree.Bounded(64 << 20, lambda _key, pair: git_tree.held_bytes(pair))
+
+
+def _built(ctx: Ctx, builds: dict[str, set[str]], asks: dict[str, dict[str, lane_graph.Ask]],
+           files: set[str]) -> _Built:
+    """What a lane that builds `builds` ({workspace root: packages}, as `asks` asks of them) and
+    names `files` itself reads of them."""
+    tree = ctx.tree
+    key = _sha(_canon([tree.commit, sorted((root, sorted(keys)) for root, keys in builds.items()),
+                       sorted((root, k, [None if x is None else sorted(x) if isinstance(x, frozenset) else x for x in ask])
+                              for root, held in asks.items() for k, ask in held.items())]))
+
+    def closure() -> tuple:
+        lock: set[str] = set()
+        links: dict[str, str] = {}
+        paths: set[str] = set()
+        for root, keys in sorted(builds.items()):
+            held, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys, asks.get(root))
+            paths |= held
+            links.update(ws_links)
+            lock.update(f"{root}: {e}" for e in entries)
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, paths, asks)
+        return frozenset(paths), links, frozenset(lock), frozenset(paths - dropped), views
+
+    paths, links, lock, kept, views = git_tree.kept(_CLOSURES, key, closure)
+    # A file the lane names itself is read whole, whatever else builds it.
+    whole = sorted(p for p in views if p in files)
+    if whole:
+        views = {p: v for p, v in views.items() if p not in files}
+    # What the closure names outside its packages (an `include!` of a generated source, a build
+    # script a manifest names) is read as the build reads it.
+    named, named_links = git_tree.kept(_BUILT, _sha(_canon([key, whole])),
+                                       lambda: _frozen(lane_graph.named_reach(tree, ctx.spaces, kept, views)))
+    return _Built(paths, links, lock, kept, views, named, named_links)
+
+
+def _frozen(reached: tuple[set[str], dict[str, str]]) -> tuple[frozenset[str], dict[str, str]]:
+    return frozenset(reached[0]), reached[1]
+
+
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """`_analysis` with what it asked of the tree's paths (`Analysis.probes`)."""
     with git_tree.recording() as asked:
@@ -6521,22 +6753,12 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # A declaration of what the lane builds stands for the calls this reader cannot read.
     if unresolved and not (entry.packages or entry.legs):
         opaque.extend(unresolved)
-    lock: set[str] = set()
-    built: set[str] = set()
-    for root, keys in sorted(builds.items()):
-        paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys, r.asks.get(root))
-        built |= paths
-        links.update(ws_links)
-        lock.update(f"{root}: {e}" for e in entries)
-    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built, r.asks)
-    # A file the lane names itself is read whole, whatever else builds it.
-    views = {p: v for p, v in views.items() if p not in files}
-    files |= built - dropped
-    # What the closure names outside its packages (an `include!` of a generated source, a build
-    # script a manifest names) is read as the build reads it.
-    named, named_links = lane_graph.named_reach(tree, ctx.spaces, built - dropped, views)
+    made = _built(ctx, builds, r.asks, files)
+    built, named, views, lock = made.paths, made.named, dict(made.views), made.lock
+    links.update(made.links)
+    files |= made.kept
     files |= named
-    links.update(named_links)
+    links.update(made.named_links)
     # What nothing but the graph reads is listed by its being there.
     views.update({p: PRESENT for p in present - files})
     files |= present
@@ -7716,10 +7938,10 @@ def _version_files(root: Path, base: str, head: str) -> frozenset[str]:
 
 def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     """Whether the unit's digest differs between the commits, told without making either record:
-    where one analysis stands at both (`_carried`), it is not opaque and nothing the record's env
-    reads differs, the spec and the env are the same at both, and the records differ exactly
-    where a file the analysis lists with its blob does (one listed with its view, `views`, has
-    the analysis's view at both). Where either analysis is opaque and anything differs, the unit
+    where one analysis stands at both (`_carried`), it is not opaque and nothing the context or
+    the record's env reads differs, the spec and the env are the same at both, and the records
+    differ exactly where a file the analysis lists with its blob does (one listed with its view,
+    `views`, has the analysis's view at both) or is there at one of the two alone. Where either analysis is opaque and anything differs, the unit
     is moved: an opaque record lists every blob and gitlink of its tree, and the other record is
     either opaque too, so one of those differs, or not, so its `opaque` does. None when it cannot
     be told so, and the records decide."""
@@ -7735,10 +7957,10 @@ def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     if (before.opaque or after.opaque) and d.paths:
         COUNTS["told moved"] += 1
         return True
-    if (d.wide or before is not after or after.opaque
+    if (d.context or before is not after or after.opaque
             or not d.paths.isdisjoint(_ENV_PATHS | _version_files(root, base, head))):
         return None
-    moved = any(p not in after.views for p in d.paths & after.files)
+    moved = any(p in d.shifted or p not in after.views for p in d.paths & after.files)
     COUNTS["told moved" if moved else "told unmoved"] += 1
     return moved
 
@@ -9195,12 +9417,62 @@ def selftest() -> int:
         }
         expect("a leg's part reads its leg's rows and its form's build and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
+        elsewhere = fx6.commit({"docs/late.md": "late\n"}, None)
+        steps6 = [start, form, app_src, core_src, leaf_src, core_test, core_tests, declared, leaf_again, gated,
+                  gated_again, opened, open_again, elsewhere]
+
+        def part_at(rev: str, leg: str) -> Analysis:
+            return analyse(context(fx6.root, rev), "C1bnl", one_leg[leg])
+
+        said6 = {(a, b, leg): told(fx6.root, a, b, f"C1bnl:{one_leg[leg]}")
+                 for a, b in zip(steps6, steps6[1:]) for leg in one_leg}
+        # Red if a leg's part is told otherwise than its digests say, or not told where the change
+        # is of another package's sources, of nothing the lane reads, or of a path it adds.
+        expect("a leg whose part stands at two trees is told, as its digests say",
+               all(t is None or t == (dl(a, leg) != dl(b, leg)) for (a, b, leg), t in said6.items())
+               and all(said6[(app_src, core_src, leg)] is True for leg in one_leg)
+               and said6[(form, app_src, "core:*:0")] is False
+               and all(said6[(open_again, elsewhere, leg)] is False for leg in one_leg), said6)
+        carried6 = {(rev, leg): part_at(rev, leg) for rev in steps6 for leg in one_leg}
+        expect("some legs' parts are carried to a tree that changes a source they read",
+               carried6[(app_src, "app:*:2")] is carried6[(core_src, "app:*:2")]
+               and carried6[(core_src, "app:*:2")] is not carried6[(gated, "app:*:2")])
+        _NARROWED.clear()
+        _NARROWED_AT.clear()
+        for cache in (_LEG_REACH, _GATED_OFF):
+            cache.clear()
+        # Red if a part is carried to a tree where it is not the one made afresh: past a module
+        # its form gates off, a file a test declares it reads, its leg's row.
+        fresh6 = []
+        for (rev, leg), a in carried6.items():
+            fresh6 += [] if part_at(rev, leg) == a else [(rev[:8], leg)]
+            _NARROWED_AT.clear()
+        expect("a carried leg's part is the one made afresh", fresh6 == [], fresh6)
+        parses = [0]
+        parse_rows = row_table.parse
+
+        def counted_rows(text: str):
+            parses[0] += 1
+            return parse_rows(text)
+
+        try:
+            row_table.parse = counted_rows
+            _LEGS.clear()
+            for leg in one_leg:
+                _NARROWED.clear()
+                _NARROWED_AT.clear()
+                part_at(opened, leg)
+        finally:
+            row_table.parse = parse_rows
+        # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
+        expect("a table of legs is read once for all its parts", parses == [1], parses)
         was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
         try:
             for cache in (_LEG_REACH, _GATED_OFF):
                 cache.clear()
                 cache.most = 1
             _NARROWED.clear()
+            _NARROWED_AT.clear()
             # Red if a leg's digest counts on what its readings' caches let go of.
             expect("a leg's digest is the same where no reading of another leg is held",
                    [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
@@ -9421,6 +9693,15 @@ def selftest() -> int:
         expect("an analysis is carried to a tree with a path it asked nothing about",
                analyse(context(fx3.root, added), "G") is at_read
                and not git_tree.asks(at_read.probes, ("at", "docs/new.md")), at_read.probes)
+        # Red if a tree that adds a path makes every record of both trees.
+        expect("a unit is told unmoved by a path it asked nothing about", told(fx3.root, read, added, "G") is False
+               and digest(fx3.root, read, "G", env_reader=reader) == digest(fx3.root, added, "G", env_reader=reader))
+        back_again = analyse(context(fx3.root, quiet), "G")
+        _ANALYSIS.clear()
+        # Red if an analysis made since of another tree is the only one of the lane the run holds: the
+        # plans of one tree each carry that tree's.
+        expect("an analysis is carried from an earlier tree of the run than the latest",
+               analyse(context(fx3.root, quiet), "G") is back_again and back_again is not at_read)
         kept = {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}
         _ANALYSIS.clear()
         _LATEST.clear()
@@ -9442,6 +9723,10 @@ def selftest() -> int:
             # Red if what two analyses hold alike is held twice.
             expect("analyses that hold the same thing hold it once",
                    all(one is other for one, other in zip(back, made)), (back, made))
+            # Red if sharing what an analysis holds loses a field or changes a value.
+            apart = Analysis(*copy.deepcopy(tuple(made)))
+            expect("an analysis whose parts are shared is the same", _shared(apart) == made
+                   and all(type(a) is type(b) for a, b in zip(_shared(apart), made)))
             STORE = None
         # Red if a unit is told unmoved where its analysis stands at both trees but a file it
         # lists changed, or told at all where its analysis does not stand.
@@ -9506,6 +9791,11 @@ def selftest() -> int:
             said_then = fx_said.commit({"crates/core/no such file 2999": "here\n"}, None)
             STORE = Path(store)
             said = analyse(context(fx_said.root, said_at), "W")
+            said_again = _analyse(context(fx_said.root, said_at), "W")
+            # Red if an analysis that takes what the packages it builds read from another's
+            # reading of them (`_built`) loses what that reading asked of the tree's paths.
+            expect("an analysis of packages read before asks what reading them asked", said_again == said,
+                   [f for f, x, y in zip(Analysis._fields, said, said_again) if x != y])
             said_file = _store_file("W", _entry_key(context(fx_said.root, said_at), "W", None)[1], None)
             STORE = None
             # Red if an analysis holds each question its sources' strings ask of the tree's paths (9000
@@ -9861,6 +10151,13 @@ def selftest() -> int:
     got = tier_findings(tiered, ["P", "Q", "Z"])
     expect("an opaque lane is refused presubmit, and only that lane",
            len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
+    # Red if `--check` reads a lane of legs whole beside the legs, or leaves a lane or a leg unread.
+    units_asked = _asked_of_lanes(["C0", "C7", "C1bnl", "C1mc"],
+                                  [("C0", "a"), ("C0", "b"), ("C7", None), ("C1bnl", "core.x"), ("C1mc", None)])
+    expect("a lane parted by its legs is read by them, and any other whole",
+           {"C0", "C1mc"} <= set(runci_plan.LEG_PARTED) and not {"C7", "C1bnl"} & set(runci_plan.LEG_PARTED)
+           and units_asked == {"C0": [("C0", "a"), ("C0", "b")], "C7": [("C7", None)], "C1bnl": [("C1bnl", None)],
+                               "C1mc": [("C1mc", None)]}, units_asked)
     # Red if a program's run is not keyed by what it reads (`program_digest`): a source it does not
     # read moves its key, or a file it names, a manifest it asks cargo about, its code or its words
     # do not; or if a kept output is not read back by its key alone (`stored_output`).
@@ -10664,6 +10961,17 @@ def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> li
             for lane in opaque if lane in decls and decls[lane].tier == "presubmit"]
 
 
+def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> dict[str, list[tuple[str, str | None]]]:
+    """{lane: the (lane, part) whose analyses say what the lane reads}: a lane parted by its leg
+    ledger (`runci_plan.LEG_PARTED`) is read by its parts among `units`, which run every leg of
+    it between them, and not once more whole; any other lane whole."""
+    out: dict[str, list[tuple[str, str | None]]] = {}
+    for lane in lanes:
+        parts = [(of, part) for of, part in units if of == lane and part is not None]
+        out[lane] = parts if lane in runci_plan.LEG_PARTED and parts else [(lane, None)]
+    return out
+
+
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
     tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
@@ -10685,15 +10993,17 @@ def check(root: Path) -> int:
         units = [_split_id(u["name"]) for u in _planned(root, "HEAD")[1]]
     except (DigestError, lane_graph.GraphError, GitError):
         units = []  # the guard's own plan says why
-    analyse_all(ctx, [(lane, None) for lane in ctx.dispatch] + units)
-    for lane in ctx.dispatch:
+    asked = _asked_of_lanes(list(ctx.dispatch), units)
+    analyse_all(ctx, [pair for pairs in asked.values() for pair in pairs] + units)
+    for lane, pairs in asked.items():
         try:
-            rec = record(root, "HEAD", lane, env_reader=fixed)
+            recs = [record(root, "HEAD", lane if part is None else f"{lane}:{part}", env_reader=fixed)
+                    for _, part in pairs]
         except (DigestError, lane_graph.GraphError, KeyError) as err:
             print(f"lane_digest: FAIL -- lane {lane}: {err}", file=sys.stderr)
             failed += 1
             continue
-        if rec["opaque"]:
+        if any(rec["opaque"] for rec in recs):
             opaque.append(lane)
     for finding in tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
