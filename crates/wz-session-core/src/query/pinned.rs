@@ -217,7 +217,7 @@ impl QueryPeer {
             }
         };
         let Some(keyexpr) = keyexpr else {
-            if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
+            if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
                 arrival.owe_final(qos);
             } else {
                 arrival.close();

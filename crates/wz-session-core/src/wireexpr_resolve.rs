@@ -614,6 +614,17 @@ impl<'a, P: Storage> PeerSpaceView<'a, P> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// How many ids the peer declared that its table refused for want of room since the table
+    /// was made: a message that names one of them reads as one naming an id never declared. A
+    /// plain map and our own table bound nothing, so they refuse none.
+    pub fn refusals(&self) -> u32 {
+        match self.0.repr {
+            #[cfg(feature = "alloc")]
+            PeerSpaceRepr::Map(..) | PeerSpaceRepr::Ours(..) => 0,
+            PeerSpaceRepr::Aliases(table) => table.refusals(),
+        }
+    }
 }
 
 /// The peer's table is an own space too, from the other end of the link: a check

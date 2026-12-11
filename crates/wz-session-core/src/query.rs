@@ -3154,6 +3154,20 @@ where
 /// its replies staged and the Final it owes recorded beside them.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 impl QueryPeer {
+    /// Whether a query whose key does not resolve through `spaces` is owed a Final: when the
+    /// session answers such queries ([`Self::answers_unresolved_queries`]), and under either
+    /// value once the peer's table has refused an id the peer declared for want of room. The key
+    /// may then be one the peer did declare and only this node's bound lost, as a query past the
+    /// face's size bounds is lost to it, so the asker is told at once that nothing will come
+    /// rather than left to its own timeout. The table keeps no refused id, only their count, so a
+    /// face that has refused one answers every query whose key it cannot resolve.
+    pub fn owes_unresolved_final<PS: Storage, OS: Storage>(
+        &self,
+        spaces: &MappingSpaces<'_, PS, OS>,
+    ) -> bool {
+        self.answers_unresolved_queries() || spaces.peer().refusals() != 0
+    }
+
     /// Route an inbound `Request` through the queryable table.
     ///
     /// - Requests whose body is not `RequestVariant::CodecZenohQuery`
@@ -3545,7 +3559,7 @@ impl QueryPeer {
                 // reply before it does: upstream stamps it on the final from
                 // the same `QueryInner::qos` the replies came from.
                 let owes = outcome
-                    .owes_final(self.answers_unresolved_queries())
+                    .owes_final(self.owes_unresolved_final(&peer_keyexpr_table))
                     .then(|| crate::declare_ext_qos::read_request_qos(req));
                 match owes {
                     Some(qos) => arrival.owe_final(qos),
@@ -6577,6 +6591,70 @@ mod tests {
                 );
             } else {
                 assert!(finals.is_empty(), "none: upstream's silence");
+            }
+        }
+    }
+
+    /// A query whose key names an id the peer's table has no row for is answered with an empty
+    /// Final under either `query-unanswerable-final` value once the table has refused an id the
+    /// peer declared for want of room, and runs no queryable; before any refusal it is answered as
+    /// the session's value says. Turned red by an unresolved query that reads the session's value
+    /// alone (`owes_unresolved_final` without the table's refusals), or by a table whose refusals
+    /// the peer's half does not report (`PeerSpaceView::refusals` answering 0 for the aliases).
+    #[test]
+    fn a_query_whose_key_the_table_may_have_refused_is_owed_an_empty_final() {
+        use crate::bounded::Static;
+        use crate::id_map::{FixedIdMap, IdMap, PeerAliases};
+        use crate::policy::QueryUnanswerableFinal;
+        use crate::wireexpr_resolve::MappingSpaces;
+        let mut reg = QueryableRegistry::new();
+        reg.register("sensors/temp", |_q, responder| {
+            let _ = responder.send(AnswerParts::put(b"21.0"));
+        })
+        .expect("no quota is stated on this table");
+        let mut peer = QueryPeer::default();
+        peer.set_unanswerable_final(QueryUnanswerableFinal::None);
+        // A build whose domain holds `empty-final` alone answers every unresolved query.
+        let answers = peer.answers_unresolved_queries();
+        let messages = vec![NetworkMessage::Request(Box::new(request_query(
+            77, 99, None,
+        )))];
+        let mut aliases: PeerAliases<Static> = FixedIdMap::new();
+        for refused in [false, true] {
+            if refused {
+                aliases.count_refused();
+            }
+            let spaces = MappingSpaces::<Static, Static>::for_aliases(&aliases, None);
+            let answered = answers || refused;
+            assert_eq!(
+                peer.owes_unresolved_final(&spaces),
+                answered,
+                "refused: {refused}"
+            );
+            let mut replies = KeptReplies::new();
+            let mut finals = crate::query_rows::FinalHolds::<Static>::new_static();
+            peer.dispatch_messages(
+                &mut reg,
+                &messages,
+                spaces,
+                &mut replies,
+                &mut finals.of_link(1, 0),
+            );
+            assert!(
+                replies.is_empty(),
+                "no queryable runs on a key it cannot read"
+            );
+            if answered {
+                assert_eq!(
+                    &owed(&mut finals)[..],
+                    &[(77, QosLevel::DEFAULT)][..],
+                    "refused: {refused}: the asker is told at once that nothing will come"
+                );
+            } else {
+                assert!(
+                    finals.is_empty(),
+                    "none, nothing refused: upstream's silence"
+                );
             }
         }
     }

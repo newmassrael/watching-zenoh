@@ -279,7 +279,7 @@ impl QueryPeer {
         };
         match self.dispatch_lent(queryables, cx, lent, spaces, envelope, pending_replies) {
             Ok(outcome) => {
-                if outcome.owes_final(self.answers_unresolved_queries()) {
+                if outcome.owes_final(self.owes_unresolved_final(&spaces)) {
                     // The terminator carries the query's QoS, read by the rule
                     // the owned path reads it by.
                     arrival.owe_final(qos);
@@ -352,7 +352,7 @@ impl QueryPeer {
         let keyexpr = match resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room) {
             Ok(Some(keyexpr)) => keyexpr,
             Ok(None) => {
-                if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
+                if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
                     arrival.owe_final(qos);
                 } else {
                     arrival.close();

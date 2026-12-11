@@ -770,7 +770,9 @@ impl Default for LinkTieOrder {
 /// whose parameters or attachment are longer than the build allows is answered with that
 /// final under either value, and a query that arrives while the node has no room left to
 /// hold another final is refused and counted under either value, since the final it would
-/// owe has nowhere to wait.
+/// owe has nowhere to wait. A node that has refused an id a peer declared, for want of
+/// room, answers that peer's queries whose key it cannot resolve with that final under
+/// either value too, since the key may be one the peer did declare.
 /// Upstream: Drops a query from a peer whose key it cannot resolve (an id the peer never
 /// declared to it) before the query reaches any queryable, and sends nothing back, so the
 /// asker waits out its own timeout.
