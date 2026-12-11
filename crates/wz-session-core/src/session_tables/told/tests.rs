@@ -50,8 +50,21 @@ type Tables = SessionTables<Kept, Built>;
 
 const LINK: FaceLink = FaceLink::UNNAMED;
 
-/// Mark the declaration `row` names owed to every face, as the engine marks each declaration it
-/// makes.
+/// The faces the tests tell: the places below this one.
+const FACES: usize = 4;
+
+/// Tables whose faces at the places below [`FACES`] came up, each forgotten as the engine
+/// forgets a face as its link comes up.
+fn faces_up() -> Tables {
+    let mut tables: Tables = of_build();
+    for at in 0..FACES {
+        tables.forget_told(at);
+    }
+    tables
+}
+
+/// Mark the declaration `row` names owed to every face that came up, as the engine marks each
+/// declaration it makes.
 fn owe(tables: &mut Tables, row: DeclaredRow) {
     tables.owe_declared(row);
 }
@@ -205,7 +218,7 @@ fn tell_all(tables: &mut Tables, at: usize) -> std::vec::Vec<Owed> {
 /// was not to (`wanted`).
 #[test]
 fn the_rows_that_stand_are_walked_by_their_places() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let key = tables.declare_keyexpr("demo/k").expect("a key");
     let sub = subscribe(&mut tables, "demo/k/a");
     let filter = tables
@@ -249,7 +262,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
 /// face's bit told on another's.
 #[test]
 fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/k");
     let sub = subscribe(&mut tables, "demo/k/a");
     let filter = declare_filter(&mut tables, "demo/k/b");
@@ -283,7 +296,7 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
 /// told. Turned red by `told_entity` reading no origin.
 #[test]
 fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let own = tables
         .declare_subscriber("demo/own", Locality::SessionLocal, KeyForm::default(), 0)
         .expect("a row");
@@ -310,7 +323,7 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
 /// recording a debt no face is owed.
 #[test]
 fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let told = subscribe(&mut tables, "demo/told");
     tell_all(&mut tables, 0);
     let untold = subscribe(&mut tables, "demo/untold");
@@ -349,7 +362,7 @@ fn a_retraction_is_owed_only_to_the_faces_told_its_declaration() {
 /// declaration, or by a declaration again under the retracted id.
 #[test]
 fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let first = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     assert_eq!(owed_to(&tables, 0), None, "CONTROL: told");
@@ -384,7 +397,7 @@ fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
 /// retraction, or by a debt kept after its last face took it.
 #[test]
 fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/key");
     tell_all(&mut tables, 0);
     tell_all(&mut tables, 1);
@@ -426,7 +439,7 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
 /// retraction no face is owed, or its slot kept.
 #[test]
 fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let gone = subscribe(&mut tables, "demo/gone");
     let stays = subscribe(&mut tables, "demo/stays");
     tell_all(&mut tables, 0);
@@ -464,7 +477,7 @@ fn a_face_that_comes_up_again_is_owed_what_stands_and_no_retraction() {
 /// forget that lets go of a slot another face still holds, or that leaves one no face holds.
 #[test]
 fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let gone = subscribe(&mut tables, "demo/gone");
     subscribe(&mut tables, "demo/stays");
     tell_all(&mut tables, 0);
@@ -500,7 +513,7 @@ fn a_forgotten_face_lets_go_of_only_the_slots_no_other_face_holds() {
 /// unmarked after a forget took it out: the slot would stay kept.
 #[test]
 fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let sub = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     tables.forget_told(0);
@@ -529,7 +542,7 @@ fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
 /// declaration made, the retraction lost), or by a slot kept after it was.
 #[test]
 fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     tables.limit_to(&TableRows {
         subscribers: 3,
         ..TableRows::default()
@@ -573,7 +586,7 @@ fn every_retraction_is_held_by_its_rows_slot_in_the_order_made() {
 /// retraction was told.
 #[test]
 fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     tables.limit_to(&TableRows {
         subscribers: 2,
         queryables: 1,
@@ -617,7 +630,7 @@ fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
 /// rows alone, or by the refusal named a full table.
 #[test]
 fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     tables.limit_to(&TableRows {
         publishers: 1,
         queriers: 1,
@@ -669,7 +682,7 @@ fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
 /// told.
 #[test]
 fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     tables.limit_to(&TableRows {
         keyexprs: 1,
         ..TableRows::default()
@@ -719,7 +732,7 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 /// reading the set in the tables' order (the key's retraction first).
 #[test]
 fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/g");
     let sub = subscribe(&mut tables, "demo/g/s");
     let stays = subscribe(&mut tables, "demo/g/t");
@@ -823,7 +836,7 @@ fn a_row_set_reads_each_tables_places_apart_across_their_words() {
 /// generation.
 #[test]
 fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let first = subscribe(&mut tables, "demo/slot");
     tell_all(&mut tables, 0);
     assert_eq!(owed_to(&tables, 0), None, "CONTROL");
@@ -839,7 +852,7 @@ fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
 /// Turned red by `tell_asks` telling a row of another kind, or leaving an ask owed.
 #[test]
 fn a_face_held_to_hold_the_asks_is_owed_none_of_them() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let asks = tables
         .declare_liveliness_subscriber("demo/alive/**", false, KeyForm::default(), 0)
         .expect("a liveliness subscriber");
@@ -904,7 +917,7 @@ fn a_told_set_costs_a_row_eight_bytes_beside_its_faces() {
 #[test]
 #[cfg(feature = "declare-subscriber")]
 fn what_a_face_is_told_is_read_off_the_rows() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/told");
     let sub = subscribe(&mut tables, "demo/told/a");
     let filter = declare_filter(&mut tables, "demo/told/b");
@@ -940,7 +953,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 /// face of the set owed, or `tell_again` leaving one told.
 #[test]
 fn a_declaration_held_told_is_owed_once_it_is_told_again() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let sub = subscribe(&mut tables, "demo/later");
     let row = DeclaredRow::of(sub.handle);
     let mut faces = FaceBits::<1>::NONE;
@@ -954,7 +967,7 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
 }
 
 /// The faces marked owed are stepped through lowest first: a change of the declarations marks
-/// every face, a face found owed nothing is passed over, and a face marked alone is found again.
+/// every face that came up and no other, a face found owed nothing is passed over, and a face marked alone is found again.
 /// Tables that keep nothing of it mark none. CONTROL: the mark of every face names face 0 first.
 /// Turned red by a step that reads past a face it should name (`ToldRows::next_owing`), or by a
 /// mark of one face that marks nothing (`ToldRows::owe`).
@@ -969,12 +982,23 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     );
     assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
     tables.owe_declared(row);
+    assert_eq!(
+        tables.next_owing_face(0),
+        None,
+        "nor a declaration while no face came up"
+    );
+    for at in 0..FACES {
+        tables.forget_told(at);
+        tables.owes_nothing(at);
+    }
+    assert_eq!(tables.next_owing_face(0), None);
+    tables.owe_declared(row);
     assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
     tables.owes_nothing(0);
     tables.owes_nothing(1);
     assert_eq!(tables.next_owing_face(0), Some(2));
     assert_eq!(tables.next_owing_face(3), Some(3));
-    for at in 2..64 {
+    for at in 2..FACES {
         tables.owes_nothing(at);
     }
     assert_eq!(tables.next_owing_face(0), None);
@@ -1030,28 +1054,36 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
     );
 }
 
-/// The rows marked owed are let go of once no face may be owed anything, and not before: a face
-/// told everything leaves them marked while another may be owed. The places past the faces are
-/// owed nothing at once. The CONTROL is the mark kept while face 1 may be owed. Turned red by
-/// `settled` letting go of the marks while a face may be owed (face 1 is owed nothing), by
-/// `settled_from` clearing a place below the one it names, or by keeping the marks once none
-/// may be.
+/// The rows marked owed are let go of at the first row marked while no face may be owed
+/// anything, and not while one may be: the marks of a forget stand until then, and a row marked
+/// while a face may be owed is added to the marks. The CONTROL is every place marked once each
+/// face was told everything. Turned red by `owe_row` letting go of the marks while a face may be
+/// owed, or keeping them once none may be.
 #[test]
 fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
-    let mut tables: Tables = of_build();
-    let sub = subscribe(&mut tables, "demo/marks");
-    tables.owes_nothing_from(2);
-    assert!(tables.owes_face(1) && !tables.owes_face(2) && !tables.owes_face(63));
+    let mut tables = faces_up();
+    for at in 0..FACES {
+        tell_all(&mut tables, at);
+    }
+    let every = RowPlaces([u64::MAX; PLACE_WORDS]);
+    assert_eq!(tables.told.owed, every, "CONTROL");
+    let first = subscribe(&mut tables, "demo/marks/a");
+    let marked = |rows: &[&Declared<kind::Subscriber>]| {
+        let mut places = RowPlaces::default();
+        for row in rows {
+            let (table, place, _) = told_slot(sub_row(row)).expect("a told row");
+            places.mark(table, place, true);
+        }
+        places
+    };
+    assert_eq!(tables.told.owed, marked(&[&first]), "no face may be owed");
     tell_all(&mut tables, 0);
-    assert_ne!(tables.told.owed, RowPlaces::default(), "CONTROL");
-    assert_eq!(owed_to(&tables, 1), Some(Owed::Declared(sub_row(&sub))));
-    tell_all(&mut tables, 1);
+    let second = subscribe(&mut tables, "demo/marks/b");
     assert_eq!(
         tables.told.owed,
-        RowPlaces::default(),
-        "no face may be owed"
+        marked(&[&first, &second]),
+        "faces 1 to 3 may be owed"
     );
-    assert_eq!(owed_to(&tables, 2), None, "nor is any row");
 }
 
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
@@ -1060,7 +1092,7 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
 /// (`next_owed` not moving `from`), or that hands a retraction after a declaration.
 #[test]
 fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
-    let mut tables: Tables = of_build();
+    let mut tables = faces_up();
     let first = subscribe(&mut tables, "demo/on/a");
     let second = subscribe(&mut tables, "demo/on/b");
     let mut from = 0;
@@ -1090,19 +1122,4 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
         Some(Owed::Declared(sub_row(&third)))
     );
     assert_eq!(next(&tables, &mut from), None);
-}
-
-/// The places below a count are the faces left owed past the face table, as many as the words
-/// name. The CONTROL is no place below none. Turned red by a word's mask off by one place.
-#[test]
-fn the_faces_below_a_count_are_its_places() {
-    assert_eq!(FaceBits::<2>::below(0), FaceBits::NONE, "CONTROL");
-    let three = FaceBits::<2>::below(3);
-    assert_eq!(three.places().collect::<std::vec::Vec<_>>(), [0, 1, 2]);
-    let word = FaceBits::<2>::below(64);
-    assert!(word.has(63) && !word.has(64));
-    let past = FaceBits::<2>::below(65);
-    assert!(past.has(64) && !past.has(65));
-    assert_eq!(FaceBits::<2>::below(500), FaceBits::EVERY);
-    assert_eq!(FaceBits::<1>::below(64), FaceBits::EVERY);
 }
