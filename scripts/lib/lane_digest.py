@@ -6975,9 +6975,7 @@ def _doors(ctx: Ctx) -> list:
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
     if ctx.tree.tree not in _ASKS:
-        _ASKS[ctx.tree.tree] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(),
-                                                    runci_plan.LANE_PACKAGES, runci_plan.LANE_TOOLS,
-                                                    doors=_doors(ctx))
+        _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 
