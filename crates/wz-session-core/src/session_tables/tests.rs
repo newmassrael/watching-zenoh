@@ -13089,9 +13089,18 @@ fn stepped_by<F: RowCallbacks, P: Storage>(
         Err(at) => Err(StepFailed {
             at,
             evicted: named.told.evicted,
-            gone: named.gone,
+            gone: let_go_of_all(tables, named.holds),
         }),
     }
+}
+
+/// Let go of each of `holds`, as a caller lets go of what a refusal handed back: the
+/// declarations that went with their last hold.
+fn let_go_of_all<F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    holds: [Option<KeyexprHandle>; 3],
+) -> [Option<KeyexprGone>; 3] {
+    holds.map(|hold| hold.and_then(|hold| tables.let_go_of_keyexpr(hold)))
 }
 
 /// A declaration made: its row and what its key step took.
@@ -13157,7 +13166,7 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
         Ok(row) => Ok(StepMade { row, named }),
         Err(at) => Err(StepRefused {
             at,
-            gone: named.gone,
+            gone: let_go_of_all(tables, named.holds),
             back,
         }),
     }
@@ -13357,7 +13366,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     let mut named = stepped_by(&mut tables, ask).expect("named");
     tables.give_back_named(&mut named, (None, None));
     assert_eq!(
-        named.gone.map(|gone| gone.map(|gone| gone.told)),
+        let_go_of_all(&mut tables, named.holds).map(|gone| gone.map(|gone| gone.told)),
         [None, None, Some(false)],
         "untold: it goes with nothing to retract"
     );

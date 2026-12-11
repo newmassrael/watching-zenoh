@@ -21315,12 +21315,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tables.declare(&ask, entity, make, &mut stepped, usable)
                 }) {
                     Ok(declared) => declared,
-                    // A retired declaration a full table evicted on the way, and what the
-                    // give-back let go of last, are retracted.
+                    // A retired declaration a full table evicted on the way is retracted, and
+                    // each hold the give-back handed back let go of, as its holder's going does.
                     Err(at) => {
                         core.retract_keyexpr(stepped.told.evicted, legs);
-                        for gone in stepped.gone {
-                            core.retract_keyexpr(gone, legs);
+                        for hold in stepped.holds.into_iter().flatten() {
+                            core.let_go_of_keyexpr(hold, legs);
                         }
                         return Err(step_refusal(at));
                     }

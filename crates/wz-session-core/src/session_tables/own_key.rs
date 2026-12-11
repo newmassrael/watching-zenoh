@@ -268,9 +268,10 @@ pub struct KeyNamed {
     pub entity: EntityId,
     /// What the peers are told of the step.
     pub told: KeyTold,
-    /// The declarations a refusal's give-back let go of last, whose retractions are told after
-    /// the evicted one's ([`SessionTables::give_back_named`]).
-    pub gone: [Option<KeyexprGone>; 3],
+    /// The holds a refusal hands back for the caller to let go of, as their holders' going does,
+    /// after the evicted declaration's retraction is told: those a refused row kept and the
+    /// step's own ([`SessionTables::give_back_named`]).
+    pub holds: [Option<KeyexprHandle>; 3],
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -322,8 +323,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// a step that took nothing ([`KeyNamed::default`]): a set the session honours none of refused
     /// by name, the key admitted by the closed key gate in its role, the entity's own declaration
     /// found or made ([`Self::declare_own`]), and the entity's id where it is numbered apart.
-    /// Refused, nothing it took is held, and what went on the way is written to `named`
-    /// ([`KeyTold::evicted`], [`KeyNamed::gone`]) for the caller to tell its retraction.
+    /// Refused, what it took is given back ([`Self::give_back_named`]): the caller tells the
+    /// retraction of the declaration evicted on the way ([`KeyTold::evicted`]) and lets go of the
+    /// holds handed back ([`KeyNamed::holds`]).
     // Out of line: every kind's declaration is this one key step. What it took is written where
     // the caller keeps it, so nothing of it is laid out twice.
     #[inline(never)]
@@ -385,9 +387,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// step left it and retracted as its kind names. An entity's row callback is made of its
     /// order by `make` once, where the row is written ([`Self::declare_listener_on`]). Refused at
     /// either, what the step took is given back ([`Self::give_back_named`]), nothing is left
-    /// declared, and an entity's order stays in the caller's place as the door made it, for the
-    /// caller to let go of where it holds no lock; the caller tells the retractions the give-back
-    /// wrote to `named` ([`KeyTold::evicted`], [`KeyNamed::gone`]). Made, the declarations its key is named by are moved to the wire with it
+    /// declared once the caller lets go of the holds handed back ([`KeyNamed::holds`]), and an
+    /// entity's order stays in the caller's place as the door made it, for the caller to let go
+    /// of where it holds no lock; the caller tells the retraction of the declaration evicted on
+    /// the way ([`KeyTold::evicted`]). Made, the declarations its key is named by are moved to the wire with it
     /// ([`KeyTold::rows`]), nothing of it told yet: the caller tells the step's rows, then the
     /// entity's, and takes the row back where a client's one link refuses one
     /// ([`Self::untell_named`]).
@@ -466,12 +469,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Give back what the key step `named` took, which no peer was told, and `kept`, the holds a
     /// refused row could not give back where they lie: the own declaration it made held `Local`
     /// again (the step moves no other row to the wire: its declaration does, once the row stands),
-    /// the entity's id, and each hold let go of as its holder's going does, a declaration made now
-    /// going with nothing to retract. What went on the way is written to `named` after the
-    /// declaration the step evicted, for the caller to tell its retraction: each that went with
-    /// its last hold ([`KeyNamed::gone`]).
-    // Out of line: a refused row and a refused id give back by this one body, which writes the
-    // refusal's retractions where the caller keeps the step.
+    /// and the entity's id. Each hold it took, and each of `kept`, is written to `named`
+    /// ([`KeyNamed::holds`]) for the caller to let go of as its holder's going does, which tells
+    /// the retraction of each that goes with it, a declaration made now going with nothing to
+    /// retract.
+    // Out of line: a refused row and a refused id give back by this one body.
     #[inline(never)]
     pub fn give_back_named(&mut self, named: &mut KeyNamed, (prefix, held): HeldKeyexprs) {
         if let Some(made) = named.told.rows[0] {
@@ -481,8 +483,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.next_entity.give_back(named.entity);
         }
         let own = named.own.and_then(|own| own.row).filter(|_| named.handed);
-        for (gone, hold) in named.gone.iter_mut().zip([prefix, held, own]) {
-            *gone = hold.and_then(|hold| self.let_go_of_keyexpr(hold));
-        }
+        named.holds = [prefix, held, own];
     }
 }
