@@ -1672,33 +1672,78 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         want: usize,
         write: &dyn LentWrite,
     ) -> Lend<sce_forge_runtime::codec::CodecError> {
-        // Lent from where `acquire` wrote it, as a frame's claim lends its slot; the hold the
-        // link was resolved under is kept until the slot is sent.
-        let held = link.hold();
-        let mut lent = held
-            .as_deref()
-            .and_then(|driver| self.lease_on(link, driver, want, priority));
-        let Some(slot) = lent.as_mut() else {
-            return Lend::NoSlot;
-        };
-        // Written through the buffer the send places write their batches with, so a build has one
-        // writer of lent bytes.
-        let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
-        if let Err(why) = write.write_lent(&mut frame) {
-            return Lend::Refused(why);
+        // A link's ring of one record: reserved with no room asked (the message is the session's
+        // own, sent outside the data's room), written where it lies and committed from there.
+        #[cfg(wz_ring_place)]
+        {
+            let Some(driver) = link.hold() else {
+                return Lend::NoSlot;
+            };
+            let (_, record) = crate::link::BoxedLinkDriver::ring_reserve(
+                &*driver,
+                want,
+                reliability,
+                priority,
+                None,
+            );
+            let Some(mut record) = record else {
+                return Lend::NoSlot;
+            };
+            // Written through the buffer the send places write their batches with, so a build has
+            // one writer of lent bytes.
+            let mut frame = crate::tx_buf::SliceTxBuf::new(record.bytes_mut());
+            let written = write
+                .write_lent(&mut frame)
+                .map(|()| crate::tx_buf::TxBuf::len(&frame));
+            let len = match written {
+                Ok(len) => len,
+                Err(why) => {
+                    crate::link::BoxedLinkDriver::ring_abort(&*driver, record);
+                    return Lend::Refused(why);
+                }
+            };
+            let mut frame = ring_lend::RingFrame::new(&*driver, record, len);
+            // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
+            self.tx.emit_on_link(
+                link,
+                &[],
+                Some(&mut frame as &mut dyn LentFrame),
+                reliability,
+                priority,
+                Handover::Queued,
+            );
+            Lend::Sent
         }
-        let written = crate::tx_buf::TxBuf::len(&frame);
-        slot.advance(written);
-        // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
-        self.tx.emit_on_link(
-            link,
-            &[],
-            Some(slot as &mut dyn LentFrame),
-            reliability,
-            priority,
-            Handover::Queued,
-        );
-        Lend::Sent
+        #[cfg(not(wz_ring_place))]
+        {
+            // Lent from where `acquire` wrote it, as a frame's claim lends its slot; the hold the
+            // link was resolved under is kept until the slot is sent.
+            let held = link.hold();
+            let mut lent = held
+                .as_deref()
+                .and_then(|driver| self.lease_on(link, driver, want, priority));
+            let Some(slot) = lent.as_mut() else {
+                return Lend::NoSlot;
+            };
+            // Written through the buffer the send places write their batches with, so a build has one
+            // writer of lent bytes.
+            let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
+            if let Err(why) = write.write_lent(&mut frame) {
+                return Lend::Refused(why);
+            }
+            let written = crate::tx_buf::TxBuf::len(&frame);
+            slot.advance(written);
+            // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
+            self.tx.emit_on_link(
+                link,
+                &[],
+                Some(slot as &mut dyn LentFrame),
+                reliability,
+                priority,
+                Handover::Queued,
+            );
+            Lend::Sent
+        }
     }
 
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is

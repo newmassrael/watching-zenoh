@@ -225,12 +225,23 @@ impl RingLend {
     }
 }
 
-/// The record of a batch, handed to the emit seam that sends it: committed with the length
-/// written where the seam hands it over, and given back where it does not.
-struct RingFrame<'d, D: BoxedLinkDriver + ?Sized> {
+/// A record of a link's ring with a frame of `len` bytes written in it, handed to the emit seam
+/// that sends it: committed where the seam hands it over, and given back where it does not.
+pub(super) struct RingFrame<'d, D: BoxedLinkDriver + ?Sized> {
     driver: &'d D,
     record: Option<RingRecord>,
     len: usize,
+}
+
+impl<'d, D: BoxedLinkDriver + ?Sized> RingFrame<'d, D> {
+    /// `record` of `driver`'s ring, `len` bytes written in it.
+    pub(super) fn new(driver: &'d D, record: RingRecord, len: usize) -> Self {
+        Self {
+            driver,
+            record: Some(record),
+            len,
+        }
+    }
 }
 
 impl<D: BoxedLinkDriver + ?Sized> LentFrame for RingFrame<'_, D> {
@@ -341,11 +352,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
             self.count_lost();
             return PlaceOffer::Failed;
         };
-        let mut frame = RingFrame {
-            driver: &*driver,
-            record: Some(record),
-            len,
-        };
+        let mut frame = RingFrame::new(&*driver, record, len);
         let sent = wire.route.tx.emit_on_link(
             link,
             &[],

@@ -12918,4 +12918,50 @@ mod ring_lend {
         assert_eq!(lend.batch_counts().lost, 2);
         assert!(lend.holds_claim(&wire), "nothing claimed is left to lose");
     }
+
+    /// A transport message lent outside the data's room (a handshake message) is reserved with
+    /// no room asked, written in its record past the link's headroom and committed whole; one its
+    /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
+    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    #[cfg(all(
+        feature = "tx-lend-only",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+    ))]
+    #[test]
+    fn a_lent_transport_message_is_written_in_its_record_and_committed() {
+        use crate::transport_tx::{lent_write, Lend};
+        use sce_forge_runtime::codec::CodecError;
+        let link = Ring::new(LinkRoom::Congested);
+        let group = group(&link);
+        let route = group.route();
+        let three = lent_write(|buf| crate::tx_buf::TxBuf::append(buf, &[7, 8, 9]));
+        let sent = route.send_lent_on(
+            route.own,
+            Reliability::Reliable,
+            Priority::Control,
+            8,
+            &three,
+        );
+        assert!(
+            matches!(sent, Lend::Sent),
+            "no room asked of a congested link"
+        );
+        assert_eq!(link.committed(), [alloc::vec![7, 8, 9]]);
+        assert_eq!(
+            link.memory.lock().expect("the record")[..5],
+            [0, 0, 7, 8, 9]
+        );
+        let refused = lent_write(|_| Err(CodecError::InvalidUtf8));
+        let sent = route.send_lent_on(
+            route.own,
+            Reliability::Reliable,
+            Priority::Control,
+            8,
+            &refused,
+        );
+        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert_eq!(link.committed().len(), 1);
+    }
 }
