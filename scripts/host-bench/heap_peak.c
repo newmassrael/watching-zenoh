@@ -88,7 +88,8 @@ static void account(int64_t delta) {
 
 // --- where the blocks come from (HEAP_SITES_FILE) ---------------------------------------------------
 
-#define SITE_FRAMES 6
+// Enough for the allocator's frames and the collections' own before the function that owns a block.
+#define SITE_FRAMES 12
 // How far up the stack a block's frames are looked for, in words.
 #define SITE_SCAN_WORDS 4096
 #define SITE_RANGES 8

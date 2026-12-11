@@ -610,8 +610,10 @@ SITES_OBJECTS = ":".join(SMAPS_ARM_LIBRARIES)
 SITES_NAME = re.compile(r"r\d+-(?P<arm>[^-.]+)-(?P<transport>[^-.]+)-[bn]-[^-.]+-\d+(?:-paced\d+)?\.(?P<role>[a-z]+)"
                         + re.escape(SITES_SUFFIX))
 #: The frames of a block's site that are the allocator's and the collections' own code, which every block passes
-#: through, so the site is named by the frames after them (`site_of`).
-SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbrown::")
+#: through, so the site is named by the frames after them (`site_of`): the standard library's, and wz's own heap
+#: and its tables' columns taken on use (`wz_session_core::on_use`, `slot_map`), whose caller is the table.
+SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbrown::", "wz_heap::",
+                 "wz_session_core::on_use::", "wz_session_core::slot_map::", "<wz_session_core::slot_map::RawSlots>")
 #: The frames of a site's name past its plumbing.
 SITE_DEPTH = 3
 
@@ -649,7 +651,50 @@ def site_of(frames: list[int], symbols: list[tuple[int, int, str]]) -> str:
             named.append(symbols[at][2])
     owners = [name for name in named if not name.startswith(SITE_PLUMBING) and "CHeap" not in name]
     shown = (owners or named)[:SITE_DEPTH]
-    return " < ".join(name[:160] for name in shown) if shown else "unnamed"
+    return " < ".join(short_name(name) for name in shown) if shown else "unnamed"
+
+
+def short_name(name: str) -> str:
+    """A demangled name as a site shows it: its path, and a qualified one's (`<T as Trait>::f`), whole; each generic
+    argument of its types by the last part of its path, and theirs as `<..>`. The types every instantiation of the
+    engine repeats are left out, and a table's kind (`SlotMap<WriteFilter, ..>`) kept."""
+    base = 1 if name.startswith("<") else 0
+    out: list[str] = []
+    depth = 0
+    segment = ""
+    at = 0
+    while at < len(name):
+        char = name[at]
+        level = depth - base
+        if char == ":" and name.startswith("::", at) and level == 1:
+            segment = ""
+            at += 2
+            continue
+        if char == "<":
+            if level == 1:
+                out.append(segment)
+                segment = ""
+                out.append("<..")
+            elif level < 1:
+                out.append(char)
+            depth += 1
+        elif char == ">":
+            if level == 1:
+                out.append(segment)
+                segment = ""
+            if level <= 2:
+                out.append(char)
+            depth -= 1
+        elif level <= 0:
+            out.append(char)
+        elif level == 1:
+            if char in ", ":
+                out.append(segment + char)
+                segment = ""
+            else:
+                segment += char
+        at += 1
+    return "".join(out) + segment
 
 
 def sites_report(blocks: list[tuple[int, list[int]]],
@@ -4576,6 +4621,13 @@ def cmd_selftest() -> int:
            site_of([0x40, 0x210, 0x300], site_symbols) == "wz_session_core::table::Rows::open < z_open"
            and site_of([0x40], site_symbols).endswith("::alloc") and site_of([0x500], site_symbols) == "unnamed"
            and site_of([], site_symbols) == "unnamed")
+    expect("a site's name keeps its path and its types' kinds, and leaves out what each instantiation repeats",
+           short_name("<wz::SessionTables<a::CoopRows<b::Pico>, c::OnUse>>::declare")
+           == "<wz::SessionTables<CoopRows<..>, OnUse>>::declare"
+           and short_name("wz::lend_session::<a::IpLinks<b::X, c::Y>>") == "wz::lend_session::<IpLinks<..>>"
+           and short_name("<a::SlotMap<k::WriteFilter, r::Row<x::OnUse>> as t::Table>::insert")
+           == "<a::SlotMap<WriteFilter, Row<..>> as t::Table>::insert"
+           and short_name("z_open") == "z_open" and short_name("wz::f<a::B") == "wz::f<B")
     expect("the blocks a role held are summed by site, the most bytes first",
            sites_report(held or [], list(reversed(site_symbols)))
            == [("wz_session_core::table::Rows::open < z_open", 12288, 2), ("unnamed", 1024, 1)])
