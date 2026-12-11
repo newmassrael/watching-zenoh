@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: d59df3ec6a8ab4f77155d70a06b497a051c54bbbce7bd1341b4ffe1e2b795eab
+// source-hash: 9e1ac75b0b30b47548260ce508f36fe90d3a8691383f647d0f232ffa5efb7868
 // source: unicast_link.scxml
 
 
@@ -2642,6 +2642,10 @@ compile_error!("feature `held-slab` requires `alloc`, which this build leaves ou
 compile_error!("feature `held-tick` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "key-wire-forms", not(feature = "alloc")))]
+compile_error!("feature `key-wire-forms` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "keyexpr-declare-on-use", not(feature = "key-wire-forms")))]
+compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "alloc")))]
@@ -2776,8 +2780,8 @@ compile_error!("feature `session-unicast-accept` requires `rx-response`, which t
 compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-application-half", not(feature = "link-sets")))]
 compile_error!("feature `shared-application-half` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "shared-key-ids", not(feature = "alloc")))]
-compile_error!("feature `shared-key-ids` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "shared-key-ids", not(feature = "key-wire-forms")))]
+compile_error!("feature `shared-key-ids` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "alloc")))]
 compile_error!("feature `south-subregions` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "south-subregions", not(feature = "handshake-regions")))]

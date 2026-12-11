@@ -104,6 +104,8 @@
   <sce:feature name="interest-future" requires="interest-answer"/>
   <sce:feature name="key-matching-listener"/>
   <sce:feature name="key-set-closed"/>
+  <sce:feature name="key-wire-forms" requires="alloc"/>
+  <sce:feature name="keyexpr-declare-on-use" requires="key-wire-forms"/>
   <sce:feature name="keyexpr-dollar-star"/>
   <sce:feature name="keyexpr-includes"/>
   <sce:feature name="keyexpr-prefix"/>
@@ -204,7 +206,7 @@
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
   <sce:feature name="shared-application-half" requires="alloc link-sets"/>
-  <sce:feature name="shared-key-ids" requires="alloc"/>
+  <sce:feature name="shared-key-ids" requires="key-wire-forms"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
   <sce:feature name="storage-profile"/>
   <sce:feature name="supervision"/>
