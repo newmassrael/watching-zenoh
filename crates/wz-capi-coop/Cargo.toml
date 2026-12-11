@@ -619,7 +619,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # peer's Interest unread (`lent_interest`, `RecordActions::drops_interests`). A
 # client that only dials answers no Interest and has none of it. The `DeclareFinal` of the initial
 # interest that ends what a peer face is told when its link comes up
-# (`CoopConfig::initial_interest`) is sent by a build that listens, joins groups or answers
+# (`CoopConfig::initial_final`) is sent by a build that listens, joins groups or answers
 # (`wz_initial_final`, build.rs), as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
 # request; the engine's code reads the core's own statement of what it built (`wz_interest_answer`,

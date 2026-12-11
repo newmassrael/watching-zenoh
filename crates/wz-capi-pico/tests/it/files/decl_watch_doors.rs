@@ -240,7 +240,7 @@ unsafe fn open_watcher(world: &World, streams: &Arc<Streams>) -> Node {
 /// A peer of `world` that dials the watcher and listens on `port` of the streams, so that it
 /// ends what it replays to the watcher with the end of its initial declarations: zenoh-pico's peer
 /// pushes nothing to its first transport, which a peer that only dials has
-/// (`WireDialect::ends_a_push_with_the_initial_final`), and ends its push to any other peer so.
+/// (`InitialFinal::BesideTheFirstTransport`), and ends its push to any other peer so.
 unsafe fn open_declarer(world: &World, streams: &Arc<Streams>, port: u16) -> Node {
     let mut cfg = config();
     assert_eq!(

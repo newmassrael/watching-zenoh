@@ -84,7 +84,7 @@ fn a_client_dials_the_listener(
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             listen: vec![format!("tcp/{LISTENER_AT}")],
-            initial_interest: true,
+            initial_final: crate::InitialFinal::EveryPeerLink,
             ..client_config()
         },
         policy,
@@ -730,7 +730,7 @@ fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa2),
                 endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-                initial_interest: true,
+                initial_final: crate::InitialFinal::EveryPeerLink,
                 ..client_config()
             },
             answering(),

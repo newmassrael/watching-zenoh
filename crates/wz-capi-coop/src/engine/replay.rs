@@ -36,7 +36,7 @@
 //! that closes right after its put leaves its put behind it.
 //!
 //! The replay a link comes up with ends, when the session and the remote meet as the peer hat's
-//! two north-bound peers and the session's config says so (`CoopConfig::initial_interest`), with
+//! two north-bound peers and the session's rule says so (`CoopConfig::initial_final`), with
 //! the `DeclareFinal` of the initial interest: upstream's peer sends it to a new face right after
 //! it has propagated what it holds to it
 //! (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and a zenoh peer's
@@ -47,8 +47,8 @@
 //! peer ends its push to a new peer with it (`vendor/zenoh-pico/src/session/interest.c` @
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
 //! a client that only dials, owes no face the Final, whatever its config says. Under zenoh-pico's
-//! dialect the session's first transport, to which zenoh-pico pushes nothing, is owed none
-//! (`WireDialect::ends_a_push_with_the_initial_final`).
+//! rule the session's first transport, to which zenoh-pico pushes nothing, is owed none
+//! (`InitialFinal::BesideTheFirstTransport`).
 
 use wz_capi_port::EngineCallbacks;
 
@@ -643,10 +643,9 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
     /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): owe
     /// its peer the `DeclareFinal` of the initial interest once the replay has told it
-    /// everything when the session's config ends a push so and the two meet as the peer hat's
-    /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
-    /// none, and the session's first transport is owed none where its dialect pushes nothing to it
-    /// (`WireDialect::ends_a_push_with_the_initial_final`).
+    /// everything when the session's rule tells that link so (`CoopConfig::initial_final`, as
+    /// the open settled it) and the two meet as the peer hat's two north-bound peers. A client, a
+    /// router and a remote whose role never arrived are owed none.
     #[cfg(wz_initial_final)]
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>);
 
@@ -990,16 +989,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_initial_final)]
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
-        // The dial role's place is 0, and its link is the session's first transport where the
-        // session lists no endpoint to listen on, as zenoh-pico opens a listener it is given first.
-        let first_transport = at == 0 && self.engine.transport.endpoints.listens() == 0;
-        let owed = self.engine.config.initial_interest
-            && peer_hat == Some(true)
-            && self
-                .engine
-                .config
-                .wire_dialect
-                .ends_a_push_with_the_initial_final(first_transport);
+        let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.replay.owe_initial_final(owed);
         }

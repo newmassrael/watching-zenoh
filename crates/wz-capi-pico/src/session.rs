@@ -3044,16 +3044,14 @@ pub(crate) struct OpenRequest {
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
-/// Whether a session of this ABI ends the declarations it tells a new face with the
-/// `DeclareFinal` of the initial interest when the two meet as the peer hat's two north-bound
-/// peers, which a zenoh peer's open waits for: zenoh-pico ends its push to every peer link it adds
-/// as a peer, accepted or opened, with that Final
-/// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. Its first transport, to which it
-/// pushes nothing, is told none by the session's wire dialect
-/// (`WireDialect::ends_a_push_with_the_initial_final`).
-const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
+/// Which new face of a session of this ABI the declarations it tells are ended for with the
+/// `DeclareFinal` of the initial interest, when the two meet as the peer hat's two north-bound
+/// peers: zenoh-pico ends its push to every peer link it adds as a peer, accepted or opened, with
+/// that Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
+/// first transport, and sends none in client mode, which the rule does not either.
+const INITIAL_FINAL: wz_capi_coop::InitialFinal =
+    wz_capi_coop::InitialFinal::BesideTheFirstTransport;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
 /// session on one (`time_base`), so an open the program has not reported up is given up when the
@@ -5053,8 +5051,8 @@ unsafe fn open_on_coop(
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, but over its first transport (see the flag).
-                initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
+                // after its replay, but over its first transport (see the rule).
+                initial_final: INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,

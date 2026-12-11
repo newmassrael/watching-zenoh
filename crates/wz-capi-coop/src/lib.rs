@@ -474,7 +474,7 @@ pub use engine::ProgramTaskRefused;
 pub use engine::RuntimeVariableRefused;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
-    CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
+    CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, InitialFinal,
     KeyWireFormRefused, LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError,
     OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
     SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,

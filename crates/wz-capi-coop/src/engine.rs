@@ -597,6 +597,60 @@ pub enum DialSet {
     Every,
 }
 
+/// Which of a session's peer links is told the `DeclareFinal` of the initial interest once the
+/// replay of the session's declarations has told it everything ([`CoopConfig::initial_final`]):
+/// the rule of the API the session is opened through, which the ABI states. A link is told it only
+/// where the session and its remote meet as the peer hat's two north-bound peers
+/// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
+/// joins groups or answers Interests (`wz_initial_final`, build.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum InitialFinal {
+    /// No link is told it.
+    #[default]
+    NoLink,
+    /// Every peer link, dialled or taken off a port, as zenoh's peer tells every new face
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`): what a zenoh
+    /// peer's open waits for before it returns.
+    EveryPeerLink,
+    /// Every peer link but the session's first transport, as zenoh-pico's peer: it opens a
+    /// listener it is given first (`vendor/zenoh-pico/src/net/session.c` @
+    /// `// First, try to open the optional listen locator.`), its first transport with no push
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),`),
+    /// and ends with the Final the push to a peer it adds beside that transport alone, by a dial
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `(void)_z_interest_push_declarations_to_peer(`)
+    /// or an accept (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+    /// The open settles which link that is, once, as zenoh-pico's does: a port it listened on is
+    /// the first transport, and every peer link is told the Final; with none, the dial role's link
+    /// is, and it alone is told none.
+    BesideTheFirstTransport,
+}
+
+impl InitialFinal {
+    /// The rule once the open has listened on a port: the port is the first transport, so every
+    /// peer link is told the Final.
+    #[cfg(feature = "listen")]
+    pub(crate) const fn past_a_listener(self) -> Self {
+        match self {
+            Self::BesideTheFirstTransport => Self::EveryPeerLink,
+            other => other,
+        }
+    }
+
+    /// Whether the peer link of the face at place `at` is told the Final: the dial role's face is
+    /// the first place, its link the first transport while the rule is still
+    /// [`Self::BesideTheFirstTransport`] after the open.
+    #[cfg(wz_initial_final)]
+    pub(crate) const fn owes(self, at: usize) -> bool {
+        match self {
+            Self::NoLink => false,
+            Self::EveryPeerLink => true,
+            Self::BesideTheFirstTransport => at != 0,
+        }
+    }
+}
+
 /// How the open goes on past an endpoint it does not open at once, as zenoh-pico's config states
 /// it (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`): how long
@@ -747,17 +801,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`wz_session_core::process_limits`): the snapshot the process holds, taken by the open of
     /// an ABI that holds one, and `ProcessRows::BUILD` for an ABI that states none.
     pub process_rows: ProcessRows,
-    /// Whether a link that comes up to a remote this session meets as the peer hat's two
-    /// north-bound peers is ended, once the replay of the session's declarations has told it
-    /// everything, with the `DeclareFinal` of the initial interest
-    /// (`wz_session_core::extbound::sends_initial_interest_final`): what a zenoh peer's open
-    /// waits for before it returns. The tokio engine's `OpenStance::initial_interest`, chosen by
-    /// the calling ABI for both engines alike; any other pair is sent none either way. The Final
-    /// is the answer to the Interest the peer hat acts as if the face had sent, which a build that
-    /// listens sends whether or not it answers its peers' Interests (`interest-answer`), as
-    /// zenoh-pico's peer ends its push to a new peer with it; a build that does neither, a client
-    /// that only dials, sends it to no face whatever this says.
-    pub initial_interest: bool,
+    /// Which link that comes up to a remote this session meets as the peer hat's two north-bound
+    /// peers is ended, once the replay of the session's declarations has told it everything, with
+    /// the `DeclareFinal` of the initial interest ([`InitialFinal`]): the rule of the API the
+    /// session is opened through, which the ABI states; any other pair is sent none either way.
+    /// The Final is the answer to the Interest the peer hat acts as if the face had sent, which a
+    /// build that listens sends whether or not it answers its peers' Interests
+    /// (`interest-answer`); a build that does neither, a client that only dials, sends it to no
+    /// face whatever this says. The open settles the rule once, by the ports it listened on.
+    pub initial_final: InitialFinal,
     /// How the session reads which reply keys a query accepts, on its gets, its liveliness
     /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
     /// through, which the ABI states and no configuration moves.
@@ -1034,7 +1086,7 @@ impl CoopConfig {
             node_clock,
             limits,
             process_rows,
-            initial_interest,
+            initial_final,
             reply_keys,
             wire_dialect,
             liveliness_to_self,
@@ -1080,7 +1132,7 @@ impl CoopConfig {
             node_clock,
             limits,
             process_rows,
-            initial_interest,
+            initial_final,
             reply_keys,
             wire_dialect,
             liveliness_to_self,
@@ -10643,9 +10695,10 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// (`Self::listen_again_pace`), and one whose retry is none, or that no retry mends (an
     /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
     /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `// try to add listener and exit immediately without retry`).
+    /// `// try to add listener and exit immediately without retry`). Whether it listens on the
+    /// port now.
     #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize);
+    fn listen_behind(&mut self, row: usize) -> bool;
 
     /// Open a listen locator, a port or a group, by `open`, again at the pace of the open's
     /// persistence (`OpenPersistence::listen`) while the network refuses it (`by_network`) and
@@ -10794,7 +10847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             for row in 0..self.engine.transport.endpoints.listens() {
                 #[cfg(feature = "listen-in-background")]
                 if !persistence.listen_required && self.engine.policy.listen_in_background() {
-                    self.listen_behind(row);
+                    kept |= self.listen_behind(row);
                     continue;
                 }
                 let listened = self.listen_retrying(
@@ -10808,6 +10861,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Err(why) if persistence.listen_required => return Err(why.into()),
                     Err(why) => passed = Some(why),
                 }
+            }
+            // The first transport is settled here, before the first dial, as zenoh-pico opens a
+            // listener it is given before its connect locators.
+            if kept {
+                self.engine.config.initial_final =
+                    self.engine.config.initial_final.past_a_listener();
             }
             let opens_else = self.engine.transport.endpoints.dials() > 0
                 || !self.engine.config.groups.is_empty();
@@ -10826,13 +10885,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize) {
+    fn listen_behind(&mut self, row: usize) -> bool {
         let Err(refused) = self.engine.transport.listen_row(row) else {
-            return;
+            return true;
         };
         if !matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
         {
-            return;
+            return false;
         }
         let now_us = self.now_us();
         if let Some((pace, again_us)) = self.listen_again_pace(None, now_us) {
@@ -10841,6 +10900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .links
                 .listen_again_at(row, pace, again_us);
         }
+        false
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
