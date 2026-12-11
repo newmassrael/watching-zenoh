@@ -4989,8 +4989,8 @@ mod lent_control_order {
     /// (`SessionLinkActions::set_tells_its_end`) as it leaves ahead of a told end's Close: the
     /// tell writes the open batch to the link before the send gate closes, so the drain that ends
     /// the link carries it. The CONTROL is the put staged in the link's one slot. Turned red by an
-    /// untold end that closes the gate over an open batch (`flush_ahead_of_an_untold_end`), whose
-    /// data no later turn writes.
+    /// untold end that closes the gate over an open batch, whose data no later turn writes
+    /// (`SessionLinkActions::tell_link_end`).
     #[test]
     fn what_is_staged_leaves_ahead_of_an_end_that_says_nothing() {
         let link = Arc::new(OneSlotLink {

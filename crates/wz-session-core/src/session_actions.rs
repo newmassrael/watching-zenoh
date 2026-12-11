@@ -17501,24 +17501,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::set_tells_its_end`]) is handed no Close, and what is staged leaves all the same. A
     /// link whose gate is closed already was told, by this or by the machine's own close, or was
     /// lost: it is told nothing again.
+    // Out of line: a tell, a close's turn and an end each reach it, and one copy serves them.
+    #[inline(never)]
     pub fn tell_link_end(&self, reason: CloseReason) {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
-        if self.tells_its_end() {
-            self.send_close_with_reason(reason);
-        } else {
-            self.flush_ahead_of_an_untold_end();
-        }
-        self.link.tx.transport_available.close();
-    }
-
-    /// What is staged leaves ahead of an end that says nothing, as a told end flushes it ahead of
-    /// its Close ([`Self::send_close_with_reason`]): the link writes what it holds before its
-    /// stream ends, said or not. Nothing in a build that stages no batch.
-    fn flush_ahead_of_an_untold_end(&self) {
+        // What is staged leaves ahead of the end whether a Close follows it or not, as the Close's
+        // own send drains it first (`Self::send_close_with_reason`).
         #[cfg(feature = "transport-batching")]
         self.flush_open_batch();
+        #[cfg(feature = "codec-close")]
+        if crate::runtime_cell::FlagCell::load(&self.tells_its_end, Ordering::Relaxed) {
+            self.write_close_on_this_link(reason as u8);
+        }
+        #[cfg(not(feature = "codec-close"))]
+        let _ = reason;
+        self.link.tx.transport_available.close();
     }
 
     /// Have an end of this link asked from outside the session machine ([`Self::tell_link_end`],
@@ -17534,19 +17533,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::runtime_cell::FlagCell::store(&self.tells_its_end, tells, Ordering::Relaxed);
         #[cfg(not(feature = "codec-close"))]
         let _ = tells;
-    }
-
-    /// Whether an end of this link asked from outside the session machine tells its peer with a
-    /// Close ([`Self::set_tells_its_end`]).
-    fn tells_its_end(&self) -> bool {
-        #[cfg(feature = "codec-close")]
-        {
-            crate::runtime_cell::FlagCell::load(&self.tells_its_end, Ordering::Relaxed)
-        }
-        #[cfg(not(feature = "codec-close"))]
-        {
-            false
-        }
     }
 
     /// End this link from outside the session machine as the machine's own close ends it: the
