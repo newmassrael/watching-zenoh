@@ -127,6 +127,19 @@ Tests that read it: wz-session-core `send_place`, `transport_tx`, `session_actio
 `tx_expiry`, `atomic_tx`, `compression`; lanes: the two crates' suites, Layer E, the pico
 upstream API tests on wz, the put's speed rows of the MCU matrix.
 
+### 4.3 S3-4: one thread on one link waits on its link
+
+A send whose link has no room waits with nothing of the session held, so that the thread that
+reads may take what it needs to answer its peer, and goes on by passes over the faces that had none
+(`Session::passes_until_room`, `Session::on_dial_unheld`). A build of one thread whose only face is
+the dial role's (`wz_dial_alone` without `threads`) has no such thread: nothing runs while the send
+waits, whatever it holds, and the set of faces is one face. There the send keeps its face's place
+and waits on that one link, within the same deadline, and the passes, the set and the line it stands
+in are not built. The send's outcomes stay: a droppable message is dropped once its wait is spent, a
+blocking one expires, a callback's send inside a read waits for nothing.
+
+Estimate: 1,200 to 2,500 in the client, none elsewhere.
+
 ## 5. Order
 
 Every S2 and S3 step meets a lane in flight, function by function (section 3.3 and 4.2), so none

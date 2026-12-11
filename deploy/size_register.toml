@@ -910,8 +910,8 @@ id = "S3-1a"
 title = "the leg borrows the publication; leg_of names the key alone"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "perfput-1210"
+status = "folded"
+into = ["S3-1e"]
 families = ["publish-tx"]
 cases = ["*"]
 owner = "perfput"
@@ -921,12 +921,25 @@ id = "S3-1b"
 title = "the decision is the record"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "perfput-1210"
+status = "folded"
+into = ["S3-1e"]
 families = ["publish-tx"]
 cases = ["*"]
 owner = "perfput"
 after = ["S3-1a"]
+
+[[step]]
+id = "S3-4"
+title = "one thread on one link waits on its link, with no passes"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.3"
+status = "branch"
+branch = "sized-gap2-1211"
+families = ["publish-tx"]
+cases = ["pico-client-coop-nostd"]
+owner = "sized-1210"
+estimate = [1200, 2500]
+after = ["S3-1b"]
 
 [[step]]
 id = "S3-1c"
@@ -946,8 +959,8 @@ id = "S3-1d"
 title = "a prepared put's passes after its first are the put's own"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "6"
-status = "branch"
-branch = "putsize-1211"
+status = "folded"
+into = ["S3-1e"]
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd"]
 owner = "perfput"
@@ -958,11 +971,13 @@ id = "S3-1e"
 title = "a send's wait for room is one walk of the lines and one hold of the links"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "7"
-status = "branch"
-branch = "putsize-1211"
+status = "landed"
+commit = "69c9991abb"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "perfput"
+# The five steps S3-1a to S3-1e landed and were measured as one.
+measured = ["pico-api-coop-nostd=-1454", "pico-client-coop-nostd=-30"]
 after = ["S3-1d"]
 
 [[step]]
@@ -1807,6 +1822,10 @@ about = "the twin's excess sorted into just cost, stronger contract and structur
 [[document]]
 path = "docs/size/readings/open-questions.md"
 about = "questions the rows raise that no step answers: the peer reference's query doors, a store reason"
+
+[[document]]
+path = "docs/size/readings/gap-2026-12-11.md"
+about = "The client's gap under the ruler of 2026-12-12: where it is, what grew, and the share no step pays"
 
 [[document]]
 path = "docs/size/readings/session-job-closure.md"
