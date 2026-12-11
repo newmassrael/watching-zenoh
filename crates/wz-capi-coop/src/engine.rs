@@ -7111,6 +7111,14 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
     released: bool,
+    /// Whether a link of a session that is not a client came up once: its transport stands from
+    /// then until the close, with no link in it, as zenoh-pico's peer keeps its unicast transport
+    /// past the last peer it drops, which it clears only at its close
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone).
+    /// A client's transport is its link's, which it loses with the link
+    /// (`Session::has_transport`).
+    transport_stood: bool,
     /// What the write filters' verdicts were last published at ([`Self::publish_verdicts`]),
     /// `None` before the first and after a filter's plain way or node was kept: a hold that
     /// moved none of it publishes nothing.
@@ -13419,6 +13427,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish(&self.faces, at);
+        if self.engine.config.whatami != WhatAmI::Client {
+            self.engine.transport_stood = true;
+        }
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -14567,6 +14578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
+            addr_of_mut!((*at).engine.transport_stood).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
@@ -14716,6 +14728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
+                        transport_stood: _,
                         verdicts_at: _,
                         plans_at: _,
                         let_go_at: _,
@@ -15603,7 +15616,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
     /// with no transport. A transport is what the batch doors ask of the session too
     /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group joined, so a
-    /// session that only joins a group takes a write once the group is joined. A declaration is
+    /// session that only joins a group takes a write once the group is joined, and, for a session
+    /// that is not a client, a link that came up once, so a peer takes a write after its last
+    /// link is lost. A declaration is
     /// not a write: the session's tables keep it, and the link that comes up is told it as a link
     /// that comes up again is. `false` in any other session.
     pub fn write_unlinked(&self) -> bool {
@@ -23873,12 +23888,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
             return !self.closed.load(Ordering::Acquire);
         }
+        // A peer's transport stands past its last link once one came up; a client's is its link's.
         self.live().is_some_and(|core| {
-            core.0.engine.transport.holds_transport(
-                &core.0.faces,
-                #[cfg(feature = "group")]
-                core.0.engine.groups.joins(),
-            )
+            core.0.engine.transport_stood
+                || core.0.engine.transport.holds_transport(
+                    &core.0.faces,
+                    #[cfg(feature = "group")]
+                    core.0.engine.groups.joins(),
+                )
         })
     }
 

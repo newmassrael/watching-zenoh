@@ -111,6 +111,80 @@ fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
     });
 }
 
+/// A peer that lost the only link it held keeps its transport until its close, as zenoh-pico's
+/// peer keeps its unicast transport with no peer in it, which its batch doors and its writes take
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,` and `vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, each of which passes over an empty list of peers):
+/// the session holds a transport after the loss, its close holds none, and a session its program
+/// drives takes a write after the loss. The CONTROL is the transport while the link is up, and the
+/// driven session's write refused before its link first came up, counted once. Turned red by a
+/// transport read off the links up alone (`Session::has_transport`), which a peer that dials and
+/// listens on no port has none of once its link is lost.
+#[test]
+fn a_peer_keeps_its_transport_past_the_loss_of_its_only_link() {
+    each_seed(|seed| {
+        let peer_config = |sim: &Sim| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        };
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let peer = sim.open(peer_config(&sim));
+        assert!(
+            peer.has_transport(),
+            "CONTROL: seed {seed:#x}: the peer's link is up"
+        );
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&peer, "the peer's link to go", || peer.faces_up() == 0);
+        assert!(
+            !SessionDrive::is_closed(&*peer),
+            "seed {seed:#x}: the peer's session goes on"
+        );
+        assert!(
+            peer.has_transport(),
+            "seed {seed:#x}: the peer's transport stands with no link in it"
+        );
+        SessionDrive::close(&*peer);
+        assert!(
+            !peer.has_transport(),
+            "seed {seed:#x}: a closed session holds no transport"
+        );
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let driven = sim.open_begun(peer_config(&sim));
+        assert!(
+            driven.write_unlinked(),
+            "CONTROL: seed {seed:#x}: a write before the link first came up is refused"
+        );
+        sim.steps_until(&driven, 0, "the driven peer's link to come up", || {
+            driven.faces_up() == 1
+        });
+        router.send(Command::Close);
+        drop(router);
+        sim.steps_until(&driven, 0, "the driven peer's link to go", || {
+            driven.faces_up() == 0
+        });
+        assert!(
+            !SessionDrive::is_closed(&*driven),
+            "seed {seed:#x}: the driven peer's session goes on"
+        );
+        assert!(
+            !driven.write_unlinked(),
+            "seed {seed:#x}: a write once the transport stood is taken"
+        );
+        assert_eq!(
+            driven.take_writes_not_sent(),
+            1,
+            "seed {seed:#x}: only the write before the link came up is counted"
+        );
+        SessionDrive::close(&*driven);
+    });
+}
+
 /// Declare the entity `order` makes on `key` of `engine`.
 fn declare(engine: &SimEngine, key: &str, order: EntityOrder) -> EntityRow {
     engine

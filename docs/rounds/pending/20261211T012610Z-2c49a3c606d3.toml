@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer keeps its transport from its first link to its close.
+'''
+changes = '''
+- test(capi-coop): A peer keeps its transport past its only link's loss.
+- fix(capi-coop): Keep a peer's transport from its first link to close.
+- test(capi-coop): Cite lines zenoh-pico holds once in peer-loss tests.
+- docs(design): Anchor the size ledger note's upstream citations.
+- test(capi-pico): Gate the peer-loss test on the link it opens.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
