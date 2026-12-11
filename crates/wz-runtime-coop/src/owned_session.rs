@@ -30,9 +30,7 @@ use {
     crate::held_gates::{ClaimRefused, GatesFull, Owed, SessionKey},
     crate::ip_link::OwnedLink,
     crate::link_cells::{release_owned, CellRc, HeapCells, HeapHalves},
-    crate::session_drive::{
-        DefaultRouter, OpenedLink, RxPathCounts, SessionDriveConfig, SessionPump,
-    },
+    crate::session_drive::{DefaultRouter, OpenedLink, SessionDriveConfig, SessionPump},
     crate::session_runtime::{CoopActions, EntropyOf, SessionHandle},
     crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime},
     core::mem::MaybeUninit,
@@ -41,6 +39,7 @@ use {
     wz_session_core::link::HeapRefused,
     wz_session_core::session_actions::SessionLinkActions,
     wz_session_core::session_init_params::SessionInitParams,
+    wz_session_core::unicast_rx::UnicastRx,
 };
 
 /// A session's actions and a count on the gate table every send of them resolves the session's
@@ -473,10 +472,10 @@ where
         self.pump.runtime()
     }
 
-    /// The units the session dispatched so far, by the path they took
-    /// ([`SessionPump::rx_path_counts`]).
-    pub fn rx_path_counts(&self) -> RxPathCounts {
-        self.pump.rx_path_counts()
+    /// The session's receive ([`SessionPump::receive`]): what a build that counts the paths of
+    /// the units it read reads them off (`UnicastRx::path_counts`).
+    pub fn receive(&self) -> &UnicastRx<DefaultRouter> {
+        self.pump.receive()
     }
 
     /// The session's reassembly Router ([`SessionPump::reassembly`]), and through it the arena

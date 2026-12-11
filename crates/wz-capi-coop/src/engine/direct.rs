@@ -14595,7 +14595,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: usize,
     ) -> Option<wz_session_core::unicast_rx::RxPathCounts> {
         let face = self.direct.get(row)?;
-        self.with_slot(face, |slot| pump_of(slot).map(|pump| pump.rx_path_counts()))
+        self.with_slot(face, |slot| {
+            pump_of(slot).map(|pump| pump.receive().path_counts())
+        })
     }
 
     /// Run `f` on the reassembly Router of the face at row `row` of the face table, with the time

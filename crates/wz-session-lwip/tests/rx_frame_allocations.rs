@@ -616,9 +616,9 @@ fn a_fragment_a_session_that_does_not_reassemble_reads_is_counted_as_control() {
     // The same SN and payload as a final reliable fragment (no M flag).
     let mut fragment = frame;
     fragment[0] = wire_const::T_MID_FRAGMENT | wire_const::FLAG_T_FRAGMENT_R;
-    let before = pair.acceptor.rx_path_counts();
+    let before = pair.acceptor.receive().path_counts();
     let _ = pair.turn(&fragment);
-    let after = pair.acceptor.rx_path_counts();
+    let after = pair.acceptor.receive().path_counts();
     assert_eq!(
         (
             after.in_place - before.in_place,
@@ -636,7 +636,7 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
     let link = Rc::new(link);
     let mut pair = Pair::establish(&link, 7491);
 
-    let paths_before = pair.acceptor.rx_path_counts();
+    let paths_before = pair.acceptor.receive().path_counts();
     let idle = pair.idle_turn();
     let (one, puts) = pair.frame_turn(1);
     assert_eq!(puts.len(), 1);
@@ -666,7 +666,7 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
          it lies, a Put costs the heap nothing"
     );
     // Every frame was read where the socket held it; none was copied.
-    let after = pair.acceptor.rx_path_counts();
+    let after = pair.acceptor.receive().path_counts();
     assert_eq!(
         (
             after.in_place - paths_before.in_place,
@@ -1094,9 +1094,9 @@ mod fragments {
             // Chains from two fragments (the last one byte) to one per byte.
             for chunk in [body.len() - 1, body.len() / 2, 7, 3, 2, 1] {
                 let chain = chain_of(&pair, &body, chunk);
-                let before = pair.acceptor.rx_path_counts();
+                let before = pair.acceptor.receive().path_counts();
                 let (costs, tally, delivered, at) = send(&mut pair, &chain);
-                let after = pair.acceptor.rx_path_counts();
+                let after = pair.acceptor.receive().path_counts();
                 std::println!(
                     "{puts} Put(s) in {} fragment(s) of {chunk}: allocations per turn {costs:?}",
                     chain.len()
@@ -1248,9 +1248,9 @@ mod fragments {
         );
 
         // The first fragment again: its SN is the one the gate last took.
-        let before = pair.acceptor.rx_path_counts();
+        let before = pair.acceptor.receive().path_counts();
         let (_, tally, delivered, _) = send(&mut pair, &chain[..1]);
-        let after = pair.acceptor.rx_path_counts();
+        let after = pair.acceptor.receive().path_counts();
         assert_eq!(
             (delivered.len(), tally.sn_rejected, tally.fragment_in_place),
             (0, 1, 0),

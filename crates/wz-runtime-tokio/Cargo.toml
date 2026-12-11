@@ -2204,6 +2204,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # AP has no image-size budget the dyn-buffer encoders could break.
 # `action-trace`: the session machine's action counters, which this crate's
 # tests and the runners built on it read (`trace_snapshot`).
+# `rx-path-counts`: the paths the receive in place read each unit by (`face_pump`'s tests).
 # `south-subregions`: the partitioned south a node reads from `gateway/south`
 # (`zenoh_config`, `RouterForwarder::with_south_partition`).
 # `handshake-regions`: the region name and the bound of each handshake, which this runtime's nodes
@@ -2225,7 +2226,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # The reading of a socket's `std::io::Error` into why its link went, the table the cooperative
 # engine reads its host's numbers through too.
 wz-link-cause = { path = "../wz-link-cause", features = ["std"] }
-wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "declaration-sync-watch", "link-admission", "shared-application-half"] }
+wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "declaration-sync-watch", "link-admission", "shared-application-half"] }
 # The admin space a node answers from (§5.23): the `local_data` view, every admin leg and the
 # config-write decoder, the server layer's (server-layer split, step 7). Pulled by
 # `adminspace-core`, which every admin feature here composes.

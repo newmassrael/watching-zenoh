@@ -2598,9 +2598,8 @@ mod unit_walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod transport_timers;
 
-// The receive half of a unicast session's transport, as one value: the reassembly Router, the
-// record buffer and the path counts of a receive in place (`rx-in-place`), which a driver hands
-// bytes and the time. Gated like [`drive`], whose dispatch it sequences.
+// The receive half of a unicast session's transport, as one value: the reassembly Router and the
+// record buffer of a receive in place (`rx-in-place`), which a driver hands bytes and the time. Gated like [`drive`], whose dispatch it sequences.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod unicast_rx;
 

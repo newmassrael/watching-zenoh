@@ -179,6 +179,7 @@
   <sce:feature name="rx-control"/>
   <sce:feature name="rx-in-place" requires="codec-frame"/>
   <sce:feature name="rx-lent-only"/>
+  <sce:feature name="rx-path-counts"/>
   <sce:feature name="rx-push"/>
   <sce:feature name="rx-response"/>
   <sce:feature name="rx-shared-bytes" requires="alloc"/>
