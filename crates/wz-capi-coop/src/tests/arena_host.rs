@@ -223,6 +223,7 @@ mod resident {
     use core::alloc::Layout;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::collections::BTreeMap;
 
     use wz_host_sync::pages;
     use wz_runtime_posix::host;
@@ -230,8 +231,8 @@ mod resident {
     use wz_session_core::WhatAmI;
 
     use super::super::{config_zid, host_links, Engine, LOOPBACK};
-    use super::{host_plan, listener_config};
-    use crate::arena::ArenaMemory;
+    use super::{host_plan, listener_config, pico_preset_limits};
+    use crate::arena::{ArenaMemory, ArenaPlan};
     use crate::{CoopConfig, OpenKeyIds};
 
     /// The system's fresh pages, said zero or not as `zeroed` states, keeping where the block
@@ -291,16 +292,20 @@ mod resident {
         "link transmit slots",
     ];
 
-    /// A peer that listens with the faces and handshakes the build admits, on the largest batch
-    /// it admits, so the tables of buffers span many pages.
-    fn listening() -> CoopConfig {
-        let limits = SessionLimits::defaults();
+    /// A peer that listens with the faces and handshakes `limits` admit, on the largest batch
+    /// they admit, so the tables of buffers span many pages.
+    fn listening_under(limits: SessionLimits) -> CoopConfig {
         CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0x6e),
             batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
-            ..listener_config(limits).expect("the build admits its own faces")
+            ..listener_config(limits).expect("the limits admit their own faces")
         }
+    }
+
+    /// [`listening_under`] the build's own limits.
+    fn listening() -> CoopConfig {
+        listening_under(SessionLimits::defaults())
     }
 
     /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
@@ -350,6 +355,346 @@ mod resident {
         read.into_iter()
             .map(|pair| pair.expect("the plan lays each table out"))
             .collect()
+    }
+
+    /// Fresh pages said zero, kept apart from [`SAID_ZERO`] so the record of the rows reads
+    /// the block of its own opens whatever other test runs beside it.
+    static RECORDING_ROWS: Recorded = Recorded::new(true);
+
+    /// The resident bytes of a block by the row each resident page is counted in: the row whose
+    /// span holds the page's first byte, `rows` each its offset from the block's start and its
+    /// span, one after another in the order the open lent them. A page that starts before the
+    /// first row (the session's image ahead of its arena) or past the last is counted in the
+    /// first figure. A row whose bytes lie on a page that starts in the row before it is not
+    /// counted for that page, so the figures sum to the block's resident bytes, none twice.
+    fn resident_by_row(
+        rows: &[(usize, usize)],
+        resident: &[bool],
+        page: usize,
+    ) -> (usize, Vec<usize>) {
+        let mut outside = 0_usize;
+        let mut by_row = std::vec![0_usize; rows.len()];
+        for (index, _) in resident.iter().enumerate().filter(|(_, held)| **held) {
+            let start = index.saturating_mul(page);
+            // The rows lie in ascending order: the one that holds `start` is the last that
+            // starts at or before it, when `start` is inside its span.
+            let after = rows.partition_point(|(from, _)| *from <= start);
+            let holder = after
+                .checked_sub(1)
+                .and_then(|at| rows.get(at).map(|row| (at, *row)))
+                .filter(|(_, (from, span))| start < from.saturating_add(*span));
+            match holder.and_then(|(at, _)| by_row.get_mut(at)) {
+                Some(sum) => *sum = sum.saturating_add(page),
+                None => outside = outside.saturating_add(page),
+            }
+        }
+        (outside, by_row)
+    }
+
+    /// Whether each page of the last block `memory` gave is resident, in order.
+    fn resident_pages(memory: &Recorded) -> Vec<bool> {
+        let (base, block) = (
+            memory.block[0].load(Ordering::SeqCst),
+            memory.block[1].load(Ordering::SeqCst),
+        );
+        let page = pages::page_bytes();
+        (0..block.div_ceil(page))
+            .map(|index| {
+                let at = NonNull::new(base.saturating_add(index.saturating_mul(page)) as *mut u8)
+                    .expect("a page of the block");
+                pages::resident_bytes(at, page).expect("the system states the block's pages") > 0
+            })
+            .collect()
+    }
+
+    /// Pages are counted in the row whose span holds their first byte; a page before the first row
+    /// or past the last is counted beside the rows, and a page not resident in none. The CONTROL is
+    /// the first row, whose bytes lie on the resident first page and which is counted none of it,
+    /// since that page starts before it. Turned red by a page counted in a row that does not hold
+    /// its first byte, counted twice, or not counted at all.
+    #[test]
+    fn a_resident_page_is_counted_in_the_row_that_holds_its_first_byte() {
+        const PAGE: usize = 4096;
+        let rows = [(100, 50), (150, 8_000), (8_150, 8_000)];
+        // Pages 0 (before the first row), 1 (in the second), 3 (in the third) and 4 (past the
+        // last) are resident; page 2 is not.
+        let resident = [true, true, false, true, true];
+        let (outside, by_row) = resident_by_row(&rows, &resident, PAGE);
+        assert_eq!(by_row, std::vec![0, PAGE, PAGE]);
+        assert_eq!(
+            outside,
+            2 * PAGE,
+            "the page before the rows and the one past them"
+        );
+        assert_eq!(
+            outside + by_row.iter().sum::<usize>(),
+            resident.iter().filter(|held| **held).count() * PAGE,
+            "every resident page is counted once"
+        );
+        let (none, empty) = resident_by_row(&[], &resident, PAGE);
+        assert!(empty.is_empty());
+        assert_eq!(
+            none,
+            4 * PAGE,
+            "with no row every resident page is beside the rows"
+        );
+        let (still, unread) = resident_by_row(&rows, &[false; 5], PAGE);
+        assert_eq!(
+            (still, unread),
+            (0, std::vec![0, 0, 0]),
+            "no page resident, none counted"
+        );
+    }
+
+    /// What an open of a listener over the system's fresh pages makes resident of its block, row
+    /// by row and by the limit that sizes each row, at the build's own limits and at the pico
+    /// preset's: the rows the open writes before any of them is used, which a row written when it
+    /// is first taken would leave unwritten (`docs/c-abi-migration/base-rss.md`, L3), and the
+    /// share each limit has of what the arena reserves and of what it holds resident. Run under the
+    /// limits and the features of the build to read, with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement: prints the rows an open writes, by row and by limit"]
+    fn print_the_rows_an_open_writes_by_row_and_by_limit() {
+        for (name, limits) in [
+            ("the build's limits", SessionLimits::defaults()),
+            ("the pico preset's limits", pico_preset_limits()),
+        ] {
+            let config = listening_under(limits);
+            let plan = host_plan(&config).expect("the limits lay an arena out");
+            let policy = crate::engine::resolve_policy(&config);
+            let engine = Engine::open_in(
+                host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
+                config,
+                policy,
+                OpenKeyIds::none(),
+                &RECORDING_ROWS,
+            )
+            .expect("the session opens");
+            assert_eq!(
+                Some(engine.arena_bytes()),
+                plan.reserved_bytes(),
+                "the open reserves its plan"
+            );
+            print_resident(name, &plan, &RECORDING_ROWS);
+            drop(engine);
+        }
+    }
+
+    /// What of the last block `memory` gave is resident, by the rows of `plan`, the arena that
+    /// block's open laid out, and by the limit that sizes each row, headed `phase`.
+    fn print_resident(phase: &str, plan: &ArenaPlan, memory: &Recorded) {
+        let reserved = plan.reserved_bytes().expect("within the address space");
+        let block = memory.block[1].load(Ordering::SeqCst);
+        // The arena is the block's last bytes, its rows lent one after another in the plan's
+        // order (`TableLender`).
+        let mut at = block.saturating_sub(reserved);
+        let rows: Vec<(usize, usize)> = plan
+            .rows()
+            .map(|row| {
+                let span = row.span().expect("within the address space");
+                let from = at;
+                at = at.saturating_add(span);
+                (from, span)
+            })
+            .collect();
+        let (outside, by_row) =
+            resident_by_row(&rows, &resident_pages(memory), pages::page_bytes());
+        std::println!(
+            "{phase}: an arena of {reserved} B in a block of {block} B; resident {} KiB of the \
+             arena's rows and {} KiB beside them (the session's image ahead of the arena)",
+            by_row.iter().sum::<usize>() / 1024,
+            outside / 1024
+        );
+        let mut by_limit: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for (row, resident) in plan.rows().zip(&by_row) {
+            let bytes = row.bytes().unwrap_or(usize::MAX);
+            std::println!(
+                "  {:<40} {:<48} {:>10} B reserved {:>6} KiB resident",
+                row.part(),
+                row.basis(),
+                bytes,
+                resident / 1024
+            );
+            let sum = by_limit.entry(row.basis()).or_default();
+            *sum = (sum.0.saturating_add(bytes), sum.1.saturating_add(*resident));
+        }
+        std::println!("  by the limit that sizes the row:");
+        for (basis, (bytes, resident)) in &by_limit {
+            std::println!(
+                "  {basis:<48} {bytes:>10} B reserved {:>6} KiB resident",
+                resident / 1024
+            );
+        }
+    }
+
+    /// What a listener's block holds resident once it is used, not only opened: a peer dials it
+    /// and puts to its subscriber, small puts, one of half a batch and one fragmented across two
+    /// batches, each phase read as [`print_resident`] reads an open. The rows a phase makes
+    /// resident are what the session writes as it is first used, which no open-time measure
+    /// shows (`docs/c-abi-migration/base-rss.md`, L3).
+    #[cfg(feature = "threads")]
+    mod first_use {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use wz_capi_port::{EntityOrder, SessionDrive, SubscriberSink, WireKey};
+        use wz_runtime_posix::host;
+        use wz_session_core::limits::SessionLimits;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+
+        use super::super::super::LOOPBACK;
+        use super::super::super::{client_config, config_zid, host_links, open_with, Engine};
+        use super::{host_plan, listening_under, pico_preset_limits, print_resident, Recorded};
+        use crate::{CoopConfig, OpenKeyIds};
+
+        /// Fresh pages said zero, kept apart from the other records' so this one reads the
+        /// block of its own listener's open whatever other test runs beside it.
+        static RECORDING_USE: Recorded = Recorded::new(true);
+
+        /// How long a wait for a put to be heard may take before the run is called stalled: a
+        /// guard against a hang, never a verdict.
+        const STALL: Duration = Duration::from_secs(20);
+
+        /// What a fragmented put leaves of the listener's reassembly limit for its message's own
+        /// headers and key: under a limit of 4096 B a put of 4050 B is rejoined and one of 4080 B
+        /// is dropped whole.
+        const HEADER_ROOM: usize = 128;
+
+        /// The key the listener's subscriber hears and the peer puts on.
+        const KEY: &str = "demo/arena/first-use";
+
+        /// Put `payload` from `peer` until `heard` counts past `before`, at most until
+        /// `within`: whether it was heard. A put made before the peer knows the subscriber is
+        /// not sent, so the first is put again until one is heard.
+        fn put_until_heard(
+            peer: &Engine,
+            payload: &[u8],
+            heard: &AtomicUsize,
+            within: Duration,
+        ) -> bool {
+            let before = heard.load(Ordering::SeqCst);
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            let ends = Instant::now() + within;
+            while Instant::now() < ends {
+                peer.publish_on_wire_all(KEY, &WireKey::literal(), payload, &remote)
+                    .expect("a put the link carries");
+                let looked = Instant::now() + Duration::from_millis(50);
+                while Instant::now() < looked {
+                    if heard.load(Ordering::SeqCst) > before {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            false
+        }
+
+        /// Run with `--ignored --nocapture` under the limits and the features of the build to
+        /// read.
+        #[test]
+        #[ignore = "a measurement: prints the rows a listener writes as a peer puts to it"]
+        fn print_the_rows_a_listener_writes_once_a_peer_puts_to_it() {
+            for (name, limits) in [
+                ("the build's limits", SessionLimits::defaults()),
+                ("the pico preset's limits", pico_preset_limits()),
+            ] {
+                let config = CoopConfig {
+                    lease_ms: 60_000,
+                    ..listening_under(limits)
+                };
+                let batch_size = config.batch_size;
+                let batch = usize::from(batch_size);
+                let plan = host_plan(&config).expect("the limits lay an arena out");
+                let policy = crate::engine::resolve_policy(&config);
+                let listener = Engine::open_in(
+                    host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                    host::Clock,
+                    host::Entropy,
+                    config,
+                    policy,
+                    OpenKeyIds::none(),
+                    &RECORDING_USE,
+                )
+                .expect("the session opens");
+                let endpoint = listener.listening().pop().expect("one port is bound");
+                SessionDrive::start_read_task(&*listener).expect("the read task starts");
+                print_resident(&std::format!("{name}, opened"), &plan, &RECORDING_USE);
+                let heard = Arc::new(AtomicUsize::new(0));
+                let count = heard.clone();
+                listener
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                                count.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("the listener declares the subscriber");
+                // The peer opens at the build's limits, whose faces the preset's ceilings refuse, on
+                // the listener's batch.
+                let peer = open_with(CoopConfig {
+                    endpoints: std::vec![endpoint],
+                    zid: config_zid(0xc1),
+                    lease_ms: 60_000,
+                    batch_size,
+                    ..client_config()
+                });
+                SessionDrive::start_read_task(&*peer).expect("the read task starts");
+                for _ in 0..100 {
+                    assert!(
+                        put_until_heard(&peer, b"small", &heard, STALL),
+                        "STALL: a small put was not heard"
+                    );
+                }
+                print_resident(
+                    &std::format!("{name}, a peer joined and 100 small puts heard"),
+                    &plan,
+                    &RECORDING_USE,
+                );
+                let half = std::vec![0x5a_u8; batch / 2];
+                assert!(
+                    put_until_heard(&peer, &half, &heard, STALL),
+                    "STALL: a put of half a batch was not heard"
+                );
+                print_resident(
+                    &std::format!("{name}, a put of {} B heard", half.len()),
+                    &plan,
+                    &RECORDING_USE,
+                );
+                // A put past one batch is fragmented, and the listener rejoins a message only up to
+                // its reassembly limit (`PICO_FRAG_MAX_BYTES`, headers included): the put is sized
+                // under it, so a put not heard is a stall and not the limit.
+                let rejoined = limits.pico_frag_max_bytes().most().unwrap_or(usize::MAX);
+                let fragmented = std::vec![0xa5_u8; batch.saturating_mul(2).min(rejoined.saturating_sub(HEADER_ROOM))];
+                if fragmented.len() > batch {
+                    assert!(
+                        put_until_heard(&peer, &fragmented, &heard, STALL),
+                        "STALL: a fragmented put of {} B was not heard",
+                        fragmented.len()
+                    );
+                    print_resident(
+                        &std::format!("{name}, a fragmented put of {} B heard", fragmented.len()),
+                        &plan,
+                        &RECORDING_USE,
+                    );
+                } else {
+                    std::println!(
+                        "{name}: no put past one batch of {batch} B fits the reassembly limit of {rejoined} B"
+                    );
+                }
+                SessionDrive::close(&*peer);
+                SessionDrive::close(&*listener);
+            }
+        }
     }
 
     /// An open of a listener over the system's fresh pages said zero makes no page of its links'
