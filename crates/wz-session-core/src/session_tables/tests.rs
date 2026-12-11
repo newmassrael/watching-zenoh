@@ -13033,8 +13033,8 @@ struct StepFailed {
     gone: [Option<KeyexprGone>; 4],
 }
 
-/// What a declaration in the tables' tests asks of its key step, its naming among it, which the
-/// helpers lend the tables as a caller does ([`own_key::NameAsk`]).
+/// What a declaration in the tables' tests asks of its key step, its naming among it, as the
+/// helpers hand it to the tables ([`own_key::NameAsk`]).
 #[derive(Clone, Copy)]
 struct Asked<'k> {
     key: &'k str,
@@ -13060,11 +13060,11 @@ impl<'k> Asked<'k> {
         }
     }
 
-    /// The ask lent with `naming`, the naming [`Self::naming`] made.
-    fn lend<'n>(&self, naming: &'n own_key::KeyNaming<'k>) -> own_key::NameAsk<'k, 'n> {
+    /// The ask as the tables take it.
+    fn ask(&self) -> own_key::NameAsk<'k> {
         own_key::NameAsk {
             key: self.key,
-            naming,
+            naming: self.naming(),
             given: self.given,
             given_own: self.given_own,
             given_hands: self.given_hands,
@@ -13082,8 +13082,7 @@ fn stepped_by<F: RowCallbacks, P: Storage>(
     ask: Asked<'_>,
 ) -> Result<own_key::KeyNamed, StepFailed> {
     let mut named = own_key::KeyNamed::default();
-    let naming = ask.naming();
-    match tables.name_key(&ask.lend(&naming), &mut named, |_| true) {
+    match tables.name_key(&ask.ask(), &mut named, |_| true) {
         Ok(()) => Ok(named),
         Err(at) => Err(StepFailed {
             at,
@@ -13151,8 +13150,7 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
             .ok()
             .expect("a kind the tables keep")
     };
-    let naming = ask.naming();
-    match tables.declare(&ask.lend(&naming), entity, make, &mut named, |_| true) {
+    match tables.declare(&ask.ask(), entity, make, &mut named, |_| true) {
         Ok(row) => Ok(StepMade { row, named }),
         Err(at) => Err(StepRefused {
             at,

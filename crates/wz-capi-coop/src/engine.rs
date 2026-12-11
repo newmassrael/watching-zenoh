@@ -6583,6 +6583,8 @@ enum FilterAsk<'w> {
 /// ([`wz_capi_port::OwnKeyStep::of`]): its retraction naming that key where `retracts`, the
 /// entity announced on the caller's key where `announced`, the key gate asked in the role `gate`
 /// names. A key longer than `longest` is refused at the key, nothing declared.
+// Out of line: every door that names its entity by its own declaration reads its step here.
+#[inline(never)]
 fn own_naming(
     longest: wz_session_core::limit_binding::Quota,
     keyexpr: &str,
@@ -21201,7 +21203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 let ask = NameAsk {
                     key: keyexpr,
-                    naming: &naming,
+                    naming,
                     given: wire.declared(),
                     given_own: wire.own_declared(),
                     given_hands: wire.hands_own(),

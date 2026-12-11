@@ -119,11 +119,11 @@ impl KeyNaming<'_> {
 
 /// What a declaration asks of its key step ([`SessionTables::name_key`]).
 #[derive(Clone, Copy, Debug)]
-pub struct NameAsk<'k, 'n> {
+pub struct NameAsk<'k> {
     /// The entity's key.
     pub key: &'k str,
-    /// How the key is named, lent where the caller keeps it.
-    pub naming: &'n KeyNaming<'k>,
+    /// How the key is named.
+    pub naming: KeyNaming<'k>,
     /// The declaration the key the caller handed names, the id `0` for none.
     pub given: KeyexprRef,
     /// What that key states as the entity's own declaration, and whether it hands the row its
@@ -140,7 +140,7 @@ pub struct NameAsk<'k, 'n> {
     pub retract: RetractAs,
 }
 
-impl<'k> NameAsk<'k, '_> {
+impl<'k> NameAsk<'k> {
     /// The retraction of the entity whose own declaration the key step left as `own`.
     fn retraction(&self, own: Option<KeyexprRef>) -> Retraction {
         let named = match self.naming.own {
@@ -320,7 +320,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     pub fn name_key(
         &mut self,
-        ask: &NameAsk<'_, '_>,
+        ask: &NameAsk<'_>,
         named: &mut KeyNamed,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<(), RefusedAt> {
@@ -387,7 +387,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     pub fn declare<'k, C>(
         &mut self,
-        ask: &NameAsk<'k, '_>,
+        ask: &NameAsk<'k>,
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         named: &mut KeyNamed,
