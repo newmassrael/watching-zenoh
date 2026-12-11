@@ -11070,7 +11070,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    // Out of line: a port refused is rare, and inlined it carried the supervisor's pacing into the
+    // session's turn.
     #[cfg(feature = "listen")]
+    #[inline(never)]
     fn port_refused(
         &mut self,
         refused: TransportRefusal,
