@@ -227,8 +227,8 @@ a full ring counts what it dropped; a sink replaced mid-run drops its context on
 application-driven session no record is delivered off the drive thread (the sink records its
 thread); a build without the capability exports neither door. Unit tests of `log_sink.rs`, and
 `tests/log_sink.rs` through the doors. The zero allocation of a delivery is read by the no-heap
-program's subscriber with a sink set (`pico_no_heap_after_open.c`), once a release form carries the
-capability. The tokio engine carries no `log-sink`: the capability's ABIs are the core's and the
+program's subscriber with a sink set (`pico_no_heap_after_open.c`), off the release's two threading
+arms. The tokio engine carries no `log-sink`: the capability's ABIs are the core's and the
 pico ABI's, which `the_tokio_engine_build_advertises_no_log_sink` of `wz-capi-c` holds.
 
 ## 4. Order with the lanes that touch `zext.h`
