@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Drop an action key the landing integrator cannot read, which returned every item.
+'''
+changes = '''
+- fix(bx): Drop the action key the landing integrator refuses.
+'''
+verification = '''
+- The file parses; the key was added by 42fec2ae04.
+'''
+carry = '''
+- The key returns when a bx release reads it.
+'''
