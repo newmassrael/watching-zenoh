@@ -344,7 +344,7 @@ bench_tree_stamp() {
     {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
-        echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-}"
+        echo "level=${PICO_CMP_LEVEL:-} turned_on=${PICO_CMP_WZ_TURN_ON:-} first_link=${PICO_CMP_FIRST_LINK:-0}"
         echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
     } | sha256sum | cut -d' ' -f1
 }
@@ -509,13 +509,24 @@ esac
 # the open) unless PICO_CMP_STDLIB names the other, built as the size gate builds that case: the same build as arm
 # W of `parity pico` (perf_matrix.py preset-arm). A count read off another form says nothing of what ships.
 # PICO_CMP_ENGINE does not apply: the defconfig states the engine. With PICO_CMP_NO_BUILD=1 the library of an
-# earlier build is read, and its record names its form.
-shipped_dir="$out/shipped"
+# earlier build is read, and its record names its form. With PICO_CMP_FIRST_LINK=1 it is that library's first link
+# (perf_matrix.py preset-arm --first-link): the same code, with no run-text list laying it out in `.text.run`, where
+# valgrind reads no line of it; its profile reads every function by its lines and counts the same instructions. It
+# is built in a directory of its own, so a run without the variable never reads it; refused beside THE PACKAGE ARM.
+# PICO_CMP_WZ_TURN_ON goes with it: the capabilities chosen are compiled in, the link's layout is left to the linker,
+# and the record names both.
+shipped_first="${PICO_CMP_FIRST_LINK:-0}"
+case "$shipped_first" in
+    0) shipped_dir="$out/shipped" ;;
+    1) shipped_dir="$out/shipped-first" ;;
+    *) echo "pico-compare: NOT-MEASURED, PICO_CMP_FIRST_LINK=$shipped_first is neither 0 nor 1"; exit 2 ;;
+esac
 # Empty but for those two modes: the others read the library pico_form names once the engine is resolved.
 wz_bench_lib=""
 # build_shipped: the pico library and the shipped wz arm.
 build_shipped() {
-    local shipped_stdlib
+    local shipped_stdlib first_link=()
+    [ "$shipped_first" = 0 ] || first_link=(--first-link)
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
     bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
@@ -525,7 +536,8 @@ build_shipped() {
     shipped_stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib ${PICO_CMP_STDLIB:+"$PICO_CMP_STDLIB"})" \
         || { echo "pico-compare: NOT-MEASURED, the standard library of the wz arm did not resolve"; exit 2; }
     python3 -I "$root/scripts/host-bench/perf_matrix.py" preset-arm --out "$shipped_dir" --original zenoh-pico \
-        --stdlib "$shipped_stdlib" ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$shipped_dir/build.txt" \
+        --stdlib "$shipped_stdlib" ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} \
+        ${first_link[@]+"${first_link[@]}"} >"$shipped_dir/build.txt" \
         || { cat "$shipped_dir/build.txt"; grep -m 5 -A 12 -E '^error' "$shipped_dir/build-wz.log"
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
     printf '%s\n' "${PICO_CMP_WZ_TURN_ON:-}" >"$shipped_dir/turned-on"
@@ -557,6 +569,8 @@ package_arm_refusal() {
         echo "PICO_CMP_PACKAGE_PROFILE=$1 names no registered profile (configs/profiles/<id>.conf)"
     elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ] || [ -n "${PICO_CMP_WZ_TURN_ON:-}" ]; then
         echo "PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON name a form of the shipped arm, and the profile $1 states its own"
+    elif [ "$shipped_first" = 1 ]; then
+        echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, and the profile $1's package is laid out as its entry lays it out"
     fi
 }
 # build_package_arm: the pico library and the package arm in $package_dir: the package in package/, the headers its
@@ -607,7 +621,7 @@ case "${1:-}" in
                 turn_on_why="$(shipped_turn_on_refusal "$shipped_dir")"
                 [ -z "$turn_on_why" ] || { echo "pico-compare: NOT-MEASURED, $turn_on_why"; exit 2; }
             else
-                bench_build shipped build_shipped
+                bench_build "${shipped_dir##*/}" build_shipped
             fi
             [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
                 || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
@@ -4211,8 +4225,8 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
     held=""
-    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_PACKAGE_PROFILE \
-        PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
+    for p in PICO_CMP_ENGINE PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON PICO_CMP_FIRST_LINK \
+        PICO_CMP_PACKAGE_PROFILE PICO_CMP_PACKAGE_PLATFORM WZ_PERF_EXTERNAL_LIB; do
         [ "$(unset "$p"; bench_tree_stamp)" != "$(export "$p=other"; bench_tree_stamp)" ] || held="$held $p"
     done
     selftest_check "bench_tree_stamp: each setting that chooses a build names another build of one tree" "$held" ""
