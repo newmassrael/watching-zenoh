@@ -8279,6 +8279,38 @@ the other order closes the link this node kept, and neither link survives.
 '''
 
 [[policy]]
+id = "crossing-links"
+kind = "choice"
+kconfig = "WZ_POLICY_CROSSING_LINKS"
+choices = ["tie-by-zid", "keep-each"]
+default = "tie-by-zid"
+upstream = "Two nodes that dial each other at once keep one transport between them: a node hands a link to a node it holds a transport to to that transport (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a link one end ends for its crossing one is a link the peer loses.
+wire = "visible"
+since = 2
+help = '''
+What a session whose links ask no admission makes of two links to one node that
+went opposite ways, the two nodes having dialled each other at once. `tie-by-zid`
+keeps one of them at both ends, the one the node with the lower zid dialled in the
+order of the link-tie-order policy, and ends the other; the dial role whose link
+was ended stands by for the node and dials it again once no other link holds it.
+`keep-each`, as zenoh-pico's peer, judges no link by the node it reached: each
+link that ends its handshake is a face of its own, so two nodes that dial each
+other hold two faces, a handshake that ends without coming up walks on as one to
+any node does, and no dial role stands by for a node. Under link-admission on the
+admission settles every second link in its handshake and this policy is not read.
+'''
+
+[policy.original_default]
+# zenoh-pico adds a peer for each link it accepts or dials and checks no zid
+# (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), so two
+# of its peers that dial each other hold two links.
+zenoh-pico = "keep-each"
+
+[[policy]]
 id = "query-unanswerable-final"
 kind = "choice"
 kconfig = "WZ_POLICY_QUERY_UNANSWERABLE_FINAL"
@@ -9672,6 +9704,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
@@ -9764,6 +9797,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
@@ -9853,6 +9887,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"

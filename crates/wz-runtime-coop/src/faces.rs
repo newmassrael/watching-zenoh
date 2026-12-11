@@ -33,7 +33,9 @@ use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole, UnicastLink};
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(feature = "listen")]
-use wz_session_core::policy::LinkTieOrder;
+use wz_session_core::policy::{CrossingLinks, LinkTieOrder};
+#[cfg(feature = "listen")]
+use wz_session_core::policy_binding::{Bound, PolicyValue};
 #[cfg(feature = "resource-snapshot")]
 use wz_session_core::resource_snapshot::{BuildMessageReading, BuildReceiveLedger};
 use wz_session_core::session_zid::{SessionZid, ZID_MAX};
@@ -3074,6 +3076,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// node is none, which orders below every zid in either order, so no order is read.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
+    /// The session's `crossing-links` (`Self::cross_links_by`): whether a link is judged by the
+    /// node it reached at all. Held as the policy's own snapshot holds it, so a build whose domain
+    /// is the one value keeps no byte of it and its reading is decided where the build is compiled.
+    #[cfg(feature = "listen")]
+    crossing: Bound<CrossingLinks, { <CrossingLinks as PolicyValue>::HELD }>,
     /// Whether a second link to a node, gone the way of one that is up, is the session's link
     /// admission's to refuse (`Self::admit_links`): its `link-admission` policy. Until the
     /// session tells it, the build's.
@@ -3150,6 +3157,8 @@ impl<
             unreached: false,
             #[cfg(feature = "listen")]
             tie: None,
+            #[cfg(feature = "listen")]
+            crossing: Bound::default(),
             #[cfg(all(feature = "listen", feature = "link-admission"))]
             admits_links: true,
             records: core::marker::PhantomData,
@@ -3235,6 +3244,24 @@ impl<
     #[cfg(feature = "listen")]
     pub fn tie_links_by(&mut self, local: SessionZid, order: LinkTieOrder) {
         self.tie = Some((local, order));
+    }
+
+    /// Judge two links to one node that went opposite ways as the session's `crossing-links`
+    /// names (`Self::read_node`): told by the session at its open, as [`Self::tie_links_by`] is.
+    /// A value outside the build's domain leaves the build's default, which the session's own
+    /// snapshot, inside that domain, never names.
+    #[cfg(feature = "listen")]
+    pub fn cross_links_by(&mut self, crossing: CrossingLinks) {
+        if let Ok(bound) = Bound::select(crossing) {
+            self.crossing = bound;
+        }
+    }
+
+    /// Whether each link is a face of its own, judged by no node it reached: `keep-each` where
+    /// no admission refuses a second link, whose handshakes then settle every pair.
+    #[cfg(feature = "listen")]
+    fn keeps_each_link(&self) -> bool {
+        self.crossing.get() == CrossingLinks::KeepEach && !self.refuses_second_links()
     }
 
     /// Judge a second link to a node, gone the way of one that is up, as the session's links are
@@ -4104,7 +4131,9 @@ impl<
         read: LinkRead,
     ) -> LinkInput {
         let LinkRead { input, over } = read;
-        if !P::shares_nodes() {
+        // Under `keep-each` no link is judged by its node, so no dial role stands by for one and
+        // none is dialled again for a node another link freed, as zenoh-pico's peers are kept.
+        if !P::shares_nodes() || self.keeps_each_link() {
             return input;
         }
         let own = faces.face(at).and_then(|face| face.link().wire());

@@ -6903,6 +6903,14 @@ mod on_use;
 // The same session listening on the host, against raw connections of the host's.
 #[cfg(all(wz_on_use, feature = "listen"))]
 mod on_use_listen;
+// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`).
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod crossing_links;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",

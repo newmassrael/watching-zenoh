@@ -15043,6 +15043,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // in the order of the session's `link-tie-order`.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).tie_links_by(wire, policy.link_tie_order());
+            // Or kept each, as zenoh-pico's peers are, by the session's `crossing-links`.
+            #[cfg(feature = "listen")]
+            (*addr_of_mut!((*transport).links)).cross_links_by(policy.crossing_links());
             // A second link to a node is refused only where the session admits its links, as
             // each link's handshake asks the admission only then.
             #[cfg(feature = "listen")]

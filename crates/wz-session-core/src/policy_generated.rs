@@ -762,6 +762,52 @@ impl Default for LinkTieOrder {
     }
 }
 
+/// `crossing-links`: What a session whose links ask no admission makes of two links to one
+/// node that went opposite ways, the two nodes having dialled each other at once.
+/// `tie-by-zid` keeps one of them at both ends, the one the node with the lower zid dialled
+/// in the order of the link-tie-order policy, and ends the other; the dial role whose link
+/// was ended stands by for the node and dials it again once no other link holds it.
+/// `keep-each`, as zenoh-pico's peer, judges no link by the node it reached: each link that
+/// ends its handshake is a face of its own, so two nodes that dial each other hold two
+/// faces, a handshake that ends without coming up walks on as one to any node does, and no
+/// dial role stands by for a node. Under link-admission on the admission settles every
+/// second link in its handshake and this policy is not read.
+/// Upstream: Two nodes that dial each other at once keep one transport between them: a node
+/// hands a link to a node it holds a transport to to that transport
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossingLinks {
+    /// `tie-by-zid`.
+    TieByZid,
+    /// `keep-each`.
+    KeepEach,
+}
+
+impl CrossingLinks {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::TieByZid => "tie-by-zid",
+            Self::KeepEach => "keep-each",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["tie-by-zid", "keep-each"];
+    const ALL: [Self; 2] = [Self::TieByZid, Self::KeepEach];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_CROSSING_LINKS");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::TieByZid)
+    }
+}
+
+impl Default for CrossingLinks {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `query-unanswerable-final`: How a node answers a query from a peer that it cannot run at
 /// all because the query's key names an id the peer never declared to this node. `none`
 /// sends nothing, as upstream does, and the asker's query ends only at its own timeout.
@@ -1589,6 +1635,7 @@ impl Original {
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
+    ("crossing-links", Original::ZenohPico, "keep-each"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
     ("querier-matching-includes", Original::ZenohC, "on"),
     ("querier-matching-includes", Original::Zenoh, "on"),
@@ -1752,6 +1799,11 @@ pub struct SessionPolicy {
     /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares
     /// two ids byte by byte from the first wire byte (`_z_id_cmp`).
     link_tie_order: LinkTieOrderBound,
+    /// `crossing-links`. Upstream: Two nodes that dial each other at once keep one
+    /// transport between them: a node hands a link to a node it holds a transport to to
+    /// that transport (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `self.init_existing_transport_unicast(`).
+    crossing_links: CrossingLinksBound,
     /// `query-unanswerable-final`. Upstream: Drops a query from a peer whose key it cannot
     /// resolve (an id the peer never declared to it) before the query reaches any
     /// queryable, and sends nothing back, so the asker waits out its own timeout.
@@ -2013,6 +2065,7 @@ impl SessionPolicy {
             routing_table_sharing: Bound::build_default(),
             reassembly_pool_overflow: Bound::build_default(),
             link_tie_order: Bound::build_default(),
+            crossing_links: Bound::build_default(),
             query_unanswerable_final: Bound::build_default(),
             zid_derivation: Bound::build_default(),
             handshake_stray_message: Bound::build_default(),
@@ -2077,6 +2130,7 @@ impl SessionPolicy {
     pub const fn of_original(original: Original) -> Self {
         Self {
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
+            crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
@@ -2490,6 +2544,20 @@ impl SessionPolicy {
         value: LinkTieOrder,
     ) -> Result<(), OutsideDomain<LinkTieOrder>> {
         self.link_tie_order = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `crossing-links` as this snapshot holds it.
+    pub const fn crossing_links(&self) -> CrossingLinks {
+        self.crossing_links.get()
+    }
+
+    /// Selects `crossing-links`, when the build's domain holds `value`.
+    pub fn select_crossing_links(
+        &mut self,
+        value: CrossingLinks,
+    ) -> Result<(), OutsideDomain<CrossingLinks>> {
+        self.crossing_links = Bound::select(value)?;
         Ok(())
     }
 
@@ -5397,6 +5465,93 @@ impl PolicyField for LinkTieOrder {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.link_tie_order.get()
+    }
+}
+
+/// How `crossing-links` is held: in no byte when its domain is one value.
+type CrossingLinksBound = Bound<CrossingLinks, { CrossingLinks::HELD }>;
+
+impl PolicyValue for CrossingLinks {
+    const POLICY: &'static str = "crossing-links";
+    const ALL: &'static [Self] = &[Self::TieByZid, Self::KeepEach];
+    const IDS: &'static [&'static str] = &["tie-by-zid", "keep-each"];
+    const NAMES: &'static str = "crossing-links\0tie-by-zid\0keep-each";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID"),
+            option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH"),
+        Self::KeepEach as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::TieByZid,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl CrossingLinks {
+    /// Whether the build's environment states `crossing-links` (`WZ_POLICY_CROSSING_LINKS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_CROSSING_LINKS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::KeepEach,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    CrossingLinks::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CrossingLinks>(CrossingLinks::DEFAULT as usize),
+    "the default of crossing-links is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for CrossingLinks {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_crossing_links(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.crossing_links.get()
     }
 }
 
@@ -11085,7 +11240,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 47 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 48 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -11118,6 +11273,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RoutingTableSharing>(),
     PolicyEntry::of::<ReassemblyPoolOverflow>(),
     PolicyEntry::of::<LinkTieOrder>(),
+    PolicyEntry::of::<CrossingLinks>(),
     PolicyEntry::of::<QueryUnanswerableFinal>(),
     PolicyEntry::of::<ZidDerivation>(),
     PolicyEntry::of::<HandshakeStrayMessage>(),
@@ -11234,6 +11390,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
@@ -11316,7 +11473,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 46 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 47 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -11356,6 +11513,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-bytes"),
+        Statement::new("crossing-links", "tie-by-zid"),
         Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "address-ports"),
         Statement::new("handshake-stray-message", "fail"),
@@ -11438,7 +11596,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 46 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 47 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -11474,6 +11632,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("link-tie-order", "zid-number"),
+        Statement::new("crossing-links", "tie-by-zid"),
         Statement::new("query-unanswerable-final", "none"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
@@ -11556,7 +11715,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 46 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 47 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
