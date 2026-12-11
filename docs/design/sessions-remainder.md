@@ -649,6 +649,15 @@ reader knows, each walk a cut of the span at `;` of its own, in line. One walk o
 reads the three, the form still judged over every pair before a band is refused. Estimate: -100
 to -250 in each case that dials.
 
+**E5, a body both looks inlined made once (2026-12-11).** On the client's frames the open's look
+and the read's look (`Session::open_links`, `Session::look`) each carry the ledger's settle
+inlined (`settle_ledger`, 112 and 98 B: the walk of the faces' replay turns and the ledger's
+`settle`) and the arming of the face's life after a look (`after_look`, 69 and 75 B). The
+socket's receive and `name_of` each carry the zeroed room of an address (`RawAddr::empty`, 73 B
+each), and `RawAddr::of` zeroes one more. Each is now one body out of line, and `RawAddr::of`
+writes its address over the empty room. Same values, same order. Estimate: client -150 to -250,
+every case that reads a datagram near it.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
