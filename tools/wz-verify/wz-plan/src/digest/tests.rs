@@ -177,6 +177,7 @@ fn empty_tables() -> Tables {
         packages: Some(Table::new()),
         parted: Some(Parted::new()),
         tools: Some(Table::new()),
+        modules: Some(Table::new()),
     }
 }
 
@@ -1109,6 +1110,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         packages: Some(Table::new()),
         parted: Some(split_parted),
         tools: Some(Table::new()),
+        modules: Some(Table::new()),
     };
     let parted_text = RUNCI_FIXTURE.replace(
         "layer_b_build() {\n",

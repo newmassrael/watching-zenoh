@@ -503,6 +503,7 @@ pub struct Tables {
     pub packages: Option<Table>,
     pub parted: Option<Parted>,
     pub tools: Option<Table>,
+    pub modules: Option<Table>,
 }
 
 fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
@@ -1368,23 +1369,13 @@ pub fn own_parting(text: &str, parted: &Parted) -> Parted {
 
 /// The tables the planner runs with when no selftest overrides them.
 fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
+    let own = runci_plan::LaneTables::planner();
     runci_plan::LaneTables {
-        commands: tables
-            .commands
-            .clone()
-            .unwrap_or_else(runci_plan::lane_commands),
-        packages: tables
-            .packages
-            .clone()
-            .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_PACKAGES)),
-        parted: tables
-            .parted
-            .clone()
-            .unwrap_or_else(runci_plan::parted_lanes),
-        tools: tables
-            .tools
-            .clone()
-            .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_TOOLS)),
+        commands: tables.commands.clone().unwrap_or(own.commands),
+        packages: tables.packages.clone().unwrap_or(own.packages),
+        parted: tables.parted.clone().unwrap_or(own.parted),
+        tools: tables.tools.clone().unwrap_or(own.tools),
+        modules: tables.modules.clone().unwrap_or(own.modules),
     }
 }
 
@@ -3924,14 +3915,8 @@ impl Digester {
     fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
         if !self.asks.contains_key(commit_of(&b.tree)) {
             let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
-            let asks = runci_plan::lane_asks(
-                &b.text,
-                &runci_plan::lane_commands(),
-                &runci_plan::table(runci_plan::LANE_PACKAGES),
-                &runci_plan::table(runci_plan::LANE_TOOLS),
-                &doors,
-            )
-            .map_err(Error::Uncaught)?;
+            let asks = runci_plan::lane_asks(&b.text, &runci_plan::LaneTables::planner(), &doors)
+                .map_err(Error::Uncaught)?;
             self.asks.insert(commit_of(&b.tree).to_string(), asks);
         }
         let asks = self.asks[commit_of(&b.tree)]

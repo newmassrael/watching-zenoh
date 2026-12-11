@@ -662,10 +662,12 @@ impl Corpus {
     fn of(
         root: Option<PathBuf>,
         revision: Option<Revision>,
-        entries: IndexMap<String, Entry>,
+        mut entries: IndexMap<String, Entry>,
         mut files: Vec<SourceFile>,
         tracer: Tracer,
     ) -> Corpus {
+        // The order every lister of git gives; `Corpus::under` counts on it.
+        entries.sort_keys();
         files.sort_by(|a, b| path_order(&a.path, &b.path));
         files.dedup_by(|a, b| a.path == b.path);
         let index = files
@@ -767,18 +769,20 @@ impl Corpus {
     pub fn under(&self, directory: &str) -> Vec<String> {
         self.tracer
             .record(Read::Listing(directory.trim_end_matches('/').to_string()));
-        let mut out: Vec<String> = if directory.is_empty() {
-            self.entries.keys().cloned().collect()
-        } else {
-            let prefix = format!("{}/", directory.trim_end_matches('/'));
-            self.entries
-                .keys()
-                .filter(|p| p.starts_with(&prefix))
-                .cloned()
-                .collect()
-        };
-        out.sort();
-        out
+        if directory.is_empty() {
+            return self.entries.keys().cloned().collect();
+        }
+        // The paths below a directory are one run of the sorted paths: a reader asks of
+        // thousands of places that may be one.
+        let prefix = format!("{}/", directory.trim_end_matches('/'));
+        let first = self.entries.partition_point(|p, _| *p < prefix);
+        self.entries
+            .iter()
+            .skip(first)
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(&prefix))
+            .cloned()
+            .collect()
     }
 
     /// `{path: commit}` of every submodule gitlink, in git's order.
@@ -1246,6 +1250,21 @@ mod tests {
             .map(|f| f.path())
             .collect();
         assert_eq!(paths, ["crates/a/src/lib.rs"]);
+    }
+
+    #[test]
+    fn the_paths_under_a_directory_are_those_below_it_alone() {
+        let names = ["a-b/x", "a.rs", "a/b/y", "a/z", "a0/x", "b"];
+        let corpus = Corpus::in_memory(names.map(|n| (n, "")));
+        // Red if a path below the directory is left out, or one whose name only starts with the
+        // directory's, or sorts beside it, is taken.
+        assert_eq!(corpus.under("a"), ["a/b/y", "a/z"]);
+        assert_eq!(corpus.under("a/"), ["a/b/y", "a/z"]);
+        assert_eq!(corpus.under("a/b"), ["a/b/y"]);
+        assert!(corpus.under("a/z").is_empty() && corpus.under("c").is_empty());
+        let mut sorted = names.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(corpus.under(""), sorted);
     }
 
     #[test]

@@ -292,10 +292,15 @@ pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
 /// not say: a lane whose function runs the Kconfig provisioner asks its tool by
 /// `KCONFIG_PROVISIONER`, and these lanes run it by another way (`scripts/verify.sh`).
 pub const LANE_TOOLS: &[(&str, &[&str])] = &[
+    ("C0det", &["jre", "tlc"]),
     ("Vcov", &[KCONFIG_TOOL]),
     ("Vtsan", &[KCONFIG_TOOL]),
     ("Vasan", &[KCONFIG_TOOL]),
 ];
+
+/// `LANE_MODULES`: kernel modules a lane fails without, which a run cannot load without the
+/// privilege a build machine does not give it.
+pub const LANE_MODULES: &[(&str, &[&str])] = &[("Z", &["vsock_loopback"])];
 
 /// Lanes cut into parts: the env key the lane reads its part from, and the listing command.
 pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
@@ -684,6 +689,7 @@ pub struct Asks {
     pub packages: Vec<String>,
     pub capabilities: Vec<String>,
     pub tools: Vec<String>,
+    pub modules: Vec<String>,
 }
 
 /// `census.armings(text)`.
@@ -731,31 +737,18 @@ fn requirements(flag: &str) -> Result<(Vec<String>, Vec<String>), String> {
 /// `lane_asks`.
 pub fn lane_asks(
     text: &str,
-    commands: &Table,
-    packages_by_lane: &Table,
-    tools_by_lane: &Table,
+    tables: &LaneTables,
     doors: &[NetworkDoor],
 ) -> Result<IndexMap<String, Asks>, String> {
+    let given = |table: &Table, lane: &str| -> std::collections::BTreeSet<String> {
+        table.get(lane).into_iter().flatten().cloned().collect()
+    };
     let mut out = IndexMap::new();
     for (lane, body) in lane_bodies(text) {
-        let mut needs: std::collections::BTreeSet<String> = commands
-            .get(&lane)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let mut packages: std::collections::BTreeSet<String> = packages_by_lane
-            .get(&lane)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let mut tools: std::collections::BTreeSet<String> = tools_by_lane
-            .get(&lane)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let mut needs = given(&tables.commands, &lane);
+        let mut packages = given(&tables.packages, &lane);
+        let mut tools = given(&tables.tools, &lane);
+        let modules = given(&tables.modules, &lane);
         for flag in armings(&body) {
             let (progs, pkgs) = requirements(&flag)?;
             needs.extend(progs);
@@ -782,6 +775,7 @@ pub fn lane_asks(
                 packages: packages.into_iter().collect(),
                 capabilities,
                 tools: tools.into_iter().collect(),
+                modules: modules.into_iter().collect(),
             },
         );
     }
@@ -1101,6 +1095,7 @@ pub fn unit(lane: &str, asks: &Asks, part: Option<&str>) -> J {
         ("packages", &asks.packages),
         ("capabilities", &asks.capabilities),
         ("tools", &asks.tools),
+        ("modules", &asks.modules),
     ] {
         if !words.is_empty() {
             u.set(key, J::strs(words.clone()));
@@ -1117,18 +1112,32 @@ pub enum PlanError {
     Uncaught(String),
 }
 
-/// `plan(text, None, hosted, commands, packages, parted)`, the parts listed from `cwd` (and
-/// `build_checkout`, as [`read_parts`] takes it).
 /// The lane tables a plan reads: `LANE_COMMANDS` with the census, `LANE_PACKAGES`,
-/// `LANE_TOOLS` and `PARTED_LANES`, or a selftest's.
+/// `LANE_TOOLS`, `LANE_MODULES` and `PARTED_LANES` ([`LaneTables::planner`]), or a selftest's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaneTables {
     pub commands: Table,
     pub packages: Table,
     pub tools: Table,
+    pub modules: Table,
     pub parted: Parted,
 }
 
+impl LaneTables {
+    /// The planner's own: what every reader of what a lane asks reads it from.
+    pub fn planner() -> LaneTables {
+        LaneTables {
+            commands: lane_commands(),
+            packages: table(LANE_PACKAGES),
+            tools: table(LANE_TOOLS),
+            modules: table(LANE_MODULES),
+            parted: parted_lanes(),
+        }
+    }
+}
+
+/// `plan(text, None, hosted, ..)` with `tables`, the parts listed from `cwd` (and
+/// `build_checkout`, as [`read_parts`] takes it).
 pub fn plan(
     text: &str,
     hosted: &IndexMap<String, Hosted>,
@@ -1142,6 +1151,7 @@ pub fn plan(
         commands,
         packages: packages_by_lane,
         tools: tools_by_lane,
+        modules: modules_by_lane,
         parted,
     } = tables;
     let ids = lanes(text).map_err(Refused)?;
@@ -1157,6 +1167,7 @@ pub fn plan(
         .keys()
         .chain(packages_by_lane.keys())
         .chain(tools_by_lane.keys())
+        .chain(modules_by_lane.keys())
         .chain(parted.keys())
         .filter(|l| !ids.contains(l))
         .collect();
@@ -1179,8 +1190,7 @@ pub fn plan(
             deaf.into_iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
-    let asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors)
-        .map_err(PlanError::Uncaught)?;
+    let asks = lane_asks(text, tables, doors).map_err(PlanError::Uncaught)?;
     let mut units = vec![];
     let mut unnamed: Vec<String> = vec![];
     for i in &ids {
@@ -1212,10 +1222,15 @@ pub fn plan(
 mod tests {
     use super::{
         doors_in, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane, parse_runci,
-        read_parts, unit, NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
+        read_parts, unit, LaneTables, NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY,
+        UNIT_NAME_MAX,
     };
     use std::path::Path;
     use wz_corpus::py::J;
+
+    /// Every table of `runci_plan.py` that says what of a lane, found by its name, and the fields of
+    /// what a unit asks.
+    const PYTHON_TABLES: &str = "import dataclasses, json, re, sys\nsys.path.insert(0, sys.argv[1])\nimport runci_plan\nnamed = re.compile(r'LANE_[A-Z_]+|[A-Z_]+_COMMANDS|[A-Z_]*PARTED(_LANES)?')\nsaid = {n: v for n, v in vars(runci_plan).items() if named.fullmatch(n)}\nsaid['asks'] = [f.name for f in dataclasses.fields(runci_plan.Asks)]\nprint(json.dumps(said))\n";
 
     const LEDGER: &str = concat!(
         "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n",
@@ -1231,9 +1246,12 @@ mod tests {
     #[test]
     fn runci_plan_a_lane_that_runs_the_kconfig_provisioner_asks_its_venv() {
         let text = "layer_k() {\n    bash scripts/provision-kconfiglib.sh || return 1\n}\nlayer_l() {\n    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh\n}\nlayer_m() {\n    # scripts/provision-kconfiglib.sh is not run here\n    true\n}\nrun_layer K layer_k || overall=1\nrun_layer L layer_l || overall=1\nrun_layer M layer_m || overall=1\n";
-        let mut packages = Table::new();
-        packages.insert("M".to_string(), vec!["zlib1g-dev".to_string()]);
-        let asks = lane_asks(text, &Table::new(), &packages, &Table::new(), &[]).expect("the asks");
+        let one = |what: &str| Table::from([("M".to_string(), vec![what.to_string()])]);
+        let packages = LaneTables {
+            packages: one("zlib1g-dev"),
+            ..LaneTables::default()
+        };
+        let asks = lane_asks(text, &packages, &[]).expect("the asks");
         // Red if a lane that provisions the Kconfig interpreter is placed on a machine without its
         // tool, or asks the venv package itself, which the tool's entry carries.
         for lane in ["K", "L"] {
@@ -1247,15 +1265,67 @@ mod tests {
             (asks["M"].tools.clone(), asks["M"].packages.clone()),
             (vec![], vec!["zlib1g-dev".to_string()])
         );
-        let mut tools = Table::new();
-        tools.insert("M".to_string(), vec![KCONFIG_TOOL.to_string()]);
-        let by_table =
-            lane_asks(text, &Table::new(), &Table::new(), &tools, &[]).expect("the asks");
+        let tools = LaneTables {
+            tools: one(KCONFIG_TOOL),
+            modules: one("vsock_loopback"),
+            ..LaneTables::default()
+        };
+        let by_table = lane_asks(text, &tools, &[]).expect("the asks");
         // Red if a lane that provisions by another way loses the tool its table row gives it.
         assert_eq!(by_table["M"].tools, vec![KCONFIG_TOOL]);
         let unit = unit("M", &by_table["M"], None);
         // Red if a unit leaves out the tools it asks: bx would give it a machine without them.
         assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
+        // Red if it leaves out the kernel modules: the lane fails on a machine without them.
+        assert_eq!(unit.get("modules"), Some(&J::strs(["vsock_loopback"])));
+    }
+
+    #[test]
+    fn runci_plan_tables_match_the_python_modules() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/lib");
+        let said = std::process::Command::new("python3")
+            .args(["-c", PYTHON_TABLES])
+            .arg(&root)
+            .output()
+            .expect("python3 runs");
+        assert!(
+            said.status.success(),
+            "{}",
+            String::from_utf8_lossy(&said.stderr)
+        );
+        let python: serde_json::Value = serde_json::from_slice(&said.stdout).expect("the tables");
+        use std::collections::BTreeMap;
+        let rows = |table: &[(&str, &[&str])]| {
+            serde_json::json!(super::table(table).into_iter().collect::<BTreeMap<_, _>>())
+        };
+        let word = vec!["x".to_string()];
+        let asks = super::Asks {
+            needs: word.clone(),
+            packages: word.clone(),
+            capabilities: word.clone(),
+            tools: word.clone(),
+            modules: word,
+        };
+        let J::Dict(fields) = unit("L", &asks, None) else {
+            panic!("a unit is a mapping");
+        };
+        let asked: Vec<&String> = fields[3..].iter().map(|(key, _)| key).collect();
+        let port = serde_json::json!({
+            "JOB_ARMED_COMMANDS": rows(super::JOB_ARMED_COMMANDS),
+            "LANE_COMMANDS": rows(super::LANE_COMMANDS),
+            "LANE_PACKAGES": rows(super::LANE_PACKAGES),
+            "LANE_TOOLS": rows(super::LANE_TOOLS),
+            "LANE_MODULES": rows(super::LANE_MODULES),
+            "PARTED_LANES": super::parted_lanes().into_iter().collect::<BTreeMap<_, _>>(),
+            "LEG_PARTED": super::LEG_PARTED,
+            "INPUT_PARTED": super::INPUT_PARTED,
+            "CRATE_PARTED": super::CRATE_PARTED,
+            "LEG_TABLE_PARTED": super::LEG_TABLE_PARTED,
+            "asks": asked,
+        });
+        // Red if a table of the planner is not this port's, or the planner has a table, or a unit
+        // a field, this port does not know: the units it makes are not the ones bx is given.
+        assert_eq!(port, python);
     }
 
     #[test]
@@ -1295,8 +1365,7 @@ mod tests {
             "run_layer N layer_n || overall=1\nrun_layer G layer_g || overall=1\n",
             "run_layer K layer_k || overall=1\nrun_layer P layer_p || overall=1\n",
         );
-        let asks =
-            lane_asks(text, &Table::new(), &Table::new(), &Table::new(), &doors).expect("the asks");
+        let asks = lane_asks(text, &LaneTables::default(), &doors).expect("the asks");
         // Red if a lane whose tests run in a stack, by a door, a guarded leg or a script that runs
         // one, is placed on a machine that cannot make it, or a lane that runs none is held to one.
         let caps: Vec<Vec<String>> = ["N", "G", "K", "P"]

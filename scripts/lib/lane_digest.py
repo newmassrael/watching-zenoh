@@ -5169,6 +5169,8 @@ def _narrowed(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> 
     held = _NARROWED_AT.setdefault((lane, canon, part), [])
     for at in held:
         if _alike(at.whole, whole) and _narrowed_stands(Path(tree.root), at, tree.commit):
+            # It is this commit's too: the one it was made at may be a guard's, gone with the guard.
+            held[:] = [at._replace(commit=tree.commit), *(h for h in held if h.commit != tree.commit)][:_STORE_DEPTH]
             return at.narrowed
     started = time.monotonic()
     with git_tree.recording() as asked:
@@ -6973,9 +6975,7 @@ def _doors(ctx: Ctx) -> list:
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
     if ctx.tree.tree not in _ASKS:
-        _ASKS[ctx.tree.tree] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(),
-                                                    runci_plan.LANE_PACKAGES, runci_plan.LANE_TOOLS,
-                                                    doors=_doors(ctx))
+        _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 

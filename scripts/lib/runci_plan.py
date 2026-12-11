@@ -677,6 +677,12 @@ def lane_asks(text: str, commands: dict[str, list[str]],
     return out
 
 
+def planner_asks(text: str, *, doors) -> dict[str, Asks]:
+    """`lane_asks` under the planner's own tables, as `plan` reads them: what any other reader of
+    what a lane asks asks, so a table the planner gains is in its reading too."""
+    return lane_asks(text, lane_commands(), LANE_PACKAGES, LANE_TOOLS, doors=doors, modules_by_lane=LANE_MODULES)
+
+
 @dataclass
 class Hosted:
     """What the hosted job does for one lane: the provisioning lines before it, each with its
@@ -1235,6 +1241,16 @@ def selftest() -> int:
     # Red if a lane that provisions by another way loses the tool its table row gives it.
     by_table = lane_asks(kc_table, {}, {}, {"M": [KCONFIG_TOOL]}, doors=())
     assert by_table["M"].tools == [KCONFIG_TOOL] and by_table["K"].tools == [KCONFIG_TOOL], by_table
+    cases += 1
+    # Red if a reader of what a lane asks (the digest of its record, the lane gate) leaves out a
+    # table of the planner, and so reads another unit than the one `bx` is given.
+    tabled = sorted({*lane_commands(), *LANE_PACKAGES, *LANE_TOOLS, *LANE_MODULES})
+    bare = "".join(f"layer_{n.lower()}() {{\n    true\n}}\n" for n in tabled)
+    bare += "".join(f"run_layer {n} layer_{n.lower()} || overall=1\n" for n in tabled)
+    asked = planner_asks(bare, doors=())
+    hosted_bare = {n: Hosted({}) for n in tabled}
+    planned = {u["name"]: u for u in plan(bare, None, hosted_bare, parted={}, doors=())}
+    assert all(unit(n, asked[n]) == planned[n] for n in tabled), (asked, planned)
     cases += 1
     # Red if a lane that runs a test entering a network fixture is placed on a machine that cannot
     # make the test's stack, or a lane that runs none of them is held to one: the test is read
