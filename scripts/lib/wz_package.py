@@ -17,8 +17,8 @@ describe what was built.
 
 `package` (the default) builds the named artifacts for the platform with cargo, copies each into
 `DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`, and a
-shared library its symbol table too; a C library is built by the ship rule and held to
-`shipped_names.py`),
+shared library its symbol table too; a C library is built by the ship rule, in the release form of
+its platform less the packed relocations (`library_form`), and held to `shipped_names.py`),
 measures every file from its own bytes (`elf_facts`) and writes `DIR/wz-target-manifest.json`: the
 one file a deployment tool reads. `--verify` is the gate on it: it re-measures every artifact the
 manifest names and compares, so a manifest that no longer says what the files are is a finding.
@@ -1166,6 +1166,36 @@ def through_dependency(row: dict, args: list[str]) -> list[str]:
     return out
 
 
+#: The configurations of the release form (`capi_library_build.RELEASE_FORM`) a package's C library
+#: is built without: packed relative relocations need glibc 2.36 (`GLIBC_ABI_DT_RELR`), and a
+#: platform row states no glibc of its own, while the aarch64 board's is 2.35 (its row's help).
+PACKAGE_FORM_WITHOUT = (capi_library_build.PACKED_RELOCS,)
+#: The directory, under the workspace's target directory, a C library built in the release form is
+#: built in: the form's linker configurations are flags of every crate of its graph, so a build in
+#: the workspace's own directory would take the place of the library the profile alone builds there,
+#: which the lanes read beside the package.
+FORM_TARGET = "wz-package-form"
+
+
+def library_form(triple: str) -> tuple[str, ...]:
+    """The configurations of the release form a package's C library is built in for `triple`, in
+    order: the one composition of the form (`capi_library_build.form_items`, which the size gate's
+    release cases and a pinning repository's `--release-form` read), less `PACKAGE_FORM_WITHOUT`;
+    none for a triple other than a GNU/Linux one."""
+    return capi_library_build.form_items(triple, PACKAGE_FORM_WITHOUT)
+
+
+def library_target_dir(row: dict, platform: dict) -> pathlib.Path | None:
+    """Where the artifact `row` is built for `platform`: `FORM_TARGET` under the workspace's
+    target directory (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else
+    `crates/target`) for a C library built in a release form, `None` (the workspace's own) for
+    any other build."""
+    if row.get("cargo_profile") is None or not library_form(platform["triple"]):
+        return None
+    named = os.environ.get("CARGO_TARGET_DIR")
+    return (ROOT / "crates" / named if named else ROOT / "crates" / "target") / FORM_TARGET
+
+
 def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
                extra_args: list[str] | None = None, node: dict | None = None,
                ship_config: pathlib.Path | None = None) -> list[str]:
@@ -1177,8 +1207,10 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
 
     An artifact that states its own `cargo_profile` (the pico C library, which has no `std` form
     and so does not unwind) is built by that profile and its `cargo_config` whichever profile the
-    package asks for, and always for the platform's triple named as the target: the configuration's
-    code generation flags then reach the library and not the build scripts run on the host."""
+    package asks for, in the release form of the platform's triple (`library_form`) in a target
+    directory of its own (`library_target_dir`), and always for the platform's triple named as the
+    target: the configuration's code generation flags then reach the library and not the build
+    scripts run on the host."""
     if row.get("input") == "node":
         argv = ["cargo", "build", "--manifest-path", str(ROOT / row["manifest"]), "--bin", row["bin"],
                 "--features", ",".join(node["features"]), "--message-format=json-render-diagnostics"]
@@ -1187,10 +1219,17 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     own_profile = row.get("cargo_profile")
     if own_profile is not None:
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
+        # The release form's configurations by their files of the tree: cargo runs the linker in
+        # `crates/`, where the linker scripts they name by a relative path are.
+        for name in library_form(platform["triple"]):
+            argv += ["--config", str(ROOT / "crates" / ".cargo" / f"{name}.toml")]
         # The ship rule's configuration (`build_normalization.ship_remap`), which names the target's
         # table and so reaches the library's crates alone, the target being named below.
         if ship_config is not None:
             argv += ["--config", str(ship_config)]
+        formed = library_target_dir(row, platform)
+        if formed is not None:
+            argv += ["--target-dir", str(formed)]
     elif cargo_profile == "release":
         argv += ["--release"] if row.get("input") == "node" else ["--profile", SHIP_PROFILE]
     if cross or own_profile is not None:
@@ -1454,7 +1493,8 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             # A C library's release build is made by the ship rule and its file held to the check
             # of what it may hold (docs/design/capi-library-shipping.md section 3).
             ship = (build_normalization.ship_remap(ROOT / "crates" / "Cargo.toml", build_package(row),
-                                                   platform["triple"])
+                                                   platform["triple"],
+                                                   target_dir=library_target_dir(row, platform))
                     if row.get("cargo_profile") is not None and cargo_profile == "release" else None)
             built, features, resolved = cargo_build(
                 platform, cross, row, cargo_profile,
@@ -2434,12 +2474,44 @@ def _selftest() -> int:
                and lib[-3:] == ["--no-default-features", "--features", "abi/os-host,abi/peer"])
     shipped_lib = cargo_argv(host_plat, False, pico_row, "release", ["--features", "os-host"], None,
                              pathlib.Path("/t/ship.toml"))
-    expect("the ship rule's configuration is named after the library's own, before the features",
-           shipped_lib[shipped_lib.index("--config") + 2:shipped_lib.index("--config") + 4]
-           == ["--config", str(pathlib.Path("/t/ship.toml"))]
-           and shipped_lib.count("--config") == 2 and shipped_lib[-2:] == ["--features", "abi/os-host"])
+
+    def configs_of(argv: list[str]) -> list[str]:
+        return [argv[at + 1] for at, word in enumerate(argv) if word == "--config"]
+
+    nostd = str(ROOT / "crates" / ".cargo" / "capi-nostd.toml")
+    form_files = [str(ROOT / "crates" / ".cargo" / f"{name}.toml")
+                  for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)]
+    expect("the ship rule's configuration is named after the library's own and its form's, before the features",
+           configs_of(shipped_lib) == [nostd, *form_files, str(pathlib.Path("/t/ship.toml"))]
+           and shipped_lib[-2:] == ["--features", "abi/os-host"])
     expect("the pico C library's configuration is a file of the tree",
            (ROOT / pico_row["cargo_config"]).is_file())
+    # On a GNU/Linux platform the library is built in the release form, less the packed relocations
+    # its glibc may not load, by the form's files of the tree, in a target directory of its own.
+    aarch64 = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
+    for plat, cross in ((host_plat, False), (aarch64, True)):
+        formed = cargo_argv(plat, cross, pico_row, "release", ["--features", "os-host"])
+        where = library_target_dir(pico_row, plat)
+        expect(f"the pico C library for {plat['id']} is built in the release form less its packed relocations, "
+               "in a target directory of its own",
+               library_form(plat["triple"]) == (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)
+               and configs_of(formed) == [nostd, *form_files] and all(pathlib.Path(f).is_file() for f in form_files)
+               and where is not None and where.name == FORM_TARGET
+               and formed[formed.index("--target-dir") + 1] == str(where)
+               and formed[-2:] == ["--features", "abi/os-host"])
+    # Elsewhere the form is empty and the build is the one it was: the profile's configuration
+    # alone, in the workspace's target directory.
+    expect("the pico C library for a platform other than GNU/Linux is built as before, its argv unchanged",
+           cargo_argv(android, True, pico_row, "release", ["--no-default-features", "--features", "os-host"])
+           == ["cargo", "build", "-p", "wz-capi-pico-lib", "--message-format=json-render-diagnostics",
+               "--profile", "capi-nostd", "--config", nostd, "--target", android["triple"],
+               "--no-default-features", "--features", "abi/os-host"]
+           and library_form(android["triple"]) == () and library_target_dir(pico_row, android) is None
+           and all(library_target_dir(pico_row, p) is None and "--target-dir" not in cargo_argv(
+               p, True, pico_row, "release") for p in decl["platforms"] if not library_form(p["triple"])))
+    expect("an artifact without a profile of its own is built in the workspace's target directory",
+           library_target_dir(demo_row, host_plat) is None
+           and "--target-dir" not in cargo_argv(host_plat, False, demo_row, "release"))
     expect("an artifact its own package builds names its features as they are",
            through_dependency(demo_row, ["--features", "a,b"]) == ["--features", "a,b"])
     # What a build records is read from cargo's messages: the features on in the artifact's package,
