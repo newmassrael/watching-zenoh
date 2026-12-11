@@ -147,6 +147,53 @@ static uint64_t core_busy_cycles(void)
 	return stats.total_cycles;
 }
 
+/* One line a thread of its cycles since boot, read at a measured span's two ends: `at=begin` just
+ * before its first read of every core, `at=end` just after its last. The difference says which thread
+ * ran the span's busy instructions; it is read from the console, not held. Each thread is read as its
+ * line is printed, so a thread's `at=end` holds what the lines before it took of that thread: the
+ * program's own printing, which only the program's thread does.
+ */
+static void report_span_of(const struct k_thread *thread, const char *at)
+{
+	k_thread_runtime_stats_t stats;
+	const char *name = k_thread_name_get((k_tid_t)thread);
+
+	if (k_thread_runtime_stats_get((k_tid_t)thread, &stats) != 0) {
+		return;
+	}
+	printk("MCU-SPEED SPAN at=%s thread=%s id=%p cycles=%llu\n", at,
+	       (name != NULL && name[0] != '\0') ? name : "unnamed", (const void *)thread,
+	       (unsigned long long)stats.execution_cycles);
+}
+
+static void report_span_begin(const struct k_thread *thread, void *unused)
+{
+	ARG_UNUSED(unused);
+	report_span_of(thread, "begin");
+}
+
+static void report_span_end(const struct k_thread *thread, void *unused)
+{
+	ARG_UNUSED(unused);
+	report_span_of(thread, "end");
+}
+
+/* The busy cycles at a span's start, every thread's cycles printed first. */
+static uint64_t span_begin(void)
+{
+	k_thread_foreach_unlocked(report_span_begin, NULL);
+	return busy_cycles();
+}
+
+/* The busy cycles of the span that began at `busy0`, every thread's cycles printed after. */
+static uint64_t span_end(uint64_t busy0)
+{
+	const uint64_t busy = busy_cycles() - busy0;
+
+	k_thread_foreach_unlocked(report_span_end, NULL);
+	return busy;
+}
+
 /* One step of a wait: the program steps the session in the single-threaded arm, and the session's
  * own tasks run while the program sleeps in the multi-threaded one.
  */
@@ -322,7 +369,7 @@ static int run_put(uint32_t size, uint32_t count)
 
 	uint32_t sent = 0;
 	uint32_t failed = 0;
-	const uint64_t busy0 = busy_cycles();
+	const uint64_t busy0 = span_begin();
 	const uint32_t t0 = k_cycle_get_32();
 
 	for (uint32_t i = 0; i < count; i++) {
@@ -338,7 +385,7 @@ static int run_put(uint32_t size, uint32_t count)
 	const uint32_t loop = k_cycle_get_32() - t0;
 
 	k_msleep(SETTLE_MS);
-	const uint64_t busy = busy_cycles() - busy0;
+	const uint64_t busy = span_end(busy0);
 
 	printk("MCU-SPEED RESULT workload=put size=%u sent=%u failed=%u loop_cycles=%u busy_cycles=%llu "
 	       "hz=%u\n",
@@ -383,13 +430,13 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 
 	const unsigned int n0 = atomic_load(&thr_count);
 	const unsigned int b0 = atomic_load(&thr_bytes);
-	const uint64_t busy0 = busy_cycles();
+	const uint64_t busy0 = span_begin();
 	const uint32_t t0 = k_cycle_get_32();
 
 	wait_ms(window_ms);
 
 	const uint32_t window = k_cycle_get_32() - t0;
-	const uint64_t busy = busy_cycles() - busy0;
+	const uint64_t busy = span_end(busy0);
 	const unsigned int n1 = atomic_load(&thr_count);
 	const unsigned int b1 = atomic_load(&thr_bytes);
 
@@ -598,7 +645,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 	uint32_t counted = 0;
 	uint32_t lost = 0;
 	uint32_t attempts = 0;
-	const uint64_t busy0 = busy_cycles();
+	const uint64_t busy0 = span_begin();
 
 	for (uint32_t i = 0; i < count; i++) {
 		const uint32_t cycles = round_trip(loaned, size, ++seq, timeout_ms, &busy_one);
@@ -611,7 +658,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 			break;
 		}
 	}
-	const uint64_t busy = busy_cycles() - busy0;
+	const uint64_t busy = span_end(busy0);
 	uint64_t sum = 0;
 
 	if (counted == 0U) {

@@ -322,7 +322,9 @@ header says what each figure is and is not.
 **The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED STAGE stage=open` after the open and
 `MCU-SPEED STAGE stage=declared` once the workload's entities are declared (the main thread's stack
 high-water mark, every thread's summed, and the kernel heap's bytes held and peak so far: read, not held),
-`MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
+`MCU-SPEED READY`, one `MCU-SPEED SPAN at=begin` line per thread with its cycles since boot just before the
+measured span and one `MCU-SPEED SPAN at=end` just after it (the difference is which thread ran the span's
+busy instructions: read from the console, not held), one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then
 `MCU-SPEED DONE`, or `MCU-SPEED FAIL why=<reason>`. Nothing is printed while a span is measured. The host turns
 cycles into instructions and microseconds with the counter's rate and the -icount shift the run recorded.
