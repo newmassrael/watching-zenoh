@@ -1219,6 +1219,17 @@ fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
     }
 }
 
+/// Run what was set beside the pause of a put's admission retry (`Sim::beside_a_retry_pause`),
+/// once, on the publishing thread between two of the put's passes. Nothing on a thread no
+/// simulation runs on.
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+pub(crate) fn beside_a_retry_pause() {
+    let beside = WORLD.with(|world| world.beside_retry_pause.borrow_mut().take());
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -1852,6 +1863,10 @@ struct World {
     /// What the test runs inside the receive that leaves a datagram end none waiting
     /// (`Sim::beside_the_last_receive`).
     beside_receive: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs inside the next pause of a put's admission retry
+    /// (`Sim::beside_a_retry_pause`).
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    beside_retry_pause: RefCell<Option<Box<dyn FnOnce()>>>,
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
@@ -2832,6 +2847,22 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Run `beside` once, on this thread, inside the next pause a put that states an admission
+    /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
+    /// retry waits to offer the put again, as a peer that starts reading meanwhile.
+    #[cfg(all(
+        debug_assertions,
+        feature = "admission-retry",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places
+    ))]
+    pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside_retry_pause.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Run `beside` on this thread after each write a stream of the world takes bytes of, until

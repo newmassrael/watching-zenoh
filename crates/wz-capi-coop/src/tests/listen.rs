@@ -1212,6 +1212,147 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     });
 }
 
+/// A droppable put of a listener with three clients that states an admission retry, made while
+/// another sender holds one face's send place and a second client's link takes nothing more, is
+/// dropped on the held face, taken by the third face on its first pass and, once the second
+/// client reads again during the retry's pause, offered to the second face again and taken
+/// there: the drop on the held face is that face's alone and ends no other face's retry, and the
+/// put is answered as sent. The held face's client is found by a put made while the first place
+/// past the dial role's is held (CONTROL: two clients hear it), and the second client's link is
+/// filled until a put pauses (CONTROL: one does). Turned red by a drop told on one face that ends
+/// the retry of a face that had no room (`Session::retry_on_faces`), which pauses for none and
+/// leaves the second client without the put. The place is held by the test's own thread, as a
+/// send holds it. Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(
+    debug_assertions,
+    feature = "std",
+    feature = "admission-retry",
+    wz_face_places
+))]
+#[test]
+fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_another() {
+    use super::sim::room_again;
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    /// The puts at most the test makes to fill the second client's link.
+    const FILLS_AT_MOST: usize = 16;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 3;
+                // Each message written as it is sent, so a link whose room is withheld keeps
+                // what it was sent and has no room once its queue is full; the session kept past
+                // an expiry.
+                config.tx_queue.batching = false;
+                config.tx_queue.no_progress_us = None;
+                config.tx_queue.expiry_keeps_session = true;
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let clients: Vec<HandedSession> = (0..3u8)
+            .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> = clients
+            .iter()
+            .map(|client| counting(client, "demo/again/**"))
+            .collect();
+        sim.turns_until("three faces", || listener.faces_up() == 3);
+        sim.turns_to_rest();
+        let heard_each = || {
+            heard
+                .iter()
+                .map(|n| n.load(Ordering::SeqCst))
+                .collect::<Vec<usize>>()
+        };
+        let retried = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop)
+            .with_admission_retry(AdmissionRetry {
+                attempts: 3,
+                delay_ms: 1,
+            });
+        let put =
+            |key: &str| listener.publish_on_wire_all(key, &WireKey::literal(), b"v", &retried);
+        let pauses = || listener.takes.retry_pauses.load(Ordering::Relaxed);
+
+        // Which client's face the first place past the dial role's holds is the world's to pick.
+        let probe = listener
+            .holding_the_send_place_of(1, || put("demo/again/probe"))
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            probe,
+            Ok(0),
+            "CONTROL: the probe reached the faces not held"
+        );
+        sim.turns_until("CONTROL: two clients to hear the probe", || {
+            heard_each().iter().sum::<usize>() == 2
+        });
+        sim.turns_to_rest();
+        let held = heard_each()
+            .iter()
+            .position(|&n| n == 0)
+            .expect("CONTROL: the held face's client heard nothing");
+        let stalled = (held + 1) % 3;
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let stalled_at = sim
+            .dialled_from(host(3 + u8::try_from(stalled).expect("three clients")), at)
+            .expect("the client dialled the listener");
+
+        sim.withhold_room(stalled_at);
+        let mut fills = None;
+        for n in 0..FILLS_AT_MOST {
+            let before = pauses();
+            assert_eq!(put(&format!("demo/again/fill/{n}")), Ok(0), "fill {n}");
+            if pauses() > before {
+                fills = Some(n + 1);
+                break;
+            }
+        }
+        let fills = fills.expect("CONTROL: a put found the second client's link full");
+
+        sim.beside_a_retry_pause(move || room_again(stalled_at));
+        let before = pauses();
+        let answer = listener
+            .holding_the_send_place_of(1, || put("demo/again/x"))
+            .expect("the held face's place holds its link still");
+        assert_eq!(
+            answer,
+            Ok(0),
+            "dropped on the held face alone, and answered as sent"
+        );
+        assert_eq!(
+            pauses() - before,
+            1,
+            "one pause, after which the face that had no room took the put"
+        );
+        // The held client heard every fill and neither the probe nor the put; the second client
+        // the probe, every fill but the one it had no room for, and the put; the third all.
+        let mut expected = vec![fills + 2; 3];
+        expected[held] = fills;
+        expected[stalled] = fills + 1;
+        sim.turns_until("every client to hear what it was sent", || {
+            heard_each() == expected
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), expected, "each client once");
+    });
+}
+
 /// A droppable put of a listener with two clients made while another sender holds both faces'
 /// send places is dropped on each and its caller told, under the pico profile the tests' sessions
 /// open with, as pico's put fails where it wrote the message to no peer: neither client hears it,

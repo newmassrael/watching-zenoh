@@ -19106,6 +19106,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The pause a put that states an admission retry makes between two of its passes
+    /// (`RetryPasses::after_pass`), `delay_ms` long.
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    fn retry_pause(delay_ms: u16) {
+        os::sleep_ms(u64::from(delay_ms));
+        // The one point between two passes a test of the simulated world can act at.
+        #[cfg(all(test, feature = "std"))]
+        crate::tests::beside_a_retry_pause();
+    }
+
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
     /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
     /// face the take that read `reached` found up, without waiting for room (`LinkLeg::offer_to`,
@@ -19157,7 +19167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            os::sleep_ms(u64::from(delay_ms));
+            Self::retry_pause(delay_ms);
             let Some(core) = self.live() else {
                 return Ok(0);
             };
@@ -19483,7 +19493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            os::sleep_ms(u64::from(delay_ms));
+            Self::retry_pause(delay_ms);
             let Some(core) = self.live_to_send() else {
                 return groups.and(Ok(0));
             };
