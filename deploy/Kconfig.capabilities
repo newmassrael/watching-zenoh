@@ -507,7 +507,15 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_ENCODING_PARTS
 	help
-	  A live publisher's QoS read back and changed, the encoding, attachment and source its writes carry held by it and changed, and its encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_metadata, zext_publisher_set_metadata, zext_publisher_get_capacity, zext_publisher_get_encoding, wz-own doors).
+	  A live publisher's QoS read back and changed, and its encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_PUBLISHER_METADATA
+	bool "publisher-metadata"
+	default n
+	select WZ_CAP_PUBLISHER_SETTINGS
+	help
+	  The encoding, attachment and source a live publisher's writes carry held by it and changed, with room and matching listeners reserved as it is declared (zext_publisher_set_metadata, zext_publisher_get_metadata, zext_publisher_get_capacity, the capacities of zext_declare_publisher, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TLS

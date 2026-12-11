@@ -590,9 +590,12 @@ publish-targets = [
 ]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
-# publisher of the pico ABI is changed to send with; and the matching listeners reserved for it
-# (`Session::reserve_matching_listeners`). Off by default.
+# publisher of the pico ABI is changed to send with. Off by default.
 filter-room = ["wz-session-core/filter-room"]
+# `filter-listeners`: the matching listeners reserved for a write filter's entity
+# (`Session::reserve_matching_listeners`, the session core's feature of the same name). Off by
+# default.
+filter-listeners = ["wz-session-core/filter-listeners"]
 # `get-to-peer`: a get addressed to one node (its options' target, policy `targeted-query`), as the
 # tokio engine asks one: on the face whose peer is that node alone, of no group and of none of the
 # session's own queryables, and of nobody when no face reaches the node, the get then over with no

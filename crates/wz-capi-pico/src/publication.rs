@@ -44,7 +44,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::reliability::Reliability;
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 use wz_session_core::session_zid::SessionZid;
@@ -64,7 +64,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 use crate::link_slots::zext_link_set_t;
@@ -1243,7 +1243,7 @@ impl WriteStatements {
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn links_on(
@@ -1505,7 +1505,7 @@ pub unsafe extern "C" fn zext_publisher_delete(
 pub(crate) struct DoorNode {
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     stated: Result<Option<SessionZid>, ZResult>,
@@ -1516,7 +1516,7 @@ impl DoorNode {
     pub(crate) const NONE: Self = Self {
         #[cfg(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         ))]
         stated: Ok(None),
@@ -1525,7 +1525,7 @@ impl DoorNode {
     /// What `zext_declare_publisher` admitted, or the code it was refused with.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     pub(crate) const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
@@ -1539,7 +1539,7 @@ impl DoorNode {
     ) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
         #[cfg(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         ))]
         {
@@ -1547,7 +1547,7 @@ impl DoorNode {
         }
         #[cfg(not(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         )))]
         {
@@ -1563,7 +1563,7 @@ impl DoorNode {
 /// reserved members keep the struct free of padding on every target and are zero.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[repr(C)]
@@ -1593,7 +1593,7 @@ pub struct zext_publisher_options_t {
 
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 impl Default for zext_publisher_options_t {
@@ -1618,7 +1618,7 @@ impl Default for zext_publisher_options_t {
 // past the struct as it was made.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe impl crate::sized_in::SizedIn for zext_publisher_options_t {
@@ -1654,7 +1654,7 @@ unsafe fn declared_node(
 /// `zs` is null or a live loaned session, and `destination` null or a readable id.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn node_on(
@@ -1685,14 +1685,14 @@ unsafe fn node_on(
 /// `ext`; the size rule's code, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte set or a member
 /// whose capability the build lacks (the set without `switch-doors`, the node without
 /// `publication-options`, room for metadata or a listener reserved without
-/// `publisher-settings`), handed as the node's refusal.
+/// `publisher-metadata`), handed as the node's refusal.
 ///
 /// # Safety
 /// `zs` is null or a live loaned session, and `ext` null or as [`zext_declare_publisher`]
 /// requires.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn declared_on(
@@ -1720,7 +1720,7 @@ unsafe fn declared_on(
         || read.reserved_end != 0;
     let lacking = (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
         || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
-        || (cfg!(not(feature = "publisher-settings"))
+        || (cfg!(not(feature = "publisher-metadata"))
             && (
                 read.schema_capacity,
                 read.attachment_capacity,
@@ -1734,12 +1734,12 @@ unsafe fn declared_on(
         Stated {
             links: links_on(zs, read.links),
             node: DoorNode::of(node_on(zs, read.destination)),
-            #[cfg(feature = "publisher-settings")]
+            #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
                 schema: read.schema_capacity,
                 attachment: read.attachment_capacity,
             },
-            #[cfg(feature = "publisher-settings")]
+            #[cfg(feature = "publisher-metadata")]
             matching_listeners: read.matching_listeners,
         }
     }
@@ -1748,7 +1748,7 @@ unsafe fn declared_on(
 /// The defaults [`zext_publisher_options_default`] writes.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
@@ -1761,7 +1761,7 @@ static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
 /// `options` is null or holds `struct_size` writable bytes.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[no_mangle]
@@ -1788,7 +1788,7 @@ pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publi
 /// destination is null or a readable id.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[no_mangle]
@@ -1831,7 +1831,7 @@ mod door_node {
     /// `of` that drops either.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     #[test]
@@ -1850,7 +1850,7 @@ mod door_node {
     test,
     any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     )
 ))]
@@ -1938,7 +1938,7 @@ mod publisher_options {
             };
             assert_eq!(
                 declared(&roomy),
-                where_built(cfg!(feature = "publisher-settings"), Z_OK)
+                where_built(cfg!(feature = "publisher-metadata"), Z_OK)
             );
             let older = zext_publisher_options_t {
                 struct_size: <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,

@@ -63,6 +63,14 @@ fn main() {
     // (`tests/client_put_heap.rs`) is entered by the loader while the sanitizer starts, before
     // the shadow memory its instrumented code reads is mapped, and has no allocator of the C
     // library to count afterwards.
+    // Whether a live publisher keeps a record beside its word (`src/publisher_record.rs`): for its
+    // metadata, or for the retry its settings may give it, which takes both capabilities.
+    println!("cargo:rustc-check-cfg=cfg(wz_publisher_record)");
+    let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    if feature("PUBLISHER_METADATA") || (feature("PUBLISHER_SETTINGS") && feature("PUBLISH_RETRY"))
+    {
+        println!("cargo:rustc-cfg=wz_publisher_record");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_sanitized)");
     if sanitized() {
         println!("cargo:rustc-cfg=wz_sanitized");
