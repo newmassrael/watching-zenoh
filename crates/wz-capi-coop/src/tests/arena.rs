@@ -3099,6 +3099,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_direct_faces(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
+    #[cfg(all(feature = "listen", not(wz_on_use)))]
+    plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
     plan.settled()
