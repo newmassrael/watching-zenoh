@@ -1860,7 +1860,6 @@ mod host_profile_lock_searches {
 ))]
 mod held_by_threads_tests {
     use super::{Confined, ConfinedOwner, HeldByThreads, LockKind};
-    use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
     /// The owner of a session several threads drive, each face's holders reaching its values.
     pub(super) enum ThreadsOwner {}
@@ -1959,6 +1958,7 @@ mod held_by_threads_tests {
         use super::*;
         use wz_host_sync::model::{check, scope};
         use wz_host_sync::Parker;
+        use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
         /// A transmit conduit of a session several threads drive keeps a lock of its own: a try of
         /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit

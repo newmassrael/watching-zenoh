@@ -2308,6 +2308,10 @@ mod tests {
 
     /// The parts of a face in the tests below: two handles on one value.
     #[cfg(target_has_atomic = "8")]
+    #[cfg_attr(
+        not(feature = "model"),
+        expect(dead_code, reason = "only a search of the threads reads the handles")
+    )]
     struct Parts {
         first: CellRc<DropsOnce, OneFace>,
         second: CellRc<DropsOnce, OneFace>,
