@@ -930,13 +930,15 @@ id = "S1R-5"
 title = "one wait, a face's next look read once as its row's due"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "s1wait-1212"
 families = ["read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 900]
+measured = ["pico-client-coop-nostd=-399", "pico-default=-348", "pico-api-coop-nostd=-448"]
 after = ["S1R-4"]
-deletes = ["Timing::idle_wait_after", "Session::kept_turn"]
+deletes = ["Timing::idle_wait_after"]
 
 [[step]]
 id = "S1R-6"

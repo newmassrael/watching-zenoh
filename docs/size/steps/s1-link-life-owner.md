@@ -511,30 +511,38 @@ The look's growth is what keeps the step below its estimate in the images with `
 
 1. `LinkSupervisor::idle_wait` stops reading each face's life: its `now_us` parameter, the
    `read_now` closure and `dial_left_us`'s reading of `life.wake_at` go. Every face's next look is
-   the row's life entry, armed by the look that answered it (`after_look` → `arm_life`), and so in
-   the rows' dues the engine bounds the wait by (`pass_wait_due`, `timers_due_us`). Where the wait
-   has no entry to wait on, it sleeps to its bound where something is due (`timed`, which the
-   caller passes: its bound came from a due), else makes none, as it slept to its bound where a
-   dial was under way. A stack's own timer (`quic`'s `step_due_ms`) stays the wait's to read.
+   the row's life entry, armed by the look that answered it (`after_look` → `arm_life`; a face
+   dialled beside the dial role's is armed at once by `hold_dialled`), and so in the rows' dues
+   the engine bounds the wait by (`pass_wait_due`, `timers_due_us`). A wait with no entry to wait
+   on already sleeps its bound where it has time left, so the bound the row's due set is slept to
+   with nothing added. A stack's own timer (`quic`'s `step_due_ms`) stays the wait's to read
+   (`stack_left_us`).
 2. `Timing::idle_wait_after` folds into `Timing::idle_wait`, its one caller; its `clock_now`
    parameter and clock closure go with the reading they served. `EngineState::idle_wait` reads the
    clock only for the bound of a due, as now.
-3. `kept_turn` is folded into `turn_rows`, measured last and kept only where it shrinks: a pass the
-   kept set served walks the set's faces (`KeptWaits::owns`) through the same quiet step a whole
-   pass makes of a quiet face (`row_turn` with the pass's `QuietPass`), and both end by one
-   tail (`settle_pass`, the steady reading, `goes_on`, `end_pass`). A face the set no longer
-   finds as the pass left it turns the next pass whole, as now (`turned_whole`).
+3. S1R-5b, after S1R-5a lands: `kept_turn` folded into `turn_rows`, kept only where it measures
+   smaller: a pass the kept set served walks the set's faces (`KeptWaits::owns`) through the same
+   quiet step a whole pass makes of a quiet face (`row_turn` with the pass's `QuietPass`), and
+   both end by one tail (`settle_pass`, the steady reading, `goes_on`, `end_pass`). A face the
+   set no longer finds as the pass left it turns the next pass whole, as now (`turned_whole`).
 
-Tests: wz-runtime-coop `faces`' wait tests (those that hand the wait a clock to read a dial's
-next look are rewritten to hand the bound and `timed` the rows give); wz-capi-coop `redial_wait`,
-`dial_in_flight`, `one_face`, `direct_receive`'s tests of the kept set (`kept_turns`) and
-`listen_host`'s. New: a face whose dial is under way and whose row's due is its next look ends a
-read's wait at that due with no entry of its own to wait on (red where the wait gives none when
-`timed` is set).
+Tests (S1R-5a): wz-runtime-coop `faces`' wait tests, the two that handed the wait a clock to
+read a dial's next look rewritten to hand it the bound the row gives
+(`a_reads_sleep_ends_at_its_bound_to_the_microsecond`,
+`a_read_sleeps_its_bound_whatever_its_faces_lives_and_does_not_wait_on_held_input`, and the
+first half of `a_wake_beside_the_links_joins_their_wait_and_ends_a_sleep`); wz-capi-coop
+`redial_wait`, `dial_in_flight`, `one_face`, `step`, `direct_receive` and `listen_host`. New:
+`a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that` (`threads`):
+a read after a refused redial waits no longer than the redial wait (red where the look that met
+the refusal arms no next look in the row, the wait then the config's 100 ms).
 
 Estimate: 300 to 900 B in each image (the lives' reading in the wait 150 to 300, the fold of
 `idle_wait_after` 20 to 60, `kept_turn`'s copy of the quiet step and of the pass's tail, pdef and
 api only, 150 to 500).
+
+Measured, S1R-5a at `f19e2fbd49` against S1R-4's `7a011ec046`, both on `40ec2df858`
+(`scripts/size-verdict.sh`): `Session::link_wait` -399 B nostd, -348 B pdef, -448 B api, no
+other body moved; the tip against `40ec2df858` is nostd -447, pdef -688, api -683.
 
 ### 8.11 The row's one turn: what a kind's arm is handed
 
