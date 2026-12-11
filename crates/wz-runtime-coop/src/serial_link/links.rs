@@ -1697,6 +1697,7 @@ mod tests {
             sink.link_subject().and_then(|subject| subject.kind),
             Some(LinkKind::Serial)
         );
+        assert_eq!(sink.link_kind(), Some(LinkKind::Serial));
         assert!(sink.link_mtu() <= SERIAL_MTU);
         assert_eq!(sink.link_rx_capacity(), payload_bound(SERIAL_MAX_COBS_BUF));
         let pins = SerialFraming::new(SerialLocator {

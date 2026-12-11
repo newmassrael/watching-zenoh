@@ -538,6 +538,10 @@ fn a_connection_of_datagrams_carries_every_frame_apart() {
         sink.link_subject().and_then(|subject| subject.kind),
         Some(wz_session_core::link::LinkKind::QuicDatagram)
     );
+    assert_eq!(
+        sink.link_kind(),
+        Some(wz_session_core::link::LinkKind::QuicDatagram)
+    );
     for class in [Reliability::BestEffort, Reliability::Reliable] {
         assert!(sink.carries_apart(class), "{class:?}");
         assert_eq!(sink.link_mtu_for(class), APART_MTU, "{class:?}");

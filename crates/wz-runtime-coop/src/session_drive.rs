@@ -1448,13 +1448,18 @@ pub fn quic_ends<'a>(
     local: SocketAddr,
     peer: SocketAddr,
 ) -> wz_session_core::link::LinkEnds<'a> {
+    wz_session_core::link::LinkEnds::ip(quic_kind(datagrams), local, peer)
+}
+
+/// The kind of a QUIC link, of datagrams alone when `datagrams` says so.
+#[cfg(feature = "quic")]
+pub(crate) const fn quic_kind(datagrams: bool) -> wz_session_core::link::LinkKind {
     use wz_session_core::link::LinkKind;
-    let kind = if datagrams {
+    if datagrams {
         LinkKind::QuicDatagram
     } else {
         LinkKind::Quic
-    };
-    wz_session_core::link::LinkEnds::ip(kind, local, peer)
+    }
 }
 
 /// Whether both ends of a QUIC link from `local` to `peer` ([`quic_ends`]) are written in the

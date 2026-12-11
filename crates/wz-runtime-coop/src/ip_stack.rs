@@ -2975,6 +2975,11 @@ mod tests {
             Some(wz_session_core::link::LinkKind::Udp)
         );
         assert_eq!(
+            udp.sink().link_kind(),
+            Some(wz_session_core::link::LinkKind::Udp),
+            "the kind asked alone"
+        );
+        assert_eq!(
             udp.sink()
                 .link_endpoints()
                 .as_ref()
@@ -2991,6 +2996,11 @@ mod tests {
         assert_eq!(
             tcp.sink().link_subject().and_then(|subject| subject.kind),
             Some(wz_session_core::link::LinkKind::Tcp)
+        );
+        assert_eq!(
+            tcp.sink().link_kind(),
+            Some(wz_session_core::link::LinkKind::Tcp),
+            "the kind asked alone"
         );
         assert!(
             tcp.sink().batch_length_prefixed(),

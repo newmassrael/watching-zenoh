@@ -1426,6 +1426,14 @@ pub trait BoxedLinkDriver {
         None
     }
 
+    /// The kind of this driver's link: its subject's ([`LinkSubject::kind`]), `None` where the
+    /// subject names none. The one fact of the subject every link's placement reads
+    /// (`crate::link_facts`), so a driver whose subject is a constant of its kind answers it
+    /// without one, and an image that reads nothing else of a subject holds none.
+    fn link_kind(&self) -> Option<LinkKind> {
+        self.link_subject().and_then(|subject| subject.kind)
+    }
+
     /// The zid the key the PEER PROVED on this link names
     /// ([`crate::credential_identity::zid_from_spki_der`] over its
     /// `SubjectPublicKeyInfo`), or `None` for a link whose peer proved no key

@@ -946,6 +946,22 @@ impl<'a> StreamEnds<'a> {
         }
     }
 
+    /// The kind of a link over the stream, its subject's ([`Self::subject`]).
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
+    pub fn kind(self) -> wz_session_core::link::LinkKind {
+        match self {
+            Self::Ip { proto, .. } => proto.kind(),
+            #[cfg(feature = "unixpipe")]
+            Self::Unixpipe { .. } => wz_session_core::link::LinkKind::Unixpipe,
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { family, .. } => family.kind(),
+            #[cfg(feature = "quic")]
+            Self::Quic { datagrams, .. } => crate::session_drive::quic_kind(datagrams),
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
+            Self::Never(never, _) => match never {},
+        }
+    }
+
     /// What a link over the stream reports of itself to a connectivity plane: its kind, which
     /// says whether it is streamed and how reliable.
     #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
@@ -1443,6 +1459,18 @@ impl StreamFraming {
             Self::Ws(_) => ends.map(crate::ws_link::WsFraming::link_ends),
             #[cfg(feature = "serial")]
             Self::Serial(serial) => serial.link_ends(),
+        }
+    }
+
+    /// The kind of such a link, its subject's ([`Self::subject`]).
+    #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
+    fn kind(&self, ends: Option<StreamEnds<'_>>) -> Option<wz_session_core::link::LinkKind> {
+        match self {
+            Self::LengthPrefix => ends.map(StreamEnds::kind),
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => ends.map(|_| wz_session_core::link::LinkKind::Ws),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => Some(wz_session_core::link::LinkKind::Serial),
         }
     }
 
@@ -3337,6 +3365,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.subject.as_ref()
     }
 
+    #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
+    pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
+        self.framing.kind(self.socket.ends())
+    }
+
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
+        self.subject.as_ref().and_then(|subject| subject.kind)
+    }
+
     /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
     /// its stack was told (`crate::session_drive::SessionLinks::hold_interfaces_to`): a set past
     /// them is no longer told. A heap stack's alone: a fixed image binds the bounds at its build,
@@ -3777,6 +3815,8 @@ mod tests {
             tls.subject().kind,
             Some(wz_session_core::link::LinkKind::Tls)
         );
+        #[cfg(feature = "alloc")]
+        assert_eq!(tls.kind(), wz_session_core::link::LinkKind::Tls);
     }
 
     /// The ends of a QUIC connection are its two addresses under `quic/`, with no keys, and a link
@@ -3804,6 +3844,7 @@ mod tests {
             assert!(ends.fit());
             assert_eq!(ends.speaking(LinkProto::Tls), ends);
             assert_eq!(ends.subject().kind, Some(kind));
+            assert_eq!(ends.kind(), kind);
             let written = ends.link_ends().endpoints().expect("both ends written");
             assert_eq!(
                 written.src.as_str(),
@@ -3836,6 +3877,8 @@ mod tests {
             ends.subject().kind,
             Some(wz_session_core::link::LinkKind::Unixpipe)
         );
+        #[cfg(feature = "alloc")]
+        assert_eq!(ends.kind(), wz_session_core::link::LinkKind::Unixpipe);
         let past = "a".repeat(row + 1);
         let ends = StreamEnds::Unixpipe {
             local: "/tmp/p_uplink7",
@@ -3866,6 +3909,8 @@ mod tests {
             ends.subject().kind,
             Some(wz_session_core::link::LinkKind::UnixsockStream)
         );
+        #[cfg(feature = "alloc")]
+        assert_eq!(ends.kind(), wz_session_core::link::LinkKind::UnixsockStream);
         let written = StreamEnds::Socket {
             family: SockFamily::UnixsockStream,
             local: "/tmp/wz.sock",
