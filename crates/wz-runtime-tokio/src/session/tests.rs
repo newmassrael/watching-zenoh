@@ -16767,6 +16767,95 @@ fn group_egress(tap: &mut crate::multicast_pipeline::MulticastTxTap) -> Vec<Stri
     seen
 }
 
+/// A member that leaves the group takes the tokens it declared with it, and the group's link, once
+/// lost, every member's: each is retracted from the group session's liveliness listeners once, and
+/// the other member's stay until theirs. Turned red by a departure the dispatch does not walk the
+/// observer's rows on (`dispatch_multicast_iteration_event`'s `left`).
+#[cfg(all(
+    feature = "transport-multicast",
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "declare-token",
+    feature = "liveliness-subscriber"
+))]
+#[test]
+fn a_member_that_leaves_a_group_session_takes_its_tokens() {
+    use crate::declare::LivelinessSampleKind::{self, Delete, Put};
+    use wz_session_core::driver_loop::IterationEvent;
+    use wz_session_core::multicast_peer_lost::{
+        MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
+    };
+    use wz_session_core::network_message::NetworkMessage;
+    /// The token a member tagged `.0` declares under the one id 4, on `.1`.
+    const TOKENS: [(u64, &str); 2] = [(1, "home/one"), (2, "home/two")];
+    let (session, _tap) = tapped_qos_group_session();
+    let heard: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+    let listeners: Vec<_> = (10..)
+        .zip(TOKENS)
+        .map(|(interest, (_, key))| {
+            let heard = heard.clone();
+            session
+                .declare_group_liveliness_subscriber(
+                    interest,
+                    key,
+                    LivelinessSubscriberOptions::default(),
+                    move |sample| {
+                        heard
+                            .lock()
+                            .unwrap()
+                            .push((sample.kind, sample.keyexpr.to_owned()))
+                    },
+                )
+                .expect("a listener")
+        })
+        .collect();
+    for (sender, key) in TOKENS {
+        let token = wz_session_core::declare_build::build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            (sender << 32) | 4,
+            0,
+            Some(key),
+        )
+        .expect("a token");
+        let frame = NetworkMessage::Declare(Box::new(token))
+            .encode_to_vec()
+            .expect("it encodes");
+        wz_session_core::driver_loop::lend_batch(
+            wz_session_core::ext_admit::ChainRules::BUILD,
+            &frame,
+            true,
+            0,
+            wz_session_core::qos::Priority::DEFAULT,
+            &mut |event: IterationEvent<'_, '_>| session.dispatch_multicast_iteration_event(event),
+        )
+        .expect("the frame walks");
+    }
+    let lost = |sender| {
+        IterationEvent::MulticastPeerLost(MulticastPeerLost {
+            peer: MulticastPeerId::from_wire(&[0xaa]),
+            reason: MulticastPeerLostReason::Closed,
+            sender,
+        })
+    };
+    let told = |heard: &Mutex<Vec<(LivelinessSampleKind, String)>>| {
+        core::mem::take(&mut *heard.lock().unwrap())
+    };
+    assert_eq!(
+        told(&heard),
+        [(Put, "home/one".to_owned()), (Put, "home/two".to_owned())],
+        "CONTROL: each member's token is heard"
+    );
+    session.dispatch_multicast_iteration_event(lost(0));
+    assert!(told(&heard).is_empty(), "a member kept apart from none");
+    session.dispatch_multicast_iteration_event(lost(1));
+    assert_eq!(told(&heard), [(Delete, "home/one".to_owned())]);
+    session.dispatch_multicast_iteration_event(lost(1));
+    assert!(told(&heard).is_empty(), "retracted once");
+    session.dispatch_multicast_iteration_event(IterationEvent::MulticastLinkLost);
+    assert_eq!(told(&heard), [(Delete, "home/two".to_owned())]);
+    drop(listeners);
+}
+
 /// A query a member sent over the group, as the drive loop hands it to the session.
 #[cfg(all(
     feature = "transport-multicast",

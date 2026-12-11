@@ -4741,6 +4741,7 @@ mod gap_asks_tests {
         MulticastPeerLost {
             peer: peer(byte),
             reason,
+            sender: 1,
         }
     }
 

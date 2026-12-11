@@ -2287,22 +2287,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: Taken,
     ) {
-        // A declaration its group member made past the ids it may hold of the kind reaches no
-        // plane: it is counted with the refusals of the peer's table of that kind.
-        #[cfg(all(
-            wz_lent_records,
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        if let Some(kind) = record.refused_declaration() {
-            peers.count_refused(kind);
-            return;
-        }
         #[cfg(feature = "liveliness-subscriber")]
         {
             #[cfg(feature = "liveliness-get")]
@@ -3172,100 +3156,223 @@ mod tests {
         );
     }
 
-    /// A declaration its group member made past the ids it may hold of the kind reaches no
-    /// listener and is counted with the refusals of the peer's table of that kind; CONTROL the
-    /// same declaration not refused is told. Turned red by a fan that hands the refused record to
-    /// the planes (`declarations_of_record`'s refusal arm) or counts it in no table
-    /// (`PeerTables::count_refused`).
+    /// Dispatch `record` to `f`'s observer, through every plane.
     #[cfg(all(
+        feature = "alloc",
         feature = "rx-control",
         feature = "session-multicast",
+        feature = "codec-declare",
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    #[test]
-    fn a_declaration_past_its_members_rows_is_counted_with_its_tables_refusals() {
-        use crate::multicast_member_scope::{MemberTags, PastBound};
-        use sce_forge_runtime::codec::SceCursor;
-        let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
-        let wire = |id: u64| {
-            crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                0,
-                Some("home/sub"),
-            )
-            .expect("build")
+    fn take(f: &mut Fixture, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
+        f.observer.dispatch_record_among(
+            &mut (),
+            &mut f.peers,
+            &mut f.requesters,
+            record,
+            &NoOtherPeers,
+            TakenAhead::default(),
+            &crate::declare_reply_sink::Unanswered,
+            &crate::declare_reply_sink::Unanswered,
+        );
+    }
+
+    /// Dispatch `declare` as the walk of a group's records hands it from the member tagged
+    /// `sender`.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn take_from_member(
+        f: &mut Fixture,
+        sender: u64,
+        declare: &crate::transport_profile::owned::DeclareOwned,
+    ) {
+        let wire = declare
             .try_as_borrowed()
             .expect("a borrowed view")
-            .encode_to_vec()
-        };
-        let mut member = MemberTags::new().admit();
-        for id in 1..=rows {
-            let held = wire(id);
-            let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&held))
-                .expect("it decodes");
-            assert!(
-                member.scope_lent(&declare).is_ok(),
-                "id {id} within the rows"
-            );
+            .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(
+            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+        )
+        .expect("it decodes");
+        let scoped = crate::multicast_member_scope::scoped(sender, &declare);
+        let record = crate::driver_loop::InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(scoped.as_ref().unwrap_or(&declare)),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        )
+        .sent_by(sender);
+        take(f, &record);
+    }
+
+    /// Hand `f`'s observer the undeclaration of each of `rows`, as an observer told a departure
+    /// does: each one's kind, id and sender.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn retract(
+        f: &mut Fixture,
+        mut rows: crate::multicast_member_scope::MemberRows,
+    ) -> Vec<(&'static str, u64, u64)> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let mut retracted = Vec::new();
+        while let Some(retraction) = rows.next_in(&f.peers) {
+            retraction.lend(|record| {
+                let (kind, id) = match &record.declare().expect("a Declare").body {
+                    V::CodecZenohUndeclSubscriber(u) => ("subscriber", u.id),
+                    V::CodecZenohUndeclQueryable(u) => ("queryable", u.id),
+                    V::CodecZenohUndeclToken(u) => ("token", u.id),
+                    V::CodecZenohUndeclKexpr(u) => ("keyexpr", u.id),
+                    _ => panic!("a retraction is an undeclaration"),
+                };
+                retracted.push((kind, id, record.sender()));
+                take(f, &record);
+            });
         }
-        let past = wire(rows + 1);
-        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&past))
-            .expect("it decodes");
-        let Err(PastBound::Entity(kind)) = member.scope_lent(&declare) else {
-            panic!("one more new id than the member's rows is refused");
-        };
+        retracted
+    }
+
+    /// Two members of a group that declare under one id hold two declarations, and each member's
+    /// undeclaration ends its own. Turned red by rows keyed by the id alone.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    #[test]
+    fn two_members_one_id_stay_two_declarations() {
+        use crate::declare_build::{build_declare_subscriber, build_undeclare_subscriber};
+        use crate::policy::DeclareQosExt;
         let mut f = fixture(false);
-        let refused = f.peers.remote_subscribers().refusals();
-        let record = |refused: bool| {
-            let record = crate::driver_loop::InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Declare(&declare),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            if refused {
-                record.refused_past_sender_bound(kind)
-            } else {
-                record
-            }
+        for (sender, key) in [(1, "home/one"), (2, "home/two")] {
+            let declare = build_declare_subscriber(DeclareQosExt::Stamped, 2, 0, Some(key))
+                .expect("a subscriber");
+            take_from_member(&mut f, sender, &declare);
+        }
+        assert_eq!(
+            f.peers.remote_subscribers().declared_count(),
+            2,
+            "one id, two rows"
+        );
+        take_from_member(
+            &mut f,
+            1,
+            &build_undeclare_subscriber(DeclareQosExt::Stamped, 2),
+        );
+        assert_eq!(
+            f.peers.remote_subscribers().declared_count(),
+            1,
+            "the other member's stays"
+        );
+        let first = crate::multicast_member_scope::MemberRows::of(1);
+        assert!(retract(&mut f, first).is_empty(), "undeclared already");
+        let second = crate::multicast_member_scope::MemberRows::of(2);
+        assert_eq!(
+            retract(&mut f, second),
+            [("subscriber", (2 << 32) | 2, 2)],
+            "the departure of the other ends its own"
+        );
+        assert_eq!(f.peers.remote_subscribers().declared_count(), 0);
+    }
+
+    /// What a departed member still has declared is retracted kind by kind (its subscribers, its
+    /// queryables, its tokens, its keyexprs), each kind's ids in ascending order, an id declared
+    /// twice once and one it undeclared not at all; another member's stay, until the group's link
+    /// takes every member's. A group that keeps no member apart has none to walk. Turned red by a
+    /// walk out of order (`DeclKind::next`, the least id of `MemberRows::first`), or one that
+    /// reads past the member's ids (`MemberRows::of`'s range).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    #[test]
+    fn a_departed_member_retracts_kind_by_kind_in_id_order() {
+        use crate::declare_build::{
+            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
+            build_declare_token, build_undeclare_kexpr, build_undeclare_queryable,
         };
-        f.observer.dispatch_record_among(
-            &mut (),
-            &mut f.peers,
-            &mut f.requesters,
-            &record(true),
-            &NoOtherPeers,
-            TakenAhead::default(),
-            &crate::declare_reply_sink::Unanswered,
-            &crate::declare_reply_sink::Unanswered,
-        );
-        assert_eq!(
-            f.peers.remote_subscribers().refusals(),
-            refused + 1,
-            "the refused declaration is counted with the subscribers' table's refusals"
-        );
+        use crate::multicast_member_scope::MemberRows;
+        use crate::policy::DeclareQosExt::Stamped;
+        let subscriber =
+            |id| build_declare_subscriber(Stamped, id, 0, Some("home/sub")).expect("a subscriber");
+        let queryable =
+            |id| build_declare_queryable(Stamped, id, 0, Some("home/ask")).expect("a queryable");
+        let keyexpr = |id| build_declare_kexpr(Stamped, id, "home/key").expect("a keyexpr");
+        let mut f = fixture(false);
+        for declare in [
+            keyexpr(9),
+            build_declare_token(Stamped, 4, 0, Some("home/alive")).expect("a token"),
+            subscriber(5),
+            queryable(3),
+            subscriber(2),
+            subscriber(5),
+            queryable(1),
+            build_undeclare_queryable(Stamped, 3),
+            keyexpr(6),
+            keyexpr(8),
+            build_undeclare_kexpr(Stamped, 8),
+        ] {
+            take_from_member(&mut f, 1, &declare);
+        }
+        for declare in [subscriber(2), keyexpr(6)] {
+            take_from_member(&mut f, 2, &declare);
+        }
         assert!(
-            f.declared.lock().unwrap().is_empty(),
-            "the refused declaration is told to no listener"
+            retract(&mut f, MemberRows::of(0)).is_empty(),
+            "0 is no member"
         );
-        f.observer.dispatch_record_among(
-            &mut (),
-            &mut f.peers,
-            &mut f.requesters,
-            &record(false),
-            &NoOtherPeers,
-            TakenAhead::default(),
-            &crate::declare_reply_sink::Unanswered,
-            &crate::declare_reply_sink::Unanswered,
-        );
+        let id = |sender: u64, id: u64| (sender << 32) | id;
         assert_eq!(
-            *f.declared.lock().unwrap(),
-            vec!["home/sub".to_string()],
-            "CONTROL: the declaration not refused is told"
+            retract(&mut f, MemberRows::of(1)),
+            [
+                ("subscriber", id(1, 2), 1),
+                ("subscriber", id(1, 5), 1),
+                ("queryable", id(1, 1), 1),
+                ("token", id(1, 4), 1),
+                ("keyexpr", 6, 1),
+                ("keyexpr", 9, 1),
+            ]
+        );
+        assert!(retract(&mut f, MemberRows::of(1)).is_empty(), "once");
+        assert_eq!(
+            retract(&mut f, MemberRows::of_every_member()),
+            [("subscriber", id(2, 2), 2), ("keyexpr", 6, 2)],
+            "the link's loss ends the other member's, and no declaration of a link's peer"
         );
     }
 

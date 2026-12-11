@@ -1496,8 +1496,7 @@ where
                     let _ = perform_link_duties(dispatcher, link, lost).await;
                     // Open-debt item 913 — the members went with the link, and what they
                     // declared with them.
-                    #[cfg(feature = "codec-declare")]
-                    dispatcher.lend_member_retractions(&mut on_event);
+                    on_event(IterationEvent::MulticastLinkLost);
                     return MulticastOutcome::LinkLost(cause);
                 }
                 LinkEvent::Ready => {}
@@ -1600,10 +1599,6 @@ where
                 next_join_ms = clock.now_monotonic_ms();
             }
         }
-        // Open-debt item 913 — what the members that left in this turn (an announced Close, an
-        // expired lease) declared goes with them, on a dispatcher that keeps members apart.
-        #[cfg(feature = "codec-declare")]
-        dispatcher.lend_member_retractions(&mut on_event);
         // §5.21 router-multicast-faces (I3b) — relay the on-group ROUTER member
         // set to the forwarder when it changes (a JOIN admit in the RX arm or a
         // lease evict in the sweep arm above can move it). Snapshot-diff so the
@@ -2006,7 +2001,7 @@ pub struct GroupFaceSpec<'a> {
     /// its remote finals from it (open-debt item 913).
     pub membership: Option<&'a McastGroupMembership>,
     /// Open-debt item 913 — whether the events keep each member's declarations apart
-    /// (`MulticastDispatcher::scope_member_declarations`): what a face whose events feed one
+    /// (`MulticastConfig::scope_members`): what a face whose events feed one
     /// session's observer wants, and a face that hands the ids on must not.
     pub scope_members: bool,
     /// `resource-snapshot` — the meter that spaces the transport messages the group delivers,

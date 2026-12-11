@@ -622,9 +622,9 @@ pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
 
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
-/// lends its records: the rows each member's are noted in, so that what it declared is unbound when
-/// it leaves. A declaration of one more new id is refused and counted as one past the alias table's
-/// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
+/// lends its records: no member takes the room of another's. A declaration of one more new id is
+/// refused and counted as one past the alias table's room is, and a key the member names by it is
+/// dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 
 /// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a

@@ -1327,6 +1327,7 @@ mod tests {
         stats.peer_lost(&MulticastPeerLost {
             peer: MulticastPeerId::from_wire(&[0xaa]),
             reason: MulticastPeerLostReason::Closed,
+            sender: 0,
         });
         let left = expected.peer_left(&[0xaa]).expect("the member joined");
         let (metrics, departed) = stats.partitions().expect("still kept");

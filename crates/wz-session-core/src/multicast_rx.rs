@@ -466,9 +466,8 @@ where
 /// the index can be issued to the next member. A caller with no Router passes
 /// an observer that does nothing.
 ///
-/// `LENT` is the form of the walk that reached the message, which what a dropped member held is
-/// retracted in (`retract_departed`). A `Frame` is read in the form of the walks of a whole
-/// datagram (`WHOLE_WALK_LENDS`): the walk of a kept one reads its frames itself.
+/// `LENT` is the form of the walk that reached the message. A `Frame` is read in the form of the
+/// walks of a whole datagram (`WHOLE_WALK_LENDS`): the walk of a kept one reads its frames itself.
 fn dispatch_multicast_message<
     F,
     R,
@@ -760,9 +759,8 @@ fn gap_lets_go(params: &MulticastParams) -> bool {
 
 /// Let the member at `src` go for `reason`: `on_evict` is handed its row before the row can be
 /// issued again (a caller that reassembles aborts its chains there), its departure is told as
-/// [`IterationEvent::MulticastPeerLost`], and what it declared is retracted in the form of the walk
-/// that let it go (`LENT`). A no-op when no member is admitted at `src`. Its next JOIN admits it
-/// again.
+/// [`IterationEvent::MulticastPeerLost`], by which the observer retracts what it declared. A no-op
+/// when no member is admitted at `src`. Its next JOIN admits it again.
 fn let_go_of_member<
     const LENT: bool,
     const MAX_PEERS: usize,
@@ -787,9 +785,6 @@ fn let_go_of_member<
     if let Some(lost) = dropped {
         on_event.event(IterationEvent::MulticastPeerLost(lost));
     }
-    // Open-debt item 913 — and what it declared goes with it.
-    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
 }
 
 /// The `Frame` arm of [`dispatch_multicast_message`]: the frame's head read where its datagram
@@ -1004,9 +999,7 @@ where
         &mut counted,
     );
     #[cfg(all(feature = "alloc", feature = "codec-declare",))]
-    let mut scope = dispatcher.get().member_scope(src);
-    #[cfg(all(feature = "alloc", feature = "codec-declare",))]
-    let walk = walk.with_member(scope.as_deref_mut());
+    let walk = walk.with_member(dispatcher.get().member_sender(src));
     // The member's declarations are absorbed as it sent them, then its namespace strips each
     // record's key or drops the record, before the record is lent; a key it named through its own
     // alias is carried as its literal.
@@ -1275,11 +1268,11 @@ fn walk_multicast_batch_reassembling<
 
 /// The reassembly-divergent tail of one message whose verdict is not
 /// [`MulticastRxNext::Done`] on the walk of a whole datagram, in the form of the walk that reached
-/// it (`LENT`): a fragment is staged and its completed chain handed over lent or owned, and what a
-/// member that closed held is retracted the same way. The walk of a datagram a transport keeps
-/// ([`dispatch_multicast_inbound_kept`]) reads each verdict by its own arm and calls the step it
-/// needs, so a frame's arm there carries no fragment's staging. With `lets_go` ([`gap_lets_go`]) a
-/// fragment whose reliable channel jumped forward lets its member go, its chains aborted.
+/// it (`LENT`): a fragment is staged and its completed chain handed over lent or owned. The
+/// walk of a datagram a transport keeps ([`dispatch_multicast_inbound_kept`]) reads each verdict by
+/// its own arm and calls the step it needs, so a frame's arm there carries no fragment's staging.
+/// With `lets_go` ([`gap_lets_go`]) a fragment whose reliable channel jumped forward lets its
+/// member go, its chains aborted.
 #[cfg(feature = "reassembly")]
 fn reassembling_tail<
     F,
@@ -1368,8 +1361,7 @@ fn clear_member_channel<
 
 /// The member at `src` announced its departure (a `Close`): its chains in progress die with it
 /// before its row can be issued again (pico's per-entry dbufs), it is let go of, its departure is
-/// handed out, and what it declared is retracted in the form of the walk that read the `Close`
-/// (`LENT`). R311y784 — an announced departure is told apart from the sweep's inferred one at
+/// handed out. R311y784 — an announced departure is told apart from the sweep's inferred one at
 /// the observer: a member saying it leaves and one that stopped answering are different facts.
 #[cfg(feature = "reassembly")]
 fn member_closed<
@@ -1396,9 +1388,6 @@ fn member_closed<
     if let Some(lost) = closed {
         on_event.event(IterationEvent::MulticastPeerLost(lost));
     }
-    // Open-debt item 913 — and what it declared goes with it.
-    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
 }
 
 /// A member's `Fragment` whose head was read and admitted by its own chain (its head, and where
@@ -1466,42 +1455,6 @@ fn stage_member_fragment<
             &mut |idx: usize| reasm.let_go(idx),
             on_event,
         );
-    }
-}
-
-/// Hand `on_event` the undeclarations of what the members that left since the last call held,
-/// each lent under its member's tag, as the walk that dropped them (`LENT`) hands the member's
-/// records.
-#[cfg(all(feature = "codec-declare", feature = "alloc"))]
-fn retract_departed<
-    const LENT: bool,
-    const MAX_PEERS: usize,
-    Grow: TableGrowth,
-    F,
-    W: crate::runtime_cell::WordCell,
->(
-    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    on_event: &mut F,
-) where
-    F: crate::driver_loop::EventSink + ?Sized,
-{
-    if LENT {
-        // Each departed member's declarations are taken out of the table, and only then handed:
-        // SAFETY (`exclusive`): no hand-out is made while the table is changed.
-        while let Some(member) = unsafe { dispatcher.exclusive() }.take_departed() {
-            for retraction in member.retracted() {
-                let declare = retraction.lent();
-                on_event.record(
-                    crate::driver_loop::InPlaceRecord::of_frame(
-                        crate::driver_loop::RecordView::Declare(&declare),
-                        true,
-                        0,
-                        crate::qos::Priority::DEFAULT,
-                    )
-                    .sent_by(retraction.sender()),
-                );
-            }
-        }
     }
 }
 
@@ -1784,8 +1737,7 @@ where
 }
 
 /// [`sweep_multicast_reassembling`] for a group whose datagrams its transport may keep, read by
-/// `dispatch_multicast_inbound_kept`: what each expired member held is retracted in the form that
-/// walk hands a member's records, lent wherever the group can lend them.
+/// `dispatch_multicast_inbound_kept`.
 #[cfg(feature = "reassembly")]
 pub fn sweep_multicast_kept<
     F,
@@ -1831,8 +1783,7 @@ where
     sweep_reassembling::<F, MAX_PEERS, M, Grow, true, W>(dispatcher, chains, now_ms, on_event)
 }
 
-/// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`, retracting what
-/// an expired member held in the form `LENT` names.
+/// The sweep behind [`sweep_multicast_reassembling`] and `sweep_multicast_kept`.
 #[cfg(feature = "reassembly")]
 fn sweep_reassembling<
     F,
@@ -1866,9 +1817,6 @@ where
             on_event(IterationEvent::MulticastPeerLost(lost));
         }
     }
-    // Open-debt item 913 — and what each expired member declared goes with it.
-    #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    retract_departed::<LENT, MAX_PEERS, _, _, _>(dispatcher, on_event);
     walk.next_due_ms()
 }
 
