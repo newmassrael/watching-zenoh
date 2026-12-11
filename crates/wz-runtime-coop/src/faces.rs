@@ -337,6 +337,12 @@ pub trait FaceWire: FaceSession {
     /// End the link's session, whatever it is doing.
     fn abort(&self);
 
+    /// Whether the link's session has ended or was asked to end ([`LinkEnd::over`]): what the
+    /// life of the face that holds it reads as its end ([`LinkSupervisor::read_face`]).
+    fn over(&self) -> bool {
+        self.finished()
+    }
+
     /// Whether the link holds input it has already taken from its stack.
     fn holds_input(&self) -> bool;
 
@@ -443,6 +449,13 @@ pub trait LinkEnd {
     /// End the link's session, whatever it is doing. One a step of its owner is running ends
     /// once that step has returned.
     fn abort(&self);
+
+    /// Whether the link's session has ended or was asked to end ([`Self::abort`]): what a look at
+    /// the link's life reads as its end, so that an end asked for while a step of its owner runs
+    /// is not read after that step only. An end that cannot tell the two apart reads its end.
+    fn over(&self) -> bool {
+        self.finished()
+    }
 }
 
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
@@ -1737,6 +1750,10 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.row().end().abort();
     }
 
+    fn over(&self) -> bool {
+        self.row().end().over()
+    }
+
     fn holds_input(&self) -> bool {
         self.facts().holds_input
     }
@@ -2349,11 +2366,6 @@ fn dial_peer<'a, Q: Storage>(
 /// The answer of a face's dial under way: the link it made, the refusal, or `None` while it is
 /// still being made.
 pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenError>>;
-
-/// What a face's dial asked where it lies in the face answered
-/// ([`LinkSupervisor::answer_face_dial`]): the link it made or the refusal, with the endpoint it
-/// dialled.
-pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenError>, DialEndpoint);
 
 /// Which links to a node [`LinkSupervisor`]'s scan of the faces answers.
 #[cfg(feature = "listen")]
@@ -3933,39 +3945,6 @@ impl<
         None
     }
 
-    /// Ask the dial under way in the face at `at` once over these links ([`Dial::answer_on`]),
-    /// where it lies: with `dial-in-flight`, a refused address passes it to its host's next. Once the network answered,
-    /// the dial is let go of, the face holds no link, and the answer is handed back with the
-    /// endpoint it dialled, named by the row the face's life dials unless the dial names one
-    /// apart. `None` while the network has not answered, and for a face that holds no dial or
-    /// lies past the table. `texts` are the session's endpoints, which a refused address's next is
-    /// begun as an address of ([`Dial::answer_on`]).
-    pub fn answer_face_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
-        &mut self,
-        faces: &mut P,
-        at: usize,
-        texts: &EndpointTexts<Q>,
-    ) -> Option<FaceDialAnswer<L::Pump, N>> {
-        self.moved();
-        // The faces apart from the links, so that a refused address can begin its host's next on
-        // the links while its face is held.
-        let links = &self.links;
-        let PlaceMut {
-            face, row, dials, ..
-        } = faces.place_mut(at)?;
-        // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
-        let endpoint_row = face.life(row)?.endpoint_row();
-        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
-        let dial = dials.as_mut()?;
-        let answer = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
-        // Taken from the dial in hand, not looked up in the row again: a second look would keep
-        // a path, never taken, that lets go of the answer.
-        let endpoint = dial.take_endpoint(endpoint_row);
-        Dial::let_go_in(dials);
-        face.link_mut().end_dialing();
-        Some((answer, endpoint))
-    }
-
     /// The face at `at`, whose handshake completed, holds its link up: the link it holds is the
     /// one its handshake ran over, and is now one the session's sends go through, a change of the
     /// faces' links ([`Self::generation`]). A face past the table changes nothing.
@@ -4007,7 +3986,8 @@ impl<
     /// place's: the first is the dial role's, placed by [`Self::new`] and never dropped
     /// ([`Self::drop_face`]). A table of the dial role's face alone reads every place in that role,
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
-    /// [`Self::answer_face_dial`] reads them.
+    /// [`Dial::answer_on`] reads them. This is the one reading of a face's link for its life: every
+    /// owner that steps a face's life reads it here.
     // Out of line, so its caller reads the role as a value and takes one path for either role.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
@@ -4024,7 +4004,6 @@ impl<
         let role = P::role_at(at);
         // The faces apart from the links, so that a refused dial can begin its next address on
         // the links while its face is held.
-        self.moved();
         let links = &self.links;
         let Some(PlaceMut {
             face,
@@ -4067,6 +4046,9 @@ impl<
             *dialled = Some(endpoint);
             Dial::let_go_in(row);
             face.link_mut().end_dialing();
+            // Only an answered dial changes the face: a look that finds it as it was moves
+            // nothing, so a session whose faces are settled stays settled across its looks.
+            self.moved();
             return FaceRead { role, input };
         }
         // The life reads its link off the wire: an establishment only in its handshake, whose end
@@ -4075,7 +4057,7 @@ impl<
         // face waits for before it dials again where its departures are held for watchers.
         let LinkRead { input, over } = match face.link().wire() {
             Some(wire) => face.life(face_row).map_or(LinkRead::NOTHING, |life| {
-                life.read_link(now_us, || wire.established(), || wire.finished())
+                life.read_link(now_us, || wire.established(), || wire.over())
             }),
             #[cfg(feature = "connectivity")]
             None => LinkRead {
@@ -4290,26 +4272,6 @@ impl<
             };
             found.then_some((place_at, dialled))
         })
-    }
-
-    /// The reading of the node a face's link reached that [`Self::read_face`] makes, for an
-    /// owner that reads each face's link itself and tells its life what it read: `input`, read
-    /// off the face at `at`, numbered `id`, in `phase`, `over` once its handshake is over. The
-    /// dial role's face stands by for a node another face holds and dials again once none does; a
-    /// face beside it whose handshake is over at such a node is held elsewhere as well, and goes.
-    #[cfg(feature = "listen")]
-    #[allow(clippy::too_many_arguments)]
-    pub fn read_dial_node<P: FacePlaces<F, N>>(
-        &mut self,
-        faces: &P,
-        at: usize,
-        id: FaceId,
-        phase: LinkPhase,
-        input: LinkInput,
-        over: bool,
-    ) -> LinkInput {
-        let role = P::role_at(at);
-        self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
     /// The node the link of the face at `at`, numbered `id`, reached, when another face holds
@@ -4883,9 +4845,30 @@ mod tests {
                 .ask_dial(&mut self.table, at, begun, 0, &self.texts)
         }
 
-        fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<FaceDialAnswer<L::Pump>> {
-            self.links
-                .answer_face_dial(&mut self.table, at, &self.texts)
+        /// The answer of the dial under way in the face at `at`, with the endpoint it dialled, as
+        /// the one reading of the face hands them out (`LinkSupervisor::read_face`).
+        #[allow(clippy::type_complexity)]
+        fn answer_face_dial(
+            &mut self,
+            _: &(),
+            at: usize,
+        ) -> Option<(Result<OpenedLink<L::Pump>, LinkOpenError>, DialEndpoint)> {
+            let (mut answer, mut dialled) = (None, None);
+            let id = self
+                .table
+                .face(at)
+                .and_then(|face| face.id(&()))
+                .unwrap_or(0);
+            self.links.read_face(
+                &mut self.table,
+                at,
+                id,
+                0,
+                &mut answer,
+                &mut dialled,
+                &self.texts,
+            );
+            Some((answer?, dialled?))
         }
 
         fn establish(&mut self, at: usize) {
@@ -4949,8 +4932,9 @@ mod tests {
             input: LinkInput,
             over: bool,
         ) -> LinkInput {
+            let role = <TestTable<F, L::Dial, NP> as FacePlaces<F>>::role_at(at);
             self.links
-                .read_dial_node(&self.table, at, id, phase, input, over)
+                .read_node(&self.table, at, id, role, phase, LinkRead { input, over })
         }
 
         fn held_node(&self, _: &(), at: usize, id: FaceId) -> Option<SessionZid> {
@@ -5234,6 +5218,10 @@ mod tests {
 
         fn abort(&self) {
             (**self).abort();
+        }
+
+        fn over(&self) -> bool {
+            (**self).over()
         }
 
         fn holds_input(&self) -> bool {
