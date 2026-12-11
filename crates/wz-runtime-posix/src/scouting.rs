@@ -477,26 +477,6 @@ mod tests {
         assert_eq!(on.askers(), 1, "the group's socket listens");
     }
 
-    /// A window's group socket reads its group and not a datagram sent to the host's address on its
-    /// port, which a socket bound to its group is never handed. Turned red by a group socket bound
-    /// to the wildcard here. CONTROL: the datagram sent to the group is read.
-    #[cfg(feature = "scout-group-socket")]
-    #[test]
-    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
-    fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
-        let free = std::net::UdpSocket::bind("0.0.0.0:0")
-            .and_then(|probe| probe.local_addr())
-            .expect("a free port")
-            .port();
-        let (to_host, to_group) = group_socket_reads::<PosixUdpSocket>(
-            IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78)),
-            free,
-            500,
-        );
-        assert!(to_group, "CONTROL: the datagram sent to the group is read");
-        assert!(!to_host, "a datagram sent to the host's address is not");
-    }
-
     /// A window leaves out an ask member whose socket refuses what it is set, and keeps the one that
     /// takes it: a window whose every ask member was refused asks nobody. Turned red by a refusal
     /// that left the socket asking, or a window that dropped a socket that took it.
@@ -926,5 +906,32 @@ mod tests {
             assert_eq!(member.peer, SocketAddr::new(group, 47_478));
         }
         assert!(members.askers() <= kept.len.max(1));
+    }
+}
+
+/// The group socket as the host joins it: the host's multicast is this module's subject.
+#[cfg(all(test, unix, feature = "scout-group-socket"))]
+mod host_group_tests {
+    use super::*;
+    use crate::net::PosixUdpSocket;
+    use core::net::Ipv4Addr;
+
+    /// A window's group socket reads its group and not a datagram sent to the host's address on its
+    /// port, which a socket bound to its group is never handed. Turned red by a group socket bound
+    /// to the wildcard here. CONTROL: the datagram sent to the group is read.
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
+        let free = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("a free port")
+            .port();
+        let (to_host, to_group) = group_socket_reads::<PosixUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78)),
+            free,
+            500,
+        );
+        assert!(to_group, "CONTROL: the datagram sent to the group is read");
+        assert!(!to_host, "a datagram sent to the host's address is not");
     }
 }
