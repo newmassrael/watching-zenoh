@@ -505,6 +505,18 @@ estimate = [200, 400]
 after = ["abi-6a-2"]
 
 [[step]]
+id = "rem-E1"
+title = "an established link's limits and shapes settled from one batch"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-est-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [250, 350]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"
