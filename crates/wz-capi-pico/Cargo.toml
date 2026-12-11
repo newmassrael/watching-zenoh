@@ -77,6 +77,7 @@ feature-sets = [
         "segment-sender",
         "supervision",
         "time-base",
+        "transfer-endpoint",
         "transfer-receiver",
         "transfer-sender",
         "transport-link-serial",
@@ -619,6 +620,17 @@ transfer-receiver = [
 transfer-sender = [
     "unstable-api",
     "e2e-sender",
+]
+# `transfer-endpoint`: a node that sends and receives messages larger than a sample by a transfer
+# protocol the program describes (`zext_transfer_endpoint_*`): offers answered, pieces cut and
+# joined and the protocol's times kept, the program carrying each sample, with no allocation per
+# sample or message. wz's own, off as the reference build is, and part of the unstable surface.
+# The endpoint is `wz-app-frame`'s, over the session core's machines of the procedure; like the
+# transfer doors it is held under the host's lock and selects no `std` and nothing of the engine.
+transfer-endpoint = [
+    "unstable-api",
+    "dep:wz-app-frame",
+    "wz-app-frame/transfer-endpoint",
 ]
 # `replay-cache`: the replay cache of a message (`zext_replay_publisher_*`,
 # `zext_replay_subscriber_*`): a publisher's ring of the frames it sent, answered on the message's
@@ -1511,6 +1523,7 @@ pinning-lock = [
     "e2e-sender",
     "e2e-receiver",
     "replay-cache",
+    "transfer-endpoint",
     "transfer-receiver",
     "transfer-sender",
     "e2e-sender-demux",

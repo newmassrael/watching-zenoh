@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program drives a transfer endpoint through its own zext doors, with no session.
+'''
+changes = '''
+- feat(capi-pico): Add the transfer endpoint doors.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

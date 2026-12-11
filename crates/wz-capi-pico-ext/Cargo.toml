@@ -89,6 +89,13 @@ message-payload = ["message-catalog", "dep:wz-app-frame", "dep:wz-host-sync", "w
 proto-text = ["wz-app-frame?/proto-text"]
 transfer-receiver = ["e2e-receiver"]
 transfer-sender = ["e2e-sender"]
+transfer-endpoint = [
+    "unstable-api",
+    "dep:wz-app-frame",
+    "dep:wz-session-core",
+    "dep:wz-host-sync",
+    "wz-app-frame/transfer-endpoint",
+]
 replay-cache = [
     "unstable-api",
     "query",
