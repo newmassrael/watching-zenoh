@@ -114,12 +114,12 @@
             "family": "c-engines",
             "metric": "rtt_us"
           },
-          "tokio": 27.0,
-          "coop": 26.0,
+          "tokio": 27,
+          "coop": 26,
           "ratio": 0.963,
           "interval": [
             0.963,
-            1.0
+            1
           ],
           "boots": {
             "tokio": 24,
@@ -161,7 +161,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unread": {
+            "why": "no machine that holds a measurement still has the cores the subscribers of a fan-out to 16 are given (scripts/host-bench/cpu_layout.py, fanout_floor)"
+          }
         },
         "fan-out-16-subscribers-cpu-per-message": {
           "unit": "ns",
@@ -173,43 +176,64 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unread": {
+            "why": "no machine that holds a measurement still has the cores the subscribers of a fan-out to 16 are given (scripts/host-bench/cpu_layout.py, fanout_floor)"
+          }
         },
         "fan-out-1-subscriber-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 1 subscriber",
           "row": null,
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null
+          "tokio": 870339.0699151121,
+          "coop": 915856.2559942792,
+          "ratio": 1.0523,
+          "interval": [
+            1.0172,
+            1.1165
+          ],
+          "boots": {
+            "tokio": 5,
+            "coop": 5
+          },
+          "run": "target/ap-matrix/router-engines/20261211T043050Z (pc5, main b37dcf37b0, alternating repetitions of the engines)"
         },
         "router-8B-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: router, 8 B",
           "row": null,
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null
+          "tokio": 864281.8034790682,
+          "coop": 913184.6661391382,
+          "ratio": 1.0566,
+          "interval": [
+            1.028,
+            1.1075
+          ],
+          "boots": {
+            "tokio": 5,
+            "coop": 5
+          },
+          "run": "target/ap-matrix/router-engines/20261211T043050Z (pc5, main b37dcf37b0, alternating repetitions of the engines)"
         },
         "multi-hop-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: multi-hop",
           "row": null,
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null
+          "tokio": 266554.38827183296,
+          "coop": 334397.6128130224,
+          "ratio": 1.2545,
+          "interval": [
+            1.2175,
+            2.1399
+          ],
+          "boots": {
+            "tokio": 5,
+            "coop": 5
+          },
+          "run": "target/ap-matrix/router-engines/20261211T043050Z (pc5, main b37dcf37b0, alternating repetitions of the engines)"
         },
         "core-scaling-1-core": {
           "unit": "messages/s",
@@ -234,9 +258,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "loses": {
-            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
-            "paid_by": "T8"
+          "unread": {
+            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 2 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
           }
         },
         "core-scaling-4-cores": {
@@ -250,9 +273,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "loses": {
-            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
-            "paid_by": "T8"
+          "unread": {
+            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 4 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
           }
         },
         "core-scaling-8-cores": {
@@ -266,9 +288,8 @@
           "interval": null,
           "boots": null,
           "run": null,
-          "loses": {
-            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
-            "paid_by": "T8"
+          "unread": {
+            "why": "the machines that hold a measurement still give the router's side of a routed cell one physical core, and the cell asks 8 (scripts/host-bench/ap_matrix.py, scaling_cpus)"
           }
         },
         "heap-peak": {
@@ -276,12 +297,18 @@
           "better": "lower",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: heap peak",
           "row": null,
-          "tokio": null,
-          "coop": null,
-          "ratio": null,
-          "interval": null,
-          "boots": null,
-          "run": null
+          "tokio": 1011.9765625,
+          "coop": 102.3984375,
+          "ratio": 0.1012,
+          "interval": [
+            0.1006,
+            0.1016
+          ],
+          "boots": {
+            "tokio": 5,
+            "coop": 5
+          },
+          "run": "target/ap-matrix/router-engines/20261211T031719Z (pc5, main ef498748eb, alternating repetitions of the engines)"
         }
       }
     },

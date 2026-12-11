@@ -1206,10 +1206,11 @@ def engine_swap_figures(records: list[dict], run_name: str, table: dict) -> dict
             continue
         tokio, coop = by_arm["U"], by_arm["W"]
         ratio, low, high = kit_compare.bootstrap_ratio(coop, tokio)
-        row = dict(table["swaps"][swap]["cells"][name], tokio=statistics.median(tokio),
-                   coop=statistics.median(coop), ratio=round(ratio, esg.RATIO_PLACES),
-                   interval=[round(low, esg.RATIO_PLACES), round(high, esg.RATIO_PLACES)],
-                   boots={"tokio": len(tokio), "coop": len(coop)}, run=run_name)
+        row = esg.read_cell(
+            table["swaps"][swap]["cells"][name], tokio=statistics.median(tokio),
+            coop=statistics.median(coop), ratio=round(ratio, esg.RATIO_PLACES),
+            interval=[round(low, esg.RATIO_PLACES), round(high, esg.RATIO_PLACES)],
+            boots={"tokio": len(tokio), "coop": len(coop)}, run=run_name)
         try:
             esg.measured_cell(f"swap {swap}, cell {name}", row)
         except esg.Malformed as why:
@@ -2720,9 +2721,9 @@ def cmd_selftest() -> int:
                                        "run-2", table)
     scaled = scaled_cells["swaps"]["router"].get("core-scaling-2-cores", {})
     filled = esg.parse_table(esg.fill_table(swap_text, scaled_cells))
-    expect("--fill takes the engine cells as they are written, a cell's loses mark kept, and the "
-           "gate reads the cell",
-           "loses" in scaled and scaled["loses"] == table["swaps"]["router"]["cells"]["core-scaling-2-cores"]["loses"]
+    expect("--fill takes the engine cells as they are written, a cell's unread mark taken off, "
+           "and the gate reads the cell",
+           "unread" in table["swaps"]["router"]["cells"]["core-scaling-2-cores"] and scaled and "unread" not in scaled
            and filled["swaps"]["router"]["cells"]["core-scaling-2-cores"] == scaled
            and esg.cell_state(scaled) == "lost")
     with tempfile.TemporaryDirectory() as scratch:
