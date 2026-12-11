@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a session does with a new link to a node it already holds a link to
+  (wz-session-core `link_admission`): refuse it, the held one staying, or replace the held one
+  with it. What judge_second_link.scxml answers.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="enum"
+       name="second_link"
+       sce:underlying-type="uint8">
+  <datamodel>
+    <data id="variants">
+      <sce:variant name="refuse" value="0"/>
+      <sce:variant name="replace" value="1"/>
+    </data>
+  </datamodel>
+</scxml>

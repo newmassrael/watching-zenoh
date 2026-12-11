@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The fate of a new link to a node the session already holds a link to (wz-session-core
+  `link_admission`), asked at BOTH ends of the link, so the two answers must name one link.
+
+    - Two links that went the same way (both dialled, or both taken off a port): the first up is
+      kept, refuse. Each end saw the same two links in the same direction.
+    - Two links that went opposite ways are two nodes that dialled each other at once. "The first
+      up" is decided differently at the two ends, so the rule reads only what both ends read
+      alike, the two zids: the link kept is the one the node with the LOWER zid dialled, as BGP
+      resolves a connection collision (RFC 4271 section 6.8).
+
+  `held_dialled` and `new_dialled` say whether this session dialled each link. Each zid comes
+  as its rank under the build's `link-tie-order` policy, a 128-bit number in two halves (the
+  host reads the rank out of the zid's bytes, by zenoh's number or byte by byte, as the policy
+  states); ranks compare high half first. A link this session dialled wins when this session's
+  rank is the lower one, and a link the node dialled when the node's is.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="judge_second_link"
+       version="1.0">
+  <sce:import kind="enum" src="second_link.scxml" as="SecondLink"/>
+  <sce:signature>
+    <sce:param name="held_dialled" type="bool"/>
+    <sce:param name="new_dialled" type="bool"/>
+    <sce:param name="local_high" type="uint64"/>
+    <sce:param name="local_low" type="uint64"/>
+    <sce:param name="remote_high" type="uint64"/>
+    <sce:param name="remote_low" type="uint64"/>
+    <sce:return type="enum:SecondLink"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="held_dialled === new_dialled">
+      <sce:return expr="SecondLink.refuse"/>
+    </sce:if>
+    <sce:var name="dialled_wins" type="bool"
+             init="local_high &lt; remote_high || (local_high === remote_high &amp;&amp; local_low &lt; remote_low)"/>
+    <sce:if cond="new_dialled === dialled_wins">
+      <sce:return expr="SecondLink.replace"/>
+    </sce:if>
+    <sce:return expr="SecondLink.refuse"/>
+  </sce:body>
+</scxml>

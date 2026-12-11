@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a link of a node's link book (wz-session-core `link_admission` LinkBook), the rival, says
+  of another link, `dialled` or not, being admitted to a node, once the handshake of the new link
+  has named the node. For the other links to the same node that are still alive:
+
+    - one that is ESTABLISHED keeps its place and the new link is refused, as a BGP session that
+      is Established is not replaced by a connection that collides with it (RFC 4271 section 6.8)
+      and as upstream's transport manager refuses a second link to a held node;
+    - one still in its HANDSHAKE that went the same way keeps its place: the first reservation
+      is kept;
+    - one still in its handshake that went the other way is two nodes that dialled each other at
+      once, judged by judge_second_link.scxml with the rival as the held link: the link the lower
+      zid dialled is kept, and the other is superseded.
+
+  No rival: the link itself (`same_link`), a link to another node or one that named none
+  (`same_node` false), one that ran the multilink extension beside a link that ran it too
+  (`both_join`), and a link superseded already. The ranks are judge_second_link.scxml's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="link_rival"
+       version="1.0">
+  <sce:import kind="enum" src="link_state.scxml" as="LinkState"/>
+  <sce:import kind="enum" src="link_rival_verdict.scxml" as="Verdict"/>
+  <sce:import kind="enum" src="second_link.scxml" as="SecondLink"/>
+  <sce:import kind="algorithm" src="judge_second_link.scxml" as="judge_second_link"/>
+  <sce:signature>
+    <sce:param name="same_link" type="bool"/>
+    <sce:param name="same_node" type="bool"/>
+    <sce:param name="both_join" type="bool"/>
+    <sce:param name="rival_state" type="enum:LinkState"/>
+    <sce:param name="rival_dialled" type="bool"/>
+    <sce:param name="dialled" type="bool"/>
+    <sce:param name="local_high" type="uint64"/>
+    <sce:param name="local_low" type="uint64"/>
+    <sce:param name="remote_high" type="uint64"/>
+    <sce:param name="remote_low" type="uint64"/>
+    <sce:return type="enum:Verdict"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="same_link || !same_node || both_join">
+      <sce:return expr="Verdict.none"/>
+    </sce:if>
+    <sce:if cond="rival_state === LinkState.superseded">
+      <sce:return expr="Verdict.none"/>
+    </sce:if>
+    <sce:if cond="rival_state === LinkState.established">
+      <sce:return expr="Verdict.refuse"/>
+    </sce:if>
+    <sce:if cond="rival_dialled === dialled">
+      <sce:return expr="Verdict.refuse"/>
+    </sce:if>
+    <sce:if cond="judge_second_link(rival_dialled, dialled, local_high, local_low, remote_high, remote_low) === SecondLink.replace">
+      <sce:return expr="Verdict.replace"/>
+    </sce:if>
+    <sce:return expr="Verdict.refuse"/>
+  </sce:body>
+</scxml>
