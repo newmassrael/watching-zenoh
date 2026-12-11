@@ -925,7 +925,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
             }),
             ("a peer declared a subscriber", &|| {
                 let (_, written, _) = engine.epoch_parts();
-                router.send(Command::DeclareSubscriber(7, "other/**"));
+                router.send(Command::DeclareSubscriber(7, "demo/**"));
                 sim.reads_until(&engine, "the peer's declaration to be read", || {
                     engine.epoch_parts().1 != written
                 });
