@@ -12421,11 +12421,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             plans: PlanInputs {
                 links: self.engine.transport.links.generation(),
                 written: self.matching.written(),
-                // Where a put is kept against the word its tables move as they tell their rows,
-                // the plans stand on it: the subscribers' part of what a lane reads.
-                #[cfg(wz_prepared_puts)]
-                subscribers: tables.rows_told().now(),
-                #[cfg(not(wz_prepared_puts))]
                 subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
             },
             declared: tables.declared_epoch(),
