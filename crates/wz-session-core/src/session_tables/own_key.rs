@@ -268,14 +268,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let declared = made.map_err(|why| refused(Unnamed::Table(why)))?;
         let told = self.keyexpr(declared.handle).is_some_and(|row| row.told());
-        if declared.new {
-            if self
+        if declared.new
+            && self
                 .keyexpr(declared.handle)
                 .is_some_and(|row| refuses(row.key()))
-            {
-                self.undeclare_keyexpr(declared.handle);
-                return Err(refused(Unnamed::Outbound));
-            }
+        {
+            self.undeclare_keyexpr(declared.handle);
+            return Err(refused(Unnamed::Outbound));
         }
         let tell = (declared.new && told).then_some(declared.handle);
         let again = (!declared.new && told && self.keyexpr_rules.again).then_some(declared.handle);
