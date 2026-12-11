@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A paired scenario plays the pairs that can decide it before it starts and keeps to its deadline share; an undeclared control that fails measurably is decided in pairs, and one that fails often stays not measured with its counts.
+'''
+changes = '''
+- fix(pico-upstream): Decide a paired scenario before its pairs stop.
+- test(pico-upstream): Hold a flaky control's pairs to the deadline share.
+'''
+verification = '''
+- pico_upstream_programs selftest 255/255 (red-first mutations turn the new arms red), static gates passed
+'''
+carry = '''
+- pc3-win measurement of the perf pair and the two aborting controls follows when the host lock is handed over.
+'''
