@@ -249,23 +249,46 @@ mod tests {
     /// its alignment, over the one before it or past the end.
     #[test]
     fn parts_are_carved_aligned_apart_and_within_the_memory() {
+        // Where each part lies is the target's: a `u64` is aligned on 4 bytes on some 32-bit
+        // targets and on 8 on others, and the memory starts on 16, past both.
+        let (from, end) = (1_usize, 41_usize);
+        let words_at = from.next_multiple_of(align_of::<u64>());
+        let words_end = words_at + 2 * size_of::<u64>();
+        let place_at = words_end.next_multiple_of(align_of::<u32>());
+        let bytes_at = place_at + size_of::<u32>();
+        let rest = end - bytes_at;
+        assert!(
+            end - words_end < 3 * size_of::<u64>(),
+            "CONTROL: a third word does not fit after two"
+        );
         let mut memory = Memory([0xA5; 64]);
         {
-            let mut lent = lent(&mut memory, 1, 40);
+            let mut lent = lent(&mut memory, from, end - from);
             let words = lent.carve(2, || 7_u64).expect("two words");
             assert!(words.as_ptr().is_aligned());
-            assert!(lent.carve(3, || 0_u64).is_none(), "16 of 17 bytes are left");
+            assert!(
+                lent.carve(3, || 0_u64).is_none(),
+                "three words are past the end"
+            );
             let place = lent.place::<u32>().expect("one word");
             place.write(9);
-            let bytes = lent.carve(13, || 3_u8).expect("every byte left");
+            assert_eq!(
+                lent.span().len(),
+                rest,
+                "nothing taken by the refused carve"
+            );
+            let bytes = lent.carve(rest, || 3_u8).expect("every byte left");
             assert!(lent.split(1).is_none());
-            assert_eq!((&*words, &*bytes), (&[7, 7][..], &[3; 13][..]));
+            assert_eq!(&*words, &[7, 7][..]);
+            assert_eq!(bytes.len(), rest);
+            assert!(bytes.iter().all(|&byte| byte == 3));
         }
         let mut expected = [0xA5; 64];
-        expected[8..16].copy_from_slice(&7_u64.to_ne_bytes());
-        expected[16..24].copy_from_slice(&7_u64.to_ne_bytes());
-        expected[24..28].copy_from_slice(&9_u32.to_ne_bytes());
-        expected[28..41].fill(3);
+        let second_word = words_at + size_of::<u64>();
+        expected[words_at..second_word].copy_from_slice(&7_u64.to_ne_bytes());
+        expected[second_word..words_end].copy_from_slice(&7_u64.to_ne_bytes());
+        expected[place_at..bytes_at].copy_from_slice(&9_u32.to_ne_bytes());
+        expected[bytes_at..end].fill(3);
         assert_eq!(memory.0, expected);
     }
 
