@@ -11490,6 +11490,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5374": {
+      "decision_summary": "Crossing links are kept each as pico keeps them under the crossing-links choice, and a peer no longer redials a lost node, as pico.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep each crossing link as pico under crossing-links.",
+        "fix(capi-pico): Dial a lost node no more from a peer, as pico's.",
+        "docs(census): Name the crossing-links tests as test-only.",
+        "test(capi-pico): Open the restarted pair by its own dial alone.",
+        "fix(capi-pico): Read no mode for the redial of a client-only build."
+      ],
+      "verification_bullets": [
+        "size-verdict 9a29f856e4 vs f226087eda: nostd 0, api -2211, pdef -2166. Worker ran coop tests::crossing_links (3), pico build_numbers a_ (4) and the client-only form (1), mutual_dial restart (1), session-core policy (28), clippy -D warnings in 8 forms, 14 static gates; coordinator ran prose_feature_gate and facade_forward_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
