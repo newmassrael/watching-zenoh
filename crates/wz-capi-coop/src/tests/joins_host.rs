@@ -181,6 +181,15 @@ unsafe fn slow_end(owner: *mut core::ffi::c_void, _tag: u64) {
     end.over.store(true, Ordering::SeqCst);
 }
 
+/// Have the host's `router` answer nothing from here on, and read `engine` until it does.
+#[cfg(feature = "query")]
+fn quiet(router: &super::Router, engine: &super::Engine) {
+    router.send(Command::Silence);
+    super::until(engine, "the router to settle", || {
+        router.seen(|s| s.settled)
+    });
+}
+
 /// Ask a get of the host's router stand-in, gone quiet, whose deadline ends it at once, owned by a
 /// leaked [`SlowEnd`]; read the session on a thread of its own until a step hands the end out
 /// there, then run `join` on a third thread and answer whether it waited for the end: not
@@ -192,7 +201,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 
     let router = super::Router::start(CatchAll::None);
     let engine = super::open(&router);
-    super::settle(&router, &engine, Command::Silence);
+    quiet(&router, &engine);
     let (entered, inside) = channel::<()>();
     let (release, released) = channel::<()>();
     let end: &'static SlowEnd = Box::leak(Box::new(SlowEnd {
@@ -324,7 +333,7 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
 
     let router = super::Router::start(CatchAll::None);
     let engine = super::open(&router);
-    super::settle(&router, &engine, Command::Silence);
+    quiet(&router, &engine);
     let inside: &'static JoinsInside = Box::leak(Box::new(JoinsInside {
         engine: std::sync::atomic::AtomicPtr::new(
             core::ptr::from_ref::<super::Engine>(&engine).cast_mut(),

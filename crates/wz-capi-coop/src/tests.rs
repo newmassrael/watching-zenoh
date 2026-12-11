@@ -2189,17 +2189,6 @@ fn way_on_host(
     })
 }
 
-/// Have the host's stand-in carry out `command` and read `engine` until it has: what the modules
-/// that ask gets of a session on the host's links settle their router with (`tests::get` settles
-/// the world's).
-#[cfg(feature = "query")]
-fn settle(router: &Router, engine: &Engine, command: Command) {
-    router.send(command);
-    until(engine, "the router to settle", || {
-        router.seen(|s| s.settled)
-    });
-}
-
 /// Sessions open at once past the rows the build states, on the heap storage policy: with the
 /// build's `ENGINE_ROWS` rows held, eleven sessions open, each to a router of its own, and each is
 /// reached through its handle; once each closes, its handle is not open and reaches nothing, as
