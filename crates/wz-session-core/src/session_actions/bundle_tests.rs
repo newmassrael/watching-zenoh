@@ -11536,6 +11536,9 @@ mod link_place {
         aborted: AtomicUsize,
         from_slot: Mutex<Vec<Vec<u8>>>,
         as_bytes: Mutex<Vec<Vec<u8>>>,
+        /// The slots lent through the lend of promised room.
+        #[cfg(feature = "room-promises")]
+        promised: AtomicUsize,
     }
 
     impl Lender {
@@ -11630,6 +11633,12 @@ mod link_place {
             self.aborted.fetch_add(1, Ordering::SeqCst);
         }
 
+        #[cfg(feature = "room-promises")]
+        fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<crate::link::TxLent> {
+            self.promised.fetch_add(1, Ordering::SeqCst);
+            self.tx_lend(want, priority)
+        }
+
         fn tx_offer_copied(
             &self,
             bytes: &[u8],
@@ -11665,6 +11674,8 @@ mod link_place {
         priority: Priority::DEFAULT,
         reliable: true,
         kind: BatchKind::Frame,
+        #[cfg(feature = "room-promises")]
+        promised: false,
     };
 
     /// Claim four bytes as `what`, write them as the batch's first frame, and offer them: what
@@ -11759,6 +11770,42 @@ mod link_place {
                 lend.frame_counts().heap_frames
             ),
             (1, 0)
+        );
+    }
+
+    /// A batch whose sender holds a promise of its room is lent through the link's lend of
+    /// promised room and sent from that slot; a batch with none is lent through the link's plain
+    /// lend, which a link holding promised room answers past it (the CONTROL). Turned red by a
+    /// claim that lends a promised batch as any (`LinkWire::lend_slot` not asking
+    /// `BoxedLinkDriver::tx_lend_promised`), which such a link refuses the room it promised.
+    #[cfg(feature = "room-promises")]
+    #[test]
+    fn a_batch_under_its_senders_promise_is_lent_the_room_promised() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(
+            link.promised.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a batch with no promise is lent as any"
+        );
+        let promised = BatchFor {
+            promised: true,
+            ..FRAME
+        };
+        assert_eq!(send_four(&mut lend, &wire, promised), PlaceOffer::Sent);
+        assert_eq!(
+            link.promised.load(Ordering::SeqCst),
+            1,
+            "the promised batch is lent the room promised"
+        );
+        assert_eq!(
+            link.sent_from_slot(),
+            [alloc::vec![1, 2, 3, 4], alloc::vec![1, 2, 3, 4]],
+            "each sent from its slot"
         );
     }
 
@@ -12799,6 +12846,8 @@ mod ring_lend {
             priority: Priority::DEFAULT,
             reliable: true,
             kind: BatchKind::Batch,
+            #[cfg(feature = "room-promises")]
+            promised: false,
         }
     }
 

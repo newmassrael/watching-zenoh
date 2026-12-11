@@ -276,6 +276,36 @@ pub struct BatchFor {
     pub reliable: bool,
     /// What the frame is.
     pub kind: BatchKind,
+    /// Whether the frame's sender holds a promise of its room, which its bytes are then lent under
+    /// (`crate::link::BoxedLinkDriver::tx_lend_promised`).
+    #[cfg(feature = "room-promises")]
+    pub promised: bool,
+}
+
+/// How a claim asks its link for the room of the frame it opens.
+enum RoomAsk<'d> {
+    /// With the bytes, waited for within the deadline (`BatchLend::reserve`).
+    Within(&'d mut PushDeadline),
+    /// Not with the bytes: the room was asked before, or the frame's is not the link's to give.
+    Asked,
+    /// Not at all: the sender holds a promise of the room, which the bytes are lent under.
+    #[cfg(feature = "room-promises")]
+    Promised,
+}
+
+impl RoomAsk<'_> {
+    /// The ask of a frame whose room is not asked with its bytes: asked before the claim, or,
+    /// `promised`, held by its sender's promise; a build that splits no lend by promise lends both
+    /// alike.
+    fn not_with_bytes(promised: bool) -> Self {
+        #[cfg(feature = "room-promises")]
+        if promised {
+            return Self::Promised;
+        }
+        #[cfg(not(feature = "room-promises"))]
+        let _ = promised;
+        Self::Asked
+    }
 }
 
 /// What became of a frame sent whole that a lender was asked to write and hand over in one call
@@ -1711,7 +1741,11 @@ impl PlaceState {
         } else {
             BatchKind::Frame
         };
-        let ask = (!ride.reserved && !room_asked).then_some(&mut deadline);
+        let ask = if ride.reserved || room_asked {
+            RoomAsk::not_with_bytes(ride.reserved)
+        } else {
+            RoomAsk::Within(&mut deadline)
+        };
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
             return answer;
         }
@@ -1826,14 +1860,13 @@ impl PlaceState {
     }
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
-    /// batch holds none, with its link's room asked in the same ask where `room` holds the
-    /// deadline the ask waits within (`BatchLend::reserve`).
+    /// batch holds none, with its link's room asked as `room` says.
     fn claim<I: Io + ?Sized>(
         &mut self,
         io: &mut I,
         lane: Lane,
         kind: BatchKind,
-        room: Option<&mut PushDeadline>,
+        room: RoomAsk<'_>,
     ) -> Reserved {
         let want = self.batch(io);
         self.claim_up_to(io, lane, kind, want, room)
@@ -1853,7 +1886,7 @@ impl PlaceState {
         io: &mut I,
         lane: Lane,
         span: &crate::frame_encode::FragmentSpan,
-        room: Option<&mut PushDeadline>,
+        room: RoomAsk<'_>,
     ) -> Reserved {
         let want = core::cmp::min(span.wire_bound(), self.batch(io));
         self.claim_up_to(io, lane, BatchKind::Fragment, want, room)
@@ -1867,7 +1900,7 @@ impl PlaceState {
         lane: Lane,
         kind: BatchKind,
         want: usize,
-        room: Option<&mut PushDeadline>,
+        room: RoomAsk<'_>,
     ) -> Reserved {
         if self.claimed {
             return Reserved::Claimed;
@@ -1876,11 +1909,13 @@ impl PlaceState {
             priority: lane.priority,
             reliable: lane.reliable,
             kind,
+            #[cfg(feature = "room-promises")]
+            promised: matches!(room, RoomAsk::Promised),
         };
         let answer = match room {
-            Some(deadline) => io.reserve(want, what, deadline),
-            None if io.claim(want, what) => Reserved::Claimed,
-            None => Reserved::Unlent,
+            RoomAsk::Within(deadline) => io.reserve(want, what, deadline),
+            _ if io.claim(want, what) => Reserved::Claimed,
+            _ => Reserved::Unlent,
         };
         self.claimed = answer == Reserved::Claimed;
         answer
@@ -1922,7 +1957,11 @@ impl PlaceState {
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
-        let ask = (!reserved).then_some(&mut deadline);
+        let ask = if reserved {
+            RoomAsk::not_with_bytes(true)
+        } else {
+            RoomAsk::Within(&mut deadline)
+        };
         if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
             return answer;
         }
@@ -2201,8 +2240,16 @@ impl PlaceState {
                         priority: lane.priority,
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
+                        #[cfg(feature = "room-promises")]
+                        promised: deadline.is_covered(),
                     });
-                } else if self.claim_fragment(io, lane, &span, None) != Reserved::Claimed {
+                } else if self.claim_fragment(
+                    io,
+                    lane,
+                    &span,
+                    RoomAsk::not_with_bytes(deadline.is_covered()),
+                ) != Reserved::Claimed
+                {
                     return io.unlent();
                 }
             } else {
@@ -2211,7 +2258,11 @@ impl PlaceState {
                 let room = if !self.room(io, &mut deadline) {
                     Reserved::NoRoom(LinkRoom::Congested)
                 } else {
-                    let ask = (!deadline.is_covered()).then_some(&mut deadline);
+                    let ask = if deadline.is_covered() {
+                        RoomAsk::not_with_bytes(true)
+                    } else {
+                        RoomAsk::Within(&mut deadline)
+                    };
                     self.claim_fragment(io, lane, &span, ask)
                 };
                 match room {
@@ -2357,7 +2408,7 @@ impl PlaceState {
         use crate::frame_encode::write_stop_fragment;
 
         let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
-        if self.claim_fragment(io, stop.lane, &span, None) != Reserved::Claimed {
+        if self.claim_fragment(io, stop.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -4382,6 +4433,8 @@ mod tests {
             priority: Priority::DEFAULT,
             reliable,
             kind,
+            #[cfg(feature = "room-promises")]
+            promised: false,
         };
         #[cfg(feature = "transport-fragmentation")]
         {
@@ -4413,6 +4466,43 @@ mod tests {
             place.lend.claimed_for[..2],
             [lane(false, BatchKind::Batch), lane(true, BatchKind::Frame)]
         );
+    }
+
+    /// A frame whose room its sender holds is claimed under that promise, which its bytes are then
+    /// lent under; a frame whose room is asked with its bytes is not (the CONTROL). Turned red by a
+    /// claim that names no promise for a reserved message (`RoomAsk::not_with_bytes` not asked
+    /// with the ride's `reserved`), whose frame its link then lends past the promise and refuses.
+    #[cfg(feature = "room-promises")]
+    #[test]
+    fn a_frame_whose_room_its_sender_holds_is_claimed_under_the_promise() {
+        let socket = Socket::with_room(16);
+        let mut place = SendPlace::new(Lender::new(true), limits(24), false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"a"),
+            PushOutcome::Pushed
+        );
+        let reserved = PlaceRide {
+            reserved: true,
+            ..ALONE
+        };
+        let body = body(b"b");
+        assert_eq!(
+            place.push_riding(
+                &socket,
+                message(true, false),
+                &body as &dyn WireWrite,
+                reserved,
+                PushDeadline::covered(false, &waits(0))
+            ),
+            Ok(PushOutcome::Pushed)
+        );
+        let promised: Vec<bool> = place
+            .lend
+            .claimed_for
+            .iter()
+            .map(|what| what.promised)
+            .collect();
+        assert_eq!(promised, [false, true], "CONTROL first, then the reserved");
     }
 
     /// A fragment after the first claims the bytes it can take on the wire, no more than the

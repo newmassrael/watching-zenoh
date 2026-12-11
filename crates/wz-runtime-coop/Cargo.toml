@@ -246,8 +246,10 @@ link-pipeline = ["alloc", "session-unicast", "wz-session-core/link-pipeline"]
 # asks of each face before it sends to any. Without it a stream link grants the trivial promise of
 # a driver with no queue, and no byte of the count is in the build. The heap form's alone (`alloc`
 # without `session-slot`, the cfg `wz_room_promises` of build.rs): its permit shares the link's
-# count by reference, which the slot form, linking no heap, grants trivially.
-room-promises = ["alloc", "session-unicast"]
+# count by reference, which the slot form, linking no heap, grants trivially. A promise's own
+# frame is lent through the session core's lend of promised room (its `room-promises`), and every
+# other lend, a KeepAlive's among them, is answered past the room promised.
+room-promises = ["alloc", "session-unicast", "wz-session-core/room-promises"]
 
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting
