@@ -270,6 +270,31 @@ mod tests {
         }
     }
 
+    /// A receiver whose puts are stuck is given up and told so where it may hold room for the
+    /// message; one waiting to be asked again owes nothing and is not. Turned red by a
+    /// `peer.stalled` transition dropped from `transfer_peer.scxml`.
+    #[test]
+    fn a_receiver_whose_puts_are_stuck_ends_stalled() {
+        for before in [
+            &[][..],
+            &[Pe::AnswerAccepted],
+            &[Pe::AnswerAccepted, Pe::ReleaseDue],
+        ] {
+            let (state, asked) = after!(Peer, before.iter().copied().chain([Pe::PeerStalled]));
+            assert_eq!(state, PeerState::Stalled, "after {before:?}");
+            assert!(only(asked, Peer::SEND_ABORT), "after {before:?}");
+            let (mut peer, _) = Peer::new();
+            for step in before.iter().copied().chain([Pe::PeerStalled]) {
+                peer.drive(step);
+            }
+            assert!(peer.is_over());
+        }
+        for waiting in [&[Pe::AnswerBusy][..], &[Pe::AnswerBusy, Pe::TransferMoving]] {
+            let (state, _) = after!(Peer, waiting.iter().copied().chain([Pe::PeerStalled]));
+            assert_ne!(state, PeerState::Stalled, "after {waiting:?}");
+        }
+    }
+
     #[test]
     fn a_receiver_comes_to_one_end_and_stays_there() {
         let every = [
@@ -288,6 +313,7 @@ mod tests {
             Pe::PeerRefused,
             Pe::PeerAborted,
             Pe::PeerGone,
+            Pe::PeerStalled,
             Pe::MessageCancelled,
         ];
         for (event, end) in [

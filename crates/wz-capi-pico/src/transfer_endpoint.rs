@@ -77,6 +77,8 @@ pub type zext_transfer_put_outcome_t = u8;
 pub const ZEXT_TRANSFER_PUT_SENT: zext_transfer_put_outcome_t = 0;
 /// No link reaches the node it is for.
 pub const ZEXT_TRANSFER_PUT_UNREACHABLE: zext_transfer_put_outcome_t = 1;
+/// The session could not take it now; it is asked for again after the next poll.
+pub const ZEXT_TRANSFER_PUT_LATER: zext_transfer_put_outcome_t = 2;
 
 /// What an event tells.
 pub type zext_transfer_event_kind_t = u8;
@@ -224,8 +226,9 @@ pub struct zext_transfer_endpoint_options_t {
     pub linger_ms: u32,
     /// The most bytes one sample the endpoint puts may have; 0 the default, 1400.
     pub put_bytes: u32,
-    /// Zero.
-    pub reserved: u32,
+    /// How long a receiver may go with none of its puts taken before it is given up; 0 the
+    /// default, 500.
+    pub stall_ms: u32,
 }
 
 // The C header's layout, with no padding, on every target.
@@ -258,13 +261,16 @@ impl Default for zext_transfer_endpoint_options_t {
             lease_ms: 5000,
             linger_ms: 5000,
             put_bytes: PUT_BYTES,
-            reserved: 0,
+            stall_ms: STALL_MS,
         }
     }
 }
 
 /// The most bytes of a sample an endpoint puts, where its options state none.
 const PUT_BYTES: u32 = 1400;
+
+/// How long a receiver may go with none of its puts taken, where its options state none.
+const STALL_MS: u32 = 500;
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
 unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_options_t {
@@ -729,12 +735,14 @@ static ENDPOINT_DEFAULTS: Defaults =
         preset!(zext_transfer_endpoint_options_t, lease_ms: u32 = 5000),
         preset!(zext_transfer_endpoint_options_t, linger_ms: u32 = 5000),
         preset!(zext_transfer_endpoint_options_t, put_bytes: u32 = PUT_BYTES),
+        preset!(zext_transfer_endpoint_options_t, stall_ms: u32 = STALL_MS),
     ]));
 
 /// Fill in the default endpoint options: known by 0, ids counted from 1, pieces as long as a sample
-/// of 1400 bytes carries, an answer awaited a second and asked for three times, a busy receiver asked again
-/// three times after 100 ms to a second, a silent transfer received given up after five seconds and
-/// a place named five seconds after its message is given back.
+/// of 1400 bytes carries, a receiver none of whose puts is taken for 500 ms given up, an answer
+/// awaited a second and asked for three times, a busy receiver asked again three times after
+/// 100 ms to a second, a silent transfer received given up after five seconds and a place named
+/// five seconds after its message is given back.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
@@ -761,12 +769,12 @@ unsafe fn endpoint_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options.reserved_size.iter().any(|byte| *byte != 0) || options.reserved != 0 {
+    if options.reserved_size.iter().any(|byte| *byte != 0) {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
-    let put_bytes = match options.put_bytes {
-        0 => PUT_BYTES,
-        bytes => bytes,
+    let or = |value: u32, default: u32| match value {
+        0 => default,
+        value => value,
     };
     Ok(Options {
         me: options.me,
@@ -782,7 +790,8 @@ unsafe fn endpoint_options(
         ends: options.ends,
         lease_ms: u64::from(options.lease_ms),
         linger_ms: u64::from(options.linger_ms),
-        put_bytes: usize::try_from(put_bytes).unwrap_or(usize::MAX),
+        put_bytes: usize::try_from(or(options.put_bytes, PUT_BYTES)).unwrap_or(usize::MAX),
+        stall_ms: u64::from(or(options.stall_ms, STALL_MS)),
     })
 }
 
@@ -893,6 +902,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
                     "options: put_bytes is less than a message of the transfer protocol, or a \
                      piece's header",
                 );
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
+            // A `stall_ms` of 0 is read as the default.
+            Err(NewRefused::StallMs) => {
+                write_refusal(refusal, "options: stall_ms is 0");
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -1325,7 +1339,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_put(
 }
 
 /// Say, at `now_ms`, what came of the sample `zext_transfer_endpoint_next_put` last wrote:
-/// `ZEXT_TRANSFER_PUT_SENT` or `ZEXT_TRANSFER_PUT_UNREACHABLE`. Nothing when no sample is owed.
+/// `ZEXT_TRANSFER_PUT_SENT`, `ZEXT_TRANSFER_PUT_UNREACHABLE` or `ZEXT_TRANSFER_PUT_LATER`. Nothing
+/// when no sample is owed.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for an endpoint bound
 /// to a session, and for an outcome this library does not know, nothing moved; `Z_OK` otherwise.
@@ -1345,6 +1360,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
         let outcome = match outcome {
             ZEXT_TRANSFER_PUT_SENT => Outcome::Sent,
             ZEXT_TRANSFER_PUT_UNREACHABLE => Outcome::Unreachable,
+            ZEXT_TRANSFER_PUT_LATER => Outcome::Later,
             _ => return Z_EINVAL,
         };
         let mut state = locked(state);
@@ -1921,6 +1937,37 @@ mod tests {
         );
     }
 
+    /// A sample the program could not put is asked for again after the next poll, and a receiver
+    /// none of whose samples is put for 500 ms ends stalled. Turned red by
+    /// `ZEXT_TRANSFER_PUT_LATER` read as another outcome, or the stalled end as another constant.
+    #[test]
+    fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
+        let mut link = Link::new();
+        let (_, number) = link.send(45);
+        let sender = link.peers[0].loan();
+        let mut put = zext_transfer_put_t::default();
+        let mut due = 0u64;
+        // SAFETY: the link's endpoint and locals of this build's size.
+        unsafe {
+            assert_eq!(zext_transfer_endpoint_next_put(sender, &mut put), Z_OK);
+            let later = zext_transfer_endpoint_settle(sender, ZEXT_TRANSFER_PUT_LATER, 0);
+            assert_eq!(later, Z_OK);
+            let none = zext_transfer_endpoint_next_put(sender, &mut put);
+            assert_eq!(none, ZEXT_ERR_NOT_FOUND, "not before a poll");
+            assert_eq!(zext_transfer_endpoint_get_next_due(sender, &mut due), Z_OK);
+            assert_eq!(due, 500);
+            assert_eq!(zext_transfer_endpoint_poll(sender, 499), Z_OK);
+            assert_eq!(zext_transfer_endpoint_next_put(sender, &mut put), Z_OK);
+            let later = zext_transfer_endpoint_settle(sender, ZEXT_TRANSFER_PUT_LATER, 499);
+            assert_eq!(later, Z_OK);
+            assert_eq!(zext_transfer_endpoint_poll(sender, 500), Z_OK);
+        }
+        link.now = 500;
+        link.run(0);
+        assert!(link.peers[1].received.is_empty());
+        assert_eq!(link.ended(number).0, ZEXT_TRANSFER_END_STALLED);
+    }
+
     /// A message its sender gives up while it moves fails for its receiver with the reason given,
     /// and is cancelled for the sender; a cancel of a message over finds none. Turned red by a
     /// failure whose reason or bit is dropped.
@@ -2071,7 +2118,7 @@ mod tests {
                 zext_transfer_endpoint_give_back(this, 0, 0),
                 ZEXT_ERR_NOT_FOUND
             );
-            assert_eq!(zext_transfer_endpoint_settle(this, 2, 0), Z_EINVAL);
+            assert_eq!(zext_transfer_endpoint_settle(this, 3, 0), Z_EINVAL);
             assert_eq!(
                 zext_transfer_endpoint_settle(this, ZEXT_TRANSFER_PUT_SENT, 0),
                 Z_OK
@@ -2237,23 +2284,17 @@ mod tests {
             let read = unsafe { endpoint_options(&set) };
             assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "byte {at}");
         }
-        let reserved = zext_transfer_endpoint_options_t {
-            reserved: 1,
-            ..defaults
-        };
-        // SAFETY: a live struct of this build's size.
-        assert_eq!(
-            unsafe { endpoint_options(&reserved) },
-            Err(ZEXT_ERR_UNSUPPORTED)
-        );
-        // A program built before `put_bytes`, or one that leaves it 0, has the default.
+        // A program built before `put_bytes` and `stall_ms`, or one that leaves them 0, has the
+        // defaults.
         let unset = zext_transfer_endpoint_options_t {
             put_bytes: 0,
+            stall_ms: 0,
             ..defaults
         };
         // SAFETY: a live struct of this build's size.
-        let read = unsafe { endpoint_options(&unset) }.map(|options| options.put_bytes);
-        assert_eq!(read, Ok(1400));
+        let read = unsafe { endpoint_options(&unset) };
+        let read = read.map(|options| (options.put_bytes, options.stall_ms));
+        assert_eq!(read, Ok((1400, 500)));
     }
 
     /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a

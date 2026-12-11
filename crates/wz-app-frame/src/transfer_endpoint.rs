@@ -66,6 +66,9 @@ pub struct Options {
     /// The most bytes one sample it puts may have, as the session that carries them takes them. 0:
     /// the session states no bound.
     pub put_bytes: usize,
+    /// How long a receiver of a message sent may go with none of its puts taken by the session
+    /// before it is given up, the other receivers going on. At least 1.
+    pub stall_ms: u64,
     /// How long a receiver's answer to an offer is awaited, in milliseconds.
     pub answer_ms: u64,
     /// How often an offer is made in all before its receiver is given up.
@@ -94,6 +97,7 @@ impl Default for Options {
             first: 1,
             piece_bytes: 0,
             put_bytes: 1400,
+            stall_ms: 500,
             answer_ms: 1000,
             offers: 3,
             busy_retries: 3,
@@ -131,6 +135,8 @@ pub enum NewRefused {
     PieceBytes,
     /// A message of the protocol, or a piece's header, does not fit a sample of `put_bytes`.
     PutBytes,
+    /// The options' `stall_ms` is 0.
+    StallMs,
 }
 
 /// A node a message goes to.
@@ -183,6 +189,9 @@ pub enum Outcome {
     Sent,
     /// No link reaches whom it is for.
     Unreachable,
+    /// The session could not take it now: it is put again after the next [`Endpoint::poll`], and
+    /// a receiver none of whose puts is taken for `stall_ms` ends [`End::Stalled`].
+    Later,
 }
 
 /// A transfer a sender offers.
@@ -416,6 +425,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         } = storage;
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
         let piece_bytes = piece_bytes(&plan, piece, options)?;
+        if options.stall_ms == 0 {
+            return Err(NewRefused::StallMs);
+        }
         if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
@@ -518,6 +530,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     pub fn poll(&mut self, now_ms: u64) {
         for at in 0..self.receivers.len() {
             self.receiver_due(at, now_ms);
+            self.put_again(at);
         }
         for at in 0..self.places.len() {
             self.place_due(at, now_ms);
@@ -560,9 +573,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
         match self.written.take() {
             None => {}
+            // An answer the session could not take is as one lost: its sender asks again.
             Some(Owed::Reply) => self.replied(),
             Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
-            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome),
+            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
         }
     }
 

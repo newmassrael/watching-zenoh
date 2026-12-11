@@ -189,6 +189,8 @@ struct Net {
     lost: Vec<(u64, Class, usize, usize)>,
     /// The puts: who, what, and the id it states.
     log: Vec<(u64, Class, u64)>,
+    /// The classes of puts to a receiver, by its number, that the session does not take.
+    stuck: Vec<(u64, Class)>,
 }
 
 impl Net {
@@ -206,6 +208,7 @@ impl Net {
             members: endpoints.into_iter().map(member).collect(),
             lost: Vec::new(),
             log: Vec::new(),
+            stuck: Vec::new(),
         }
     }
 
@@ -254,10 +257,21 @@ impl Net {
         };
         let (class, channel, to, bytes) = (put.class, put.channel, put.node, put.bytes.to_vec());
         let to = to.filter(|_| put.to == To::Node);
-        self.members[at].endpoint.settle(Outcome::Sent, self.now);
         let from = self.members[at].number;
         let read = transfer_message::read(&self.members[at].endpoint.plan, channel, &bytes);
-        let id = read.expect("a message").role(Role::Id);
+        let message = read.expect("a message");
+        let (id, named) = (message.role(Role::Id), message.role(Role::Receiver));
+        let held = |(number, what): &(u64, Class)| {
+            *what == class && (to == Some(node(*number)) || named == Some(*number))
+        };
+        let outcome = match self.stuck.iter().any(held) {
+            true => Outcome::Later,
+            false => Outcome::Sent,
+        };
+        self.members[at].endpoint.settle(outcome, self.now);
+        if outcome == Outcome::Later {
+            return true;
+        }
         self.log.push((from, class, id.unwrap_or(0)));
         if self.loses(from, class) {
             return true;
@@ -305,6 +319,14 @@ impl Net {
                 break;
             }
         }
+    }
+
+    /// Poll every member now, and put what there is to put.
+    fn drive(&mut self) {
+        for member in &mut self.members {
+            member.endpoint.poll(self.now);
+        }
+        self.settle();
     }
 
     /// Let `ms` go by.
@@ -1464,4 +1486,63 @@ fn transfers_are_told_apart_by_their_key() {
         Err(SendRefused::Key),
         "its messages have no place for a key"
     );
+}
+
+/// A receiver none of whose puts the session takes for `stall_ms` ends stalled, and its abort
+/// is put once; the other receiver of the message gets the rest of it. Turned red by the
+/// `PeerStalled` arm of `receiver_due` in `sending.rs`, or by `owed_piece` putting to a
+/// receiver that waits.
+#[test]
+fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
+    let mut net = Net::of(ASKED, 2);
+    net.stuck = vec![(3, Class::Piece), (3, Class::Abort)];
+    net.send(60, &[2, 3]);
+    net.run(499);
+    assert!(net.ends().is_empty());
+    assert_eq!(net.members[0].endpoint.next_due_ms(), Some(500));
+    net.run(1000);
+    assert_eq!(
+        net.ends(),
+        [(3, End::Stalled, Some(1)), (2, End::Released, Some(1))]
+    );
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert!(net.member(3).received.is_empty());
+    assert!(net.is_over());
+    assert_eq!(
+        net.ids(Class::Abort).len(),
+        0,
+        "the abort was not taken, and not put again"
+    );
+}
+
+/// A put the session takes before `stall_ms` is over keeps its receiver. Turned red by
+/// `Endpoint::poll` not letting a receiver that waits be put to again.
+#[test]
+fn a_receiver_whose_puts_are_taken_again_in_time_goes_on() {
+    let mut net = Net::of(ASKED, 1);
+    net.stuck = vec![(2, Class::Piece)];
+    net.send(60, &[2]);
+    net.run(450);
+    net.stuck.clear();
+    net.drive();
+    net.run(1000);
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// An endpoint that would give up a receiver at once is refused.
+#[test]
+fn a_stall_of_no_time_is_refused() {
+    let storage = Storage {
+        messages: Vec::new().leak(),
+        receivers: Vec::new().leak(),
+        places: Vec::new().leak(),
+        room: Vec::new().leak(),
+    };
+    let options = Options {
+        stall_ms: 0,
+        ..Options::default()
+    };
+    let made = Endpoint::new(plan(ASKED), options, storage).map(|_| ());
+    assert_eq!(made, Err(NewRefused::StallMs));
 }

@@ -45,6 +45,9 @@ typedef uint8_t zext_transfer_put_outcome_t;
 #define ZEXT_TRANSFER_PUT_SENT ((zext_transfer_put_outcome_t)0)
 /* no link reaches the node it is for */
 #define ZEXT_TRANSFER_PUT_UNREACHABLE ((zext_transfer_put_outcome_t)1)
+/* the session could not take it now; it is asked for again after the next
+ * poll. Since revision @abi-revision(transfer-endpoint-stall) */
+#define ZEXT_TRANSFER_PUT_LATER ((zext_transfer_put_outcome_t)2)
 
 /* What an event tells (zext_transfer_endpoint_event_t's kind). */
 typedef uint8_t zext_transfer_event_kind_t;
@@ -206,7 +209,10 @@ typedef struct zext_transfer_endpoint_options_t {
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
-  uint32_t reserved;     /* zero */
+  uint32_t stall_ms;     /* how long a receiver may go with none of its puts
+                            taken before it is given up; 0 the default,
+                            500. Since revision
+                            @abi-revision(transfer-endpoint-stall) */
 } zext_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
@@ -290,10 +296,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_storage_size(
     const zext_transfer_endpoint_shape_t *shape, size_t *out);
 
 /* Known by 0, ids counted from 1, samples of 1400 bytes at most and pieces as
- * long as one holds, an answer awaited 1000 ms and asked for 3 times, a busy
- * receiver asked again 3 times after 100 to 1000 ms, a word on the end
- * awaited 1000 ms and asked for 3 times, a silent transfer given up after
- * 5000 ms, a place named 5000 ms after its message is given back. */
+ * long as one holds, a receiver none of whose puts is taken for 500 ms given
+ * up, an answer awaited 1000 ms and asked for 3 times, a busy receiver asked
+ * again 3 times after 100 to 1000 ms, a word on the end awaited 1000 ms and
+ * asked for 3 times, a silent transfer given up after 5000 ms, a place named
+ * 5000 ms after its message is given back. */
 ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
     zext_transfer_endpoint_options_t *this_);
 
@@ -417,7 +424,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_put(
     const zext_loaned_transfer_endpoint_t *this_, zext_transfer_put_t *out);
 
 /* Say, at now_ms, what came of the sample zext_transfer_endpoint_next_put
- * last wrote; nothing when none is owed. Z_OK; ZEXT_ERR_NULL for a NULL or
+ * last wrote (ZEXT_TRANSFER_PUT_*); nothing when none is owed. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint; Z_EINVAL for an endpoint bound to a session, and for an
  * outcome this library does not know, nothing moved. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_settle(
@@ -495,7 +502,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
     const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens, and
- * every sample it owes is put. next_ms (may be NULL) receives how many
+ * every sample it owes is put; one the session drops for congestion is put
+ * again at the next drive. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

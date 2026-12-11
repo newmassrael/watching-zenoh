@@ -1,6 +1,8 @@
 summary = '''
-A receiver of a message sent can end stalled (ZEXT_TRANSFER_END_STALLED): nothing it was owed could
-be put for as long as the endpoint allows, so it is told the transfer is given up and the other
-receivers of the message go on.
+A receiver of a message sent can end stalled (ZEXT_TRANSFER_END_STALLED): none of its puts was taken
+by the session for the options' stall_ms (0: the default, 500), so it is told the transfer is given
+up and the other receivers of the message go on. A program says a put the session could not take
+now with ZEXT_TRANSFER_PUT_LATER; it is asked for again after the next poll, and a bound endpoint
+puts one dropped for congestion again at its next drive.
 '''
 change = "addition"
