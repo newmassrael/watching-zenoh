@@ -2594,10 +2594,10 @@ pub(crate) struct Takes {
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
-    /// The Finals a walk took out of their queries' rows to send again, each under its face's
-    /// send place, which the walk waits for (`direct`).
+    /// The walks' takes of a face's send place to send what is owed there, each counted before the
+    /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
-    pub(crate) unsent_final_sends: core::sync::atomic::AtomicUsize,
+    pub(crate) owed_place_waits: core::sync::atomic::AtomicUsize,
     /// The Requests refused for want of a row whose Final the read kept in its face's send place or
     /// dropped, each counted once that is done (`Session::keep_refused_final`).
     #[cfg(feature = "queryable")]
@@ -22211,8 +22211,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         // Let go of the hold under the session's lock, the place the query came by read before,
-        // as the last hold takes the row with it; or, with `keep`, leaves it leaving until the
-        // link took the Final (`FinalHolds::keeping_finals`).
+        // as the last hold takes the row with it; or, with `keep`, leaves it owing its Final until
+        // the link took it (`FinalHolds::keeping_finals`).
         let due = |keep: bool| {
             self.plane.with_holds(|holds| {
                 let at = holds.place_of(generation, rid);
@@ -22250,29 +22250,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The Final joins the frame the turn's replies were held in, and the hold the turn raised is
         // let go of after it, so the replies and the Final leave in one send: the operation's own
-        // message, written to the query's face. Whether the Final is owed is read at the decision.
-        let due_now = core::cell::Cell::new(None);
+        // message, written to the query's face. Whether the Final is owed, and the place it goes
+        // to, are read at the decision.
+        let owed_at = core::cell::Cell::new(None);
         // A leg the link had no room for is written again by the plan's write once it has: the
         // hold is let go of by the first try, so the replies it held leave, and only once.
         let released = core::cell::Cell::new(false);
-        // Whether the link took the Final, once it was sent on the share of the link's room kept
-        // for it (`direct::send_final_reserved`): sent once, a Final the link had no room for
-        // staying in its query's row to be sent again (`Self::send_answers_owed`), so no requester
-        // waits out its get for a Final a full link dropped.
-        #[cfg(feature = "queryable")]
-        let took = core::cell::Cell::new(None);
-        // The place the query came by, read with its Final's release: its Final leaves behind
-        // what the reader holds for its link there.
-        #[cfg(feature = "queryable")]
-        let place = core::cell::Cell::new(None);
-        let end = |actions: &LinkActions<C, SinkOf<L>>| {
-            if let Some(qos) = due_now.get() {
-                if let (None, Some(at)) = (took.get(), place.get()) {
-                    let to =
-                        wz_session_core::query_plane::UnsentFinal::of(generation, rid, at, qos);
-                    took.set(Some(self.final_behind_owed(actions, to)));
-                }
+        // Whether the link took the Final, sent as whatever else its place is owed is
+        // (`Self::write_owed`): one the link had no room for stays in its query's row to be sent
+        // again (`Self::send_answers_owed`), so no requester waits out its get for a Final a full
+        // link dropped.
+        let took = core::cell::Cell::new(false);
+        let of_link =
+            |of: &wz_session_core::query_plane::UnsentFinal| of.is_of(generation).then_some(true);
+        let final_on = |on: direct::OwedOn<'_, L, C>,
+                        ask: wz_session_core::session_actions::RoomAsk| {
+            if let Some(at) = owed_at.get() {
+                let once = wz_session_core::session_actions::RoomAsk::Tries;
+                took.set(self.write_owed(at, Some(on), ask, once, None, &of_link));
             }
+        };
+        let end = |actions: &LinkActions<C, SinkOf<L>>| {
+            final_on(direct::OwedOn::Link(actions), actions.room_ask());
             if !released.replace(true) {
                 actions.release_replies(replies);
             }
@@ -22286,11 +22285,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let end = replay::Answer {
             link: end,
             group: |push: &dyn group::GroupPush| {
-                if let Some(qos) = due_now.get() {
-                    if took.get().is_none() {
-                        took.set(Some(push.final_taken(rid, qos)));
-                    }
-                }
+                final_on(
+                    direct::OwedOn::Group(push),
+                    wz_session_core::session_actions::RoomAsk::Tries,
+                );
                 push.answer(&mut |sink| sink.release_replies(replies));
             },
         };
@@ -22300,41 +22298,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(at) = at else {
                 return;
             };
-            due_now.set(due);
-            #[cfg(feature = "queryable")]
-            place.set(Some(at));
+            owed_at.set(due.map(|_| at));
             // A query that came in on a group is ended through the group's row's send place; one
-            // whose place holds another session since sends nothing, its Final counted as dropped.
+            // whose place holds another session since sends nothing, its Final left for the walk
+            // that drops it and counts it (`Self::send_owed_at`).
             #[cfg(feature = "group")]
             if let Some(group) = group_at(&core.faces, &core.engine.groups, at) {
-                if !group.answers_as(generation) {
-                    if due.is_some() {
-                        self.plane.note_stale();
-                    }
-                    return;
+                if group.answers_as(generation) {
+                    legs.own_group(group);
                 }
-                legs.own_group(group);
                 return;
             }
             let Some(link) = core.answer_wire(at, generation) else {
-                if due.is_some() {
-                    self.plane.note_stale();
-                }
                 return;
             };
             let _ = legs.own(at, &link, &mut None);
         });
-        // A Final that was due left its row leaving: the row goes with the link's take of it, or
-        // with a place that holds another session since or a leg written on no link, and stays to
-        // be sent again where the link had no room.
-        #[cfg(feature = "queryable")]
-        if due_now.get().is_some() {
-            let kept = took.get() == Some(false);
-            self.plane
-                .with_holds(|holds| holds.final_left(generation, rid, !kept));
-            if kept {
-                self.plane.note_unsent();
-            }
+        // A Final still in its row, as its link had no room for it or no leg was written for it, is
+        // noted for the walk of what the links are owed.
+        if owed_at.get().is_some() && !took.get() {
+            self.plane.note_unsent();
         }
         // The session a step ended has no link to send on: its hold is let go of alone.
         if answered.is_none() {

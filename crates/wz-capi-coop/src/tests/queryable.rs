@@ -925,6 +925,177 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
     });
 }
 
+/// The Finals the session owes its links are bounded by its rows for queries, whichever link stops
+/// taking bytes: a Final left unsent keeps its query's place in the quota, so a second link's
+/// queries take no row the first link's unsent Finals hold and are refused instead, each answered
+/// by its Final alone. The first link's kept queries are let go of in a callback the second link's
+/// query makes, on the thread that reads the session, where a Final waits for no room. Once the
+/// first link takes bytes again every query has its Final once and none is dropped. CONTROL: the
+/// first link's Finals have not reached its peer while it takes no bytes, no wait for room moved
+/// the clock, and the second link's queries take every row once those Finals have left. Turned red
+/// by a Final left unsent that lets its row's place in the quota go: the second link's queries
+/// then take the rows the first link's Finals held, and each link that stops in turn adds as many
+/// unsent Finals again.
+#[cfg(all(feature = "queryable", feature = "listen"))]
+#[test]
+fn a_link_takes_no_row_that_another_links_unsent_finals_hold() {
+    /// The rows the session holds for queries.
+    const ROWS: u32 = 6;
+    /// Where the second face's peer accepts, beside the first stand-in's address.
+    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf9),
+            limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(ROWS as usize))),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        engine
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
+        let kept: Arc<Mutex<Vec<(bool, QueryRow)>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/turn/**", move |engine, query, row| {
+            let of_second = query.keyexpr.ends_with("/b");
+            let let_go = if of_second {
+                let mut kept = slot.lock().unwrap();
+                let (of_this, of_first) = kept.drain(..).partition(|(of_second, _)| *of_second);
+                *kept = of_this;
+                of_first
+            } else {
+                Vec::new()
+            };
+            for (_, row) in let_go {
+                engine.release_query(row);
+            }
+            if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
+                slot.lock().unwrap().push((of_second, row));
+            }
+        });
+        sim.steps_until(
+            &engine,
+            0,
+            "the first stand-in to see the queryable",
+            || first.seen(|s| s.declares) >= 1,
+        );
+        sim.rest(&engine);
+        let finals = |stand_in: &super::sim::StandIn| {
+            let mut rids = stand_in.seen(|s| {
+                s.answers
+                    .iter()
+                    .zip(s.answer_ids.iter())
+                    .filter(|(answer, _)| **answer == "final")
+                    .map(|(_, rid)| *rid)
+                    .collect::<Vec<_>>()
+            });
+            rids.sort_unstable();
+            rids
+        };
+        let kept_of = |of_second: bool| {
+            kept.lock()
+                .unwrap()
+                .iter()
+                .filter(|(of, _)| *of == of_second)
+                .count()
+        };
+        for rid in 1..ROWS {
+            first.send(Command::Query(rid, "demo/turn/a"));
+        }
+        sim.steps_until(
+            &engine,
+            0,
+            "every row but one kept by the first link's queries",
+            || kept_of(false) == ROWS as usize - 1,
+        );
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let withheld_ms = engine.now_ms();
+        second.send(Command::Query(1, "demo/turn/b"));
+        sim.steps_until(
+            &engine,
+            0,
+            "the second link's query to let go of the first link's",
+            || kept_of(true) == 1 && kept_of(false) == 0,
+        );
+        let mut steps = 0;
+        sim.steps_until(
+            &engine,
+            0,
+            "steps with the first link taking no bytes",
+            || {
+                steps += 1;
+                steps > 20
+            },
+        );
+        assert!(
+            finals(&first).is_empty(),
+            "CONTROL: the first link's Finals wait for its room"
+        );
+        assert_eq!(
+            engine.now_ms(),
+            withheld_ms,
+            "CONTROL: no Final waited for room"
+        );
+        for rid in 2..=ROWS {
+            second.send(Command::Query(rid, "demo/turn/b"));
+        }
+        sim.steps_until(
+            &engine,
+            0,
+            "each query of the second link kept or refused",
+            || kept_of(true) + finals(&second).len() == ROWS as usize,
+        );
+        let taken = kept_of(true);
+        assert!(
+            taken < ROWS as usize,
+            "the second link's queries took {taken} rows, as many as the first link's unsent \
+             Finals hold"
+        );
+        assert_eq!(
+            engine.queries_refused(),
+            u64::from(ROWS) - taken as u64,
+            "each query of the second link past the free rows is refused"
+        );
+        assert_eq!(engine.replies_unheld(), 0, "no Final is dropped");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(
+            finals(&first),
+            (1..ROWS).collect::<Vec<_>>(),
+            "the first link's Finals, each once"
+        );
+        let more = ROWS - taken as u32;
+        for rid in ROWS + 1..=ROWS + more {
+            second.send(Command::Query(rid, "demo/turn/b"));
+        }
+        sim.steps_until(
+            &engine,
+            0,
+            "CONTROL: the rows the first link's Finals left take the second link's queries",
+            || kept_of(true) == ROWS as usize,
+        );
+        let held = core::mem::take(&mut *kept.lock().unwrap());
+        for (_, row) in held {
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        assert_eq!(
+            finals(&second),
+            (1..=ROWS + more).collect::<Vec<_>>(),
+            "every query of the second link has its Final once"
+        );
+        assert_eq!(engine.replies_unheld(), 0, "none dropped");
+        assert_eq!(engine.faces_up(), 2, "both links stay up");
+    });
+}
+
 /// Two sessions that each ask the other gets whose replies fill the stream between them, each
 /// stream end holding a few kilobytes unread as a host's socket buffers do, both finish: each get
 /// ends with its Final, each reply a callback made reaches the get it answers, and both links stay

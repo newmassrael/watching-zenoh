@@ -204,7 +204,7 @@ pub struct QueryPlane<C: PlaneCalls> {
     refused: AtomicU64,
     /// The replies and Finals dropped for a place that no longer holds their query's session.
     stale: AtomicU64,
-    /// Whether a Final may wait in its row to be sent again ([`FinalHolds::take_unsent`]): set
+    /// Whether a Final may wait in its row to be sent again ([`FinalHolds::owed_at`]): set
     /// as one is left unsent, and taken by the engine's sender of them, so a session with none
     /// costs that sender one atomic read.
     unsent: AtomicBool,
@@ -312,13 +312,10 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// Final was so left.
     pub fn end_arrivals_unsent(&self, generation: u64) -> bool {
         let mut left = false;
-        while let Some(kept) = self.with_holds(|holds| {
-            holds.keeping_finals(|holds| {
-                let (rid, due) = holds.end_next_arrival(generation)?;
-                Some(due.is_some() && holds.final_left(generation, rid, false))
-            })
-        }) {
-            left |= kept;
+        while let Some((_, due)) = self
+            .with_holds(|holds| holds.keeping_finals(|holds| holds.end_next_arrival(generation)))
+        {
+            left |= due.is_some();
         }
         if left {
             self.note_unsent();
@@ -332,53 +329,16 @@ impl<C: PlaneCalls> QueryPlane<C> {
         self.unsent.load(Ordering::Acquire)
     }
 
-    /// A Final was left in its row to be sent again ([`FinalHolds::final_left`]).
+    /// A Final was left in its row to be sent again ([`FinalHolds::owed_at`]).
     pub fn note_unsent(&self) {
         self.unsent.store(true, Ordering::Release);
     }
 
     /// Whether a Final may wait in its row to be sent again, the note taken: the caller then walks
-    /// the rows ([`FinalHolds::take_unsent`]) and notes again what it leaves unsent.
+    /// the places owed one ([`FinalHolds::owed_place`]) and notes again what it leaves unsent
+    /// ([`Self::note_unsent`]).
     pub fn take_unsent_note(&self) -> bool {
         self.unsent.load(Ordering::Acquire) && self.unsent.swap(false, Ordering::AcqRel)
-    }
-
-    /// Send again each Final left in its row unsent ([`FinalHolds::take_unsent`]), each handed to
-    /// `send` with nothing held, which answers whether its link took it (a Final whose place holds
-    /// another session since is answered as taken, nobody there having asked it). Each Final is
-    /// taken under the hold that tells of the one before ([`FinalHolds::unsent_left`]), and the
-    /// walk ends ([`FinalHolds::unsent_walked`]) under the hold that finds none left, the plane
-    /// noted again where its links still had no room for one ([`Self::note_unsent`]): a walk of
-    /// `n` Finals takes the holds `n + 1` times. Nothing is read where no Final was left unsent
-    /// since the last walk ([`Self::take_unsent_note`]).
-    pub fn send_unsent(&self, mut send: impl FnMut(&UnsentFinal) -> bool) {
-        if !self.take_unsent_note() {
-            return;
-        }
-        let mut sent: Option<(UnsentFinal, bool)> = None;
-        loop {
-            let next = self.with_holds(|holds| {
-                if let Some((unsent, left)) = &sent {
-                    holds.unsent_left(unsent, *left);
-                }
-                match holds.take_unsent() {
-                    Some(unsent) => Ok(unsent),
-                    None => Err(holds.unsent_walked()),
-                }
-            });
-            match next {
-                Ok(unsent) => {
-                    let left = send(&unsent);
-                    sent = Some((unsent, left));
-                }
-                Err(again) => {
-                    if again {
-                        self.note_unsent();
-                    }
-                    return;
-                }
-            }
-        }
     }
 
     /// Let go of the rows the held Finals lie in before the arena that lent them is given back:
