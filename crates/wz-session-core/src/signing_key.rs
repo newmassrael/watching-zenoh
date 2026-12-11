@@ -53,9 +53,11 @@ use zeroize::Zeroizing;
 ///
 /// Where the session's storage is fixed at its open (`session-fixed-storage`,
 /// which `session-slot` and the C library's cooperative presets turn on)
-/// the bytes are an array of `SIGNING_KEY_MAX` held in the key itself (`KeyBlock`), and a
-/// key longer than that is stored as its SHA-256, which is the same key to HMAC:
-/// RFC 2104 defines a key longer than the block as that key hashed.
+/// the bytes are an array of `SIGNING_KEY_MAX` held in the key itself (`KeyBlock`).
+/// On every profile a key longer than the HMAC-SHA256 block is stored as its
+/// SHA-256, which is the same key to HMAC: RFC 2104 defines a key longer than the
+/// block as that key hashed. It is hashed once, where the key is made, so no MAC
+/// hashes it again.
 #[derive(Clone)]
 pub struct SigningKey {
     #[cfg(not(feature = "session-fixed-storage"))]
@@ -100,10 +102,14 @@ impl core::error::Error for SigningKeyTooShort {}
 /// key `new` would have refused.
 pub const SIGNING_KEY_BYTES: usize = 32;
 
+/// The HMAC-SHA256 block: the longest key HMAC uses as it stands (RFC 2104 section 2), and
+/// the longest a [`SigningKey`] holds.
+const HMAC_BLOCK_BYTES: usize = 64;
+
 /// How many key bytes a [`SigningKey`] holds under `session-slot`: the HMAC-SHA256
 /// block, which is also the longest key HMAC uses as it stands.
 #[cfg(feature = "session-fixed-storage")]
-pub const SIGNING_KEY_MAX: usize = 64;
+pub const SIGNING_KEY_MAX: usize = HMAC_BLOCK_BYTES;
 
 /// The bytes of a key held in the key itself, wiped when they go. The wipe is `zeroize`'s
 /// guarantee, a volatile store of zero over every byte the compiler may not drop or move past
@@ -218,17 +224,16 @@ impl SigningKey {
             let _ = Zeroizing::new(bytes);
             return Err(SigningKeyTooShort(0)); // length already inspected
         }
+        // A key HMAC uses as it stands is kept where it was handed; a longer one is held as
+        // `Self::from_slice` holds it.
         #[cfg(not(feature = "session-fixed-storage"))]
-        {
-            Ok(Self {
+        if bytes.len() <= HMAC_BLOCK_BYTES {
+            return Ok(Self {
                 bytes: Zeroizing::new(bytes),
-            })
+            });
         }
-        #[cfg(feature = "session-fixed-storage")]
-        {
-            let bytes = Zeroizing::new(bytes);
-            Self::from_slice(&bytes)
-        }
+        let bytes = Zeroizing::new(bytes);
+        Self::from_slice(&bytes)
     }
 
     /// Construct a key from a borrowed slice, which is copied into the key.
@@ -241,30 +246,22 @@ impl SigningKey {
         }
         #[cfg(not(feature = "session-fixed-storage"))]
         {
-            Ok(Self {
-                bytes: Zeroizing::new(bytes.to_vec()),
-            })
+            Ok(as_held(bytes, |key| Self {
+                bytes: Zeroizing::new(key.to_vec()),
+            }))
         }
         #[cfg(feature = "session-fixed-storage")]
         {
-            use sha2::Digest;
-            let digest;
-            // RFC 2104: a key longer than the hash's block is the hash of that key, so the
-            // stored key makes the same MACs.
-            let key = if bytes.len() <= SIGNING_KEY_MAX {
-                bytes
-            } else {
-                digest = Sha256::digest(bytes);
-                digest.as_slice()
-            };
-            let mut out = KeyBlock::ZERO;
-            for (to, from) in out.0.iter_mut().zip(key) {
-                *to = *from;
-            }
-            Ok(Self {
-                bytes: out,
-                len: key.len(),
-            })
+            Ok(as_held(bytes, |key| {
+                let mut out = KeyBlock::ZERO;
+                for (to, from) in out.0.iter_mut().zip(key) {
+                    *to = *from;
+                }
+                Self {
+                    bytes: out,
+                    len: key.len(),
+                }
+            }))
         }
     }
 
@@ -297,6 +294,18 @@ impl SigningKey {
                 .get(..self.len)
                 .unwrap_or(self.bytes.0.as_slice())
         }
+    }
+}
+
+/// `bytes` as the key HMAC is keyed with, handed to `keep`: itself when it is no longer than
+/// the hash's block, its SHA-256 when it is longer (RFC 2104 section 2), so the key held makes
+/// the MACs the whole key makes. What every constructor of a [`SigningKey`] holds.
+fn as_held<R>(bytes: &[u8], keep: impl FnOnce(&[u8]) -> R) -> R {
+    use sha2::Digest;
+    if bytes.len() <= HMAC_BLOCK_BYTES {
+        keep(bytes)
+    } else {
+        keep(Sha256::digest(bytes).as_slice())
     }
 }
 
@@ -390,7 +399,7 @@ pub fn cookie_payload_tag(key: &SigningKey, payload: &[u8]) -> [u8; 16] {
 /// peer by construction, so that is a reachable attack rather than a
 /// theoretical one.
 pub fn cookie_payload_tag_verify(key: &SigningKey, payload: &[u8], tag: &[u8]) -> bool {
-    let mut mac = <Hmac<Sha256> as Mac>::new(&hmac_key_block(key.as_slice()));
+    let mut mac = keyed(key.as_slice());
     mac.update(payload);
     mac.verify_truncated_left(tag).is_ok()
 }
@@ -398,30 +407,26 @@ pub fn cookie_payload_tag_verify(key: &SigningKey, payload: &[u8], tag: &[u8]) -
 /// Pure HMAC-SHA256 primitive — used by the cookie generator and
 /// directly by the RFC 4231 test-vector cross-check. Returns the
 /// untruncated 32-byte MAC; the cookie wire-shape truncation is
-/// owned by `generate_cookie_hmac_sha256`.
+/// owned by `generate_cookie_hmac_sha256`. `key` is a key as a
+/// [`SigningKey`] holds it ([`as_held`]).
 fn compute_hmac_sha256_full(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new(&hmac_key_block(key));
+    let mut mac = keyed(key);
     mac.update(data);
     mac.finalize().into_bytes().into()
 }
 
-/// The block HMAC-SHA256 is keyed with (RFC 2104 section 2): a key no longer than the
-/// hash's block, zero-padded, and a longer one hashed first. The keyed constructor over
-/// this block cannot refuse, where the one over a slice reports a length it never refuses.
-fn hmac_key_block(key: &[u8]) -> hmac::digest::Key<Hmac<Sha256>> {
-    use sha2::Digest;
+/// HMAC-SHA256 keyed with `key`, a key as a [`SigningKey`] holds it, no longer than the hash's
+/// block ([`as_held`]): zero-padded to the block (RFC 2104 section 2), which the keyed
+/// constructor over a block cannot refuse, where the one over a slice reports a length it never
+/// refuses. A longer key was hashed where the key was made, so a MAC hashes no key: on an
+/// acceptor's handshake that hash was the deepest frame under the cookie's check.
+fn keyed(key: &[u8]) -> Hmac<Sha256> {
+    debug_assert!(key.len() <= HMAC_BLOCK_BYTES, "a held key fits the block");
     let mut block = hmac::digest::Key::<Hmac<Sha256>>::default();
-    let digest;
-    let key = if key.len() <= block.len() {
-        key
-    } else {
-        digest = Sha256::digest(key);
-        digest.as_slice()
-    };
     for (to, from) in block.iter_mut().zip(key) {
         *to = *from;
     }
-    block
+    <Hmac<Sha256> as Mac>::new(&block)
 }
 
 #[cfg(test)]
@@ -528,17 +533,52 @@ mod tests {
         ));
     }
 
-    /// A key longer than the HMAC block is held as its SHA-256 under the slot
-    /// profile and as it is under the heap profile; RFC 2104 makes the two the
-    /// same key, so the MAC over a payload is the one the whole key gives.
+    /// A key longer than the HMAC block is held as its SHA-256 on every profile;
+    /// RFC 2104 makes the two the same key, so the MAC over a payload is the one
+    /// the whole key gives, read off the `hmac` crate keyed with the whole key.
     #[test]
     fn a_key_longer_than_the_block_macs_as_the_whole_key() {
         let long = [0xaa; 131];
         let key = SigningKey::from_slice(&long).expect("a long key is valid");
         let payload = b"cookie payload";
-        let full = compute_hmac_sha256_full(&long, payload);
+        let mut whole =
+            <Hmac<Sha256> as Mac>::new_from_slice(&long).expect("HMAC takes a key of any length");
+        whole.update(payload);
+        let full = whole.finalize().into_bytes();
         assert_eq!(cookie_payload_tag(&key, payload)[..], full[..16]);
         assert!(cookie_payload_tag_verify(&key, payload, &full[..16]));
+    }
+
+    /// A key no longer than the HMAC block is held as it stands, and a longer one
+    /// as its SHA-256, by both constructors: what a MAC is keyed with never needs
+    /// hashing again. Turned red by `as_held` hashing at the block's own length,
+    /// or by a constructor that keeps a long key whole.
+    #[test]
+    fn a_key_is_held_as_the_key_hmac_uses() {
+        let at_block = [0x5a; HMAC_BLOCK_BYTES];
+        let over = [0x5a; HMAC_BLOCK_BYTES + 1];
+        let held = |key: &SigningKey| key.len();
+        assert_eq!(
+            held(&SigningKey::from_slice(&at_block).expect("a key of the block")),
+            HMAC_BLOCK_BYTES
+        );
+        assert_eq!(
+            held(&SigningKey::from_slice(&over).expect("a key past the block")),
+            32,
+            "a SHA-256"
+        );
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(
+                held(&SigningKey::new(at_block.to_vec()).expect("a key of the block")),
+                HMAC_BLOCK_BYTES
+            );
+            assert_eq!(
+                held(&SigningKey::new(over.to_vec()).expect("a key past the block")),
+                32,
+                "a SHA-256"
+            );
+        }
     }
 
     /// SigningKey Debug impl never leaks the bytes — only the
@@ -684,7 +724,8 @@ mod tests {
     fn rfc4231_test_case_6_full_hmac_sha256() {
         let key = vec![0xaa; 131];
         let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
-        let mac = compute_hmac_sha256_full(&key, data);
+        // The key as a `SigningKey` holds it: hashed where it is made.
+        let mac = as_held(&key, |key| compute_hmac_sha256_full(key, data));
         let expected: [u8; 32] = [
             0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
             0xb7, 0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f,
@@ -706,7 +747,7 @@ mod tests {
     fn rfc4231_test_case_7_full_hmac_sha256() {
         let key = vec![0xaa; 131];
         let data = b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.";
-        let mac = compute_hmac_sha256_full(&key, data);
+        let mac = as_held(&key, |key| compute_hmac_sha256_full(key, data));
         let expected: [u8; 32] = [
             0x9b, 0x09, 0xff, 0xa7, 0x1b, 0x94, 0x2f, 0xcb, 0x27, 0x63, 0x5f, 0xbc, 0xd5, 0xb0,
             0xe9, 0x44, 0xbf, 0xdc, 0x63, 0x64, 0x4f, 0x07, 0x13, 0x93, 0x8a, 0x7f, 0x51, 0x53,
