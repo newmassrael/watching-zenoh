@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The performance sheriff's period: a reading an hour after the last one ended (install.sh --every sets
+# another), so a reading that measures long delays the next one and never overlaps it.
+[Unit]
+Description=watching-zenoh performance sheriff, periodic
+
+[Timer]
+OnBootSec=20min
+OnUnitInactiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -875,6 +875,8 @@ python3 scripts/lib/perf_landings.py --keep pico-ir <commit> <full log>
 ```
 
 **Running it.** `perf_landings.py` says what it would write; `--write` writes the register for a session to commit;
-`--land` lands it as an item. A commit is measured in a worktree of
+`--land` lands it as an item. The sheriff is that run on a timer: `deploy/perf-sheriff/install.sh --clone DIR` installs
+a systemd user timer on a machine with a clone of its own, whose reading (`run.sh`) moves the clone onto
+origin/main and runs `--land`, the next an hour after it ended. A commit is measured in a worktree of
 its own (`bx-wt new perf-base`, or `$WZ_PERF_BASE_WT`), and the sampled boards on `$WZ_PERF_HOST` with
 `$BX_HOST_REASON`.

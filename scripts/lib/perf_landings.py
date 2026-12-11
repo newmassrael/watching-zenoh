@@ -2156,6 +2156,19 @@ def selftest() -> int:
                    for name, path, side, source in (("perf-base-arms", "products/perf-base", "base-", "base"),
                                                     ("perf-head-arms", "products/perf-head", "", "head")))
            and (ROOT / "deploy/perf-pair.commit").is_file(), pair_set)
+    sheriff_files = ROOT / "deploy/perf-sheriff"
+    run_sh = (sheriff_files / "run.sh").read_text(encoding="utf-8")
+    service = (sheriff_files / "wz-perf-sheriff.service").read_text(encoding="utf-8")
+    install = (sheriff_files / "install.sh").read_text(encoding="utf-8")
+    expect("the sheriff's timer runs one reading of --land on main in a clone of its own, cleans the branches "
+           "land_register makes, and is installed with both its units",
+           "exec python3 -I scripts/lib/perf_landings.py --land" in run_sh
+           and "git switch -q --detach origin/main" in run_sh and "'refs/heads/perf-sheriff-*'" in run_sh
+           and 'f"perf-sheriff-{base[:12]}"' in Path(__file__).read_text(encoding="utf-8")
+           and "Type=oneshot" in service
+           and "ExecStart=/usr/bin/env bash ${WZ_PERF_SHERIFF_CLONE}/deploy/perf-sheriff/run.sh" in service
+           and "EnvironmentFile=%E/wz-perf-sheriff/env" in service and 'envdir="$config/wz-perf-sheriff"' in install
+           and '"$here/wz-perf-sheriff.service" "$here/wz-perf-sheriff.timer"' in install)
 
     if failures:
         print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)

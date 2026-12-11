@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# One reading of the performance sheriff (docs/pico-perf-matrix.md section 7): main's newest landing measured on
+# each board, and the rows of deploy/perf_landings.json it changes landed as an item through scripts/land.sh.
+# Host-neutral: the clone, the receipts, the base worktree, the measurement machine and the PATH holding bx are
+# the environment file's, which deploy/perf-sheriff/install.sh writes. Oneshot, so the timer never starts a
+# reading while one runs.
+[Unit]
+Description=watching-zenoh performance sheriff: land the rows main's landings move
+
+[Service]
+Type=oneshot
+EnvironmentFile=%E/wz-perf-sheriff/env
+ExecStart=/usr/bin/env bash ${WZ_PERF_SHERIFF_CLONE}/deploy/perf-sheriff/run.sh
+# Each board's run is bounded by its own bx --timeout and a reading measures the boards one after another, then
+# waits for its item in the landing queue: the reading as a whole has no bound of its own to give.
+TimeoutStartSec=infinity
+Nice=10
