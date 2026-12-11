@@ -58,9 +58,9 @@ use crate::segment_chain::{
 };
 use crate::segment_profile::Misplaced;
 use crate::transfer_protocol::{
-    self, value_called, Class, Message, NoMessage, PieceSize, Role, TransferProtocol, ACCEPTED,
-    BUSY,
+    self, value_called, Class, Message, NoMessage, Role, TransferProtocol, ACCEPTED, BUSY,
 };
+use wz_app_frame::transfer_message::{Cut, NoPlace};
 
 /// The most transfers kept at once.
 pub const MAX_TRANSFERS: usize = 4096;
@@ -200,7 +200,7 @@ fn read<'b, 'p>(
 
 /// Whether `payload` is a piece of a transfer, by the channel `binding` names.
 pub fn is_piece(binding: &TransferBinding, payload: &[u8]) -> bool {
-    matches!(read(binding, payload), Some(Ok(message)) if message.row.class() == Class::Piece)
+    matches!(read(binding, payload), Some(Ok(message)) if message.class == Class::Piece)
 }
 
 /// One message of a capture, for [`TransferLedger::receive`].
@@ -733,7 +733,7 @@ impl TransferLedger {
         };
         self.clock += 1;
         self.tick(seen.at.observed_at_ns);
-        let class = message.row.class();
+        let class = message.class;
         let id = message.role(Role::Id);
         let key = TransferKey {
             list: seen.list,
@@ -855,7 +855,10 @@ impl TransferLedger {
         told: &mut TransferMessage,
     ) {
         let opens = [Role::Total, Role::Target].map(|role| role_of(&told.roles, role));
-        told.fault = opens[0].and_then(|total| bad_total(&binding.protocol, total));
+        let cut = cut(&binding.protocol, None, None);
+        told.fault = opens[0]
+            .and_then(|total| cut.bad_total(total))
+            .map(Fault::from);
         let before = self.current.get(&key).and_then(|n| self.kept.get(n));
         if before.is_some_and(|transfer| {
             transfer.over
@@ -897,11 +900,11 @@ impl TransferLedger {
         let [total, target] = transfer.opened.unwrap_or_default();
         let total = message.role(Role::Total).or(total);
         let target = message.role(Role::Target).or(target);
-        let offset = match place(protocol, message, total, transfer.first_piece) {
+        let offset = match cut(protocol, total, transfer.first_piece).place(message) {
             Ok(offset) => offset,
             Err(why) => {
                 transfer.pieces.faulty += 1;
-                told.fault = Some(why);
+                told.fault = Some(why.into());
                 return;
             }
         };
@@ -957,58 +960,26 @@ impl TransferLedger {
     }
 }
 
-/// Why a message of `total` bytes cannot be moved by `protocol`.
-fn bad_total(protocol: &TransferProtocol, total: u64) -> Option<Fault> {
-    let why = match total {
-        0 => Misplaced::EmptyTotal,
-        total if total > protocol.total_max() => Misplaced::TotalPastMax,
-        _ => return None,
-    };
-    Some(Fault::Unjoined(Unjoined::Misplaced(why)))
+/// What says where a piece stands in a message of `protocol`.
+fn cut(protocol: &TransferProtocol, total: Option<u64>, first: Option<u64>) -> Cut {
+    Cut {
+        piece_size: protocol.piece_size(),
+        total_max: protocol.total_max(),
+        total,
+        first,
+    }
 }
 
-/// Where the piece `message` starts in a message of `total` bytes, where that
-/// is known, whose first piece is `first` long, where that is.
-fn place(
-    protocol: &TransferProtocol,
-    message: &Message<'_, '_>,
-    total: Option<u64>,
-    first: Option<u64>,
-) -> Result<u64, Fault> {
-    let misplaced = |why| Fault::Unjoined(Unjoined::Misplaced(why));
-    let length = message.chunk.len() as u64;
-    if let Some(why) = total.and_then(|total| bad_total(protocol, total)) {
-        return Err(why);
+impl From<NoPlace> for Fault {
+    fn from(why: NoPlace) -> Self {
+        let why = match why {
+            NoPlace::EmptyTotal => Misplaced::EmptyTotal,
+            NoPlace::TotalPastMax => Misplaced::TotalPastMax,
+            NoPlace::EmptyChunk => Misplaced::EmptyChunk,
+            NoPlace::PastTotal => Misplaced::PastTotal,
+            NoPlace::FirstPieceMissing => return Self::FirstPieceMissing,
+            NoPlace::PieceLength => return Self::PieceLength,
+        };
+        Self::Unjoined(Unjoined::Misplaced(why))
     }
-    if length == 0 {
-        return Err(misplaced(Misplaced::EmptyChunk));
-    }
-    let index = message.role(Role::Index);
-    let size = match (protocol.piece_size(), index) {
-        (Some(PieceSize::Bytes(size)), _) => Some(size),
-        (Some(PieceSize::First), Some(0)) => Some(first.unwrap_or(length)),
-        (Some(PieceSize::First), _) => first,
-        (None, _) => None,
-    };
-    let offset = match (message.role(Role::Offset), index, size) {
-        (Some(offset), _, _) => Some(offset),
-        (None, Some(index), Some(size)) => index.checked_mul(size),
-        (None, _, _) => return Err(Fault::FirstPieceMissing),
-    };
-    let (Some(offset), Some(end)) = (offset, offset.and_then(|at| at.checked_add(length))) else {
-        return Err(misplaced(Misplaced::TotalPastMax));
-    };
-    if let Some(size) = size {
-        let last = message.role(Role::Last).is_some_and(|last| last != 0);
-        if length > size || (length < size && !last && Some(end) != total) {
-            return Err(Fault::PieceLength);
-        }
-    }
-    if end > protocol.total_max() {
-        return Err(misplaced(Misplaced::TotalPastMax));
-    }
-    if total.is_some_and(|total| end > total) {
-        return Err(misplaced(Misplaced::PastTotal));
-    }
-    Ok(offset)
 }

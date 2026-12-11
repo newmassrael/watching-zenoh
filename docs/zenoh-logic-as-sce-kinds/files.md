@@ -102,6 +102,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/segment_chain.rs` | S11 | |
 | `crates/wz-app-frame/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-frame/src/segment_sender.rs` | S10 | |
+| `crates/wz-app-frame/src/transfer_message.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_protocol_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/transfer_reassembly.rs` | S11 | |
@@ -121,6 +122,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/transfer_plan.rs` | S11 | |
 | `crates/wz-app-schema/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-auth/src/lib.rs` | S6 | |
 | `crates/wz-auth/src/pubkey/mod.rs` | S6 | |
