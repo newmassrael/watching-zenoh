@@ -13037,10 +13037,11 @@ fn stepped_by<F: RowCallbacks, P: Storage>(
     tables.name_key(&ask, &mut named, |_| true).map(|()| named)
 }
 
-/// A declaration made: its row and what its key step took.
+/// A declaration made: its row, what its key step left, and the declaration to answer.
 struct StepMade {
     row: DeclaredEntity,
-    named: own_key::KeyNamed,
+    key: own_key::KeyStood,
+    declaring: own_key::Declaring,
 }
 
 /// The order a door hands for an entity whose row keeps a callback, as the tables' tests make it.
@@ -13081,7 +13082,6 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     ask: own_key::NameAsk<'k>,
     entity: Entity<'k, '_, F>,
 ) -> Result<StepMade, StepRefused<F>> {
-    let mut named = own_key::KeyNamed::default();
     let mut back = None;
     let entity = match entity {
         Entity::Listener(order) => {
@@ -13096,8 +13096,12 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
             .ok()
             .expect("a kind the tables keep")
     };
-    match tables.declare(&ask, entity, make, &mut named, |_| true) {
-        Ok(row) => Ok(StepMade { row, named }),
+    match tables.declare(&ask, entity, make, |_| true) {
+        Ok(declaring) => Ok(StepMade {
+            row: declaring.entity(),
+            key: declaring.key(),
+            declaring,
+        }),
         Err(refused) => Err(StepRefused {
             at: refused.at,
             gone: refused.gone,
@@ -13242,10 +13246,8 @@ fn a_refused_id_retires_a_revived_declaration_again() {
 }
 
 /// What the key step took is given back with nothing to retract when no peer was told it: a
-/// declaration it made taken back whole and its id given back. Rows held `Local` again from a
-/// place on keep the ones before it told. Turned red by an untold declaration answered to be
-/// retracted, an id kept, or a told row put back (`SessionTables::give_back_named`,
-/// `SessionTables::untell_named`).
+/// declaration it made taken back whole and its id given back. Turned red by an untold
+/// declaration answered to be retracted, or an id kept (`SessionTables::give_back_named`).
 #[test]
 fn a_key_step_gives_back_what_no_peer_was_told() {
     use crate::link_restriction::RowLinks;
@@ -13280,19 +13282,6 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
-
-    let named = stepped_by(&mut tables, ask).expect("named");
-    let own = named.tell[0].expect("made now, told as it is made");
-    let stage =
-        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
-    tables.untell_named(&named, 1);
-    assert_eq!(
-        stage(&tables),
-        KeyexprStage::OnWire,
-        "the row before the place stays told"
-    );
-    tables.untell_named(&named, 0);
-    assert_eq!(stage(&tables), KeyexprStage::Local);
 }
 
 /// One take declares the key and the row: the row is written with the step's own declaration and
@@ -13354,7 +13343,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         ..rows()
     });
     let made = declare_in(&mut tables, ask, subscriber(8)).expect("CONTROL: a row with room");
-    let own = made.named.own.expect("its own declaration");
+    let own = made.key.own.expect("its own declaration");
     let declared = tables.declaration_of(made.row.row).expect("its row");
     assert_eq!(
         declared.key.retraction(),
@@ -13367,7 +13356,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         "named on the wire by its own declaration"
     );
     assert_eq!(reached(&tables, "demo/c/x", false), std::vec![8]);
-    assert!(made.named.handed && made.named.made);
+    assert!(made.key.handed && made.key.made);
 }
 
 /// A declaration on a key the caller named moves the caller's declaration to the wire with its
@@ -13430,8 +13419,217 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         ..rows()
     });
     let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
-    assert_eq!(made.named.tell, [None, Some(handle), None]);
+    assert_eq!(
+        made.declaring.tells().collect::<Vec<_>>(),
+        std::vec![own_key::KeyTell::New(handle)]
+    );
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
+}
+
+/// A client's one link refusing a declaration's telling holds `Local` again each of its keys
+/// from the refused one on, which no peer was told, and keeps those told before it on the wire;
+/// the row stands for its caller to take back, whose going then takes the untold key with
+/// nothing to retract. Refused at the key where the key refused was made now, at the entity
+/// otherwise, and with every key told where the entity was refused. Turned red by a told key held
+/// back, an untold one left on the wire, or a refusal read at the wrong step
+/// (`Declaring::refuse_told`).
+#[test]
+fn a_refused_telling_holds_back_what_no_peer_was_told() {
+    use crate::link_restriction::RowLinks;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{KeyTell, NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed};
+    let mut tables = of_build::<Calls>();
+    let rule = |tables: &mut SessionTables<Calls, _>, announce| {
+        tables.rule_keyexprs(
+            announce,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Once,
+        )
+    };
+    rule(&mut tables, DeclaredKeyAnnounce::AtFirstEntity);
+    let given = tables
+        .declare_own("demo/h", RowLinks::ANY, |_| true)
+        .expect("a key with room")
+        .declared;
+    let ask = |key, given| NameAsk {
+        key,
+        own: OwnKey::Own {
+            prefix: key,
+            rest: "",
+            named: None,
+            retracts: false,
+        },
+        given,
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
+        links: RowLinks::ANY,
+        restricted: false,
+        gate: None,
+        numbered: false,
+        retract: RetractAs::Named,
+    };
+    let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+    let stage = |tables: &SessionTables<Calls, _>, handle: KeyexprHandle| {
+        tables.keyexprs().get(handle).expect("its row").stage()
+    };
+    let caller = KeyexprRef {
+        id: given.id,
+        row: Some(given.handle),
+    };
+    let made = declare_in(&mut tables, ask("demo/h/k", caller), subscriber(1)).expect("room");
+    let own = made
+        .key
+        .own
+        .and_then(|own| own.row)
+        .expect("its own declaration");
+    assert_eq!(
+        made.declaring.tells().collect::<Vec<_>>(),
+        std::vec![KeyTell::New(given.handle), KeyTell::New(own)],
+        "CONTROL: the caller's declaration, then the entity's own, moved to the wire with it"
+    );
+    assert_eq!(
+        made.declaring.refuse_told(&mut tables, Some(own)),
+        RefusedAt::Entity(Unnamed::Untold)
+    );
+    assert_eq!(
+        stage(&tables, given.handle),
+        KeyexprStage::OnWire,
+        "told before the refused one: it stays told"
+    );
+    assert_eq!(
+        stage(&tables, own),
+        KeyexprStage::Local,
+        "the refused one is held back"
+    );
+    let undeclared = tables
+        .undeclare_entity(made.row.row)
+        .expect("the row stands for its caller to take back");
+    assert_eq!(
+        [undeclared.keyexpr, undeclared.named]
+            .into_iter()
+            .flatten()
+            .map(|gone| (gone.handle, gone.told))
+            .collect::<Vec<_>>(),
+        std::vec![(own, false)],
+        "the untold key goes with the row, nothing to retract"
+    );
+
+    rule(&mut tables, DeclaredKeyAnnounce::AtDeclare);
+    let made = declare_in(
+        &mut tables,
+        ask("demo/i", KeyexprRef::default()),
+        subscriber(2),
+    )
+    .expect("room");
+    let own = made
+        .key
+        .own
+        .and_then(|own| own.row)
+        .expect("its own declaration");
+    assert_eq!(
+        made.declaring.tells().collect::<Vec<_>>(),
+        std::vec![KeyTell::New(own)],
+        "CONTROL: made now, told as it is made"
+    );
+    assert_eq!(
+        made.declaring.refuse_told(&mut tables, Some(own)),
+        RefusedAt::Key(Unnamed::Untold),
+        "the key made now refused: the declaration is refused at its key"
+    );
+    assert_eq!(stage(&tables, own), KeyexprStage::Local);
+
+    let made = declare_in(
+        &mut tables,
+        ask("demo/j", KeyexprRef::default()),
+        subscriber(3),
+    )
+    .expect("room");
+    let own = made
+        .key
+        .own
+        .and_then(|own| own.row)
+        .expect("its own declaration");
+    assert_eq!(
+        made.declaring.refuse_told(&mut tables, None),
+        RefusedAt::Entity(Unnamed::Untold),
+        "the entity refused, every key told"
+    );
+    assert_eq!(
+        stage(&tables, own),
+        KeyexprStage::OnWire,
+        "told: it stays told"
+    );
+}
+
+/// The telling of a declaration whose key step evicted a retired declaration for room retracts
+/// the evicted one before any declaration is told, so no peer holds more of the session's
+/// declarations than its table does; a key held once more under `redeclared-key-announce`
+/// `again` is told again. Turned red by the eviction's retraction told after a declaration, or
+/// lost (`KeyTells`).
+#[test]
+fn a_declarations_telling_retracts_what_it_evicted_first() {
+    use crate::link_restriction::RowLinks;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{KeyTell, NameAsk, OwnKey, RetractAs};
+    let mut tables = held_tables(&small_rows());
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtClose,
+        RedeclaredKeyAnnounce::Once,
+    );
+    let any = |_: ExprId| true;
+    let first = tables.declare_own("k/0", RowLinks::ANY, any).expect("room");
+    let second = tables.declare_own("k/1", RowLinks::ANY, any).expect("room");
+    assert_eq!(tables.let_go_of_keyexpr(first.declared.handle), None);
+    let ask = NameAsk {
+        key: "other",
+        own: OwnKey::Own {
+            prefix: "other",
+            rest: "",
+            named: None,
+            retracts: false,
+        },
+        given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
+        links: RowLinks::ANY,
+        restricted: false,
+        gate: None,
+        numbered: false,
+        retract: RetractAs::Named,
+    };
+    let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 4));
+    let made = declare_in(&mut tables, ask, subscriber).expect("the retired row's room");
+    let own = made
+        .key
+        .own
+        .and_then(|own| own.row)
+        .expect("its own declaration");
+    let tells = made.declaring.tells().collect::<Vec<_>>();
+    assert!(
+        matches!(
+            tells.as_slice(),
+            [KeyTell::Retract(gone), KeyTell::New(row)]
+                if gone.id == first.declared.id && gone.told && *row == own
+        ),
+        "the evicted one's retraction first: {tells:?}"
+    );
+    let _ = made.declaring.stood();
+
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtClose,
+        RedeclaredKeyAnnounce::Again,
+    );
+    let again = tables
+        .declare_own("k/1", RowLinks::ANY, any)
+        .expect("held once more");
+    assert_eq!(
+        again.tells().collect::<Vec<_>>(),
+        std::vec![KeyTell::Again(second.declared.handle)]
+    );
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
@@ -13484,7 +13682,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         filter(Some(asked)),
     )
     .expect("a filter with room");
-    let mine = made.named.own.expect("its own declaration");
+    let mine = made.key.own.expect("its own declaration");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let interest = tables
         .write_filters()
@@ -13503,7 +13701,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         filter(Some(InterestName::whole("demo/f/b"))),
     )
     .expect("a second filter with room");
-    assert_eq!(made.named.own, None, "a key the caller named");
+    assert_eq!(made.key.own, None, "a key the caller named");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert_eq!(
