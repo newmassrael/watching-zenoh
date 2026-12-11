@@ -480,6 +480,7 @@ crates/wz-integration-tests/tests/it/files/wz_group_membership_zenoh_ext_interop
 crates/wz-integration-tests/tests/it/files/wz_initiator_to_wz_acceptor.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_initiator_to_zsub.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_keepalive_holds_pico_session.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_keyexpr_declare_on_use_interop.rs	system	clock,process	a stock zenoh-pico listener and zenoh's Rust preset are its subject: each runs as a process of its own, and the wire between them is read on the wall clock
 crates/wz-integration-tests/tests/it/files/wz_link_socket_options_zenohd_interop.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_liveliness_get_zenohd_pico_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_liveliness_history_zenohd_pico_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
