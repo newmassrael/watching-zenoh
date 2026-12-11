@@ -6,16 +6,13 @@
     sce_pin_copies.py --check
     sce_pin_copies.py --selftest
 
-bx reads the version of a tool of bx.toml (`version_file`) and the inputs of its install from
-files of this repository alone, and some tools a lane needs are pinned by SCE, in a file of the
-submodule vendor/sce. Each such pin is copied into a file of this repository, which the tool's
-entry reads, and `--check` (Layer C0) holds every copy to its source value for value: a pin SCE
-moved with the submodule and this repository did not is a finding, as are a pin the copy lacks
-and one its source no longer holds.
+Some tools a lane needs are pinned by SCE, in a file of the submodule vendor/sce. One whose install
+reads a file of this repository has the pin copied into it, and `--check` (Layer C0) holds every
+copy to its source value for value: a pin SCE moved with the submodule and this repository did not
+is a finding, as are a pin the copy lacks and one its source no longer holds. A tool installed by
+SCE's own installer (`[tools.jdk]` and `[tools.tlc]` of bx.toml) needs no copy: its entry reads the
+submodule's files.
 
-- `scripts/formal-tools.json`: the entries `java` and `tlc` of the toolchain SCE's judge pins
-  (`vendor/sce/sce-build/src/formal/toolchain.json`), read by `[tools.jre]` and `[tools.tlc]`
-  and installed from by `formal_tools.py --store`;
 - `scripts/arm-gnu-toolchain.pins`: the assignments `ARM_GNU_TOOLCHAIN_REV` and
   `ARM_GNU_TOOLCHAIN_SHA256` of SCE's installer of the Arm GNU Toolchain
   (`vendor/sce/scripts/install_arm_gnu_toolchain.sh`), read by `[tools.arm-gnu-toolchain]` and
@@ -28,7 +25,6 @@ the readers and the comparison on literals.
 
 import argparse
 import collections
-import json
 import os
 import re
 import sys
@@ -42,14 +38,6 @@ ARRAY_ITEM = re.compile(r'^\s+"([^"]*)"$')
 
 class NoVerdict(Exception):
     """A source of a copy cannot be read: the copy is judged by nothing."""
-
-
-def json_pins(text):
-    """The entries of a JSON object, by name."""
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        raise ValueError("not a JSON object")
-    return data
 
 
 def shell_pins(text):
@@ -82,8 +70,6 @@ def shell_pins(text):
 Copy = collections.namedtuple("Copy", "copy source names read")
 
 COPIES = (
-    Copy("scripts/formal-tools.json", "vendor/sce/sce-build/src/formal/toolchain.json",
-         ("java", "tlc"), json_pins),
     Copy("scripts/arm-gnu-toolchain.pins", "vendor/sce/scripts/install_arm_gnu_toolchain.sh",
          ("ARM_GNU_TOOLCHAIN_REV", "ARM_GNU_TOOLCHAIN_SHA256"), shell_pins),
 )
@@ -153,13 +139,11 @@ def selftest():
         except ValueError:
             pass
     pins = Copy("c.sh", "s.sh", ("REV", "SUMS"), shell_pins)
-    chain = Copy("c.json", "s.json", ("java",), json_pins)
-    source_json = '{"java": {"version": "9", "sha256": "ab"}, "other": {"version": "1"}}'
+    second = Copy("d.sh", "s.sh", ("REV",), shell_pins)
     copy_sh = '# copied\nREV="1.2"\nSUMS=(\n    "a 01"\n    "b 02"\n)\n'
     cases = (
-        ("whole copies", {"c.sh": copy_sh, "s.sh": script,
-                          "c.json": '{"java": {"version": "9", "sha256": "ab"}}',
-                          "s.json": source_json}, (pins, chain), 0, None),
+        ("whole copies", {"c.sh": copy_sh, "s.sh": script, "d.sh": 'REV="1.2"\n'},
+         (pins, second), 0, None),
         ("a release the source moved", {"c.sh": copy_sh, "s.sh": script.replace('"1.2"', '"1.3"')},
          (pins,), 1, "copies REV as '1.2'"),
         ("a digest the source moved", {"c.sh": copy_sh, "s.sh": script.replace("b 02", "b 03")},
@@ -168,12 +152,10 @@ def selftest():
          "does not copy SUMS"),
         ("a pin the source dropped", {"c.sh": copy_sh, "s.sh": 'REV="1.2"\n'}, (pins,), 1,
          "no longer pins"),
-        ("a pin no tool reads", {"c.json": '{"java": {"version": "9", "sha256": "ab"}, '
-                                           '"other": {"version": "1"}}', "s.json": source_json},
-         (chain,), 1, "holds other"),
-        ("an entry that differs in one field", {"c.json": '{"java": {"version": "9", '
-                                                          '"sha256": "ac"}}', "s.json": source_json},
-         (chain,), 1, "copies java"),
+        ("a pin no tool reads", {"d.sh": 'REV="1.2"\nOTHER="1"\n', "s.sh": script}, (second,), 1,
+         "holds OTHER"),
+        ("a second copy that differs", {"c.sh": copy_sh, "s.sh": script, "d.sh": 'REV="1.1"\n'},
+         (pins, second), 1, "d.sh copies REV"),
         ("an absent copy", {"s.sh": script}, (pins,), 1, "c.sh is absent"),
         ("an absent source", {"c.sh": copy_sh}, (pins,), 2, "no verdict"),
     )

@@ -15,17 +15,18 @@
        name="keyexpr_has_dsl"
        version="1.0">
   <sce:signature>
-    <sce:param name="k" type="bytes"/>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
     <sce:param name="s" type="uint32"/>
     <sce:param name="e" type="uint32"/>
     <sce:return type="bool"/>
+    <sce:budget ticks="32 * key_text=4294967295 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="e &gt; len(k)">
       <sce:return expr="false"/>
     </sce:if>
     <sce:var name="i" type="uint32" init="s"/>
-    <sce:while cond="i &lt; e">
+    <sce:while cond="i &lt; e" max-iter="key_text=4294967295">
       <sce:if cond="k[i] === 36">
         <sce:var name="i1" type="uint32" init="i + 1"/>
         <sce:if cond="i1 &lt; e">

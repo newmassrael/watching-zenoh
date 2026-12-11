@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e9274caab1e5b9d532f78297d8ca2a68072e0287a98e3973faf7fb7b5df5a85f
+// source-hash: e92e8cd3d3595c2922702f65715bbcfa33af73d8d76d8464b495252f8637eff7
 // source: keyexpr_shape.scxml
 // SCE-MAP: keyexpr_shape.scxml:12 :: _forge_body
 
@@ -16,15 +16,15 @@ use super::keyexpr_shape_schema;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9274caab1e5b9d5;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe92e8cd3d3595c29;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayload {
     let n: u32 = k.len() as u32;
+    let _ = &n;
     let mut chunks: u32 = 1;
-    let mut empty: bool = n == 0;
+    let mut empty: bool = k.len() == 0;
     let mut star: bool = false;
     let mut double_star: bool = false;
     let mut dollar: bool = false;
@@ -38,7 +38,7 @@ pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayloa
             if run == 2 && stars == 2 {
                 double_star = true;
             }
-            if chunks < n {
+            if (chunks as usize) < k.len() {
                 chunks = sce_forge_runtime::algorithm::proven::add::<u32>(chunks, 1);
             }
             run = 0;

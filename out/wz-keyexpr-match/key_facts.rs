@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c8d7536d89ae22749a7a35a8b62db002f8432c24716262cbc722835ec13105d8
+// source-hash: dc1b9d7bad4b4418952e60a6fe291d2715f6a45e7edb0169d90f34642e61606d
 // source: key_facts.scxml
 // SCE-MAP: key_facts.scxml:26 :: _forge_body
 
@@ -16,11 +16,10 @@ use super::key_facts_schema;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xc8d7536d89ae2274;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xdc1b9d7bad4b4418;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn key_facts(text: &[u8], bounded: bool, chunk_bound: u32) -> key_facts_schema::KeyFactsSchemaPayload {
     let mut wild: bool = false;
     let mut doubled: bool = false;

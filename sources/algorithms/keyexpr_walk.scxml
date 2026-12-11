@@ -9,7 +9,8 @@
   backtracks to the last `**` of p, which takes one more chunk of t, unless
   that chunk is VERBATIM: `**` does not cross one (zenoh `it_intersect`). When
   t is exhausted, what is left of p must be `**` alone. O(|p| * |t|) chunk
-  steps at worst, O(|p| + |t|) for one `**` that is not backtracked over.
+  steps at worst, O(|p| + |t|) for one `**` that is not backtracked over. Two
+  keys of at most 65535 chunks each are walked within the bound the loop states.
 
   The answer is 1 (they relate), 0 (they do not), or 2: t has a `**` the
   relation reads as a wildcard, which this walk does not answer for. With
@@ -27,12 +28,17 @@
   at, read once when it moves there; the backtrack frame carries those of the
   chunk of p it resumes at.
 
-  `relation` names the chunk step:
-  * 0 - p is a pattern over the literal key t (keyexpr_matches): `*` takes a
-    chunk that is not VERBATIM, any other chunk must match
-    (keyexpr_chunk_matches), and a `**` of t is two bytes, never 2.
-  * 1 - p and t intersect (keyexpr_chunk_intersects).
-  * 2 - p covers t (keyexpr_chunk_includes).
+  `relation` names the relation, with the codes keyexpr_relation reads, and
+  keyexpr_chunk_relate relates two chunks by it:
+  * 0 - p is a pattern over the literal key t: a `**` of t is two bytes,
+    never 2.
+  * 1 - p and t intersect.
+  * 2 - p covers t.
+
+  keyexpr_relation asks the walk only where the key buffer grows
+  (`bounded` off): it answers in one pass a pair the programme over the
+  prefixes (keyexpr_relation_dp) would fill a table for, and a pair of more
+  than 63 chunks a side that the programme's row cannot hold.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -43,17 +49,16 @@
        version="1.0">
   <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_matches.scxml" as="keyexpr_chunk_matches"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_intersects.scxml" as="keyexpr_chunk_intersects"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_includes.scxml" as="keyexpr_chunk_includes"/>
+  <sce:import kind="algorithm" src="keyexpr_chunk_relate.scxml" as="keyexpr_chunk_relate"/>
   <sce:signature>
-    <sce:param name="p" type="bytes"/>
-    <sce:param name="t" type="bytes"/>
+    <sce:param name="p" type="bytes[key_text=4294967295]"/>
+    <sce:param name="t" type="bytes[key_text=4294967295]"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_double" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="uint8"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <sce:var name="pn" type="uint32" init="len(p)"/>
@@ -87,7 +92,7 @@
     <sce:var name="frame_pkind" type="uint8" init="0"/>
     <sce:var name="frame_p_more" type="bool" init="false"/>
     <sce:var name="frame_ts" type="uint32" init="0"/>
-    <sce:while cond="t_more">
+    <sce:while cond="t_more" max-iter="key_text=4294967295">
       <sce:var name="advanced" type="bool" init="false"/>
       <!-- t_next: where the chunk of t the walk stands at next begins; this one
            unless it is taken or the frame moves past it. -->
@@ -96,22 +101,7 @@
         <sce:var name="take" type="bool" init="false"/>
         <sce:var name="star_star" type="bool" init="wild_double &amp;&amp; pkind === 2"/>
         <sce:if cond="!star_star">
-          <sce:if cond="relation === 1">
-            <sce:assign target="take" expr="keyexpr_chunk_intersects(p, ps, pe, t, ts, te, wild_single, wild_dsl)"/>
-            <sce:else>
-              <sce:if cond="relation === 2">
-                <sce:assign target="take" expr="keyexpr_chunk_includes(p, ps, pe, t, ts, te, wild_single, wild_dsl)"/>
-                <sce:else>
-                  <sce:if cond="wild_single &amp;&amp; pkind === 1">
-                    <sce:assign target="take" expr="keyexpr_chunk_kind(t, ts, te) !== 3"/>
-                    <sce:else>
-                      <sce:assign target="take" expr="keyexpr_chunk_matches(p, ps, pe, t, ts, te, wild_dsl)"/>
-                    </sce:else>
-                  </sce:if>
-                </sce:else>
-              </sce:if>
-            </sce:else>
-          </sce:if>
+          <sce:assign target="take" expr="keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_single, wild_dsl)"/>
         </sce:if>
         <sce:if cond="star_star || take">
           <!-- p moves to its next chunk: past a `**` that takes nothing of t
@@ -184,7 +174,7 @@
       </sce:if>
     </sce:while>
     <!-- t is exhausted: what is left of p must be `**` alone. -->
-    <sce:while cond="p_more">
+    <sce:while cond="p_more" max-iter="key_text=4294967295">
       <sce:if cond="!(wild_double &amp;&amp; pkind === 2)">
         <sce:return expr="0"/>
       </sce:if>

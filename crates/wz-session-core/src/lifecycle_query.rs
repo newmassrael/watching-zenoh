@@ -98,7 +98,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use sce_portable_bytes::Heap;
 
 // Re-exported: the types a host binds the queries with, so it names one module. The policy of a
 // heap node is the grants of its declaration (`HeapGrants`), judged by the reference monitor of
@@ -122,8 +121,8 @@ pub use crate::lifecycle_wire::{
 };
 use crate::lifecycle_wire::{CLOSE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB};
 use crate::query_sink::{QueryRef, ReplyError, ReplyOut};
+use crate::reset_generations::HeapResetGenerations;
 pub use crate::reset_generations::MapSeed;
-use crate::reset_generations::{ResetGenerations, HEAP_RESET_PEERS};
 use crate::sealed_command::{claim_bound, BoundClaim, ReplyTo, SealedNode, REPLY_OVERHEAD};
 pub use crate::sealed_command::{SealHost, SealRefused, SealVerifier};
 use crate::text_out::FixedText;
@@ -296,10 +295,10 @@ pub struct LifecycleQueries<A, D, I = NoIntent, M = NoMachines, O = NoOpener, R 
     machines: M,
     opener: O,
     /// The latest reset generation taken for each peer, by the rule of
-    /// `sources/algorithms/take_generation.scxml`. A heap node states no bound a node reaches
-    /// ([`HEAP_RESET_PEERS`]) and keeps the table on the heap, which grows as it fills, so it
-    /// never refuses a peer for room. Volatile, as every runtime edit of D6 is.
-    resets: RefCell<ResetGenerations<HEAP_RESET_PEERS, Heap>>,
+    /// `sources/algorithms/take_generation.scxml`. A heap node keeps the table on the heap, which
+    /// grows as it fills, so it never refuses a peer for room. Volatile, as every runtime edit of
+    /// D6 is.
+    resets: RefCell<HeapResetGenerations>,
     /// The verifier of the sealed commands a query may carry and the key that seals the replies to
     /// them (decisions D17 and D21), or `None` for a node that verifies none and refuses every
     /// query that carries an attachment.
@@ -335,7 +334,7 @@ impl<A: Policy, D: SessionDirectory> LifecycleQueries<A, D> {
     /// machine or by an opener ([`Self::with_intent`], [`Self::with_machines`] and
     /// [`Self::with_opener`] say it does), and whose decisions are written to the
     /// process's log ([`Self::with_record`] names another record). `reset_seed` keys the table of reset generations
-    /// ([`ResetGenerations::with_seed`] says what a host hands): a seed drawn from the host's
+    /// (`ResetGenerations::with_seed` says what a host hands): a seed drawn from the host's
     /// entropy, so a peer cannot choose zids that crowd one chain of that table.
     pub fn new(zid_hex: &str, whatami: &str, policy: A, directory: D, reset_seed: MapSeed) -> Self {
         Self {
@@ -347,7 +346,7 @@ impl<A: Policy, D: SessionDirectory> LifecycleQueries<A, D> {
             intent: NoIntent,
             machines: NoMachines,
             opener: NoOpener,
-            resets: RefCell::new(ResetGenerations::with_seed(reset_seed)),
+            resets: RefCell::new(HeapResetGenerations::with_seed(reset_seed)),
             seal: None,
         }
     }

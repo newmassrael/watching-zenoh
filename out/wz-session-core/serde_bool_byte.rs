@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xbbafcb7614b9d1df;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn serde_bool_byte(value: bool) -> u8 {
     if value {
         return 1;

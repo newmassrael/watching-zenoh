@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x484f0ea9591df92d;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn instance_value_admission(instance: u64, instances: u64, len: u64, room: u64) -> u8 {
     if instance >= instances {
         return 1;

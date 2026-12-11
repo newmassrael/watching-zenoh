@@ -70,7 +70,7 @@
       "protect": true,
       "evict_priority": 100,
       "allow_run_scoped": false,
-      "note": "The pinned zenohd and zenoh-c builds and the generated opaque-size tables. Each is a pure function of a version plus a script hash and each is a source build: the unixpipe and vsock routers took 292 s each to rebuild in three of the last four interop runs because the entry had been evicted (6 MB each). And the trace checker's TLC (formal-tlc-, nightly.yml:python-determinism), keyed by the hash of scripts/formal-tools.json, which pins its version and digest: its jar is the 2.3 MB release asset of TLC 1.7.4 (GitHub's release listing, 2026-12-09), not yet in measured_mb."
+      "note": "The pinned zenohd and zenoh-c builds and the generated opaque-size tables. Each is a pure function of a version plus a script hash and each is a source build: the unixpipe and vsock routers took 292 s each to rebuild in three of the last four interop runs because the entry had been evicted (6 MB each). And the trace checker's TLC (formal-tlc-, nightly.yml:python-determinism), keyed by the hash of SCE's pins and installer of it, which build it from the source of one commit: its jar is 4.5 MB (a build machine's, 2026-12-11), not yet in measured_mb."
     },
     {
       "id": "pico-upstream-router",

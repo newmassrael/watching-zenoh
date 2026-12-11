@@ -17,10 +17,11 @@
 //! Each profile states the table's bound and where the map keeps its entries (SCE ADR 0108, D4
 //! "Storage"): a fixed-memory node the room it was built with, held in the table with no index
 //! ([`Linear`]), so that it never allocates whatever else the build links and hashes no key, a scan
-//! of the few peers it holds reading them for less than an index would; and a heap node
-//! [`HEAP_RESET_PEERS`], which no node reaches, held on the heap. The storage is a parameter of the table's type rather than a
-//! consequence of the build's features, because Cargo unifies an `alloc` feature across every
-//! crate of one build, and a fixed-memory table must stay inline beside a heap one.
+//! of the few peers it holds reading them for less than an index would; and a heap node none, its
+//! table (`HeapResetGenerations`) a run of such tables held on the heap. The storage is a parameter
+//! of the table's type rather than a consequence of the build's features, because Cargo unifies an
+//! `alloc` feature across every crate of one build, and a fixed-memory table must stay inline
+//! beside a heap one.
 
 use sce_portable_bytes::BoundedMap;
 /// The storage of a table held in the table with an index of its keys, which never allocates
@@ -72,15 +73,15 @@ use generated::take_generation_result::TakeGenerationResult;
 /// [`ResetGenerations::reseed`] once it has one.
 pub const UNDRAWN_SEED: MapSeed = MapSeed::from_halves(0, 0);
 
-/// The bound of a heap node's table: half the numbers a map's slot holds, the largest bound whose
-/// index (twice the bound) a 32-bit target can still count. A heap node's map, in heap storage,
-/// takes its room as it fills, never this much up front, so the bound is one no node reaches and
-/// a heap node never answers [`Generation::NoRoom`], as that answer's contract says.
-pub const HEAP_RESET_PEERS: usize = (u32::MAX / 2) as usize;
+/// The bound of each table of a [`HeapResetGenerations`]. A map in heap storage allots the index of
+/// its whole bound at its first peer, eight bytes a peer of the bound (SCE ADR 0108, D8), so this
+/// is what a node's first reset costs it and not how many peers it can hold.
+#[cfg(feature = "alloc")]
+pub const HEAP_TABLE_PEERS: usize = 256;
 
 /// The latest reset generation taken for each peer, for at most `N` peers, kept in the storage
-/// `S`: [`Inline`] for a node that must never allocate, `Heap` for one whose bound it never
-/// reaches. No default, so every holder states which, as it states the bound.
+/// `S`: [`Inline`] for a node that must never allocate, `Heap` for one table of a heap node's
+/// `HeapResetGenerations`. No default, so every holder states which, as it states the bound.
 pub struct ResetGenerations<const N: usize, S: MapStorage> {
     taken: BoundedMap<Peer, u64, N, S>,
 }
@@ -114,6 +115,11 @@ impl<const N: usize, S: MapStorage> ResetGenerations<N, S> {
         }
     }
 
+    /// Whether the table holds a generation of the peer `zid`.
+    pub fn holds(&self, zid: &Zid) -> bool {
+        self.taken.contains_key(&peer(zid))
+    }
+
     /// How many peers the table holds a generation for.
     pub fn len(&self) -> usize {
         self.taken.len()
@@ -139,6 +145,56 @@ impl<const N: usize> ResetGenerations<N, Linear> {
 impl<const N: usize> Default for ResetGenerations<N, Linear> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A heap node's table: a [`ResetGenerations`] of [`HEAP_TABLE_PEERS`] peers for every so many
+/// peers it remembers, a new one made where the last is full, so that it remembers every peer and
+/// never answers [`Generation::NoRoom`], as that answer's contract says, and takes memory as it
+/// fills. Each peer is in one of the tables, the one that was last when its first reset came.
+#[cfg(feature = "alloc")]
+pub struct HeapResetGenerations {
+    seed: MapSeed,
+    tables: alloc::vec::Vec<ResetGenerations<HEAP_TABLE_PEERS, sce_portable_bytes::Heap>>,
+}
+
+#[cfg(feature = "alloc")]
+impl HeapResetGenerations {
+    /// The empty table, its keys hashed under `seed` ([`ResetGenerations::with_seed`] says what a
+    /// host hands). It allocates nothing until the first reset.
+    pub const fn with_seed(seed: MapSeed) -> Self {
+        Self {
+            seed,
+            tables: alloc::vec::Vec::new(),
+        }
+    }
+
+    /// Take `generation` as the latest of the peer `zid`, unless one as late was taken.
+    pub fn take(&mut self, zid: &Zid, generation: u64) -> Generation {
+        if let Some(table) = self.tables.iter_mut().find(|table| table.holds(zid)) {
+            return table.take(zid, generation);
+        }
+        if let Some(last) = self
+            .tables
+            .last_mut()
+            .filter(|last| last.len() < HEAP_TABLE_PEERS)
+        {
+            return last.take(zid, generation);
+        }
+        let mut table = ResetGenerations::with_seed(self.seed);
+        let taken = table.take(zid, generation);
+        self.tables.push(table);
+        taken
+    }
+
+    /// How many peers the table holds a generation for.
+    pub fn len(&self) -> usize {
+        self.tables.iter().map(ResetGenerations::len).sum()
+    }
+
+    /// Whether the table holds no peer's generation.
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty()
     }
 }
 
@@ -297,5 +353,60 @@ mod tests {
         assert_eq!(heap.take(&zid(3), 2), Generation::NoRoom);
         assert_eq!(heap.len(), inline.len());
         assert_eq!(heap.len(), 2);
+    }
+
+    /// The zid of the peer numbered `number`.
+    #[cfg(feature = "alloc")]
+    fn numbered(number: u32) -> Zid {
+        let mut zid = [0u8; 16];
+        zid[..4].copy_from_slice(&number.to_le_bytes());
+        zid
+    }
+
+    /// A heap node remembers every peer, past the bound of one of its tables. Turned red by a full
+    /// table that is asked again in place of a new one, which answers `NoRoom`, and by a peer of
+    /// an earlier table that is entered anew in the last, which answers `Taken` to a retransmission.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_heap_node_takes_every_peer_past_the_bound_of_one_table() {
+        let peers = 2 * HEAP_TABLE_PEERS as u32 + 1;
+        let mut heap = HeapResetGenerations::with_seed(SEED);
+        assert!(heap.is_empty());
+        for number in 0..peers {
+            assert_eq!(
+                heap.take(&numbered(number), 7),
+                Generation::Taken,
+                "{number}"
+            );
+        }
+        assert_eq!(heap.len(), peers as usize);
+        assert_eq!(heap.tables.len(), 3);
+        for number in 0..peers {
+            assert_eq!(
+                heap.take(&numbered(number), 7),
+                Generation::Duplicate { last: 7 },
+                "{number}"
+            );
+            assert_eq!(
+                heap.take(&numbered(number), 8),
+                Generation::Taken,
+                "{number}"
+            );
+        }
+        assert_eq!(heap.len(), peers as usize);
+        assert!(!heap.is_empty());
+    }
+
+    /// The first reset of a heap node makes one table, of the bound that sizes its index, so a
+    /// node that takes a reset is not asked for the index of every peer there could be.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_heap_nodes_first_reset_makes_one_small_table() {
+        let mut heap = HeapResetGenerations::with_seed(SEED);
+        assert_eq!(heap.tables.len(), 0);
+        assert_eq!(heap.take(&zid(1), 1), Generation::Taken);
+        assert_eq!(heap.take(&zid(1), 1), Generation::Duplicate { last: 1 });
+        assert_eq!(heap.tables.len(), 1);
+        const { assert!(HEAP_TABLE_PEERS <= 1024) };
     }
 }

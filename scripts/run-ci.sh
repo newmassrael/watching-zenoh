@@ -3932,15 +3932,15 @@ layer_c0_test_discipline() {
     # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
-    # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
+    # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
     # The supply path of the pinned Python interpreter a check unit of the selftests runs
     # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
     # literals, no network and no process.
     _runci_leg python_tool.selftest -- python3 scripts/lib/python_tool.py --selftest
-    # The pins this repository copies from vendor/sce for the tools of bx.toml that read them (the
-    # Java runtime, TLC, the Arm GNU Toolchain): each copy holds its source's values.
+    # The pins this repository copies from vendor/sce for the tool of bx.toml that reads them (the
+    # Arm GNU Toolchain): each copy holds its source's values.
     _runci_leg sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --selftest
     _runci_leg sce_pin_copies --after sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --check
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
@@ -6527,7 +6527,7 @@ layer_fm_formal_models() {
     fi
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
-    # with the TLC the judge installed (formal_tools.py reads the same cache). Exit 2 is "a tool is
+    # with the TLC the judge installed (formal_tools.py reads the same place). Exit 2 is "a tool is
     # missing", read as 15 is below.
     _fm_api_trace() {
         local rc=0
