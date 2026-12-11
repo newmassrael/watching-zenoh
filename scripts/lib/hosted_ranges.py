@@ -29,10 +29,11 @@ observation of its own at the run's commit.
 ## The verdict on each commit
 
 A replaced run ends `cancelled`, and its commit would read as having no verdict. When a push run
-that ran ends, `push-range-verdict.yml` sets its verdict on every commit of its range as a commit
-status of one context (`STATUS_CONTEXT`, `publish_statuses`): the head's says the run is its own,
-every other commit's names the run and the head that judged it in its place, and how many commits
-that run judged. The status is written from the derivation above at the moment the run ends, so a
+that ran ends, `push-range-verdict.yml` sets its verdict on every commit of its range
+(`--publish-pending`: every ended run not yet published, since a publishing that waited in its
+workflow's group is replaced by the next) as a commit status of one context (`STATUS_CONTEXT`,
+`publish_statuses`): the head's says the run is its own, every other commit's names the run and the
+head that judged it in its place, and how many commits that run judged. The status is written from the derivation above at the moment the run ends, so a
 reader of one commit (`gh api repos/<repo>/commits/<sha>/status`) is told by which run, and whether
 inherited, without reading the run list. A run cancelled after it ran gives `error`: it judged
 nothing to its end. The statuses are the derivation published, not a second source: a reader that
@@ -85,6 +86,9 @@ whose `debt` is its repay item; the search does not run for it.
     hosted_ranges.py --repo <owner/name> --publish <run id> [--apply]
         the verdict of an ended run set on each commit of its range as a commit status
         (`STATUS_CONTEXT`); without --apply it prints the statuses it would set
+    hosted_ranges.py --repo <owner/name> --publish-pending <file> [--apply]
+        the same of every push run that ended in the last 2 days and is not in the file, which
+        those published, and those that ran no job, are then written to
     hosted_ranges.py --repo <owner/name> --culprits [--change <title>] [--unit <id>] [--since YYYY-MM-DD] [--apply]
         for each unit red in the newest run (or the one named): its span, the candidates by
         digest, and the culprit or the next commit to judge, one JSON line each; with --apply the
@@ -776,6 +780,11 @@ def cmd_publish(repo: str, run_id: int, apply: bool) -> int:
         print(f"hosted-ranges: run {run_id} has no verdict to set ({rng.run.get('status')}, "
               f"{rng.run.get('conclusion')})")
         return 0
+    return 1 if set_statuses(repo, rng, statuses, apply) else 0
+
+
+def set_statuses(repo: str, rng: Range, statuses: list[Status], apply: bool) -> int:
+    """Sets the statuses of a run's range, or prints them in a dry run: how many were refused."""
     target = str(rng.run.get("html_url", ""))
     refused = 0
     for status in statuses:
@@ -790,7 +799,80 @@ def cmd_publish(repo: str, run_id: int, apply: bool) -> int:
         except (subprocess.CalledProcessError, Unread) as err:
             refused += 1
             print(f"hosted-ranges: the status of {status.commit[:12]} was not set: {err}")
-    return 1 if refused else 0
+    return refused
+
+
+def known_count(run: dict, held: dict[str, dict]) -> tuple[bool, int | None]:
+    """Whether a run's `job_count` is known without asking, and the count: a run that did not end
+    cancelled needs none, and a run read before says whether it ran."""
+    if run.get("unread") or run.get("conclusion") != "cancelled":
+        return True, None
+    got = held.get(str(run["id"]))
+    if got is None or int(got.get("attempt") or 0) < int(run.get("run_attempt") or 1):
+        return False, None
+    return True, 1 if got.get("ran") else 0
+
+
+def publishable(counts: list[tuple[dict, int | None]], todo: list[dict]) -> tuple[list[dict], list[Range], list[dict]]:
+    """The runs of `todo` that ran no job, the ranges of those that ran, and the runs whose range
+    `counts` does not hold whole: the run before it that ran is older, or a run between them, or the
+    run's own count, could not be read."""
+    count_of = {int(run["id"]): n for run, n in counts if not run.get("unread")}
+    range_of = {int(rng.run["id"]): rng for rng in ranges(counts)}
+    replaced, whole, short = [], [], []
+    for run in todo:
+        run_id = int(run["id"])
+        rng = range_of.get(run_id)
+        if run_id in count_of and not ran(run, count_of[run_id]):
+            replaced.append(run)
+        elif rng is None or rng.base is None or rng.unread:
+            short.append(run)
+        else:
+            whole.append(rng)
+    return replaced, whole, short
+
+
+def cmd_publish_pending(repo: str, record_file: Path, apply: bool) -> int:
+    """`cmd_publish` of every push run that ended in the last `DAYS` and that `record_file` does not
+    hold at its attempt, oldest first. One whose range cannot be read, or whose status was refused,
+    stays out of the file and is asked again by the next call; the exit is then 1."""
+    import lane_verdicts  # noqa: PLC0415 (the runs a listener has read, one reader for all)
+
+    record = lane_verdicts.ReadRuns.load(record_file)
+    since = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=DAYS)
+    runs = read_push_runs(repo, since)
+    counts = []
+    for run in runs:
+        known, n = known_count(run, record.runs)
+        counts.append((run, n) if known else counted(repo, run))
+    todo = lane_verdicts.pending_runs(runs, record.runs, repo, len(runs))
+    replaced, found, short = publishable(counts, todo)
+    for run in replaced:
+        record = record.plus(run, False)
+    whole = [(rng, None) for rng in found]
+    rc = 0
+    for run in short:
+        try:
+            got = find_range(repo, int(run["id"]))
+        except Unread as err:
+            got, why = None, str(err)
+        else:
+            why = "the run before it that ran was not found in 14 days of push runs"
+        if got is None:
+            print(f"hosted-ranges: the range of run {run['id']} is not known ({why}): no status set")
+            rc = 1
+        else:
+            whole.append(got)
+    for rng, commits in sorted(whole, key=lambda pair: (pair[0].run["created_at"], int(pair[0].run["id"]))):
+        commits = first_parents(rng.base["head_sha"], rng.run["head_sha"]) if commits is None else commits
+        print(range_line(rng, commits))
+        if set_statuses(repo, rng, publish_statuses(rng, commits), apply):
+            rc = 1
+        elif apply:
+            record = record.plus(rng.run, True)
+    record.save(record_file)
+    print(f"hosted-ranges: {len(whole)} run(s) published, {len(replaced)} that ran no job")
+    return rc
 
 
 def quarantined(unit: str, head: str, digest_of: Callable[[str], str | None]) -> dict | None:
@@ -1154,6 +1236,23 @@ def selftest() -> int:
           {s.state for s in publish_statuses(Range(run(5, "e", "cancelled"), run(4, "d")), ["e"])} == {"error"})
     check("a conclusion with no verdict sets nothing",
           publish_statuses(Range(run(5, "e", "neutral"), run(4, "d")), ["e"]) == [])
+    cut = run(8, "h", "cancelled")
+    # Red if a run read before is asked its jobs again, or one read at an older attempt is not.
+    check("a cancelled run's job count is asked once at each attempt",
+          [known_count(cut, held) for held in ({}, {"8": {"attempt": 1, "ran": False}}, {"8": {"attempt": 1, "ran": True}})]
+          == [(False, None), (True, 0), (True, 1)]
+          and known_count({**cut, "run_attempt": 2}, {"8": {"attempt": 1, "ran": False}}) == (False, None)
+          and known_count(run(7, "g"), {}) == (True, None))
+    counts = [(run(9, "i"), None), (cut, 0), (gap, None), (run(7, "g"), None), (run(5, "e", "cancelled"), 12),
+              (run(4, "d", "success"), None)]
+    got = publishable(counts, [run(4, "d", "success"), run(5, "e", "cancelled"), cut, run(9, "i")])
+    # Red if a replaced run is published, or a range with no start read, or with a run in it that
+    # could not be, sets its verdict on commits it may not have judged.
+    check("a run publishes a range read whole; a replaced one none, and the rest are looked for",
+          ([r["id"] for r in got[0]], [(r.run["id"], r.base["id"]) for r in got[1]], [r["id"] for r in got[2]])
+          == ([8], [(5, 4)], [4, 9]), got)
+    check("a run whose own jobs could not be counted is looked for, not published",
+          [len(part) for part in publishable([(gap, None), (run(7, "g"), None)], [cut])] == [0, 0, 1])
     long = publish_statuses(Range(run(10**12, "f" * 40, "success"), run(1, "a")), ["e" * 40])
     check("a description fits a commit status",
           all(len(s.description) <= STATUS_DESCRIPTION_MAX for s in long), long)
@@ -1165,7 +1264,7 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     repo, since, as_json, run_id, culprits, only, apply = None, None, False, None, False, None, False
-    publish, change = None, None
+    publish, change, pending = None, None, None
     it = iter(argv)
     try:
         for key in it:
@@ -1181,6 +1280,8 @@ def main(argv: list[str]) -> int:
                 culprits = True
             elif key == "--publish":
                 publish = int(next(it))
+            elif key == "--publish-pending":
+                pending = Path(next(it))
             elif key == "--unit":
                 only = next(it)
             elif key == "--change":
@@ -1192,8 +1293,9 @@ def main(argv: list[str]) -> int:
     except (StopIteration, ValueError):
         print(__doc__, file=sys.stderr)
         return 2
-    modes = sum((run_id is not None, culprits, publish is not None))
-    if not repo or modes > 1 or ((only or change) and not culprits) or (apply and not (culprits or publish is not None)):
+    modes = sum((run_id is not None, culprits, publish is not None, pending is not None))
+    if not repo or modes > 1 or ((only or change) and not culprits) \
+            or (apply and not (culprits or publish is not None or pending is not None)):
         print(__doc__, file=sys.stderr)
         return 2
     since = since or dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=DAYS)
@@ -1202,6 +1304,8 @@ def main(argv: list[str]) -> int:
             return cmd_range(repo, run_id)
         if publish is not None:
             return cmd_publish(repo, publish, apply)
+        if pending is not None:
+            return cmd_publish_pending(repo, pending, apply)
         if culprits:
             return cmd_culprits(repo, since, only, apply, change)
         return cmd_list(repo, since, as_json)

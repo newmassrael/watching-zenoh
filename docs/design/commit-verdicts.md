@@ -76,7 +76,9 @@ nothing and asks the API only the run listings and the commit's statuses.
 
 A run is judged by whether it ran, not by its conclusion: `push-range-verdict.yml`,
 `jobs-judged.yml` and `night-dispatch.yml` start on every finished run, and the readers pass over
-only a run that ended cancelled with no job (`hosted_ranges.ran`, `lane_verdicts.replaced`).
+only a run that ended cancelled with no job (`hosted_ranges.ran`, `lane_verdicts.replaced`). Each
+of them has a group that keeps one running and one waiting, so each reads every ended run it has
+not read and not only the one whose end started it (docs/design/hosted-verdict-flow.md, 2.6).
 
 ## 2. The verdict of a lane is keyed by what it read
 
@@ -193,8 +195,8 @@ A verdict is reused only where the key holds every input the verdict depends on:
 | `nightly.yml`, `mutation.yml` | the night | also the change run ("Nightly change", "Mutation change"); the plan audits on the night alone |
 | `night-dispatch.yml` | asks, then nights | asks, then change runs at the head, then nights; the culprit search of the change runs |
 | `lane-verdicts.yml` | records each run's passes | records pass and fail by key, every finished run, none lost |
-| `push-range-verdict.yml` | set a push run's range, not for a cancelled run | every push run that ran, whatever its conclusion |
-| `jobs-judged.yml` | name the jobs a run meant to run that judged nothing | the same, for a cancelled run that ran too |
+| `push-range-verdict.yml` | set a push run's range, not for a cancelled run | every push run that ran, whatever its conclusion, none lost |
+| `jobs-judged.yml` | name the jobs a run meant to run that judged nothing | the same, for a cancelled run that ran too, none lost |
 | `platform.yml` | the Platform night | unchanged |
 
 ## 7. What is left

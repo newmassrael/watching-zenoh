@@ -432,11 +432,62 @@
       "note": "The manifest of hosted lane passes (scripts/lib/lane_verdicts.py, docs/design/hosted-verdict-flow.md 2.7): a JSON map from a lane step's key to the run and commit that passed it. Saved by each run of lane-verdicts.yml under its own run id and attempt, because an entry is immutable and each run adds its passes; the pruner keeps the newest. The plan job of ci.yml, nightly.yml, mutation.yml and platform.yml restores it and saves nothing. Not yet measured on a hosted run: 240 lane steps of about 300 bytes each and 30 days of keys stay under 1 MB, so the budget of 5 MB is that bound with room. Losing it costs one run of every lane and nothing else: a pass is only reused when the manifest holds it."
     },
     {
+      "id": "read-runs-judged",
+      "kind": "actions-cache",
+      "prefixes": ["read-runs-judged-"],
+      "owners": ["jobs-judged.yml:settle"],
+      "readers": ["jobs-judged.yml:sound"],
+      "budget_mb": 1,
+      "measured_mb": null,
+      "measured_on": "2026-12-11",
+      "churn": "run",
+      "generation_suffix": "-[0-9]+-[0-9]+$",
+      "keep": 1,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The runs jobs-judged.yml has read for what they judged nothing of (scripts/lib/lane_verdicts.py, ReadRuns): a JSON map of a run id to its attempt, kept five days. Saved by each run of the workflow under its own run id and attempt, because an entry is immutable; the pruner keeps the newest. Not yet measured: a run is about 80 bytes and the days hold under 2,000, so 1 MB is that bound with room; the 3 MB of the three read-runs classes came from fuzz-corpus's headroom (42 to 39 MB). Losing it costs one reading of the last days' runs again."
+    },
+    {
+      "id": "read-runs-sound",
+      "kind": "actions-cache",
+      "prefixes": ["read-runs-sound-"],
+      "owners": ["jobs-judged.yml:sound"],
+      "readers": ["jobs-judged.yml:settle"],
+      "budget_mb": 1,
+      "measured_mb": null,
+      "measured_on": "2026-12-11",
+      "churn": "run",
+      "generation_suffix": "-[0-9]+-[0-9]+$",
+      "keep": 1,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The runs whose plan jobs-judged.yml has held to its rule, kept as read-runs-judged keeps its own and bounded as it is. Its other job restores it to count the plans still to hold."
+    },
+    {
+      "id": "read-runs-range",
+      "kind": "actions-cache",
+      "prefixes": ["read-runs-range-"],
+      "owners": ["push-range-verdict.yml:publish"],
+      "readers": [],
+      "budget_mb": 1,
+      "measured_mb": null,
+      "measured_on": "2026-12-11",
+      "churn": "run",
+      "generation_suffix": "-[0-9]+-[0-9]+$",
+      "keep": 1,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The push runs whose verdict push-range-verdict.yml has set on their commits, and those that ran no job, kept as read-runs-judged keeps its own and bounded as it is. Losing it costs setting the last two days' statuses again, to what they are."
+    },
+    {
       "id": "fuzz-corpus",
       "kind": "actions-cache",
       "prefixes": ["fuzz-corpus-"],
       "owners": ["fuzz.yml:fuzz"],
-      "budget_mb": 42,
+      "budget_mb": 39,
       "measured_mb": 11.4,
       "measured_on": "2026-11-02",
       "churn": "run",
@@ -445,7 +496,7 @@
       "protect": false,
       "evict_priority": 50,
       "allow_run_scoped": true,
-      "note": "The corpus each fuzz target of crates/wz-fuzz grew, one series per target (`fuzz-corpus-<target>`), saved by every nightly run so the next starts from the coverage this one reached. Run-scoped because a cache entry is immutable and the corpus changes every night; the pruner keeps the newest entry of each series. Measured after the first run (41461623751, 2026-11-02, 1200 s a target): the seven entries sum to 11.4 MB, proto the largest at 3.8 MB and replay the smallest at 36 kB. A corpus grows night by night as libFuzzer keeps inputs that reach new coverage, and an input is capped at 64 KiB, so the budget keeps five times that as room to grow; remeasure when a night's sum passes 40 MB. Losing it costs the coverage of past nights and nothing else: the seeds are derived from the tree on every run. The fuzz targets' build is NOT cached: the budget has no room for another rust-cache class, and a cold build of the targets is about a minute on a build machine."
+      "note": "The corpus each fuzz target of crates/wz-fuzz grew, one series per target (`fuzz-corpus-<target>`), saved by every nightly run so the next starts from the coverage this one reached. Run-scoped because a cache entry is immutable and the corpus changes every night; the pruner keeps the newest entry of each series. Measured after the first run (41461623751, 2026-11-02, 1200 s a target): the seven entries sum to 11.4 MB, proto the largest at 3.8 MB and replay the smallest at 36 kB. A corpus grows night by night as libFuzzer keeps inputs that reach new coverage, and an input is capped at 64 KiB, so the budget keeps five times that as room to grow; remeasure when a night's sum passes 35 MB. Losing it costs the coverage of past nights and nothing else: the seeds are derived from the tree on every run. The fuzz targets' build is NOT cached: the budget has no room for another rust-cache class, and a cold build of the targets is about a minute on a build machine."
     }
   ]
 }

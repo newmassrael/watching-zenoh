@@ -8,7 +8,7 @@
 # a landing replaces the waiting one, which ends `cancelled` with no job. The run that runs next judges
 # every commit since the run before it that ran (docs/design/hosted-verdict-flow.md, 2.6), so a
 # replaced commit's verdict is that run's. Without a mark on the commit it reads as having none. This
-# sets the run's verdict on each commit of its range (`scripts/lib/hosted_ranges.py --publish`), the
+# sets the run's verdict on each commit of its range (`scripts/lib/hosted_ranges.py`), the
 # head's as its own and every other's naming the run and the head that judged it in its place, so the
 # inheritance is in the record a reader of one commit reads.
 #
@@ -23,8 +23,11 @@
 # workflow-level token is empty. It is never triggered by `push` or `pull_request`: a `workflow_run`
 # run executes the default branch's tree.
 #
-# NO CONCURRENCY GROUP. Each run publishes one run's range, and two never touch one commit's status
-# from different runs; a group would replace a waiting publish with the next and lose its range.
+# ONE AT A TIME, AND NONE LOST. The group keeps one publishing running and one waiting, which the
+# next replaces, so a publishing takes every push run that ended in the last days and is not yet
+# published (`--publish-pending`). Those published, and those replaced that ran no job, are an
+# Actions cache entry saved under this run's id (lane-verdicts.yml keeps its manifest so); losing it
+# costs setting those days' statuses again, to what they are.
 name: Push range verdict
 
 on:
@@ -35,12 +38,16 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: push-range-verdict
+  cancel-in-progress: false
+
 jobs:
   publish:
-    name: set the run's verdict on each commit of its range
+    name: set each run's verdict on each commit of its range
     if: github.event.workflow_run.event == 'push'
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       statuses: write
       actions: read
@@ -57,19 +64,35 @@ jobs:
           filter: tree:0
           sparse-checkout: |
             scripts/lib/hosted_ranges.py
+            scripts/lib/lane_verdicts.py
             scripts/lib/tool_budgets.toml
             scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
-      - name: Set the verdict on each commit of the range
+      - name: Restore the runs already published
+        uses: actions/cache/restore@v4
+        with:
+          path: push-range-store
+          key: read-runs-range-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            read-runs-range-
+
+      - name: Set the verdict on each commit of each range
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         shell: bash
         run: |
           rc=0
-          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" --publish "$RUN_ID" --apply \
-            > "$RUNNER_TEMP/range.txt" || rc=$?
+          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" \
+            --publish-pending push-range-store/read.json --apply > "$RUNNER_TEMP/range.txt" || rc=$?
           cat "$RUNNER_TEMP/range.txt" >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/range.txt"
           exit "$rc"
+
+      - name: Save the runs published
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.publish.outcome != 'skipped' && hashFiles('push-range-store/read.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: push-range-store
+          key: read-runs-range-${{ github.run_id }}-${{ github.run_attempt }}
