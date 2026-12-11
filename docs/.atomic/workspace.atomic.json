@@ -11389,6 +11389,41 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5368": {
+      "decision_summary": "A retraction is written in the key form its link used for the declaration, so a peer reads which entity went.",
+      "changes_bullets": [
+        "test(capi-coop): Read the key form a subscriber's retraction names.",
+        "fix(capi-coop): Name a retraction as its link named the declaration."
+      ],
+      "verification_bullets": [
+        "size-verdict 9e1204312a vs 9a29f856e4: nostd 0, api 0, pdef 0; the new tests fail before the fix (2 of 3) and pass after; clippy in six forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5369": {
+      "decision_summary": "The Linux pico package is built in the release form and can be linked by its own programs' trace; perf measures a profile's package as arm X.",
+      "changes_bullets": [
+        "build(perf): Lay arm X's library out by a trace of its own run.",
+        "build(wz-package): Build the Linux pico library in the release form.",
+        "build(wz-package): Link the pico library by its own programs' trace.",
+        "build(wz-package): Keep the first link a trace is made on.",
+        "build(perf): Measure a profile's package as arm X by its own layout."
+      ],
+      "verification_bullets": [
+        "bash -n, pico-compare selftest, perf_matrix --selftest 275/275 and wz_package --selftest pass; scripts and docs only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
