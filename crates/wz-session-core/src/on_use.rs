@@ -977,14 +977,36 @@ impl HeapBytes {
         if !budget.holds_key(text.len()) {
             return Err(KeyUnkept::TooLong);
         }
-        if text.is_empty() {
+        Self::block_of(budget, text.len(), |at| {
+            // SAFETY: `at` starts `text.len()` writable bytes of a new allocation.
+            unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), at, text.len()) }
+        })
+    }
+
+    /// `len` zero bytes of their own for one row to hold and write (`ByteBacking::room`), counted
+    /// against `budget` as a key's are and held to no key's bound.
+    #[cfg(feature = "filter-room")]
+    fn zeroed(budget: &KeyBudget, len: usize) -> Result<Self, KeyUnkept> {
+        Self::block_of(budget, len, |at| {
+            // SAFETY: `at` starts `len` writable bytes of a new allocation.
+            unsafe { core::ptr::write_bytes(at, 0, len) }
+        })
+    }
+
+    /// `size` bytes of their own, which `write` writes where they start, or none, writing nothing,
+    /// for no bytes: counted against `budget`, and refused, counted, where the budget or the
+    /// allocator has no room for them.
+    fn block_of(
+        budget: &KeyBudget,
+        size: usize,
+        write: impl FnOnce(*mut u8),
+    ) -> Result<Self, KeyUnkept> {
+        if size == 0 {
             return Ok(Self { head: None });
         }
-        let (Some(cost), Ok(len), Some(layout)) = (
-            block_bytes(text.len()),
-            u32::try_from(text.len()),
-            key_layout(text.len()),
-        ) else {
+        let (Some(cost), Ok(len), Some(layout)) =
+            (block_bytes(size), u32::try_from(size), key_layout(size))
+        else {
             return Err(budget.refuse());
         };
         if !budget.charge(cost) {
@@ -996,22 +1018,19 @@ impl HeapBytes {
             return Err(budget.refuse());
         };
         let head = head.cast::<KeyHead>();
-        // SAFETY: the allocation is aligned for the header and holds it and `text.len()` bytes after
-        // it, none of them read before this write.
-        unsafe {
+        // SAFETY: the allocation is aligned for the header and holds it and `size` bytes after it,
+        // none of them read before this write.
+        let at = unsafe {
             head.as_ptr().write(KeyHead {
                 holders: Cell::new(1),
                 len,
                 budget: NonNull::from(budget),
             });
-            core::ptr::copy_nonoverlapping(
-                text.as_ptr(),
-                head.as_ptr()
-                    .cast::<u8>()
-                    .add(core::mem::size_of::<KeyHead>()),
-                text.len(),
-            );
-        }
+            head.as_ptr()
+                .cast::<u8>()
+                .add(core::mem::size_of::<KeyHead>())
+        };
+        write(at);
         Ok(Self { head: Some(head) })
     }
 
@@ -1096,6 +1115,25 @@ impl fmt::Debug for HeapBytes {
 impl ByteBacking for HeapBytes {
     fn as_bytes(&self) -> &[u8] {
         HeapBytes::as_bytes(self)
+    }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&mut self) -> NonNull<[u8]> {
+        let Some(head) = self.head else {
+            return NonNull::slice_from_raw_parts(NonNull::dangling(), 0);
+        };
+        // SAFETY: the allocation holds the header and, after it, its `len` bytes, so the place past
+        // the header is inside it and not null.
+        unsafe {
+            let start = head
+                .as_ptr()
+                .cast::<u8>()
+                .add(core::mem::size_of::<KeyHead>());
+            NonNull::slice_from_raw_parts(
+                NonNull::new_unchecked(start),
+                (*head.as_ptr()).len as usize,
+            )
+        }
     }
 }
 
@@ -1240,6 +1278,11 @@ impl KeyMaker<HeapKey> for BudgetKeys {
             return Err(KeyUnkept::NoRoom);
         };
         HeapBytes::make(budget, bytes)
+    }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&self, len: usize) -> Result<HeapBytes, KeyUnkept> {
+        HeapBytes::zeroed(self.budget().ok_or(KeyUnkept::NoRoom)?, len)
     }
 
     fn key(&self, text: &str) -> Result<HeapKey, KeyUnkept> {
@@ -1645,6 +1688,33 @@ mod tests {
             Some(KeyUnkept::TooLong)
         );
         assert_eq!(budget.counts().refused, 0, "bytes too long ask no room");
+        drop(held);
+        assert_eq!(budget.counts().used, 0);
+    }
+
+    /// Room is as many zero bytes as were asked for, counted as a key's block is and held to no
+    /// key's bound, its holder's to write where it lies; more than the budget has is refused and
+    /// counted. Turned red by room not zero, of another length, held to a key's bound, or refused
+    /// uncounted.
+    #[cfg(feature = "filter-room")]
+    #[test]
+    fn a_budget_counts_room_of_zero_bytes_past_any_keys_length() {
+        let long = crate::caps::MAX_KEYEXPR_BYTES + 1;
+        let block = block_bytes(long).expect("a block");
+        let budget = budget_of(block);
+        // SAFETY: as in the test above.
+        let keys = unsafe { budget.keys() };
+        let mut held = KeyMaker::<HeapKey>::room(&keys, long).expect("room past a key's bound");
+        assert!(held.as_bytes().iter().all(|byte| *byte == 0));
+        assert_eq!((held.as_bytes().len(), budget.counts().used), (long, block));
+        // SAFETY: the bytes are this frame's alone.
+        unsafe { held.room().as_mut() }.fill(0xa5);
+        assert!(held.as_bytes().iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            KeyMaker::<HeapKey>::room(&keys, 1).err(),
+            Some(KeyUnkept::NoRoom)
+        );
+        assert_eq!(budget.counts().refused, 1);
         drop(held);
         assert_eq!(budget.counts().used, 0);
     }

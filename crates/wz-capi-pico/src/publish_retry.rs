@@ -453,6 +453,120 @@ mod tests {
             }
         }
 
+        /// A publisher given a retry by its settings hands it to the engine with each write that
+        /// states none, reads it back, keeps it through a change of another setting, and hands
+        /// none once it is taken away; a put of it is heard as any other is. On a session whose
+        /// policy is off the change is refused by name and nothing is kept. Turned red by a write
+        /// that reads no record (`PlainPublisher::apply`), a change that drops the retry it does
+        /// not state (`PlainPublisher::change_settings`), or a bare put that still goes the plain
+        /// way, which carries no retry.
+        #[cfg(feature = "publisher-settings")]
+        #[test]
+        fn a_publishers_retry_is_one_of_its_settings() {
+            use crate::publication::ZEXT_QOS_PRIORITY;
+            use crate::publisher_settings::{
+                zext_publisher_get_settings, zext_publisher_set_settings,
+                zext_publisher_settings_t, ZEXT_QOS_RETRY,
+            };
+            let world = World::new();
+            let stating = |stated: u32, retry: zext_retry_t| zext_publisher_settings_t {
+                struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                stated,
+                priority: 6,
+                retry,
+                ..zext_publisher_settings_t::default()
+            };
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once below.
+            unsafe {
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+                let heard = AtomicUsize::new(0);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(
+                        &mut closure,
+                        Some(count_sample),
+                        None,
+                        core::ptr::from_ref(&heard).cast_mut().cast()
+                    ),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                let text = "demo/retry/publisher/settings";
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*listener),
+                        &mut subscriber,
+                        &key(text),
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let mut refused = publisher_on(&listener, text);
+                assert_eq!(
+                    zext_publisher_set_settings(
+                        z_publisher_loan(&refused),
+                        &stating(ZEXT_QOS_RETRY, retry(3, 5))
+                    ),
+                    ZEXT_ERR_POLICY_OFF
+                );
+                assert_eq!(z_undeclare_publisher(z_publisher_move(&mut refused)), Z_OK);
+
+                let mut publisher = publisher_on(&dialler, text);
+                let loaned = z_publisher_loan(&publisher);
+                let handle =
+                    crate::pubsub::publisher_at(loaned.cast()).expect("the publisher stands");
+                let read = || {
+                    let mut out = stating(0, retry(0, 0));
+                    assert_eq!(zext_publisher_get_settings(loaned, &mut out), Z_OK);
+                    out
+                };
+                assert_eq!(read().retry, retry(0, 0), "declared with none");
+                let taken =
+                    zext_publisher_set_settings(loaned, &stating(ZEXT_QOS_RETRY, retry(3, 5)));
+                if wz_capi_coop::CARRIES_ADMISSION_RETRY {
+                    assert_eq!(taken, Z_OK);
+                    let kept = AdmissionRetry::new(3, 5).ok();
+                    assert_eq!(handle.puts_with_retry(), kept);
+                    assert_eq!(
+                        zext_publisher_set_settings(
+                            loaned,
+                            &stating(ZEXT_QOS_PRIORITY, retry(0, 0))
+                        ),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        (read().retry, read().priority),
+                        (retry(3, 5), 6),
+                        "the priority alone changed"
+                    );
+                    assert_eq!(handle.puts_with_retry(), kept);
+                    world.turns_until("a bare put of the publisher to be heard", || {
+                        let mut moved = payload();
+                        let _ =
+                            z_publisher_put(loaned, z_bytes_move(&mut moved), core::ptr::null());
+                        heard.load(Ordering::SeqCst) > 0
+                    });
+                    assert_eq!(
+                        zext_publisher_set_settings(loaned, &stating(ZEXT_QOS_RETRY, retry(0, 0))),
+                        Z_OK
+                    );
+                } else {
+                    assert_eq!(taken, ZEXT_ERR_UNSUPPORTED);
+                }
+                assert_eq!(handle.puts_with_retry(), None);
+                assert_eq!(read().retry, retry(0, 0), "taken away");
+                assert_eq!(
+                    z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+            }
+        }
+
         /// A publisher declared on a session that dialled a listening one, its
         /// `publisher-admission-retry` on, makes a retried put the listener's subscriber hears,
         /// and a retried delete, each answering `Z_OK`, where its engine carries a retry out

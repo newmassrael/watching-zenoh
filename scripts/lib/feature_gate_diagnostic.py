@@ -1057,6 +1057,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `SessionTables::declare_aggregate_filter`) and variants of enums every build has
                 # (`DeclaredTable::Aggregates`, `ListenerKind::Aggregate`, `EntityAsk::Aggregate`).
                 "declaration-aggregation",
+                # `filter-room` keeps bytes of an ABI's with a write filter's row. What it gates in
+                # public under a simple cfg is METHODS (`SessionTables::keep_filter_room`,
+                # `WriteFilterRow::room`, `KeyMaker::room`, `ByteBacking::room`,
+                # `KeySpace::room`); the holder of the bytes is private.
+                "filter-room",
                 # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
                 # start empty and grow as they are written, a METHOD under a simple cfg; the
                 # rest is the table's private `grows` field and the claim's room.

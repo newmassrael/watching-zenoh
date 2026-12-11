@@ -5,7 +5,9 @@
 //! in the session (`crate::session_places`): what the doors of an entity reach through the engine the entity holds, having no reach of the
 //! session's handle. With the connectivity plane it holds the session's hub, which its watch of
 //! the faces and each listener reach; with `publisher-settings` the times the session gives,
-//! which a publisher that timestamps its writes takes them from.
+//! which a publisher that timestamps its writes takes them from, and the lock its publishers'
+//! settings are read and changed under where a publisher keeps a record of them
+//! (`crate::publisher_record`).
 
 use core::ptr::{addr_of_mut, NonNull};
 
@@ -26,6 +28,9 @@ pub(crate) struct SessionValue {
     /// Every time the session gives, whoever asks.
     #[cfg(feature = "publisher-settings")]
     time: SessionTime,
+    /// Held while a publisher's word and its record are read or changed together.
+    #[cfg(feature = "publisher-settings")]
+    settings: wz_platform::sync::Lock<()>,
 }
 
 impl SessionValue {
@@ -54,7 +59,10 @@ impl SessionValue {
                 limits,
             );
             #[cfg(feature = "publisher-settings")]
-            addr_of_mut!((*place.as_ptr()).time).write(time);
+            {
+                addr_of_mut!((*place.as_ptr()).time).write(time);
+                addr_of_mut!((*place.as_ptr()).settings).write(wz_platform::sync::Lock::new(()));
+            }
         }
         session.with_places(place, PicoPlaces::keep_value);
         // SAFETY: made just above; it stands while the session's places do, so while the engine
@@ -74,6 +82,13 @@ impl SessionValue {
     #[cfg(feature = "connectivity")]
     pub(crate) fn hub(&self) -> &Connectivity {
         &self.hub
+    }
+
+    /// The lock the session's publishers' records are read and changed under, taken with no other
+    /// lock inside it.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn settings(&self) -> &wz_platform::sync::Lock<()> {
+        &self.settings
     }
 
     /// The times the session gives.

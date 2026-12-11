@@ -10694,6 +10694,63 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(tables.key_of_loan(facts_at), None, "loan");
 }
 
+/// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
+/// while the row stands whatever is asked after, and none before it is asked; a filter the tables
+/// do not hold is refused.
+///
+/// # Control
+///
+/// Bytes not zeroed, of another count, or at another address at a second ask red `room`; a row
+/// that answers some before they are asked for reds `none`.
+#[cfg(feature = "filter-room")]
+#[test]
+fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key: &str| -> WriteFilterHandle {
+        tables
+            .declare_entity(
+                key,
+                KeyForm::default(),
+                EntityAsk::WriteFilter {
+                    plane: Plane::Subscribers,
+                    count_local: false,
+                    count_peers: true,
+                    ask: None,
+                    schema: None,
+                },
+            )
+            .unwrap()
+            .row
+            .handle()
+            .unwrap()
+    };
+    let (with, gone) = (declare("demo/r"), declare("demo/g"));
+    assert_eq!(
+        tables.write_filters().get(with).unwrap().room(),
+        None,
+        "none"
+    );
+    let mut room = tables.keep_filter_room(with, 12).unwrap();
+    // SAFETY: the bytes lie with the row, which stands for this test, and nothing else reads them.
+    unsafe {
+        assert_eq!(room.as_ref(), [0; 12], "room");
+        room.as_mut().fill(0xa5);
+    }
+    assert_eq!(tables.keep_filter_room(with, 40), Ok(room), "room");
+    assert_eq!(
+        tables.write_filters().get(with).unwrap().room(),
+        Some(room),
+        "room"
+    );
+    // SAFETY: as above.
+    unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
+    let _ = tables.undeclare_write_filter_quietly(gone);
+    assert_eq!(
+        tables.keep_filter_room(gone, 1),
+        Err(RegisterError::OwnerGone)
+    );
+}
+
 /// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
 /// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
 ///

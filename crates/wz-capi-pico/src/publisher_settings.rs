@@ -9,7 +9,9 @@
 //! zenoh-pico keeps what `z_declare_publisher` stored and has no door that reads it back or
 //! changes it. Here the settings are the publisher's own word (`PublisherBits`), read whole by
 //! each write with no lock and stored whole by a change, so a write is sent wholly with the
-//! settings before a change or wholly with those after it. The destination is one of them: a
+//! settings before a change or wholly with those after it; the retry, which the word has no bits
+//! for, lies in a record read and changed with the word (`crate::publisher_record`). The
+//! destination is one of them: a
 //! change of it is told to the publisher's write filter, whose status and matching listeners count
 //! by it from then on, and a write in flight is judged by the destination it read
 //! (`docs/design/zext-publication-options.md`, section 2). The node a publisher was declared for
@@ -17,7 +19,7 @@
 
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
-use crate::publication::{QosBytes, StatedQos, QOS_KNOWN};
+use crate::publication::{zext_retry_t, QosBytes, StatedQos, QOS_KNOWN};
 use crate::pubsub::{publisher_at, z_loaned_publisher_t, LiveSettings};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
@@ -33,8 +35,18 @@ pub const ZEXT_QOS_DESTINATION: u32 = 1 << 4;
 /// The `is_timestamped` member is stated.
 pub const ZEXT_QOS_TIMESTAMP: u32 = 1 << 5;
 
+/// The `retry` member is stated, in a build with the `publish-retry` capability.
+pub const ZEXT_QOS_RETRY: u32 = 1 << 6;
+
 /// Every bit of `stated` this library has a member for.
-const SETTINGS_KNOWN: u32 = QOS_KNOWN | ZEXT_QOS_DESTINATION | ZEXT_QOS_TIMESTAMP;
+const SETTINGS_KNOWN: u32 = QOS_KNOWN
+    | ZEXT_QOS_DESTINATION
+    | ZEXT_QOS_TIMESTAMP
+    | if cfg!(feature = "publish-retry") {
+        ZEXT_QOS_RETRY
+    } else {
+        0
+    };
 
 /// A publisher's settings, as `zext_publisher_get_settings` writes them and
 /// `zext_publisher_set_settings` reads them, in a struct the program sized (`crate::sized`,
@@ -68,6 +80,9 @@ pub struct zext_publisher_settings_t {
     pub is_timestamped: u8,
     /// Zero.
     pub reserved_end: [u8; 7],
+    /// The retry of each write for links with no room; all zero for none, and always in a build
+    /// without `publish-retry`. A program whose struct ends before this is told nothing of it.
+    pub retry: zext_retry_t,
 }
 
 /// The bytes every program's settings have: the members from `is_timestamped` on were added past
@@ -76,6 +91,33 @@ const SETTINGS_BASE: usize = core::mem::offset_of!(zext_publisher_settings_t, is
 
 /// The bytes of a struct that holds `is_timestamped`.
 const HOLDS_TIMESTAMP: usize = SETTINGS_BASE + 1;
+
+/// The bytes of a struct that holds `retry`.
+const HOLDS_RETRY: usize =
+    core::mem::offset_of!(zext_publisher_settings_t, retry) + core::mem::size_of::<zext_retry_t>();
+
+/// The members of `stated` a struct of `bytes` bytes holds none of.
+const fn past(bytes: usize) -> u32 {
+    (if bytes < HOLDS_TIMESTAMP {
+        ZEXT_QOS_TIMESTAMP
+    } else {
+        0
+    }) | (if bytes < HOLDS_RETRY {
+        ZEXT_QOS_RETRY
+    } else {
+        0
+    })
+}
+
+/// What a publisher was declared with that no change moves and a change is judged by.
+#[derive(Clone, Copy, Debug)]
+struct Fixed {
+    /// Whether every write of it is addressed to one node.
+    addressed: bool,
+    /// Whether its session lets a publish state a retry.
+    #[cfg(feature = "publish-retry")]
+    admits_retry: bool,
+}
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_publisher_settings_t {
@@ -95,7 +137,11 @@ unsafe impl crate::sized_in::SizedIn for zext_publisher_settings_t {
 /// `Z_RELIABILITY_BEST_EFFORT` (1), the inverse of wz's order; and a locality, whose values pico's
 /// agree with.
 fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
-    let LiveSettings { levels, timestamps } = live;
+    let LiveSettings {
+        levels,
+        timestamps,
+        retry,
+    } = live;
     zext_publisher_settings_t {
         struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
         stated: SETTINGS_KNOWN,
@@ -114,6 +160,25 @@ fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
         reserved: [0; 7],
         is_timestamped: u8::from(timestamps),
         reserved_end: [0; 7],
+        retry: retry.map_or(zext_retry_t::default(), |retry| zext_retry_t {
+            attempts: u32::from(retry.attempts),
+            delay_ms: u32::from(retry.delay_ms),
+        }),
+    }
+}
+
+/// The retry `stated` states, admitted as a write's own is (`crate::publish_retry`): its value
+/// first, then the policy of the publisher's session, then whether the engine carries one out.
+/// All zero is none, which every publisher may be given.
+#[cfg(feature = "publish-retry")]
+fn admitted(
+    stated: zext_retry_t,
+    admits_retry: bool,
+) -> Result<Option<wz_session_core::admission_retry::AdmissionRetry>, ZResult> {
+    match crate::publish_retry::retry_of(stated)? {
+        Some(_) if !admits_retry => Err(crate::result::ZEXT_ERR_POLICY_OFF),
+        Some(_) if !wz_capi_coop::CARRIES_ADMISSION_RETRY => Err(ZEXT_ERR_UNSUPPORTED),
+        retry => Ok(retry),
     }
 }
 
@@ -121,12 +186,13 @@ fn settings_of(live: LiveSettings) -> zext_publisher_settings_t {
 /// laid over it, or the code they answer. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
 /// library has no member for, a reserved byte that is not zero, or a destination that admits the
 /// session's own subscribers in a build that delivers to none (`local-subscriber`); `Z_EINVAL`
-/// for a value a member's zenoh-pico enum does not name, and for such a destination on a
-/// publisher addressed to one node (`addressed`), whose writes reach no entity of the session.
+/// for a value a member's zenoh-pico enum does not name, for such a destination on a publisher
+/// addressed to one node, whose writes reach no entity of the session, for a member the struct
+/// ends before and for a retry past its ranges; and the code a retry is refused with.
 fn changed(
     settings: &zext_publisher_settings_t,
     live: LiveSettings,
-    addressed: bool,
+    fixed: Fixed,
 ) -> Result<LiveSettings, ZResult> {
     if settings.reserved != [0; 7] || settings.reserved_end != [0; 7] {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -142,7 +208,7 @@ fn changed(
         SETTINGS_KNOWN,
     )?;
     // A member the program's struct ends before cannot be stated: it was read as zero.
-    if settings.stated & ZEXT_QOS_TIMESTAMP != 0 && settings.struct_size < HOLDS_TIMESTAMP {
+    if settings.stated & past(settings.struct_size) != 0 {
         return Err(Z_EINVAL);
     }
     let mut levels = qos.laid_over(live.levels);
@@ -160,11 +226,19 @@ fn changed(
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         // A write to one node reaches no subscriber of the session, as its declaration said.
-        if addressed && destination.allows_local() {
+        if fixed.addressed && destination.allows_local() {
             return Err(Z_EINVAL);
         }
         levels.destination = destination;
     }
+    #[cfg(feature = "publish-retry")]
+    let retry = if settings.stated & ZEXT_QOS_RETRY != 0 {
+        admitted(settings.retry, fixed.admits_retry)?
+    } else {
+        live.retry
+    };
+    #[cfg(not(feature = "publish-retry"))]
+    let retry = live.retry;
     Ok(LiveSettings {
         levels,
         timestamps: if settings.stated & ZEXT_QOS_TIMESTAMP != 0 {
@@ -172,12 +246,13 @@ fn changed(
         } else {
             live.timestamps
         },
+        retry,
     })
 }
 
 /// Write the settings `publisher` sends with into `out`, every member stated: its congestion
-/// control, priority, reliability, express flag, destination and timestamping, as a change last left
-/// them.
+/// control, priority, reliability, express flag, destination, timestamping and, with the
+/// `publish-retry` capability, retry, as a change last left them.
 /// `Z_OK`; `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of
 /// the struct, nothing written.
 ///
@@ -202,9 +277,7 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
         let mut settings = settings_of(handle.settings());
         // A member past the program's struct is not written, and so not stated: the settings read
         // back would otherwise change it to the zero it is read as.
-        if out.room() < HOLDS_TIMESTAMP {
-            settings.stated &= !ZEXT_QOS_TIMESTAMP;
-        }
+        settings.stated &= !past(out.room());
         out.put(&settings);
         Z_OK
     })
@@ -216,10 +289,13 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// publisher's write filter counts and its matching listeners are told by. A publisher set to
 /// timestamp its writes gives each put and delete that states no time of its own the session's
 /// next time, as `z_timestamp_new` gives it, and a write the session has no time for is refused
-/// with that function's code. Refused, the publisher
-/// left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, a value a member's enum does not name, or a destination
-/// admitting the session's own entities on a publisher declared for one node;
+/// with that function's code. A publisher given a retry offers each put and delete that states
+/// none of its own again to the links that had no room, and all zero takes the retry away.
+/// Refused, the publisher left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`;
+/// `Z_EINVAL` for a `struct_size` short of the struct, a value a member's enum does not name, a
+/// retry past its ranges, or a destination admitting the session's own entities on a publisher
+/// declared for one node; `ZEXT_ERR_POLICY_OFF` for a retry while the session's
+/// `publisher-admission-retry` is off; the code of a session with no room to keep a retry in;
 /// `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of `stated`, a reserved
 /// byte or a byte past its struct that is not zero) and for a destination admitting the session's
 /// own subscribers in a build that delivers to none of them.
@@ -242,10 +318,15 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
             Ok(settings) => settings,
             Err(code) => return code,
         };
-        // A publisher's node is fixed for its life, so it is read once, before the change.
-        let addressed = handle.addressed();
+        // What a publisher was declared with is fixed for its life, so it is read once, before the
+        // change.
+        let fixed = Fixed {
+            addressed: handle.addressed(),
+            #[cfg(feature = "publish-retry")]
+            admits_retry: handle.admits_retry(),
+        };
         handle
-            .change_settings(|live| changed(&settings, live, addressed))
+            .change_settings(|live| changed(&settings, live, fixed))
             .map_or_else(|code| code, |()| Z_OK)
     })
 }
@@ -308,7 +389,23 @@ mod tests {
         LiveSettings {
             levels: levels(),
             timestamps: false,
+            retry: None,
         }
+    }
+
+    /// A publisher on a session that lets a publish state a retry, sending to one node alone where
+    /// `addressed`.
+    fn fixed(addressed: bool) -> Fixed {
+        Fixed {
+            addressed,
+            #[cfg(feature = "publish-retry")]
+            admits_retry: true,
+        }
+    }
+
+    /// [`fixed`], sending to every node.
+    fn unaddressed() -> Fixed {
+        fixed(false)
     }
 
     fn stating(stated: u32) -> zext_publisher_settings_t {
@@ -323,7 +420,7 @@ mod tests {
     /// red by a member added or resized without the reserved bytes moving with it.
     #[test]
     fn the_settings_have_no_padding() {
-        let members = core::mem::size_of::<usize>() + 4 + 5 + 7 + 1 + 7;
+        let members = core::mem::size_of::<usize>() + 4 + 5 + 7 + 1 + 7 + 8;
         assert_eq!(core::mem::size_of::<zext_publisher_settings_t>(), members);
     }
 
@@ -340,7 +437,9 @@ mod tests {
                 destination: Locality::SessionLocal,
             },
             timestamps: true,
+            retry: wz_session_core::admission_retry::AdmissionRetry::new(3, 40).ok(),
         });
+        assert_eq!((read.retry.attempts, read.retry.delay_ms), (3, 40));
         assert_eq!(read.stated, SETTINGS_KNOWN);
         assert_eq!(
             crate::c_enum::PicoEnum::from(read.congestion_control),
@@ -370,6 +469,7 @@ mod tests {
         assert_eq!(plain.is_timestamped, 0);
         assert_eq!(plain.reserved, [0; 7]);
         assert_eq!(plain.reserved_end, [0; 7]);
+        assert_eq!(plain.retry, zext_retry_t::default());
     }
 
     /// A change lays the stated members alone over the levels, and the settings read back, handed
@@ -383,7 +483,7 @@ mod tests {
         settings.congestion_control = 1;
         settings.reliability = 1;
         settings.is_timestamped = 1;
-        let taken = changed(&settings, live(), false).expect("taken");
+        let taken = changed(&settings, live(), unaddressed()).expect("taken");
         assert_eq!(
             taken,
             LiveSettings {
@@ -392,7 +492,7 @@ mod tests {
                     is_express: true,
                     ..levels()
                 },
-                timestamps: false,
+                ..live()
             }
         );
         let mut settings = stating(ZEXT_QOS_CONGESTION_CONTROL | ZEXT_QOS_RELIABILITY);
@@ -403,24 +503,32 @@ mod tests {
             ..live()
         };
         assert_eq!(
-            changed(&settings, stamping, false),
+            changed(&settings, stamping, unaddressed()),
             Ok(LiveSettings {
                 levels: QosLevels {
                     congestion_control: CongestionControl::Block,
                     reliability: Reliability::BestEffort,
                     ..levels()
                 },
-                timestamps: true,
+                ..stamping
             })
         );
         let mut settings = stating(ZEXT_QOS_TIMESTAMP);
         settings.is_timestamped = 1;
-        assert_eq!(changed(&settings, live(), false), Ok(stamping), "on");
+        assert_eq!(
+            changed(&settings, live(), unaddressed()),
+            Ok(stamping),
+            "on"
+        );
         settings.is_timestamped = 0;
-        assert_eq!(changed(&settings, stamping, false), Ok(live()), "off");
+        assert_eq!(
+            changed(&settings, stamping, unaddressed()),
+            Ok(live()),
+            "off"
+        );
         for kept in [live(), stamping] {
             assert_eq!(
-                changed(&settings_of(kept), kept, false),
+                changed(&settings_of(kept), kept, unaddressed()),
                 Ok(kept),
                 "the settings read back are taken as they are"
             );
@@ -433,20 +541,26 @@ mod tests {
     fn a_change_refuses_what_it_cannot_take() {
         let base = live();
         assert_eq!(
-            changed(&stating(1 << 6), base, false),
+            changed(&stating(1 << 31), base, unaddressed()),
             Err(ZEXT_ERR_UNSUPPORTED),
             "a bit past the members"
         );
         let mut reserved = stating(0);
         reserved.reserved[6] = 1;
-        assert_eq!(changed(&reserved, base, false), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(
+            changed(&reserved, base, unaddressed()),
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
         let mut reserved = stating(0);
         reserved.reserved_end[6] = 1;
-        assert_eq!(changed(&reserved, base, false), Err(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(
+            changed(&reserved, base, unaddressed()),
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
         let mut short = stating(ZEXT_QOS_TIMESTAMP);
         short.struct_size = SETTINGS_BASE;
         assert_eq!(
-            changed(&short, base, false),
+            changed(&short, base, unaddressed()),
             Err(Z_EINVAL),
             "a member stated past the program's struct"
         );
@@ -464,11 +578,85 @@ mod tests {
             let mut settings = stating(bit);
             set(&mut settings);
             assert_eq!(
-                changed(&settings, base, false),
+                changed(&settings, base, unaddressed()),
                 Err(Z_EINVAL),
                 "{settings:?}"
             );
         }
+    }
+
+    /// A retry is laid over the settings where it is stated, all zero takes it away, and one not
+    /// stated is kept; refused in the write doors' order: a value past its ranges whatever the
+    /// session, then one on a session whose policy lets none be stated, which may still take a
+    /// retry away. A struct that ends before the member states it nowhere. Turned red by a retry
+    /// left as it was, one taken unstated, or a policy that is not read.
+    #[cfg(feature = "publish-retry")]
+    #[test]
+    fn a_retry_is_changed_where_the_session_lets_one_be_stated() {
+        let retry = |attempts, delay_ms| zext_retry_t { attempts, delay_ms };
+        let given = |retry| zext_publisher_settings_t {
+            retry,
+            ..stating(ZEXT_QOS_RETRY)
+        };
+        let off = Fixed {
+            admits_retry: false,
+            ..unaddressed()
+        };
+        let retried = LiveSettings {
+            retry: wz_session_core::admission_retry::AdmissionRetry::new(3, 40).ok(),
+            ..live()
+        };
+        let carried = |settings| {
+            if wz_capi_coop::CARRIES_ADMISSION_RETRY {
+                Ok(settings)
+            } else {
+                Err(ZEXT_ERR_UNSUPPORTED)
+            }
+        };
+        assert_eq!(
+            changed(&given(retry(3, 40)), live(), unaddressed()),
+            carried(retried)
+        );
+        assert_eq!(
+            changed(&settings_of(retried), retried, unaddressed()),
+            carried(retried),
+            "the settings read back"
+        );
+        assert_eq!(
+            changed(&stating(ZEXT_QOS_PRIORITY), retried, unaddressed()).map(|live| live.retry),
+            Ok(retried.retry),
+            "kept"
+        );
+        for on in [unaddressed(), off] {
+            assert_eq!(changed(&given(retry(0, 0)), retried, on), Ok(live()));
+            for (attempts, delay_ms) in [(3, 0), (0, 5), (256, 5), (3, 65_536)] {
+                assert_eq!(
+                    changed(&given(retry(attempts, delay_ms)), retried, on),
+                    Err(Z_EINVAL),
+                    "attempts {attempts}, delay {delay_ms}"
+                );
+            }
+        }
+        assert_eq!(
+            changed(&given(retry(3, 40)), live(), off),
+            Err(crate::result::ZEXT_ERR_POLICY_OFF)
+        );
+        let mut short = given(retry(3, 40));
+        short.struct_size = HOLDS_RETRY - 1;
+        assert_eq!(changed(&short, live(), unaddressed()), Err(Z_EINVAL));
+    }
+
+    /// A build without the retry has no member of it: stating one is refused as a bit the library
+    /// does not have, and the settings read back state none. Turned red by the bit taken and the
+    /// retry dropped.
+    #[cfg(not(feature = "publish-retry"))]
+    #[test]
+    fn a_build_without_the_retry_refuses_it() {
+        assert_eq!(
+            changed(&stating(ZEXT_QOS_RETRY), live(), unaddressed()),
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
+        assert_eq!(settings_of(live()).stated & ZEXT_QOS_RETRY, 0);
     }
 
     /// A destination is changed as the other members are, alone where it alone is stated; one that
@@ -484,7 +672,7 @@ mod tests {
             settings.allowed_destination = other as u8;
             let delivered = cfg!(feature = "local-subscriber") || !other.allows_local();
             assert_eq!(
-                changed(&settings, base, false),
+                changed(&settings, base, unaddressed()),
                 if delivered {
                     Ok(LiveSettings {
                         levels: QosLevels {
@@ -499,7 +687,7 @@ mod tests {
                 "{other:?}"
             );
             assert_eq!(
-                changed(&settings, base, true),
+                changed(&settings, base, fixed(true)),
                 match (delivered, other.allows_local()) {
                     (false, _) => Err(ZEXT_ERR_UNSUPPORTED),
                     (true, true) => Err(Z_EINVAL),
@@ -512,7 +700,7 @@ mod tests {
         settings.priority = 6;
         settings.allowed_destination = Locality::Any as u8;
         assert_eq!(
-            changed(&settings, base, false).map(|live| live.levels.destination),
+            changed(&settings, base, unaddressed()).map(|live| live.levels.destination),
             Ok(base.levels.destination),
             "CONTROL: a destination not stated is not changed"
         );
@@ -742,7 +930,7 @@ mod sessions {
                 ZEXT_ERR_UNSUPPORTED
             );
             change.reserved[0] = 0;
-            change.stated = ZEXT_QOS_PRIORITY | 1 << 6;
+            change.stated = ZEXT_QOS_PRIORITY | 1 << 31;
             assert_eq!(
                 zext_publisher_set_settings(loaned, &change),
                 ZEXT_ERR_UNSUPPORTED
@@ -977,7 +1165,7 @@ mod sessions {
             };
             assert_eq!(zext_publisher_get_settings(loaned, &mut older), Z_OK);
             assert_eq!(older.struct_size, SETTINGS_BASE);
-            assert_eq!(older.stated, SETTINGS_KNOWN & !ZEXT_QOS_TIMESTAMP);
+            assert_eq!(older.stated, SETTINGS_KNOWN & !past(SETTINGS_BASE));
             assert_eq!(
                 older.is_timestamped, 0xA5,
                 "nothing written past its struct"

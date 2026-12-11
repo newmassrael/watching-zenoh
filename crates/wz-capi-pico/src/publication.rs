@@ -240,7 +240,8 @@ pub struct zext_qos_t {
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "switch-doors"
+    feature = "switch-doors",
+    feature = "publisher-settings"
 ))]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -466,7 +466,32 @@ impl KeySpace {
     /// leaves its callers small enough that the body was copied into each of them.
     #[inline(never)]
     fn block(&self, held: &[u8], kind: BlockKind) -> Result<ArenaBytes, KeysExhausted> {
-        if held.is_empty() {
+        self.block_of(held.len(), kind, |at| {
+            // SAFETY: `at` starts `held.len()` writable bytes of the arena's blocks, which the
+            // bytes handed in are none of.
+            unsafe { core::ptr::copy_nonoverlapping(held.as_ptr(), at, held.len()) }
+        })
+    }
+
+    /// `len` zero bytes of the arena for one row to hold and write (`ByteBacking::room`), a block
+    /// of the bytes' kind, or none for no bytes; refused and counted as [`Self::bytes`] is.
+    #[cfg(feature = "filter-room")]
+    pub fn room(&self, len: usize) -> Result<ArenaBytes, KeysExhausted> {
+        self.block_of(len, BlockKind::BYTES, |at| {
+            // SAFETY: `at` starts `len` writable bytes of the arena's blocks.
+            unsafe { core::ptr::write_bytes(at, 0, len) }
+        })
+    }
+
+    /// A block of `kind` of `len` bytes, which `write` writes where they start, or none, writing
+    /// nothing, for no bytes.
+    fn block_of(
+        &self,
+        len: usize,
+        kind: BlockKind,
+        write: impl FnOnce(*mut u8),
+    ) -> Result<ArenaBytes, KeysExhausted> {
+        if len == 0 {
             return Ok(ArenaBytes {
                 store: self.store,
                 at: NIL,
@@ -479,7 +504,7 @@ impl KeySpace {
             store.refused.set(store.refused.get().wrapping_add(1));
             KeysExhausted { asked }
         };
-        let Some(need) = block_bytes(held.len()).filter(|_| held.len() <= MAX_KEY_LEN) else {
+        let Some(need) = block_bytes(len).filter(|_| len <= MAX_KEY_LEN) else {
             return Err(refused(None));
         };
         let Some(at) = store.take(need as u32) else {
@@ -490,18 +515,12 @@ impl KeySpace {
         store.set_word(
             at,
             SIZE,
-            held_word(held.len() as u32, kind, size.wrapping_sub(need as u32)),
+            held_word(len as u32, kind, size.wrapping_sub(need as u32)),
         );
         store.set_word(at, LINK, 1);
-        // SAFETY: the block at `at` holds its header and at least `held.len()` bytes after it,
-        // inside the blocks, and no key reads them until this one is made.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                held.as_ptr(),
-                store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER),
-                held.len(),
-            );
-        }
+        // SAFETY: the block at `at` holds its header and at least `len` bytes after it, inside the
+        // blocks, and no key reads them until this one is made.
+        write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
         // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
         let used = store.used.get().wrapping_add(size);
         store.used.set(used);
@@ -509,7 +528,7 @@ impl KeySpace {
         Ok(ArenaBytes {
             store: self.store,
             at,
-            len: held.len() as u32,
+            len: len as u32,
         })
     }
 
@@ -820,6 +839,13 @@ impl KeyMaker<KeyRef> for LentKeys {
         keys.bytes(bytes).map_err(|_| KeyUnkept::NoRoom)
     }
 
+    /// The arena's room for them ([`KeySpace::room`]), and none in a table handed no arena.
+    #[cfg(feature = "filter-room")]
+    fn room(&self, len: usize) -> Result<ArenaBytes, KeyUnkept> {
+        let keys = self.0.as_ref().ok_or(KeyUnkept::NoRoom)?;
+        keys.room(len).map_err(|_| KeyUnkept::NoRoom)
+    }
+
     /// The arena's one block for `text` ([`KeySpace::key`]), under the bound the arena was lent
     /// with. Out of line: the walk of the blocks and the new block's making are one body for every
     /// table that keeps a key, which each reaches by one call.
@@ -967,6 +993,20 @@ impl fmt::Debug for ArenaBytes {
 impl ByteBacking for ArenaBytes {
     fn as_bytes(&self) -> &[u8] {
         ArenaBytes::as_bytes(self)
+    }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&mut self) -> NonNull<[u8]> {
+        if self.at == NIL {
+            return NonNull::slice_from_raw_parts(NonNull::dangling(), 0);
+        }
+        // SAFETY: the store outlives its bytes (`KeySpace::over`), and the block at `at` holds
+        // its header and `len` bytes after it inside the blocks, so the place is not null.
+        let start = unsafe {
+            let blocks = self.store.as_ref().blocks;
+            NonNull::new_unchecked(blocks.as_ptr().add(self.at as usize).add(BLOCK_HEADER))
+        };
+        NonNull::slice_from_raw_parts(start, self.len as usize)
     }
 }
 
@@ -1516,6 +1556,42 @@ mod tests {
         assert_eq!(keys.counts().used, 0);
         assert_eq!(
             KeyMaker::<KeyRef>::bytes(&LentKeys::default(), &schema).err(),
+            Some(KeyUnkept::NoRoom)
+        );
+    }
+
+    /// Room is a block of the arena of as many zero bytes as were asked for, whatever lay there
+    /// before and whatever the longest key is, its holder's to write where it lies; more than the
+    /// arena has is refused and counted, and none takes no block. Turned red by room not zero, of
+    /// another length, held to a key's bound, or refused uncounted.
+    #[cfg(feature = "filter-room")]
+    #[test]
+    fn a_block_is_room_of_zero_bytes_past_any_keys_length() {
+        let long = crate::caps::MAX_KEYEXPR_BYTES + 1;
+        let keys = keys_of(block_bytes(long).expect("a block"));
+        let lent = LentKeys::from(keys);
+        let mut before = KeyMaker::<KeyRef>::room(&lent, long).expect("room past a key's bound");
+        // SAFETY: the block is this frame's alone.
+        unsafe { before.room().as_mut() }.fill(0xa5);
+        drop(before);
+        let mut held = KeyMaker::<KeyRef>::room(&lent, long).expect("the block given back");
+        assert!(held.as_bytes().iter().all(|byte| *byte == 0));
+        assert_eq!(held.as_bytes().len(), long);
+        assert_eq!(keys.counts().used, held.block_bytes());
+        // SAFETY: the block is this frame's alone.
+        unsafe { held.room().as_mut() }.fill(0xa5);
+        assert!(held.as_bytes().iter().all(|byte| *byte == 0xa5));
+        assert_eq!(
+            KeyMaker::<KeyRef>::room(&lent, 1).err(),
+            Some(KeyUnkept::NoRoom)
+        );
+        assert_eq!(keys.counts().refused, 1);
+        drop(held);
+        assert_eq!(keys.counts().used, 0);
+        let mut none = KeyMaker::<KeyRef>::room(&lent, 0).expect("no bytes take no room");
+        assert_eq!((none.room().len(), none.block_bytes()), (0, 0));
+        assert_eq!(
+            KeyMaker::<KeyRef>::room(&LentKeys::default(), 1).err(),
             Some(KeyUnkept::NoRoom)
         );
     }

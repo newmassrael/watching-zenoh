@@ -2017,7 +2017,22 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             .filter_key_loan(plain)
             .expect("the other filter's words");
         assert_ne!(other, loan, "loan");
+        #[cfg(feature = "filter-room")]
+        {
+            assert_eq!(engine.filter_room(filter), None, "none before it is asked");
+            let room = engine
+                .keep_filter_room(filter, 24)
+                .expect("a session with room");
+            assert_eq!(room.len(), 24);
+            assert_eq!(engine.filter_room(filter), Some(room), "room");
+            assert_eq!(engine.filter_room(plain), None, "another's");
+        }
         engine.undeclare_write_filter(filter);
+        #[cfg(feature = "filter-room")]
+        {
+            assert_eq!(engine.filter_room(filter), None, "gone");
+            assert!(engine.keep_filter_room(filter, 24).is_err(), "gone");
+        }
         assert_eq!(engine.filter_key_loan(filter), None, "gone");
         assert_eq!(engine.filter_facts(filter), None, "gone");
         assert!(engine.filter_schema(filter).is_none(), "gone");

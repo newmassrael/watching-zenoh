@@ -52,6 +52,8 @@ use crate::keyexpr::DeclaredKeyexpr;
 // the port's trait's alone, which is in scope for them.
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::prelude::*;
+#[cfg(feature = "publisher-settings")]
+use crate::refusal::refusal_code;
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};
 use crate::session::{EngineHold, PicoSessionHandle};
@@ -400,6 +402,28 @@ impl WriteFilter {
     pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
         row_read();
         engine.filter_schema(self.id)
+    }
+
+    /// `bytes` zero bytes the filter's record on `engine` keeps for this ABI while the filter
+    /// stands, at one address, or those it keeps already (`wz_capi_coop::Session::keep_filter_room`);
+    /// the refusal's code where the session is closed or has no room for them.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn keep_room(
+        &self,
+        engine: &EngineHold,
+        bytes: usize,
+    ) -> Result<core::ptr::NonNull<[u8]>, ZResult> {
+        engine
+            .keep_filter_room(self.id, bytes)
+            .map_err(|refused| refusal_code(refused, Door::WriteFilter))
+    }
+
+    /// The bytes the filter's record on `engine` keeps for this ABI ([`Self::keep_room`]); `None`
+    /// as [`Self::key_loan`] answers none, and where none was asked for.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn room(&self, engine: &EngineHold) -> Option<core::ptr::NonNull<[u8]>> {
+        row_read();
+        engine.filter_room(self.id)
     }
 
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its

@@ -1432,6 +1432,11 @@
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 std" = ""
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 threads" = ""
 
+# The bytes a write filter's row keeps for the ABI that declared its entity (`filter-room`),
+# asked for beside the schema and the words every row keeps.
+"wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678" = "wz-capi-coop|hook|tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words|"
+"wz-capi-coop:tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words:9b365678 filter-room" = ""
+
 # The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
 # crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
 # (`a_key_expression_no_link_could_carry_is_not_declared` reads the switch). NOT YET MEASURED.
@@ -3860,6 +3865,21 @@
 "wz-capi-pico:publication:::d590d835 publication-options" = ""
 "wz-capi-pico:publish_retry:::3fa26c23" = "wz-capi-pico|hook|publish_retry::|"
 "wz-capi-pico:publish_retry:::3fa26c23 publish-retry" = ""
+
+# A write's retry and a publisher's, over sessions whose configs state their policy.
+"wz-capi-pico:publish_retry:::723c5b9b" = "wz-capi-pico|hook|publish_retry::|"
+"wz-capi-pico:publish_retry:::723c5b9b app-transport" = ""
+"wz-capi-pico:publish_retry:::723c5b9b config-drive" = ""
+"wz-capi-pico:publish_retry:::723c5b9b config-policy" = ""
+"wz-capi-pico:publish_retry:::723c5b9b connectivity" = ""
+"wz-capi-pico:publish_retry:::723c5b9b publish-retry" = ""
+"wz-capi-pico:publish_retry:::723c5b9b publisher-settings" = ""
+"wz-capi-pico:publish_retry:::723c5b9b session-step" = ""
+"wz-capi-pico:publish_retry:::723c5b9b time-base" = ""
+
+# What a live publisher sends that its word has no bits for (`publisher-settings`).
+"wz-capi-pico:publisher_record:::3d7ebc6a" = "wz-capi-pico|hook|publisher_record::|"
+"wz-capi-pico:publisher_record:::3d7ebc6a publisher-settings" = ""
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
 
@@ -5595,6 +5615,11 @@
 "wz-session-core:app_transport:::eed4bd40" = "wz-session-core|hook|app_transport::|"
 "wz-session-core:app_transport:::eed4bd40 app-link" = ""
 
+# Bytes kept with a write filter's row for an ABI, taken where each policy keeps its keys
+# (`filter-room`): the inline ones', the arena's, the on-use budget's, and the row's. One build.
+"wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678" = "wz-session-core|hook|bounded::tests::inline_keys_give_room_of_zero_bytes|"
+"wz-session-core:bounded::tests::inline_keys_give_room_of_zero_bytes:9b365678 filter-room" = ""
+
 # A table of the allocator's buffers that grow as they are written (`growing-chains`).
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
@@ -5830,6 +5855,10 @@
 "wz-session-core:initial_sn:::9843d809 codec-open-body" = ""
 "wz-session-core:initial_sn:::9843d809 initial-sn-compact" = ""
 
+# As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
+"wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length|"
+"wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
@@ -5994,6 +6023,10 @@
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 liveliness-token" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 session-multicast" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 transport-stats" = ""
+
+# As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
+"wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length|"
+"wz-session-core:on_use::tests::a_budget_counts_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
 # A build that serves each original holds its own values in a domain that keeps only the defaults
 # (`WZ_POLICY_DOMAINS=defaults`), which the session core's default and its dev-dependency on
@@ -6766,6 +6799,10 @@
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a codec-response-final" = ""
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a session-unicast" = ""
+
+# As `inline_keys_give_room_of_zero_bytes`'s: the bytes an ABI keeps with a write filter's row.
+"wz-session-core:session_tables::tests::a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi:9b365678" = "wz-session-core|hook|session_tables::tests::a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi|"
+"wz-session-core:session_tables::tests::a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi:9b365678 filter-room" = ""
 
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.

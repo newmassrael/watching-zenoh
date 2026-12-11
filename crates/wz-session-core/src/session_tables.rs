@@ -1483,6 +1483,54 @@ impl core::fmt::Debug for FilterFacts {
     }
 }
 
+/// The bytes a write filter's row keeps for the ABI that declared its entity, beside the facts
+/// every row keeps, where that ABI asked for some ([`SessionTables::keep_filter_room`]): what the
+/// entity is changed to send with, which the program states as it runs. They lie where the session
+/// keeps its keys, at one address from the ask until the row goes, zero at the ask, and the core
+/// neither reads nor writes them.
+#[cfg(feature = "filter-room")]
+struct FilterRoom<Bytes> {
+    /// The bytes' one holding.
+    held: core::cell::UnsafeCell<Option<Bytes>>,
+    /// Where they lie, once they were asked for.
+    at: Cell<Option<core::ptr::NonNull<[u8]>>>,
+}
+
+#[cfg(feature = "filter-room")]
+impl<Bytes: ByteBacking> FilterRoom<Bytes> {
+    /// No bytes asked for yet.
+    const fn none() -> Self {
+        Self {
+            held: core::cell::UnsafeCell::new(None),
+            at: Cell::new(None),
+        }
+    }
+
+    /// Hold `bytes` for as long as the row stands; those held already stay, and `bytes` goes.
+    fn keep(&self, bytes: Bytes) -> core::ptr::NonNull<[u8]> {
+        if let Some(at) = self.at.get() {
+            return at;
+        }
+        // SAFETY: the cell is reached here alone, once (`at` is stated below), and no reference to
+        // what it holds outlives this call: the ABI reads and writes the bytes by their address.
+        let at = unsafe { &mut *self.held.get() }.insert(bytes).room();
+        self.at.set(Some(at));
+        at
+    }
+}
+
+// SAFETY: the address is of the bytes the cell holds, which go wherever the row does.
+#[cfg(feature = "filter-room")]
+unsafe impl<Bytes: Send> Send for FilterRoom<Bytes> {}
+
+#[cfg(feature = "filter-room")]
+impl<Bytes> core::fmt::Debug for FilterRoom<Bytes> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // The bytes are the ABI's, written through their address: nothing of them is read here.
+        f.write_str("FilterRoom")
+    }
+}
+
 /// A row of the one table of entities: a subscriber of the session's, a liveliness subscriber, a
 /// liveliness token or a queryable, its kind its callback's variant ([`Listener`]). A liveliness
 /// subscriber's entity id is its Interest's.
@@ -1854,6 +1902,9 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// keeps its keys, with the row and let go of with it: bytes no one reads as text. `None`
     /// for an entity declared with none; an empty schema is kept as no bytes.
     schema: Option<<Key as KeyBacking>::Bytes>,
+    /// The bytes its entity's ABI asked for beside its facts ([`FilterRoom`]).
+    #[cfg(feature = "filter-room")]
+    room: FilterRoom<<Key as KeyBacking>::Bytes>,
     /// Whether it matched when it was last read for its listeners (zenoh-pico's
     /// `ctx->state != WRITE_FILTER_ACTIVE`): each listener told otherwise is owed the change.
     matching: Cell<bool>,
@@ -2125,6 +2176,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// an entity declared with none.
     pub fn schema(&self) -> Option<&[u8]> {
         self.schema.as_ref().map(ByteBacking::as_bytes)
+    }
+
+    /// Where the bytes its entity's ABI asked for lie ([`SessionTables::keep_filter_room`]);
+    /// `None` before it asked.
+    #[cfg(feature = "filter-room")]
+    pub fn room(&self) -> Option<core::ptr::NonNull<[u8]>> {
+        self.room.at.get()
     }
 
     /// The declaration the row holds that its key is named by, `None` when it holds none: what a
@@ -6303,6 +6361,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             loan: KeyLoan::zero(),
             facts: FilterFacts::zero(),
             schema,
+            #[cfg(feature = "filter-room")]
+            room: FilterRoom::none(),
             matching: Cell::new(false),
             verdict: Cell::new(None),
             links: Cell::new(links),
@@ -6828,6 +6888,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
         row.planned.set(false);
         true
+    }
+
+    /// Keep `bytes` zero bytes with write filter `filter`'s row for the ABI that declared its
+    /// entity, taken where the session keeps its keys and given back as the row goes, and answer
+    /// where they lie, at one address for as long as the row stands ([`WriteFilterRow::room`]). A
+    /// row that keeps some already answers those, whatever is asked. Refused, keeping nothing, when
+    /// the tables do not hold the filter ([`RegisterError::OwnerGone`]) or the session has no room
+    /// for them ([`RegisterError::TableFull`]).
+    #[cfg(feature = "filter-room")]
+    pub fn keep_filter_room(
+        &self,
+        filter: WriteFilterHandle,
+        bytes: usize,
+    ) -> Result<core::ptr::NonNull<[u8]>, RegisterError> {
+        let row = self
+            .kept_write_filters()
+            .and_then(|filters| filters.get(filter))
+            .ok_or(RegisterError::OwnerGone)?;
+        match row.room() {
+            Some(at) => Ok(at),
+            None => KeyMaker::room(&self.keys, bytes)
+                .map(|room| row.room.keep(room))
+                .map_err(unkept),
+        }
     }
 
     /// Lift write filter `filter`: it holds none of its entity's writes back and sends them to

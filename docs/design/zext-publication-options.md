@@ -241,6 +241,7 @@ and changes none of them; zenoh-pico does neither: its publisher keeps what
 ```c
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
 #define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
+#define ZEXT_QOS_RETRY ((uint32_t)1u << 6)
 
 typedef struct zext_publisher_settings_t {
   size_t struct_size;
@@ -253,6 +254,7 @@ typedef struct zext_publisher_settings_t {
   uint8_t reserved[7];
   bool is_timestamped;             /* past the base */
   uint8_t reserved_end[7];
+  zext_retry_t retry;              /* publish-retry; all zero for none */
 } zext_publisher_settings_t;
 
 z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
@@ -291,6 +293,23 @@ since a publisher reaches its session's engine and not its handle. The member li
 base: a program whose struct ends before it reads settings whose `stated` does not name it, so
 handing them back leaves it as it is, and one that states it all the same is refused with
 `Z_EINVAL`.
+
+A publisher given a `retry` offers each put and delete that states none of its own again to the
+links that had no room, as a write's own retry is offered (`docs/design/publish-retry-and-group-gap.md`),
+and all zero takes it away. The change is refused as a write's retry is: `Z_EINVAL` past its
+ranges, `ZEXT_ERR_POLICY_OFF` while the session's `publisher-admission-retry` is off,
+`ZEXT_ERR_UNSUPPORTED` from an engine that carries none out; a build without `publish-retry` has no
+such member, so its settings read back state none and stating one is `ZEXT_ERR_UNSUPPORTED`. The
+word has no bits left for a retry, and a 32-bit publisher's block has no room beside it
+(`PublisherHandle`, sixteen bytes), so it lies in a record of the publisher's kept in its write
+filter's row (`crates/wz-capi-pico/src/publisher_record.rs`,
+`SessionTables::keep_filter_room`), which is made, in the memory the session keeps its keys in, at
+the first change that states one: a publisher no such change reached takes nothing, and a change
+the session has no room for is refused, nothing changed. A bit of the word says the record says
+something. A write that reads it set reads the word and the record together under a lock of the
+session's, and a change that moves either stores both under it, so a write still goes wholly with
+the settings before or wholly with those after; a write of a publisher whose record says nothing
+takes no lock, as before.
 
 A write in flight while the destination changes is judged wholly by the destination it read. The
 write reads the publisher's word once, its destination among its bits, and the engine judges it by

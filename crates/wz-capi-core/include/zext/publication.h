@@ -510,17 +510,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
  * unstable surface; in a build with the publisher-settings capability, off by
  * default. */
 
-/* The bits of zext_publisher_settings_t::stated naming allowed_destination and
- * is_timestamped; the others are the ZEXT_QOS_* bits above. */
+/* The bits of zext_publisher_settings_t::stated naming allowed_destination,
+ * is_timestamped and retry; the others are the ZEXT_QOS_* bits above. */
 #define ZEXT_QOS_DESTINATION ((uint32_t)1u << 4)
 #define ZEXT_QOS_TIMESTAMP ((uint32_t)1u << 5)
+#define ZEXT_QOS_RETRY ((uint32_t)1u << 6)
 
 /* A publisher's settings. A struct the library writes and reads, under the
  * SIZED STRUCTS rule; its base ends at is_timestamped, which is there since
- * revision @abi-revision(publisher-timestamp): a program built before it hands
- * a shorter struct, whose stated names it neither way. The members hold the
- * values of zenoh-pico's enums in one byte each; the reserved members are
- * zero. */
+ * revision @abi-revision(publisher-timestamp), and retry since revision
+ * @abi-revision(publisher-retry): a program built before one hands a shorter
+ * struct, whose stated names it neither way. The members hold the values of
+ * zenoh-pico's enums in one byte each; the reserved members are zero. */
 typedef struct zext_publisher_settings_t {
   size_t struct_size;            /* set by the program */
   uint32_t stated;               /* ZEXT_QOS_* of the members it holds */
@@ -532,6 +533,7 @@ typedef struct zext_publisher_settings_t {
   uint8_t reserved[7];
   bool is_timestamped;           /* whether each write carries a timestamp */
   uint8_t reserved_end[7];
+  zext_retry_t retry;            /* each write's retry; all zero: none */
 } zext_publisher_settings_t;
 
 #if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
@@ -549,14 +551,20 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * listeners, told of a change, count by the new one. With is_timestamped, each
  * put and delete whose options carry no timestamp carries the session's next
  * time, as z_timestamp_new gives it, and one the session has no time for is
- * refused with that function's code; a publisher is declared without it. The
- * settings read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL
- * for a NULL argument; Z_EINVAL for a short struct, a stated member the struct
- * ends before, a value the enum does not name, or a destination admitting the
- * session's own subscribers on a publisher declared for one node;
- * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
- * struct this library does not have, and for such a destination in a build
- * that delivers to none of the session's own. */
+ * refused with that function's code; a publisher is declared without it. With
+ * retry, in a build with the publish-retry capability, each put and delete
+ * that states none of its own is offered again to the links that had no room,
+ * as the retry of zext_publisher_put is; all zero takes it away. The settings
+ * read back are taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a
+ * NULL argument; Z_EINVAL for a short struct, a stated member the struct ends
+ * before, a value the enum does not name, a retry out of its range, or a
+ * destination admitting the session's own subscribers on a publisher declared
+ * for one node; ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a
+ * byte past the struct this library does not have, for such a destination in
+ * a build that delivers to none of the session's own, and for a retry its
+ * engine carries out none of; ZEXT_ERR_POLICY_OFF for a retry while the
+ * session's publisher-admission-retry policy is off;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the session has no room to keep one. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);

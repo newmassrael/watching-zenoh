@@ -762,6 +762,12 @@ pub trait TextBacking: Sized + Clone + core::ops::Deref<Target = str> + AsRef<st
 pub trait ByteBacking: fmt::Debug {
     /// The bytes.
     fn as_bytes(&self) -> &[u8];
+
+    /// Where the bytes lie, for the one holder of bytes [`KeyMaker::room`] made to read and write
+    /// for as long as it holds them, whether or not this value moves but where the bytes are the
+    /// value's own ([`Static`]): the holder then moves it no more.
+    #[cfg(feature = "filter-room")]
+    fn room(&mut self) -> core::ptr::NonNull<[u8]>;
 }
 
 /// The operations a row needs of the key a [`Storage`] policy keeps ([`Storage::Key`]): it reads
@@ -824,6 +830,12 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// same bounds.
     fn bytes(&self, bytes: &[u8]) -> Result<K::Bytes, KeyUnkept>;
 
+    /// `len` zero bytes for one row to hold and write ([`ByteBacking::room`]), or why there are
+    /// none: taken where the policy keeps its keys, under the room that has and, where a row is no
+    /// buffer of its own, under no bound of a key's length.
+    #[cfg(feature = "filter-room")]
+    fn room(&self, len: usize) -> Result<K::Bytes, KeyUnkept>;
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
@@ -855,11 +867,21 @@ impl ByteBacking for Vec<u8> {
     fn as_bytes(&self) -> &[u8] {
         self.as_slice()
     }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&mut self) -> core::ptr::NonNull<[u8]> {
+        core::ptr::NonNull::from(self.as_mut_slice())
+    }
 }
 
 impl<const N: usize> ByteBacking for heapless::Vec<u8, N> {
     fn as_bytes(&self) -> &[u8] {
         self.as_slice()
+    }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&mut self) -> core::ptr::NonNull<[u8]> {
+        core::ptr::NonNull::from(self.as_mut_slice())
     }
 }
 
@@ -886,6 +908,14 @@ impl KeyMaker<String> for InlineKeys {
         Ok(bytes.to_vec())
     }
 
+    #[cfg(feature = "filter-room")]
+    fn room(&self, len: usize) -> Result<Vec<u8>, KeyUnkept> {
+        let mut held = Vec::new();
+        held.try_reserve_exact(len).map_err(|_| KeyUnkept::NoRoom)?;
+        held.resize(len, 0);
+        Ok(held)
+    }
+
     fn key(&self, text: &str) -> Result<String, KeyUnkept> {
         Ok(String::from(text))
     }
@@ -905,6 +935,13 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
     fn bytes(&self, bytes: &[u8]) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
         let mut held = heapless::Vec::new();
         push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
+        Ok(held)
+    }
+
+    #[cfg(feature = "filter-room")]
+    fn room(&self, len: usize) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
+        let mut held = heapless::Vec::new();
+        held.resize(len, 0).map_err(|()| KeyUnkept::NoRoom)?;
         Ok(held)
     }
 
@@ -5850,6 +5887,28 @@ mod tests {
         assert_eq!(
             KeyMaker::<String>::bytes(&InlineKeys, &schema).map(|held| held.len()),
             Ok(3)
+        );
+    }
+
+    /// The inline keys' room is as many zero bytes as were asked for, written and read where it
+    /// lies; more than a row's buffer holds is refused whole. Turned red by room cut short, not
+    /// zero, or of another length.
+    #[cfg(feature = "filter-room")]
+    #[test]
+    fn inline_keys_give_room_of_zero_bytes() {
+        let mut held = KeyMaker::<heapless::String<3>>::room(&InlineKeys, 3).expect("fits");
+        assert_eq!(ByteBacking::as_bytes(&held), [0; 3]);
+        // SAFETY: the bytes lie in `held`, which this frame alone holds.
+        unsafe { held.room().as_mut() }.copy_from_slice(&[1, 2, 3]);
+        assert_eq!(ByteBacking::as_bytes(&held), [1, 2, 3]);
+        assert_eq!(
+            KeyMaker::<heapless::String<3>>::room(&InlineKeys, 4).err(),
+            Some(KeyUnkept::NoRoom)
+        );
+        #[cfg(feature = "alloc")]
+        assert_eq!(
+            KeyMaker::<String>::room(&InlineKeys, 4).map(|held| held.len()),
+            Ok(4)
         );
     }
 

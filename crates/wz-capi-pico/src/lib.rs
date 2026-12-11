@@ -528,6 +528,9 @@ pub mod publication;
 // doors (`zext.h`) of the unstable surface.
 #[cfg(feature = "publisher-settings")]
 pub mod publisher_settings;
+// What a live publisher's settings have it send that its handle has no bits for.
+#[cfg(feature = "publisher-settings")]
+mod publisher_record;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
 mod endpoint;

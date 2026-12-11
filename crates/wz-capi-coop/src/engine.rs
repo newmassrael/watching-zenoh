@@ -23653,6 +23653,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(wz_capi_port::BytesView::of)
     }
 
+    /// Keep `bytes` zero bytes with write filter `id`'s row for the ABI that declared its entity
+    /// (`SessionTables::keep_filter_room`): where they lie, at one address while the filter stands,
+    /// those kept already where some are. Refused with nothing kept for a filter undeclared, on a
+    /// closed session, and where the session has no room for them.
+    #[cfg(feature = "filter-room")]
+    pub fn keep_filter_room(&self, id: FilterId, bytes: usize) -> Result<NonNull<[u8]>, Declined> {
+        let core = self.live().ok_or(Declined::Closed)?;
+        let handle = row_of(id).ok_or(Declined::Closed)?;
+        tables(&core.0.app)
+            .keep_filter_room(handle, bytes)
+            .map_err(Declined::from)
+    }
+
+    /// Where the bytes kept with write filter `id`'s row lie ([`Self::keep_filter_room`]); `None`
+    /// before any was asked for, for a filter undeclared, and on a closed session.
+    #[cfg(feature = "filter-room")]
+    pub fn filter_room(&self, id: FilterId) -> Option<NonNull<[u8]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.app).write_filter(handle)?.room()
+    }
+
     /// The session's [`SessionApi::declare_matching_listener`].
     pub fn declare_matching_listener(
         &self,
