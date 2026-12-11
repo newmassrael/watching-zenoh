@@ -3591,10 +3591,17 @@ impl<C> ListenerAsk<C> {
     /// any subscriber's does. An ask of another kind is handed back as it was.
     #[cfg(feature = "declaration-aggregation")]
     pub fn untold(mut self) -> Self {
+        self.make_untold();
+        self
+    }
+
+    /// Make the ask told to no peer where it is a subscriber's, where it lies
+    /// ([`Self::untold`]).
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn make_untold(&mut self) {
         if self.facts.kind == ListenerKind::Samples {
             self.facts.untold = true;
         }
-        self
     }
 
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
