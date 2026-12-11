@@ -1545,22 +1545,21 @@ title = "the reader's debts one log, written by one writer"
 design = "docs/size/readings/api-twin-over-peer.md"
 section = "4.2"
 status = "branch"
-branch = "sizeget2-ax2a"
+branch = "sizeget2-l2"
 families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd"]
 owner = "sizeget2-1210"
 estimate = [3000, 5000]
+measured = ["pico-api-coop-nostd=-1976"]
 after = ["get-G3"]
 
-# Withdrawn: it already works this way. A Request of a group that finds no row is refused before any
-# callback, and a group's read never stops for room: a Final past its four places is lost to
-# congestion and counted, as upstream's multicast drops on congestion.
 [[step]]
 id = "group-final-drop"
 title = "a group's Request takes a place for its Final as it enters, or is refused there"
 design = "docs/design/reader-stops-for-room.md"
 section = "A group's read is not stopped"
 status = "withdrawn"
+reason = "it already works this way. A Request of a group that finds no row is refused before any callback, and a group's read never stops for room: a Final past its four places is lost to congestion and counted, as upstream's multicast drops on congestion"
 families = ["query", "multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "sizeget2-1210"
