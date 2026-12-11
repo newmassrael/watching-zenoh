@@ -596,7 +596,7 @@ The list above is the census as taken. This list records what changed since.
   `wz-session-core::reset_generations` holds it in a `ResetGenerations<N, S>`,
   whose map storage `S` is a type (SCE ADR 0108, D4), not a feature of the
   build (Round 4594, SCE `7f52c3d78ee`). The heap profile's `lifecycle_query`
-  answers through it in `Heap` storage (row 30), its bound one no node reaches
+  answers through it in `Heap` storage (row 30), a table more for every 256 peers
   and its seed the host's entropy. The fixed-memory profile's connect manager
   (row M5) answers through it in `Linear` storage (SCE ADR 0108, D4, at SCE
   `95aab112aaa`), the room it was built with and no index: the map hashes no
