@@ -48,7 +48,7 @@ typedef uint8_t zext_transfer_put_outcome_t;
 
 /* What an event tells (zext_transfer_endpoint_event_t's kind). */
 typedef uint8_t zext_transfer_event_kind_t;
-/* no event: what a door that found none leaves */
+/* no event: what a function that found none leaves */
 #define ZEXT_TRANSFER_EVENT_NONE ((zext_transfer_event_kind_t)0)
 /* a message was received whole: whole and whole_len, until given back */
 #define ZEXT_TRANSFER_EVENT_RECEIVED ((zext_transfer_event_kind_t)1)
@@ -135,13 +135,13 @@ typedef uint8_t zext_transfer_has_t;
  * put), puts that sample on the channel's key, to the node it names when it
  * names one, and says what came of the put (zext_transfer_endpoint_settle).
  *
- * TIME is the program's: each door that moves one takes now_ms, milliseconds
+ * TIME is the program's: each function that moves one takes now_ms, milliseconds
  * of a clock the program chooses and never sets back, and
  * zext_transfer_endpoint_get_next_due says when zext_transfer_endpoint_poll
  * next has something to do.
  *
  * WHAT THE PROGRAM IS TOLD is pulled: zext_transfer_endpoint_next_event
- * hands out one event at a time, and no door calls into the program.
+ * hands out one event at a time, and no function calls into the program.
  *
  * OWNERSHIP. The endpoint is the program's from _new_in until _drop, which
  * leaves the null state; the storage is the endpoint's until the drop
