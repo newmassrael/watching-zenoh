@@ -36,6 +36,7 @@
 //! | `e2e_receiver` | the receiving judge of one message: a judge per stream or per sender, the profile's rules, a verdict per frame | `alloc` |
 //! | `replay_admission` | whether a reply of a replay reaches that judge: judged, a duplicate of its baseline, or a frame it has passed | `replay` |
 //! | `replay_pieces` | the pieces of a segmented message, live and replied, joined into the frames they cut | `replay` |
+//! | `message_layout` | a message read and written by the table of where its numbers stand | always |
 //! | `segment_profile` | the profile of the header in front of each piece of a split message (read by `wz-app-schema`), and a payload read as a piece, its CRC and its place | `alloc` |
 //! | `segment_chain` | the joining state of those pieces: a transfer per stream, a verdict per piece, the whole message on the piece that completes it | `alloc` |
 //! | `segment_sender` | the writer of those pieces: one message cut under a segment profile | `alloc` |
@@ -113,6 +114,10 @@ pub mod instance_key;
 mod instance_key_tests;
 #[cfg(feature = "alloc")]
 pub mod message_catalog;
+pub mod message_layout;
+// The model tests of a message's layout: its bytes laid by hand, and what was written read back.
+#[cfg(all(test, feature = "alloc"))]
+mod message_layout_tests;
 #[cfg(feature = "message-payload")]
 pub mod message_payload;
 // The model tests of the message payload, on a synthetic schema read from text.

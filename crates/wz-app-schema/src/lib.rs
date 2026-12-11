@@ -12,6 +12,8 @@
 //! | `message_catalog_table` | a deployment's message catalog as static tables, for an image that links it | always |
 //! | `crc_table` | the parameters of a CRC, checked, and the table derived from them once | always |
 //! | `e2e_profile` | the profile of an end-to-end protection header: its data model and its reader | `alloc` |
+//! | `layout_table` | where the numbers of one kind of message stand in its bytes, as plain data | always |
+//! | `message_layout` | the reader of such a layout | `alloc` |
 //! | `segment_profile` | the profile of the header in front of each piece of a split message: its data model and its reader | `alloc` |
 //! | `judge_config` | what a receiver's judge of a stream of frames is configured with | always |
 //! | `json_doc` | a JSON document read under a bound on its nesting, the pointer a reader walks it with, and the refusal at that pointer | `alloc` |
@@ -25,8 +27,8 @@
 //! reads or writes a sample, are `wz-app-frame`'s, which re-exports these modules at its own
 //! paths. The split is the boundary between what runs once and what runs per sample: the release
 //! profiles build this crate for size and the other for speed. Without `alloc` the crate is the
-//! static tables, the CRC parameters and table and the judge's configuration, which an image
-//! with no allocator links.
+//! static tables, the layouts of a message, the CRC parameters and table and the judge's
+//! configuration, which an image with no allocator links.
 //!
 //! A schema compiled when the program is built (`protoc`'s `FileDescriptorSet`) is read into
 //! the same tables by `wz-app-frame`, with the protobuf reader it already has; a build that
@@ -43,7 +45,10 @@ pub mod e2e_profile;
 #[cfg(feature = "alloc")]
 pub mod json_doc;
 pub mod judge_config;
+pub mod layout_table;
 pub mod message_catalog_table;
+#[cfg(feature = "alloc")]
+pub mod message_layout;
 #[cfg(feature = "proto-text")]
 pub mod proto_lex;
 #[cfg(feature = "proto-text")]
