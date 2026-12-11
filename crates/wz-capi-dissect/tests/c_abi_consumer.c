@@ -4424,9 +4424,10 @@ int main(void) {
      * Revision 3 adds the kind `schema_file`, which this text has none of.
      * Revision 4 adds the kind `segment_rule`, which it has none of either,
      * and revision 5 the kind `key_binding`, nor that. Revision 6 names the
-     * types of a ROS definition file's line, and this text declares none. */
+     * types of a ROS definition file's line, and revision 7 adds the kinds of
+     * a described transfer; this text declares none. */
     CHECK(strcmp(declared,
-                 "{\"document\":{\"name\":\"declarations_diagnose\",\"revision\":6},"
+                 "{\"document\":{\"name\":\"declarations_diagnose\",\"revision\":7},"
                  "\"ok\":true,\"installed\":1,\"lines\":[{\"line\":0,"
                  "\"kind\":\"format_rule\",\"pattern\":\"demo/temp\","
                  "\"rule_index\":0}]}") == 0,

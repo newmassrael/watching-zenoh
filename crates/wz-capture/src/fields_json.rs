@@ -15038,6 +15038,10 @@ pub(crate) mod tests {
             )),
             // Revision 5 — a key binding.
             crate::diagnose_json::declarations_diagnose_json("#%7=demo/fixed"),
+            // Revision 7 — a transfer protocol, a key table and channels.
+            crate::diagnose_json::declarations_diagnose_json(
+                &crate::transfer_rule_tests::declarations(),
+            ),
             // Revision 6 — ROS definition files of each kind, whose lines carry
             // `types` beside `line`.
             crate::diagnose_json::declarations_diagnose_json(
