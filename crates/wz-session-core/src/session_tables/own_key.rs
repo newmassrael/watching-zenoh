@@ -328,9 +328,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Refused, what it took is given back ([`Self::give_back_named`]): the caller tells the
     /// retraction of the declaration evicted on the way ([`KeyTold::evicted`]) and lets go of the
     /// holds handed back ([`KeyNamed::holds`]).
-    // Out of line: every kind's declaration is this one key step. What it took is written where
-    // the caller keeps it, so nothing of it is laid out twice.
-    #[inline(never)]
     pub fn name_key(
         &mut self,
         ask: &NameAsk<'_>,
@@ -392,9 +389,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// declared once the caller lets go of the holds handed back ([`KeyNamed::holds`]), and an
     /// entity's order stays in the caller's place as the door made it, for the caller to let go
     /// of where it holds no lock; the caller tells the retraction of the declaration evicted on
-    /// the way ([`KeyTold::evicted`]). Made, the declarations its key is named by are moved to the wire with it
-    /// ([`KeyTold::rows`]), nothing of it told yet: the caller tells the step's rows, then the
-    /// entity's, and takes the row back where a client's one link refuses one
+    /// the way ([`KeyTold::evicted`]). Made, the declarations its key is named by are moved to the
+    /// wire with it ([`KeyTold::rows`]), nothing of it told yet: the caller tells the step's rows,
+    /// then the entity's, and takes the row back where a client's one link refuses one
     /// ([`Self::untell_named`]).
     // Out of line, every kind's declaration this one body: what it takes and hands back is
     // written where the caller keeps it, so no value of it is laid out twice between the frames.
