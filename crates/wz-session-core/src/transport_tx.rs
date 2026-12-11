@@ -1772,7 +1772,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask(),
+                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),

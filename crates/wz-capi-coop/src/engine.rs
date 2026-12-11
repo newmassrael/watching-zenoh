@@ -306,6 +306,7 @@ mod seat;
 mod room_wait;
 #[cfg(not(any(wz_face_places, wz_dial_alone)))]
 use room_wait::Passes;
+#[cfg(not(wz_one_link))]
 use room_wait::SendWait;
 // The reads of several threads that lead and follow each other on that seat.
 #[cfg(wz_leaders)]
@@ -2319,6 +2320,7 @@ pub struct Session<
     wait_before_drop_us: u64,
     /// The count the name of each send that waits for room with nothing held is taken from
     /// (`Self::chain_sender`).
+    #[cfg(not(wz_one_link))]
     chain_senders: AtomicU64,
     /// The session's ingress rules (`CoopConfig::traffic_policy`), which judge each record a
     /// face's peer sends before it is handed out: built once by the open and read with no take of
@@ -10345,6 +10347,12 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // face's own set is told of the link (the answer to a query its tables cannot resolve, the
         // shared key ids) its maker's caller tells it, in the face's record (`FaceLinks::link_tables`).
         actions.keep_no_keyexprs();
+        // Where the link waits for its room in place, the sends a session makes of its own, a read's
+        // answers among them, and the program's sends inside a callback wait for nothing, as they
+        // do where the link answers at once; the program's own name the wait as they are made
+        // (`Session::on_dial_unheld`).
+        #[cfg(wz_one_link)]
+        actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
         // A session its program drives is one sender, which drops nothing for room: the link's
         // own sends (an answer its reads make) are made under the program's name, so a chain the
         // program comes back for is let go of by them rather than holding them back, and a message
@@ -14109,6 +14117,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keep_alive: self.config.keep_alive,
             initial_sn: 0,
             cookie: Default::default(),
+            // Where the link waits for its room in place (`Session::on_dial_unheld`), a message
+            // that may not be dropped waits within the lease, by the end of which a link whose
+            // peer reads nothing is ended anyway, as a send that waits with nothing held does.
+            #[cfg(wz_one_link)]
+            tx_queue: TxQueueConf {
+                wait_before_close_us: blocking_wait_us(
+                    self.config.tx_queue.wait_before_close_us,
+                    self.config.lease_ms,
+                ),
+                ..self.config.tx_queue
+            },
+            #[cfg(not(wz_one_link))]
             tx_queue: self.config.tx_queue,
             link_rx: self.config.link_rx,
             policy: self.policy,
@@ -15559,6 +15579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(not(wz_one_link))]
             addr_of_mut!((*at).chain_senders).write(AtomicU64::new(0));
             #[cfg(feature = "local-subscriber")]
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
@@ -15709,7 +15730,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
-                chain_senders: _,
+                #[cfg(not(wz_one_link))]
+                    chain_senders: _,
                 #[cfg(feature = "local-subscriber")]
                     local_subscribers: _,
                 #[cfg(feature = "local-queryable")]

@@ -12253,7 +12253,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let answer = self
             .route()
             .with_conduit_link(reliability, priority, |link| match link.hold() {
-                Some(driver) => driver.wait_for_room_for(reliability, priority, deadline.ask()),
+                Some(driver) => driver.wait_for_room_for(
+                    reliability,
+                    priority,
+                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                ),
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
             });
         if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {

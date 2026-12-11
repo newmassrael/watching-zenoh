@@ -876,6 +876,21 @@ impl RoomWait {
     pub const fn is_droppable(self) -> bool {
         matches!(self, Self::Drop { .. })
     }
+
+    /// The wait a session asks its link for: this one where its runtime's links wait for room
+    /// (`links_wait`, [`SessionRuntime::LINKS_WAIT_FOR_ROOM`]), and none where they answer at
+    /// once, the message's kind kept. A link that can wait is then never made to under the holds a
+    /// send of such a runtime is made under, whose owner waits for the room with them let go of.
+    #[inline(always)]
+    pub(crate) const fn for_links(self, links_wait: bool) -> Self {
+        if links_wait {
+            return self;
+        }
+        match self {
+            Self::Drop { .. } => Self::Drop { wait_us: 0 },
+            Self::Block { .. } => Self::Block { wait_us: 0 },
+        }
+    }
 }
 
 /// What a bounded lane answers a sender that asks it for room, before anyone waits, as zenoh's
@@ -2761,7 +2776,8 @@ pub trait SessionRuntime: Runtime + Sized {
     /// Whether this profile's links wait for room when a send asks them to
     /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
     /// the message's deadline does. A profile whose links answer at once, the wait being made by
-    /// the session's owner with nothing of the session held, says `false`: a send that names no
+    /// the session's owner with nothing of the session held, says `false`: its links are asked
+    /// with no wait ([`RoomWait::for_links`]), a send that names no
     /// way of its own is then asked once, as `RoomAsk::Tries` asks (`crate::session_actions`,
     /// a heap profile's alone, so named and not linked), and a message that finds no room is
     /// handed back to its caller unsent, for the owner to keep or to wait for. A congestion is
@@ -3579,6 +3595,29 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait is asked whole of links that wait for room, and as none of links that answer at
+    /// once, the message's kind kept either way: a droppable message is still asked as one.
+    /// Turned red by links that answer at once asked to wait, by links that wait asked for less
+    /// than the wait, or by a wait whose kind is lost.
+    #[test]
+    fn a_wait_is_asked_whole_of_links_that_wait_and_as_none_of_the_others() {
+        let drop = RoomWait::Drop { wait_us: 7 };
+        let block = RoomWait::Block { wait_us: 9 };
+        assert_eq!(
+            [drop.for_links(true), block.for_links(true)],
+            [drop, block],
+            "links that wait"
+        );
+        assert_eq!(
+            [drop.for_links(false), block.for_links(false)],
+            [
+                RoomWait::Drop { wait_us: 0 },
+                RoomWait::Block { wait_us: 0 }
+            ],
+            "links that answer at once"
+        );
+    }
 
     /// The subject's shapes keep "could not determine" apart from "on no NIC": an IP link whose
     /// address resolved to nothing is `None`, an addressless link's stated empty set is
