@@ -7264,7 +7264,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
                                     tables.get("packages"), parted, listed, tables.get("tools"),
-                                    doors=_doors(ctx))
+                                    doors=_doors(ctx), modules_by_lane=tables.get("modules"))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -8424,7 +8424,7 @@ def selftest() -> int:
     def reader(channel: str | None) -> dict[str, str]:
         return dict(machine)
 
-    tables = {"commands": {}, "packages": {}, "parted": {}, "tools": {}}
+    tables = {"commands": {}, "packages": {}, "parted": {}, "tools": {}, "modules": {}}
     with Fixture() as fx:
         revs = [fx.commit(FIXTURE, lane_graph.FIXTURE_LINKS)]
         root = fx.root
@@ -8822,7 +8822,7 @@ def selftest() -> int:
             raise AssertionError("lane_digest selftest: a lane with no declaration was digested")
         # A lane parted at the head whose function at the base never reads the part key: the base
         # is planned whole, and every head part differs from it.
-        split_tables = {"commands": {}, "packages": {}, "tools": {},
+        split_tables = {"commands": {}, "packages": {}, "tools": {}, "modules": {},
                         "parted": {"B": ("FIXTURE_B_PART", ["printf", "one\ntwo\n"])}}
         parted_text = _RUNCI_FIXTURE.replace("layer_b_build() {\n", 'layer_b_build() {\n    local part="${FIXTURE_B_PART:-}"\n')
         step({RUNCI: _RUNCI_FIXTURE, WORKFLOWS[0]: _CI_FIXTURE})
