@@ -6,6 +6,7 @@
 //! (`crate::session::plan_open`) with [`OpenMeasure`] for the memory of its session, so the answer
 //! is what `z_open` would ask and no reckoning of this module's.
 
+#[cfg(any(wz_plan_record, test))]
 mod record;
 
 use core::alloc::Layout;

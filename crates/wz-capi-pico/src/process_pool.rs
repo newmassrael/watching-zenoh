@@ -1639,7 +1639,7 @@ const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
 /// The bytes of the build's pools ([`BUILT_PLAN`]), as the plan it states of itself gives them; 0
 /// where its counts make none.
-#[cfg(feature = "config-plan")]
+#[cfg(all(feature = "config-plan", any(wz_plan_record, test)))]
 pub(crate) const BUILT_BYTES: usize = match &BUILT_PLAN {
     Ok(plan) => match plan.bytes() {
         Ok(bytes) => bytes,

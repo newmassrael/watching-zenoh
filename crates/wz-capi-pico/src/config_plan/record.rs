@@ -133,7 +133,7 @@ const fn placed(block: Layout) -> (usize, usize, usize) {
 }
 
 // Objects of ELF alone have the section: a host runs the libraries of the others it builds for.
-#[cfg(not(any(windows, target_vendor = "apple", target_family = "wasm")))]
+#[cfg(wz_plan_record)]
 macro_rules! rows {
     ($($row:literal)*) => {
         core::arch::global_asm!(
@@ -159,7 +159,7 @@ macro_rules! rows {
     };
 }
 
-#[cfg(not(any(windows, target_vendor = "apple", target_family = "wasm")))]
+#[cfg(wz_plan_record)]
 rows!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24);
 
 #[cfg(test)]

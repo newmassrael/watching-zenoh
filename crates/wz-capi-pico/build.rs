@@ -37,6 +37,12 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_preset_regions");
     }
+    // Whether the objects of the target are ELF's, which alone have the section the build states
+    // its plan in (`src/config_plan/record.rs`); nothing reads the record of any other target's.
+    println!("cargo:rustc-check-cfg=cfg(wz_plan_record)");
+    if elf_target() {
+        println!("cargo:rustc-cfg=wz_plan_record");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_engine_rows)");
     println!("cargo:rerun-if-env-changed={ENGINE_ROWS}");
     if std::env::var(ENGINE_ROWS).is_ok_and(|kept| kept == "1") {
@@ -62,6 +68,16 @@ fn main() {
         println!("cargo:rustc-cfg=wz_sanitized");
     }
     refuse_discarded_unwind_tables_with_std();
+}
+
+/// Whether the target's object files are ELF's: every target's but Windows', Apple's and wasm's.
+fn elf_target() -> bool {
+    let target = |key: &str| std::env::var(key).unwrap_or_default();
+    target("CARGO_CFG_TARGET_OS") != "windows"
+        && target("CARGO_CFG_TARGET_VENDOR") != "apple"
+        && !target("CARGO_CFG_TARGET_FAMILY")
+            .split(',')
+            .any(|family| family == "wasm")
 }
 
 /// Whether the flags this crate is compiled with name a sanitizer, as one token
