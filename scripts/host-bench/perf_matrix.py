@@ -76,10 +76,14 @@ committed rows.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
-                       [--reference-record FILE] [--external-record FILE] [--trace-text DIR]
-                       [--cells CELL,... | --only-debts RESULT]
+                       [--reference-record FILE] [--external-record FILE] [--base-record FILE]
+                       [--trace-text DIR] [--cells CELL,... | --only-debts RESULT]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
-        when the external record says arm X was built. With --trace-text every probe runs under callgrind
+        when the external record says arm X was built. With --base-record FILE (the reference.json of the build
+        before, with its `commit`: `scripts/pico-compare.sh perf-base-arms`) it also holds perf_probe_B, perf_probe_Bapp
+        and perf_probe_Budp, and arm B runs in every repetition beside P and W (`rotation`), its record under
+        `base_package`; a build before on another engine or standard library is refused (`base_refusal`), and the
+        gate reports W over B (`base_report`). With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
         such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it. The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
@@ -288,6 +292,12 @@ ARMS = ("P", "W", "X")
 #: report (`base_report`). No table holds its rows and the gate's outcome is not moved by them.
 BASE_ARM = "B"
 BASE_PAIR = "W/B"
+#: The arms that are builds of wz-capi-pico, each with a build of its own for the program transport
+#: (`perf_probe_<arm>app`) and for udp (`perf_probe_<arm>udp`, its udp/ listener).
+WZ_ARMS = ("W", BASE_ARM)
+#: Why arm B has no udp cells when the build before has no udp/ listener, as W_UDP_WITHOUT_LISTENER says of arm W.
+B_UDP_WITHOUT_LISTENER = ("the build before has no udp/ listener in its udp build (wz-capi-pico's udp-listen), so its "
+                          "server side refuses a udp/ endpoint to listen on")
 DEFAULT_SIZES = (8, 64, 1024)
 #: The seconds the Windows runner (windows/perf_matrix.ps1, the plan's settle_s) gives a server side before the
 #: client side starts. A run here starts the client side once the kernel lists the server side's socket
@@ -329,14 +339,17 @@ W_UDP_WITHOUT_LISTENER = ("arm W's udp build has no udp/ listener (wz-capi-pico'
                           "refuses a udp/ endpoint to listen on (its open fails with -102)")
 
 
-def not_applicable(w_udp_features) -> dict[tuple[str, str], str]:
+def not_applicable(w_udp_features, b_udp_features=None) -> dict[tuple[str, str], str]:
     """The cells an arm has no such transport for, and why, for a run whose arm W runs its udp cells on a build
     with `w_udp_features` (the wz-capi-pico features that build turns on, as cargo resolves them; the record's
     `wz_udp_features`): NOT_APPLICABLE, and arm W's udp cells when that build has no udp/ listener
-    (UDP_LISTENER_FEATURE)."""
+    (UDP_LISTENER_FEATURE). With `b_udp_features`, those of the build before's udp build (arm B), its udp cells
+    likewise."""
     absent = dict(NOT_APPLICABLE)
     if UDP_LISTENER_FEATURE not in set(w_udp_features):
         absent[("W", "udp")] = W_UDP_WITHOUT_LISTENER
+    if b_udp_features is not None and UDP_LISTENER_FEATURE not in set(b_udp_features):
+        absent[(BASE_ARM, "udp")] = B_UDP_WITHOUT_LISTENER
     return absent
 
 #: Every figure a cell can carry, and which way it is better. `perf.json` carries this table, so a reader
@@ -936,9 +949,9 @@ def binary_name(arm: str, transport: str, absent: dict[tuple[str, str], str]) ->
     if (arm, transport) in absent:
         return None
     if transport == "program":
-        return "perf_probe_Wapp"
-    if (arm, transport) == ("W", "udp"):
-        return "perf_probe_Wudp"
+        return f"perf_probe_{arm}app"
+    if transport == "udp" and arm in WZ_ARMS:
+        return f"perf_probe_{arm}udp"
     return f"perf_probe_{arm}"
 
 
@@ -1470,6 +1483,8 @@ def host_record(args: argparse.Namespace) -> dict:
     record["engine"] = run_engine(record.get("builds") or {})
     record["stdlib"] = run_stdlib(record.get("builds") or {})
     record["preset"] = run_preset(record.get("builds") or {})
+    if getattr(args, "base_record", None):
+        record["base_package"] = json.loads(pathlib.Path(args.base_record).read_text(encoding="utf-8"))
     record["external"] = (json.loads(pathlib.Path(args.external_record).read_text(encoding="utf-8"))
                           if args.external_record else
                           {"status": "not-measured", "why": "the run was given no record of arm X"})
@@ -1627,8 +1642,14 @@ def cmd_run(args: argparse.Namespace) -> int:
               "build (`wz_udp_features`, written by `reference`), so whether arm W listens on udp/ is unknown",
               flush=True)
         return 2
-    absent = not_applicable(w_udp_features)
-    arms = run_arms(record["external"])
+    before = record.get("base_package")
+    if before is not None:
+        why = base_refusal(before, record)
+        if why:
+            print(f"perf-matrix: NOT-MEASURED, the build before (--base-record) {why}", flush=True)
+            return 2
+    absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
+    arms = run_arms(record["external"], before is not None)
     wanted = {binary_name(arm, t, absent) for arm in arms for t in transports} - {None}
     missing = sorted(b for b in wanted if not os.access(pathlib.Path(args.bin_dir) / b, os.X_OK))
     if missing:
@@ -1657,7 +1678,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, args.reps + 1)
             for transport, batching, workload, size in chosen
-            for arm in (arms if rep % 2 else arms[::-1])]
+            for arm in rotation(arms, rep)]
     if selected is None:
         asked = (f"{', '.join(transports)} x batching {', '.join(batchings)} x {', '.join(workloads)} x "
                  f"{', '.join(map(str, sizes))} B")
@@ -1955,9 +1976,34 @@ def external_record(env: dict[str, str], why: str) -> dict:
             "library_sha256": sha256_of(lib), "config_h": str(config), "config_h_sha256": sha256_of(config)}
 
 
-def run_arms(external: dict) -> tuple[str, ...]:
-    """The arms a run measures: P and W always, X when its record says it was built."""
-    return ARMS if external.get("status") == "built" else ("P", "W")
+def base_refusal(before: object, record: dict) -> str:
+    """Why the record of the build before (`run --base-record`, the `reference.json` of its build with its `commit`)
+    cannot stand as arm B beside this run's arm W, or an empty text: it names no commit, or its arm W was built on
+    another engine or with another standard library than this run's, so the step from it would read the form and
+    not the commit."""
+    if not isinstance(before, dict) or not isinstance(before.get("commit"), str) or not before["commit"]:
+        return "names no commit"
+    if run_engine(before) != record.get("engine") or run_stdlib(before) != record.get("stdlib"):
+        return (f"was built on the {run_engine(before)} engine with {run_stdlib(before)}, and this run's arm W on the "
+                f"{record.get('engine')} engine with {record.get('stdlib')}")
+    if not isinstance(before.get("wz_udp_features"), list):
+        return "lists no features of its udp build (`wz_udp_features`)"
+    return ""
+
+
+def run_arms(external: dict, with_base: bool = False) -> tuple[str, ...]:
+    """The arms a run measures: P and W always, X when its record says it was built, and B, the build before, when
+    the run was given its record (`run --base-record`)."""
+    arms = ARMS if external.get("status") == "built" else ("P", "W")
+    return (*arms, BASE_ARM) if with_base else arms
+
+
+def rotation(arms: tuple[str, ...], rep: int) -> tuple[str, ...]:
+    """The order of the arms in repetition `rep` (from 1): each repetition starts one arm later than the one before,
+    so over as many repetitions as arms each arm runs in each place once, as the runner on Windows orders them
+    (`plan_arms`); with two arms that is their alternation."""
+    turn = (rep - 1) % len(arms)
+    return (*arms[turn:], *arms[:turn])
 
 
 def cmd_external_record(out: pathlib.Path, why: str) -> int:
@@ -4527,6 +4573,32 @@ def cmd_selftest() -> int:
            == {"wz_base_features": ["app-transport", "os-host"]}
            and plan_arms(True) == ["P", "W", BASE_ARM] and plan_arms(False) == ["P", "W"])
 
+    # The build before on Linux (`run --base-record`): arm B's programs, its place in each repetition, its refusals.
+    absent_b = not_applicable(["udp-listen"], ["app-transport"])
+    expect("arm B runs its own builds for the program transport and udp, and none where its udp build has no listener",
+           binary_name(BASE_ARM, "tcp", {}) == "perf_probe_B" and binary_name(BASE_ARM, "program", {}) == "perf_probe_Bapp"
+           and binary_name(BASE_ARM, "udp", {}) == "perf_probe_Budp" and binary_name("W", "program", {}) == "perf_probe_Wapp"
+           and binary_name("W", "udp", {}) == "perf_probe_Wudp" and binary_name("P", "udp", {}) == "perf_probe_P"
+           and binary_name(BASE_ARM, "udp", absent_b) is None and binary_name("W", "udp", absent_b) == "perf_probe_Wudp"
+           and (BASE_ARM, "udp") not in not_applicable(["udp-listen"], ["udp-listen"]))
+    expect("a run given the build before measures arm B, and each repetition starts one arm later",
+           run_arms({"status": "not-measured"}, True) == ("P", "W", BASE_ARM)
+           and run_arms({"status": "not-measured"}) == ("P", "W")
+           and [rotation(("P", "W", BASE_ARM), rep) for rep in (1, 2, 3, 4)]
+           == [("P", "W", "B"), ("W", "B", "P"), ("B", "P", "W"), ("P", "W", "B")]
+           and [rotation(("P", "W"), rep) for rep in (1, 2)] == [("P", "W"), ("W", "P")])
+    same_form = {"wz_engine": "coop", "wz_stdlib": "nostd"}
+    expect("a build before is refused without its commit, on another engine or standard library, or without its udp "
+           "build's features, and taken otherwise",
+           base_refusal(dict(same_form, wz_udp_features=[]), {"engine": "coop", "stdlib": "nostd"}) == "names no commit"
+           and "engine" in base_refusal(dict(same_form, commit="c" * 40, wz_engine="tokio", wz_udp_features=[]),
+                                        {"engine": "coop", "stdlib": "nostd"})
+           and "engine" in base_refusal(dict(same_form, commit="c" * 40, wz_stdlib="std", wz_udp_features=[]),
+                                        {"engine": "coop", "stdlib": "nostd"})
+           and "wz_udp_features" in base_refusal(dict(same_form, commit="c" * 40), {"engine": "coop", "stdlib": "nostd"})
+           and base_refusal(dict(same_form, commit="c" * 40, wz_udp_features=[]),
+                            {"engine": "coop", "stdlib": "nostd"}) == "")
+
     def base_refused(base, base_statement=package_statement):
         try:
             windows_base_plan(measured, package_statement, base, base_statement, feature_table)
@@ -4915,6 +4987,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--timeout-ms", type=int, default=100)
     parser.add_argument("--reference-record", default="")
     parser.add_argument("--external-record", default="")
+    parser.add_argument("--base-record", default="")
     parser.add_argument("--trace-text", default="")
     narrowed = parser.add_mutually_exclusive_group()
     narrowed.add_argument("--cells", default="")

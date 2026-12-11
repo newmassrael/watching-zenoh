@@ -5,7 +5,7 @@ schema = 1
 # makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
 # measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
 # measurement.
-critical = ["actions.*.products", "commands.*.only_on"]
+critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -459,6 +459,69 @@ alone_quiet_within = "15m"
 alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
+
+# THE STEP A LANDING MAKES, READ AS A PAIR (bx RFC 0107, 4.5.4): the matrix of pico-perf over the arms of a commit
+# and arm B, the wz library of the commit before, in one run on one measurement machine, each repetition starting one
+# arm later, so the change is read against its predecessor under the same conditions and not against a table filled
+# on another day. `bx --checks perf-pair --source head=<commit> --source base=<commit before>`: both builds are product
+# actions of a commit (`git = "self"`), so their keys are the commit and this tree's driver and no action that
+# writes the tree runs before them; they are made once,
+# outside the measurement machine, kept by their keys (bx RFC 0105), and laid read-only in the unit's copy; the unit
+# alone is `only_on = ["measure"]`, so one admission of that machine reads both. Its plan prints the one unit
+# (`perf_landings.py --pair-units perf-pair`), since a declaration's array of unit tables is a shape the floor's reader of this
+# file does not read. The gate reports W over B (`perf_matrix.py base_report`); scripts/lib/perf_landings.py reads it
+# from the run bx brings back (its board `pico-linux`).
+#
+# A source the call does not give is the commit deploy/perf-pair.commit holds, the main of the day the pair was
+# declared, so the pair of a call that gives neither is that commit against itself, the control a step is read
+# beside. Each commit's arms are built by its own perf_matrix.py in a copy of its tree, on this tree's engine and
+# standard library (`pico-compare.sh perf-arms`, `perf-base-arms`), and the probes are this tree's perf_probe.c,
+# so the library alone differs between B and W. A cargo build that
+# links the host's C library is not byte-reproducible, so one traced run of each is kept; its crates are pinned by
+# Cargo.lock's checksums.
+[actions.perf-head-arms]
+run = "bash scripts/pico-compare.sh perf-arms products/head-src products/perf-head"
+sources = [{ name = "head", git = "self", commit_file = "deploy/perf-pair.commit", at = "products/head-src", submodules = true }]
+inputs = [
+    "deploy/perf-pair.commit",
+    "scripts/pico-compare.sh",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/provision-kconfiglib.sh",
+    "scripts/requirements-kconfig.txt",
+    "configs/**",
+    "deploy/wz-config.toml",
+]
+products = ["products/perf-head"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+
+[actions.perf-base-arms]
+run = "bash scripts/pico-compare.sh perf-base-arms products/base-src products/perf-base"
+sources = [{ name = "base", git = "self", commit_file = "deploy/perf-pair.commit", at = "products/base-src", submodules = true }]
+inputs = [
+    "deploy/perf-pair.commit",
+    "scripts/pico-compare.sh",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/provision-kconfiglib.sh",
+    "scripts/requirements-kconfig.txt",
+    "configs/**",
+    "deploy/wz-config.toml",
+]
+products = ["products/perf-base"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+
+[checks.perf-pair]
+plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
+uses = ["perf-base-arms", "perf-head-arms"]
+cache = false
+local = "never"
 
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
