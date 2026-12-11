@@ -711,6 +711,19 @@ needs = ["bwrap"]
 run = "env WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
 memory = { floor_mb = 8192, want_mb = 16384 }
 
+# The checks that analyse whole trees. Each holds itself to its row of `scripts/lib/tool_budgets.toml`
+# (3072 MB, in the 15/16 of the grant a tool takes), and starts a worker per 512 MB of it and core it is
+# given, so it is asked by that and not by what its past runs held. How many processes a run is given is
+# its call's to say and no declaration's:
+# `bx --parallelism-floor 5 --parallelism-want 5 --command lane-digest-check`.
+[commands.lane-digest-check]
+run = "python3 scripts/lib/lane_digest.py --check"
+memory = { floor_mb = 4096, want_mb = 4096 }
+
+[commands.dll-lanes-check]
+run = "python3 scripts/lib/dll_lanes.py --check"
+memory = { floor_mb = 4096, want_mb = 4096 }
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
