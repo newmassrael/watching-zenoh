@@ -7604,7 +7604,10 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # keyed by the original (zenoh, zenoh-c, zenoh-pico): that original's defconfig states it, and an
 # ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
 # of a preset, and a plain build of its ABI, behave as that original. Each value cites the
-# upstream line that makes it so.
+# upstream line that makes it so. A sentence of the `upstream` note that names one of the
+# policy's values in a code span says that each original it names runs that value, and one that
+# names a value other than the `default` names the original that runs it: `wz_config.py --check`
+# refuses a note this table does not agree with.
 [[policy]]
 id = "multicast-loopback"
 kind = "choice"
@@ -8529,6 +8532,13 @@ transports drops only on its own queue. `every-face` drops it on every face at
 once and reserves no room, as zenoh-pico, whose peers share one transmit lock,
 does.
 '''
+
+[policy.original_default]
+# zenoh-pico's send takes its transport's one transmit lock, and a droppable message waits for
+# none (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), so a
+# message that finds it held is dropped for every peer of that transport.
+zenoh-pico = "every-face"
 
 [[policy]]
 id = "write-filter-scope"
