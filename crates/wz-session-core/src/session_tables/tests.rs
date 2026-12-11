@@ -13180,6 +13180,72 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     assert_eq!(named.tell[0], named.own.and_then(|own| own.row));
 }
 
+/// An entity refused at its id gives back the hold its key step took of a retired declaration it
+/// held again: the declaration is retired once more, still the peers', and the refusal answers
+/// nothing to retract; one the step made now goes untold, answered with nothing to retract.
+/// Turned red by a give-back that discards the revived declaration or answers it to be retracted,
+/// or a refusal that drops what the give-back let go of (`SessionTables::name_key`,
+/// `SessionTables::give_back_named`).
+#[test]
+fn a_refused_id_retires_a_revived_declaration_again() {
+    use crate::link_restriction::RowLinks;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs};
+    let mut tables = of_build::<Calls>();
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtClose,
+        RedeclaredKeyAnnounce::Once,
+    );
+    let told = tables
+        .declare_own("demo/r", RowLinks::ANY, |_| true)
+        .expect("a key with room");
+    let handle = told.declared.handle;
+    assert_eq!(told.tell, Some(handle), "CONTROL: told as it is made");
+    assert_eq!(tables.let_go_of_keyexpr(handle), None, "retired, not gone");
+    let stage =
+        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
+    assert_eq!(stage(&tables), Some(KeyexprStage::Retired));
+
+    let ask = |prefix| NameAsk {
+        key: prefix,
+        own: OwnKey::Own {
+            prefix,
+            rest: "",
+            named: None,
+            retracts: false,
+        },
+        given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
+        links: RowLinks::ANY,
+        restricted: false,
+        gate: None,
+        numbered: true,
+        retract: RetractAs::ById,
+    };
+    tables.entity_ids_from(None);
+    let refused = stepped_by(&mut tables, ask("demo/r"))
+        .map(|_| ())
+        .expect_err("no id left");
+    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 4]));
+    assert_eq!(
+        stage(&tables),
+        Some(KeyexprStage::Retired),
+        "the revived declaration retired once more"
+    );
+
+    let refused = stepped_by(&mut tables, ask("demo/s"))
+        .map(|_| ())
+        .expect_err("no id left");
+    assert_eq!(
+        refused.gone.map(|gone| gone.map(|gone| gone.told)),
+        [None, None, None, Some(false)],
+        "made now, it goes untold"
+    );
+}
+
 /// What the key step took is given back with nothing to retract when no peer was told it: a
 /// declaration it made taken back whole and its id given back. Rows held `Local` again from a
 /// place on keep the ones before it told. Turned red by an untold declaration answered to be
