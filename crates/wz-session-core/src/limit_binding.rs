@@ -27,7 +27,8 @@
 //! The build narrows each limit to its domain ([`LimitDomain`]), the values a later stage may
 //! select: a bound's is `1..=capacity`, or every count and `unbounded` where it has no capacity; a
 //! parameter's is its declared range, and no more than its capacity where it sizes storage. On a
-//! target with no operating system the domain is the build's value alone (`WZ_LIMIT_DOMAINS`,
+//! target with no operating system, and in a build nothing after which states a limit
+//! ([`limits_unselected`]), the domain is the build's value alone (`WZ_LIMIT_DOMAINS`,
 //! `full` or `defaults`, forces either rule; [`limit_defaults_only`]), as the policies' is
 //! (`WZ_POLICY_DOMAINS`). A limit whose domain is one value is a constant of the build:
 //! [`Limited::get`] returns it without reading the selected value, decided in a `const` block, and
@@ -337,15 +338,25 @@ impl LimitDomain {
 
     /// The domain of a bound that counts what a session's open reserves memory for, whose build
     /// value is `value`: no more than `value`, the bound the build sizes for, and every count under
-    /// it in every build, a build that keeps only its defaults included, so an open lays out the
-    /// few it is told to and refuses a count past the bound ([`Self::up_to`]).
-    pub const fn of_count(capacity: Option<usize>, value: Quota) -> Self {
-        Self::bound(capacity).up_to(value.as_value())
+    /// it, a build that keeps only its defaults included, so an open lays out the few it is told to
+    /// and refuses a count past the bound ([`Self::up_to`]). Kept to `value` alone where
+    /// `unselected`: a build no open of which is told a count ([`limits_unselected`]).
+    pub const fn of_count(capacity: Option<usize>, value: Quota, unselected: bool) -> Self {
+        Self::bound(capacity)
+            .up_to(value.as_value())
+            .keeping(value.as_value(), unselected)
     }
 
     /// [`Self::of_count`] of a bound whose code holds no count above `most`.
-    pub const fn of_count_within(capacity: Option<usize>, most: usize, value: Quota) -> Self {
-        Self::bound_within(capacity, most).up_to(value.as_value())
+    pub const fn of_count_within(
+        capacity: Option<usize>,
+        most: usize,
+        value: Quota,
+        unselected: bool,
+    ) -> Self {
+        Self::bound_within(capacity, most)
+            .up_to(value.as_value())
+            .keeping(value.as_value(), unselected)
     }
 
     /// `self` with nothing past `value`, the build's own: `self` itself where `value` is
@@ -518,8 +529,8 @@ impl LimitDomain {
 /// Why a value is outside a limit's domain ([`LimitDomain::check`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outside {
-    /// The build keeps its own value alone (`WZ_LIMIT_DOMAINS`, or a target with no operating
-    /// system), and this is another.
+    /// The build keeps its own value alone (`WZ_LIMIT_DOMAINS`, a target with no operating
+    /// system, or a build nothing after which states a limit), and this is another.
     Pinned {
         /// The one value the build allows.
         only: LimitValue,
@@ -625,13 +636,28 @@ pub const LIMITS_LENT_AT_OPEN: bool = cfg!(feature = "limits-lent-at-open");
 
 /// Whether a limit's domain keeps only the build's value: what `WZ_LIMIT_DOMAINS` states (`full`
 /// keeps every value the build allows, `defaults` only its own), else whether the target has no
-/// operating system. A value that is neither word is a compile error, not a default: the
+/// operating system or nothing after the build states a limit ([`limits_unselected`]). A value that is neither word is a compile error, not a default: the
 /// assertion below judges the build's own word.
 pub const fn limit_defaults_only(stated: Option<&str>) -> bool {
     match stated {
-        None => cfg!(target_os = "none"),
+        None => cfg!(target_os = "none") || limits_unselected(None),
         Some(text) => same(text, "defaults"),
     }
+}
+
+/// Whether no stage after the build states the value of a limit: a build whose engine lends what a
+/// limit bounds at the open ([`LIMITS_LENT_AT_OPEN`], which a C library's final build names) and
+/// that has no door that states one (`limit-selection`). Every session of it opens under the
+/// build's values, so every limit is a constant of the build, a count an open reserves memory for
+/// among them ([`LimitDomain::of_count`]), and a snapshot of the limits holds no byte; unless
+/// `stated`, the build's `WZ_LIMIT_DOMAINS`, keeps every value (`full`).
+pub const fn limits_unselected(stated: Option<&str>) -> bool {
+    LIMITS_LENT_AT_OPEN
+        && !cfg!(feature = "limit-selection")
+        && match stated {
+            None => true,
+            Some(text) => same(text, "defaults"),
+        }
 }
 
 /// The value a session opens at of a parameter with an opening (`[limit.opening]` of
@@ -1593,13 +1619,13 @@ mod tests {
     /// value, or one left open past it.
     #[test]
     fn a_counts_domain_is_every_count_up_to_the_builds_value() {
-        let count = LimitDomain::of_count(None, Quota::at_most(8));
+        let count = LimitDomain::of_count(None, Quota::at_most(8), false);
         assert!(count.contains(LimitValue::Integer(0)));
         assert!(count.contains(LimitValue::Integer(1)));
         assert!(count.contains(LimitValue::Integer(8)));
         assert!(!count.contains(LimitValue::Integer(9)));
         assert!(!count.contains(LimitValue::Unbounded));
-        let within = LimitDomain::of_count_within(None, 65535, Quota::at_most(8));
+        let within = LimitDomain::of_count_within(None, 65535, Quota::at_most(8), false);
         assert!(within.contains(LimitValue::Integer(2)));
         assert!(!within.contains(LimitValue::Integer(9)));
         let pinned = LimitDomain::of_bound(None, Quota::at_most(8), true);
@@ -1607,9 +1633,29 @@ mod tests {
             !pinned.contains(LimitValue::Integer(1)),
             "CONTROL: a defaults-only bound keeps its value alone"
         );
-        let unbounded = LimitDomain::of_count(None, Quota::UNBOUNDED);
+        let unbounded = LimitDomain::of_count(None, Quota::UNBOUNDED, false);
         assert!(unbounded.contains(LimitValue::Unbounded));
         assert!(unbounded.contains(LimitValue::Integer(1000)));
+    }
+
+    /// A count no stage after the build states is the build's value, and no byte holds it. Turned
+    /// red by a count's domain that keeps the counts under its value there.
+    #[test]
+    fn a_count_no_stage_states_is_the_builds_value_alone() {
+        for domain in [
+            LimitDomain::of_count(None, Quota::at_most(8), true),
+            LimitDomain::of_count_within(None, 65535, Quota::at_most(8), true),
+        ] {
+            assert!(domain.is_singleton());
+            assert_eq!(domain.held(), 0);
+            assert!(domain.contains(LimitValue::Integer(8)));
+            assert_eq!(
+                domain.check(LimitValue::Integer(7)),
+                Err(Outside::Pinned {
+                    only: LimitValue::Integer(8)
+                })
+            );
+        }
     }
 
     /// A limit whose domain is more than one value keeps one word, after the limits before it,

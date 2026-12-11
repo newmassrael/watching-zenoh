@@ -462,7 +462,9 @@ impl KeySpace {
     }
 
     /// A block of `kind` holding `held`, or none for no bytes: what [`Self::bytes`] and
-    /// [`Self::key`] keep their bytes in.
+    /// [`Self::key`] keep their bytes in. Out of line: a build whose bound on a key is a constant
+    /// leaves its callers small enough that the body was copied into each of them.
+    #[inline(never)]
     fn block(&self, held: &[u8], kind: BlockKind) -> Result<ArenaBytes, KeysExhausted> {
         if held.is_empty() {
             return Ok(ArenaBytes {

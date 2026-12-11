@@ -46,6 +46,14 @@ impl LimitIds for RuntimeLimits {
     const IDS: &'static str = id_str(&RUNTIME_ID_TEXT);
 }
 
+impl SessionLimits {
+    /// Whether a session opens under the build's values and no other: every limit's domain is one
+    /// value, so no word of the snapshot holds any. What such a session lays out is the build's, so
+    /// its open has no count to write where the build's is already the zero of its tables
+    /// ([`TableRows::BUILD`](crate::session_tables::TableRows::BUILD)).
+    pub const OF_BUILD: bool = core::mem::size_of::<Self>() == 0;
+}
+
 /// Each bound a table enforces, read through the door its creator uses: with nothing stated the
 /// table admits what it admitted while it read the build's constant, and a stated quota refuses
 /// the next entry with the path's own refusal and changes nothing. Two tests per bound.
@@ -2869,6 +2877,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A build nothing after which states a limit holds every limit as a constant: its snapshot of a
+    /// session's limits is of no byte and refuses any other value, so no copy of one, no count a
+    /// table keeps and no compare of two is in its image; every other build's holds words. Turned
+    /// red by a limit that build keeps open (`LimitDomain::of_count` told it is selected), or by
+    /// one closed where a stage selects it.
+    #[test]
+    fn a_build_nothing_after_which_states_a_limit_holds_none() {
+        let unselected = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));
+        assert_eq!(core::mem::size_of::<SessionLimits>() == 0, unselected);
+        assert_eq!(SessionLimits::OF_BUILD, unselected);
+        assert_eq!(
+            unselected,
+            crate::limit_binding::LIMITS_LENT_AT_OPEN
+                && !cfg!(feature = "limit-selection")
+                && option_env!("WZ_LIMIT_DOMAINS") != Some("full")
+        );
+        let faces = SessionLimits::BUILD.max_faces();
+        let fewer = Quota::at_most(faces.most().map_or(1, |most| most.saturating_sub(1)));
+        assert_eq!(
+            SessionLimits::defaults().select_max_faces(fewer).is_err(),
+            unselected
+        );
     }
 
     /// The most a parameter's declared range admits.
