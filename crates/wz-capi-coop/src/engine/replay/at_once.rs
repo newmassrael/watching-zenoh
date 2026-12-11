@@ -139,7 +139,8 @@ fn tell_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     let mut left = most;
     loop {
         let mut past = from;
-        let next = tables(&core.app).next_declared::<Delta<'_>>(&mut past, link, |_, _| true);
+        let next =
+            tables(&core.app).next_declared::<Delta<'_>>(&mut past, link, |at| at, |_, _| true);
         let Some((row, change)) = next.filter(|_| past <= rows.end) else {
             return (rows.end, Walked::Whole);
         };

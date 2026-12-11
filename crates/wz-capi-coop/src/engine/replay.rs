@@ -682,25 +682,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> OwedTurn;
 
     /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
-    /// operation fails whole, and the faces the writes left owing ([`Self::owing_faces`]). A face
-    /// the operation's own message was held back from (`Legs::own`) is written what it is owed
-    /// waiting for its link's room, as the message waits, then the message.
+    /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
+    /// is written what it is owed waiting for its link's room, as the message waits, then the
+    /// message.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(
-        &mut self,
-        legs: &mut Legs<'_, C, L, Abi>,
-        now_ms: Option<u64>,
-    ) -> (bool, super::ToldFaces);
+    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: Option<u64>) -> bool;
 
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
     #[cfg(not(wz_told_at_once))]
     fn owing_faces(&mut self) -> super::ToldFaces;
-
-    /// Whether the face at `at` waits for the time of its replay's next turn, or no face is
-    /// there: one [`Self::owing_faces`] leaves out.
-    #[cfg(not(wz_told_at_once))]
-    fn waits_turn(&self, at: usize) -> bool;
 
     /// Whether the face at `at` is up, takes changes and is owed something of the declarations: a
     /// turn of a replay under way, a change, or the end of its transfer. None is once the engine's
@@ -781,7 +772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // under the same take: left to a later one, the row would stand owed, and a write that
             // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if self.tell_owed_faces(legs, None).0 {
+            if self.tell_owed_faces(legs, None) {
                 return true;
             }
         }
@@ -1144,13 +1135,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(
-        &mut self,
-        legs: &mut Legs<'_, C, L, Abi>,
-        now_ms: Option<u64>,
-    ) -> (bool, super::ToldFaces) {
+    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: Option<u64>) -> bool {
         if legs.lends_no_link() {
-            return (false, self.owing_faces());
+            return false;
         }
         let whole = legs.whole();
         let held = legs.take_held_own();
@@ -1176,21 +1163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = legs.own(at, &wire, &mut None);
             }
         }
-        // A face's write moves what its own place owes alone, so the faces left owing are among
-        // those written, read again without a walk of the marks.
-        let mut owing = super::ToldFaces::NONE;
-        for at in faces.places() {
-            if self.owes_changes(at) && !self.waits_turn(at) {
-                owing.set(at);
-            }
-        }
-        #[cfg(test)]
-        assert_eq!(
-            owing,
-            self.owing_faces(),
-            "the faces left owing are not those a walk of the marks finds"
-        );
-        (refused, owing)
+        refused
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1246,18 +1219,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn owing_faces(&mut self) -> super::ToldFaces {
         let mut owing = self.owing_changes();
         for at in owing.places() {
-            if self.waits_turn(at) {
+            let waits = self
+                .faces
+                .place(at)
+                .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some());
+            if waits {
                 owing.clear(at);
             }
         }
         owing
-    }
-
-    #[cfg(not(wz_told_at_once))]
-    fn waits_turn(&self, at: usize) -> bool {
-        self.faces
-            .place(at)
-            .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some())
     }
 }
 

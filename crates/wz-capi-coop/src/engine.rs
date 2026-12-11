@@ -16911,8 +16911,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let (refused, owing) = core.tell_owed_faces(legs, None);
-        legs.stand_behind(self.note_owed(core, owing));
+        let refused = core.tell_owed_faces(legs, None);
+        legs.stand_behind(self.note_owing(core));
         refused
     }
 

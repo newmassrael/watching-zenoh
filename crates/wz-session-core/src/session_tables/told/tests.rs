@@ -221,7 +221,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     ];
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables
-            .next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table))
+            .next_declared::<Said<'_>>(from, LINK, |at| at, |table, _| wanted(table))
             .map(|(row, _)| row)
     };
     let mut from = 0;
@@ -1000,10 +1000,11 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     );
 }
 
-/// A face is owed of the declarations only the rows marked owed: a row declared with no mark is
-/// owed to no face until a declaration marks it or a forget of the face marks every row that
-/// stands. The CONTROL is the marked row owed. Turned red by `owe_row` marking nothing, by a walk
-/// that reads rows not marked, or by `forget_told` leaving the rows that stand unmarked.
+/// A write of what a face is owed steps to the places marked owed: a row declared with no mark
+/// before the one marked is passed over until a forget of the face marks every place. The
+/// CONTROL is the marked row owed. Turned red by `owe_row` marking nothing, by a walk that does
+/// not step to the marked places (`skip` of `next_declared`), or by `forget` leaving the
+/// places unmarked.
 #[test]
 fn a_face_is_owed_the_rows_marked_owed_alone() {
     let mut tables: Tables = of_build();
