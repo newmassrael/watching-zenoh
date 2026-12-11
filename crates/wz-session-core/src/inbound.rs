@@ -2846,9 +2846,9 @@ fn judge_stepped_chain<'a>(
 }
 
 /// Where the Close, the KeepAlive or the transport OAM at the front of `bytes` ends, read by its
-/// document's view with the refusals [`parse_inbound_consuming`] answers for it, and none of it
-/// decoded into an owned message: the walk of a group datagram asks only how far to step past a
-/// message it has already dispatched. `None` for every other message, whose extent the caller
+/// document's view with the refusals a participant answers for it, and none of it decoded into an
+/// owned message: the walk of a group datagram asks only how far to
+/// step past a message it has already dispatched, and ends at one the session refuses. `None` for every other message, whose extent the caller
 /// reads itself. A build with the session's reader of a control message (`read_control`) steps
 /// past these by that reader, the one its links read them with, and so compiles no second read of
 /// them for its groups.
@@ -2864,8 +2864,13 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
     let mid = bytes.first().map(|header| header & 0x1F)?;
     let read = match mid {
         wire_const::T_MID_CLOSE => extent_of(bytes, |cursor| {
-            let view =
-                cursor.read_frame(|reader| TransportCloseView::read_with(reader, &mut Observer))?;
+            let mut hook = crate::ext_admit::transport_read_hook(
+                crate::ext_admit::ChainRules::BUILD,
+                wire_const::T_MID_CLOSE,
+            );
+            let view = cursor
+                .read_frame(|reader| TransportCloseView::read_with(reader, &mut hook))
+                .map_err(|error| hook.named(InboundParseError::Codec(error)))?;
             judge_stepped_chain(
                 wire_const::T_MID_CLOSE,
                 crate::ext_view::walked(view.extensions.as_option()),
@@ -2873,8 +2878,13 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         }),
         #[cfg(feature = "codec-keep-alive")]
         wire_const::T_MID_KEEP_ALIVE => extent_of(bytes, |cursor| {
+            let mut hook = crate::ext_admit::transport_read_hook(
+                crate::ext_admit::ChainRules::BUILD,
+                wire_const::T_MID_KEEP_ALIVE,
+            );
             let view = cursor
-                .read_frame(|reader| TransportKeepAliveView::read_with(reader, &mut Observer))?;
+                .read_frame(|reader| TransportKeepAliveView::read_with(reader, &mut hook))
+                .map_err(|error| hook.named(InboundParseError::Codec(error)))?;
             judge_stepped_chain(
                 wire_const::T_MID_KEEP_ALIVE,
                 crate::ext_view::walked(view.extensions.as_option()),
