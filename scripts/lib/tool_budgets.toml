@@ -1016,6 +1016,14 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."perf_landings.py"]
+mem_mb = 512
+where = "local"
+
+[tool."perf_landings.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."pico_ceiling_gate.py"]
 mem_mb = 512
 where = "local"

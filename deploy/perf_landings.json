@@ -1,0 +1,5 @@
+{
+  "about": "What main's landings owe in performance, written by scripts/lib/perf_landings.py after each landing and never by hand but for `accepted` and `owner`: each row a figure of one board (a count of instructions, or a cost ratio of a time, a rate, CPU or memory against the reference of the same run) that the landing named made worse, from `before` to `after`, the part the two readings prove; `since` when the worsening could not be given to one landing, `lost` when wz lost a repetition of the cell. A later reading proven better takes the part off the top. docs/pico-perf-matrix.md section 7.",
+  "schema": "wz-perf-landings/1",
+  "owed": []
+}

@@ -6322,6 +6322,11 @@ layer_c0hb_host_bench_gates() {
     # cells read, the settings that refuse, the tolerance and its floor, over synthetic runs. The runs are any
     # build host's, under callgrind.
     _runci_leg opcount_agree.selftest -- python3 scripts/host-bench/opcount_agree.py --selftest
+    # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
+    # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
+    # the sheriff over a made-up repository, and the committed register with every board's command. No run.
+    _runci_leg perf_landings.selftest -- python3 scripts/lib/perf_landings.py --selftest >/dev/null
+    _runci_leg perf_landings --after perf_landings.selftest -- python3 scripts/lib/perf_landings.py --check
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
