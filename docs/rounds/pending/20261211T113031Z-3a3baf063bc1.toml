@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land transfer step 10: a receiver judges an incoming transfer, keep or reject with a closed reason, within a judge deadline.
+'''
+changes = '''
+- feat(app-frame): Answer a refused offer with the result of its cause.
+- test(capi-pico): Compile zext.h whole in the transfer-endpoint leg.
+- feat(session-core): Hold a transfer offered while the program judges it.
+- chore(codegen): Regenerate the receiving chart with its deciding state.
+- feat(app-frame): Let the program judge a transfer offered.
+- build(abi): Read reserved bytes given names as an addition.
+- test(capi-pico): Keep the whole-header compile apart as host-layer.
+- feat(session-core): Hold a message whole while the program judges it.
+- chore(codegen): Regenerate the receiving chart with its judging state.
+- feat(app-frame): Let the program judge a message received whole.
+- feat(capi-pico): Judge a message received whole through the C door.
+'''
+verification = '''
+- Size verdict 3a3baf063b vs 0e1565d858: nostd +0, api +0, pdef +0. capi_abi_baseline_gate --check PASS (38 baselines); transfer tests 15+97+21 passed by name; chart regenerated with bx regen-codegen (87572978f9).
+'''
+carry = '''
+- None.
+'''
