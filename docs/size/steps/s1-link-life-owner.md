@@ -520,13 +520,13 @@ The look's growth is what keeps the step below its estimate in the images with `
 2. `Timing::idle_wait_after` folds into `Timing::idle_wait`, its one caller; its `clock_now`
    parameter and clock closure go with the reading they served. `EngineState::idle_wait` reads the
    clock only for the bound of a due, as now.
-3. S1R-5b, after S1R-5a lands: `kept_turn` folded into `turn_rows`, kept only where it measures
-   smaller: a pass the kept set served walks the set's faces (`KeptWaits::owns`) through the same
-   quiet step a whole pass makes of a quiet face (`row_turn` with the pass's `QuietPass`), and
-   both end by one tail (`settle_pass`, the steady reading, `goes_on`, `end_pass`). A face the
-   set no longer finds as the pass left it turns the next pass whole, as now (`turned_whole`).
+3. S1R-5b: `kept_turn` folded into `turn_rows`, kept because it measures smaller: a pass the
+   kept set served steps the set's faces (`KeptWaits::owns`) in `turn_rows` ahead of the walk,
+   which it skips, and both end by one tail (`settle_pass`, the steady reading, `goes_on`,
+   `end_pass`). A face the set no longer finds as the pass left it turns the next pass whole, as
+   now (`turned_whole`). With one caller left, `end_pass` is inlined into `pump`.
 
-Tests (S1R-5a): wz-runtime-coop `faces`' wait tests, the two that handed the wait a clock to
+Tests (S1R-5a, and the kept set's for S1R-5b): wz-runtime-coop `faces`' wait tests, the two that handed the wait a clock to
 read a dial's next look rewritten to hand it the bound the row gives
 (`a_reads_sleep_ends_at_its_bound_to_the_microsecond`,
 `a_read_sleeps_its_bound_whatever_its_faces_lives_and_does_not_wait_on_held_input`, and the
@@ -542,7 +542,9 @@ api only, 150 to 500).
 
 Measured, S1R-5a at `f19e2fbd49` against S1R-4's `7a011ec046`, both on `40ec2df858`
 (`scripts/size-verdict.sh`): `Session::link_wait` -399 B nostd, -348 B pdef, -448 B api, no
-other body moved; the tip against `40ec2df858` is nostd -447, pdef -688, api -683.
+other body moved. S1R-5b at `0c68c9e083` against `f19e2fbd49`: nostd 0, pdef -374
+(`end_pass` -510 inlined, `pump` +136), api -513 (`end_pass` -510, `pump` -3). The tip
+against `40ec2df858` is nostd -447, pdef -1,062, api -1,196.
 
 ### 8.11 The row's one turn: what a kind's arm is handed
 
