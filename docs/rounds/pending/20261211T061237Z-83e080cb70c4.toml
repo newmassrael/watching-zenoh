@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The transport keeps only what the engine reads, and the size register records T2.
+'''
+changes = '''
+- refactor(coop): Drop what the transport only named or passed on.
+- docs(size): State how e2d's T2-3, T2-4 and T2-5 ended.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
