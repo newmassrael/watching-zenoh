@@ -2055,8 +2055,6 @@ unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
     let _ = &config;
     #[cfg(feature = "accept-cookie")]
     state_policy(config, c"handshake-cookie", c"stateless");
-    #[cfg(feature = "advanced-miss-self-retract")]
-    state_policy(config, c"advanced-miss-self-retract", c"on");
     #[cfg(feature = "advanced-node-clock")]
     state_policy(config, c"advanced-node-clock", c"on");
     #[cfg(feature = "advanced-source-retention")]
@@ -6196,7 +6194,6 @@ static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_
         feature = "entity-link-table",
         feature = "key-set-closed",
         feature = "accept-cookie",
-        feature = "advanced-miss-self-retract",
         feature = "advanced-node-clock",
         feature = "advanced-source-retention",
         feature = "advanced-time-grammar",

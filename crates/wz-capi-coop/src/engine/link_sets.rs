@@ -25,7 +25,7 @@ use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::QueryAsk;
 
 use super::registry::FaceRow;
 
@@ -246,36 +246,36 @@ pub(super) fn refused_of_publish(
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
 /// states a set; then a target node in a build without `get-to-peer`, and a target's fallback to
 /// its groups in a build that joins none; then a report of the sends link by link in a build
-/// without `link-report`, whose options can hold one where another crate of the graph builds the
+/// without `link-report`, whose asks can hold one where another crate of the graph builds the
 /// session core's `link-report`. A target is a zid by its type, so one that names no node's
 /// identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
-    opts: &QueryOptionsOf<'_>,
+    query: &QueryAsk<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
     #[cfg(feature = "link-sets")]
-    let links_refused = opts.links.is_restricted() && refuses_links();
+    let links_refused = query.links.is_restricted() && refuses_links();
     #[cfg(not(feature = "link-sets"))]
     let links_refused = {
         let _ = refuses_links;
-        opts.links.is_restricted()
+        query.links.is_restricted()
     };
     if links_refused {
         return Err(StatementNotHonoured::Links);
     }
-    if cfg!(not(feature = "get-to-peer")) && opts.target_peer.is_some() {
+    if cfg!(not(feature = "get-to-peer")) && query.target_peer.is_some() {
         return Err(StatementNotHonoured::TargetPeer);
     }
     // A node no link reaches is asked of its groups only where the session joins groups: a build
     // without them would ask nobody, which is not what the call stated.
     if cfg!(not(feature = "group"))
-        && opts.target_peer.is_some()
-        && opts.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
+        && query.target_peer.is_some()
+        && query.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
     {
         return Err(StatementNotHonoured::TargetPeer);
     }
-    if cfg!(not(feature = "link-report")) && opts.states_link_report() {
+    if cfg!(not(feature = "link-report")) && query.states_link_report() {
         return Err(StatementNotHonoured::LinkReport);
     }
     Ok(())
@@ -382,11 +382,14 @@ mod tests {
     fn a_querys_set_is_refused_only_where_the_session_honours_none() {
         let one = LinkRestriction::only([1]).expect("one slot");
         assert_eq!(
-            refused_of_query(&QueryOptionsOf::default(), || true),
+            refused_of_query(&QueryAsk::PLAIN, || true),
             Ok(()),
             "CONTROL"
         );
-        let limited = QueryOptionsOf::default().with_links(one);
+        let limited = QueryAsk {
+            links: one,
+            ..QueryAsk::PLAIN
+        };
         assert_eq!(refused_of_query(&limited, || false), Ok(()));
         assert_eq!(
             refused_of_query(&limited, || true),
@@ -394,9 +397,13 @@ mod tests {
         );
         #[cfg(not(feature = "get-to-peer"))]
         assert_eq!(
-            refused_of_query(&QueryOptionsOf::default().with_target_peer([0xc3]), || {
-                false
-            }),
+            refused_of_query(
+                &QueryAsk {
+                    target_peer: Some([0xc3].into()),
+                    ..QueryAsk::PLAIN
+                },
+                || false
+            ),
             Err(StatementNotHonoured::TargetPeer)
         );
     }
@@ -412,7 +419,10 @@ mod query_target_refusals {
     /// `get-to-peer` honours, or one that lets it through a build that cannot address it.
     #[test]
     fn a_query_to_a_node_is_refused_only_where_the_build_cannot_address_it() {
-        let named = QueryOptionsOf::default().with_target_peer([0xc3, 0x01]);
+        let named = QueryAsk {
+            target_peer: Some([0xc3, 0x01].into()),
+            ..QueryAsk::PLAIN
+        };
         let honoured = refused_of_query(&named, || false);
         if cfg!(feature = "get-to-peer") {
             assert_eq!(honoured, Ok(()), "addressed where the build can");
@@ -420,7 +430,7 @@ mod query_target_refusals {
             assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
         }
         assert_eq!(
-            refused_of_query(&QueryOptionsOf::default(), || true),
+            refused_of_query(&QueryAsk::PLAIN, || true),
             Ok(()),
             "CONTROL: a query to every node"
         );
@@ -433,16 +443,21 @@ mod query_target_refusals {
     #[test]
     fn a_fallback_to_the_groups_is_refused_where_the_build_joins_none() {
         use wz_session_core::peer_target::NodeFallback;
-        let falls_back = QueryOptionsOf::default()
-            .with_target_peer([0xc3, 0x01])
-            .with_node_fallback(NodeFallback::Groups);
+        let falls_back = QueryAsk {
+            target_peer: Some([0xc3, 0x01].into()),
+            node_fallback: NodeFallback::Groups,
+            ..QueryAsk::PLAIN
+        };
         let honoured = refused_of_query(&falls_back, || false);
         if cfg!(all(feature = "get-to-peer", feature = "group")) {
             assert_eq!(honoured, Ok(()), "asked where the build can");
         } else {
             assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
         }
-        let unnamed = QueryOptionsOf::default().with_node_fallback(NodeFallback::Groups);
+        let unnamed = QueryAsk {
+            node_fallback: NodeFallback::Groups,
+            ..QueryAsk::PLAIN
+        };
         assert_eq!(
             refused_of_query(&unnamed, || false),
             Ok(()),
@@ -474,7 +489,10 @@ mod query_target_refusals {
             fn settle(&self, _: usize, _: LinkOutcome) {}
         }
 
-        let stated = QueryOptionsOf::default().with_link_report(&Nothing);
+        let stated = QueryAsk {
+            link_report: Some(&Nothing),
+            ..QueryAsk::PLAIN
+        };
         assert_eq!(refused_of_query(&stated, || true), Ok(()));
         assert_eq!(refused_of_query(&stated, || false), Ok(()));
     }

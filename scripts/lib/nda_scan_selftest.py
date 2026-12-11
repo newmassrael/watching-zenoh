@@ -172,7 +172,7 @@ def main() -> int:
     expect("repo list blocks beside a home list",
            scan_located(word, "!acknowledged-empty\n", "has secretword here\n"), 1, "BLOCKED")
     expect("no list refuses and names the home place",
-           scan_located(None, None, "plain\n"), 1, ".config/watching-zenoh/nda-terms.txt")
+           scan_located(None, None, "plain\n"), 2, ".config/watching-zenoh/nda-terms.txt")
 
     # A diff that only DELETES the vocabulary is a scrub and must go through.
     expect("deleting an id passes", scan(shape, "a\nsee TKT-1234\n", "a\nsee the round\n"), 0)
@@ -206,17 +206,18 @@ def main() -> int:
     expect("patterns only, clean", scan(shape, "a\n", "a\nnothing\n"), 0, "1 term(s)")
 
     # An uncompilable pattern matches nothing and would green every push, which
-    # is the failure this gate exists to refuse: it must REFUSE, not pass.
-    expect("bad pattern refuses", scan("re:(\n", "a\n", "a\nTKT-1\n"), 1, "not a valid")
+    # is the failure this gate exists to refuse: it must REFUSE, not pass, and say (2) that the
+    # list, which is the machine's, is what is wrong and not the range.
+    expect("bad pattern refuses", scan("re:(\n", "a\n", "a\nTKT-1\n"), 2, "not a valid")
     # An EMPTY pattern is the opposite failure: it matches every line, so it
     # would block every push and get the list ripped out.
-    expect("empty pattern refuses", scan("re:\n", "a\n", "a\nb\n"), 1, "would match every line")
+    expect("empty pattern refuses", scan("re:\n", "a\n", "a\nb\n"), 2, "would match every line")
     # One bad pattern among good ones still refuses: the list is one input.
-    expect("bad pattern among good refuses", scan(word + "re:(\n", "a\n", "a\nb\n"), 1, "not a valid")
+    expect("bad pattern among good refuses", scan(word + "re:(\n", "a\n", "a\nb\n"), 2, "not a valid")
 
     # The list itself: absent refuses, declared-empty passes -- as before.
     expect("declared empty passes", scan("!acknowledged-empty\n", "a\n", "a\nTKT-1\n"), 0)
-    expect("comments only refuses", scan("# nothing\n", "a\n", "a\nb\n"), 1)
+    expect("comments only refuses", scan("# nothing\n", "a\n", "a\nb\n"), 2)
 
     # The message door the commit-msg hook calls, so the refusal comes at commit
     # time and not as a stranded commit at push time.

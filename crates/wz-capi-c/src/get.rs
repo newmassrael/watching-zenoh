@@ -1088,10 +1088,11 @@ pub(crate) fn issue_get(
     if let Some(never) = value {
         match never {}
     }
+    let query = opts.ask();
     let ask = wz_capi_port::GetAsk {
         keyexpr: &keyexpr,
         wire: &wz_capi_port::WireKey::literal(),
-        of: wz_capi_port::GetOf::Query(&opts),
+        of: wz_capi_port::GetOf::Query(&query),
     };
     // Named by the trait: the cooperative engine has a get of its own beside the port's.
     let issued = SessionApi::get(engine, ask, token.map(TokenRef::shared), callback);
@@ -1144,7 +1145,7 @@ fn issue_shm_get(
     let issued = engine.get_shm_on_wire(
         keyexpr,
         &wz_capi_port::WireKey::literal(),
-        &opts,
+        &opts.ask(),
         value,
         token.map(TokenRef::shared),
         callback,

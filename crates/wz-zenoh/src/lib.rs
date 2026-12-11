@@ -74,7 +74,8 @@ pub const GIT_VERSION: &str = env!("WZ_ZENOH_GIT_VERSION");
 /// The features this build was compiled with, each as ` zenoh/<feature>`, as upstream's constant
 /// lists them (`zenoh/src/lib.rs` @ `pub const FEATURES`): upstream's that this crate declares, and
 /// the engine its sessions run on (`engine-tokio`, `engine-coop`; `build.rs` runs the tokio one
-/// where both are on).
+/// where both are on). Hidden from the documentation, as upstream's is.
+#[doc(hidden)]
 pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
     prefix = "zenoh",
     features = [

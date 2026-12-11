@@ -46,7 +46,7 @@ use crate::dial::HostWalk;
 use crate::link_cells::{CellRef, CountKind, FaceHeld, FaceParts, OneTask};
 use crate::session_drive::{
     CloseTurn, DynLink, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
@@ -2834,28 +2834,29 @@ pub enum IdleWait {
     None,
     /// The next input of any of these links, or the next connection on any of these ports, or
     /// room on a link that asks for it as well, or a wake of their stack's waited on beside them,
-    /// for at most `ms` milliseconds.
+    /// for at most `us` microseconds.
     Input {
         /// The links, ports and wakes waited on, kept whole across the wait, which moves those it
         /// found ready to the front.
         on: Vec<LinkWait>,
-        /// The longest the wait takes; `0` is a look that waits for nothing.
-        ms: u32,
+        /// The longest the wait takes, in microseconds of the session's clock, converted only by
+        /// the stack that waits ([`LinkWaits::wait`]); `0` is a look that waits for nothing.
+        us: u64,
         /// How many of `on`, from its first, the wait found ready ([`IdleWait::found`]): every
         /// entry until the wait is made, as a look that waited for nothing reads every one.
         found: usize,
     },
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
-    /// most this many milliseconds.
-    Sleep(u32),
+    /// most this many microseconds.
+    Sleep(u64),
 }
 
 impl IdleWait {
-    /// A wait on `on` for at most `ms` milliseconds, not made yet: every entry counts as found
+    /// A wait on `on` for at most `us` microseconds, not made yet: every entry counts as found
     /// until it is.
-    pub fn on(on: Vec<LinkWait>, ms: u32) -> Self {
+    pub fn on(on: Vec<LinkWait>, us: u64) -> Self {
         let found = on.len();
-        IdleWait::Input { on, ms, found }
+        IdleWait::Input { on, us, found }
     }
 
     /// The entries the wait found ready (its `found`): every entry of a wait not
@@ -2868,28 +2869,28 @@ impl IdleWait {
     }
 
     /// Wait on the links and ports with `waits`, the waits of their stack
-    /// ([`SessionLinks::waits`]), sleeping with `sleep` (milliseconds) where there is nothing to
+    /// ([`SessionLinks::waits`]), sleeping with `sleep` (microseconds) where there is nothing to
     /// wait on. The wait keeps the buffer it was made in whole, for the reader to tell what it
     /// found ([`LinkSupervisor::seen`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
     /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
     /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
     /// a session's open and each of its reads wait.
     #[inline(never)]
-    pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u32)) {
+    pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u64)) {
         match self {
             IdleWait::None => {}
-            IdleWait::Input { on, ms, found } => {
+            IdleWait::Input { on, us, found } => {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
-                    *found = waits.wait_ready(on, *ms).min(on.len());
+                    *found = waits.wait_ready(on, *us).min(on.len());
                 }
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 {
-                    waits.wait(on, *ms);
+                    waits.wait(on, *us);
                     *found = on.len();
                 }
             }
-            IdleWait::Sleep(ms) => sleep(*ms),
+            IdleWait::Sleep(us) => sleep(*us),
         }
     }
 }
@@ -4677,7 +4678,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         waits
     }
 
-    /// What a read waits for, for at most `most` milliseconds: the input of every link that
+    /// What a read waits for, for at most `most_us` microseconds of the session's clock, the
+    /// unit every bound it is read off is in: the input of every link that
     /// holds none already and gives a wait, a connection on every port that gives one, and
     /// `others` after them; no wait at all when a link holds input. A link that owes its stack the
     /// rest of a frame is waited on for room as well. A link that waits in its own loop, or a port
@@ -4697,7 +4699,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         &mut self,
         room: &mut WaitRoom,
         faces: WaitedFaces<'_, P, R>,
-        most: u32,
+        most_us: u64,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
         beside: Option<LinkWait>,
@@ -4707,8 +4709,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // again after a tick rather than gather into a buffer of the heap.
         let Some(mut waits) = room.waits.take() else {
             debug_assert!(false, "a wait gathered in the room was not put back");
-            return if most > 0 {
-                IdleWait::Sleep(most.min(1))
+            return if most_us > 0 {
+                IdleWait::Sleep(most_us.min(LOOK_US))
             } else {
                 IdleWait::None
             };
@@ -4719,7 +4721,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // than grow the buffer after the open.
         let mut look_again = false;
         let mut own_loop = false;
-        let mut dial_left_ms: Option<u64> = None;
+        let mut dial_left_us: Option<u64> = None;
         let mut now = None;
         let mut read_now = || *now.get_or_insert_with(&mut *now_us);
         let WaitedFaces { table, lent } = faces;
@@ -4734,8 +4736,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 _ => life.wake_at(read_now()),
             });
             if let Some(wake_us) = wake {
-                let left_ms = wake_us.saturating_sub(read_now()).saturating_div(1000);
-                dial_left_ms = Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
+                let left_us = wake_us.saturating_sub(read_now());
+                dial_left_us = Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
             }
             // A face waiting, dialling or standing by brings no input of its own: its time, read
             // above, is what wakes the read for it.
@@ -4762,8 +4764,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
                             if let Some(left_ms) = wire.step_due_ms() {
                                 holds |= left_ms == 0;
-                                dial_left_ms =
-                                    Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
+                                let left_us = left_ms.saturating_mul(1_000);
+                                dial_left_us =
+                                    Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
                             }
                             // A link whose reader stopped reading it is woken by its room alone:
                             // the input it holds stays unread until the room lets the reader
@@ -4812,7 +4815,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // input.
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             if let Some(left_ms) = listening.listener.step_due_ms() {
-                dial_left_ms = Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
+                let left_us = left_ms.saturating_mul(1_000);
+                dial_left_us = Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
             }
             let on = listening.listener.input_wait();
             let was = listening.on;
@@ -4862,25 +4866,22 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        let most = match dial_left_ms {
-            Some(left) => u32::try_from(left).map_or(most, |left| left.min(most)),
-            None => most,
-        };
+        let most = dial_left_us.map_or(most_us, |left| left.min(most_us));
         // A sleeping port's wake, waited on beside the links, ends the wait for it.
         #[cfg(feature = "listen")]
         let port_sleeps = asleep;
         #[cfg(not(feature = "listen"))]
         let port_sleeps = false;
-        let ms = match (waits.is_empty(), look_again) {
+        let us = match (waits.is_empty(), look_again) {
             // A port that gives no wait is looked at again after a bounded sleep.
-            (true, true) if most > 0 => Some(most.min(1)),
-            (true, _) => match dial_left_ms {
+            (true, true) if most > 0 => Some(most.min(LOOK_US)),
+            (true, _) => match dial_left_us {
                 Some(_) if most > 0 => Some(most),
                 _ if port_sleeps && most > 0 => Some(most),
                 _ => None,
             },
             (false, _) if most > 0 => Some(if own_loop || look_again {
-                most.min(1)
+                most.min(LOOK_US)
             } else {
                 most
             }),
@@ -4889,17 +4890,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             (false, _) => Some(0),
         };
         // A sleep a wake beside it ends is a wait on the wake.
-        if let (Some(_), Some(wake)) = (ms, beside) {
+        if let (Some(_), Some(wake)) = (us, beside) {
             // Refused, the wait still ends at its bound, which is no longer than the sleep.
             put_wait(&mut waits, wake);
         }
-        match ms {
-            Some(ms) if !waits.is_empty() => IdleWait::on(waits, ms),
+        match us {
+            Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
             // A wait that takes no buffer leaves it in the room.
-            ms => {
+            us => {
                 waits.clear();
                 room.waits = Some(waits);
-                ms.map_or(IdleWait::None, IdleWait::Sleep)
+                us.map_or(IdleWait::None, IdleWait::Sleep)
             }
         }
     }
@@ -5069,7 +5070,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         let CloseDrain {
             waits,
             now_us,
-            sleep_ms,
+            sleep_us,
         } = drain;
         loop {
             let now = now_us();
@@ -5077,7 +5078,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let mut first_due = None::<u64>;
             let mut look = false;
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
-            let mut step_ms = None::<u64>;
+            let mut step_us = None::<u64>;
             for wire in faces
                 .placed()
                 .filter_map(|(_, place)| place.face.link().wire())
@@ -5091,7 +5092,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         }
                         #[cfg(all(feature = "quic", not(feature = "session-slot")))]
                         if let Some(ms) = wire.step_due_ms() {
-                            step_ms = Some(step_ms.map_or(ms, |first: u64| first.min(ms)));
+                            let us = ms.saturating_mul(1_000);
+                            step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
                         }
                     }
                     CloseTurn::Held => look = true,
@@ -5101,20 +5103,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let Some(due) = first_due else {
                 return;
             };
-            // Rounded up, so a wait does not end short of the due and turn once more for nothing.
-            let left_ms =
-                u32::try_from(due.saturating_sub(now).div_ceil(1_000)).unwrap_or(u32::MAX);
+            let left_us = due.saturating_sub(now);
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
-            let left_ms = step_ms.map_or(left_ms, |ms| {
-                left_ms.min(u32::try_from(ms).unwrap_or(u32::MAX))
-            });
+            let left_us = step_us.map_or(left_us, |us| left_us.min(us));
             let bound = if look {
-                left_ms.min(u32::try_from(DIAL_LOOK_MS).unwrap_or(u32::MAX))
+                left_us.min(DIAL_LOOK_MS.saturating_mul(1_000))
             } else {
-                left_ms
+                left_us
             };
             if on.is_empty() {
-                sleep_ms(bound);
+                sleep_us(bound);
             } else {
                 waits.wait(&on, bound);
             }
@@ -5123,15 +5121,15 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 }
 
 /// What the end of a session drains its links' closes with (`LinkSupervisor::end_faces`): the
-/// waits of its stack, its clock in microseconds, and a sleep in milliseconds for a wait on links
+/// waits of its stack, its clock in microseconds, and a sleep in microseconds for a wait on links
 /// none of which names a handle.
 pub struct CloseDrain<'a, W> {
     /// The waits of the session's stack.
     pub waits: &'a W,
     /// The session's clock, in microseconds.
     pub now_us: &'a mut dyn FnMut() -> u64,
-    /// A sleep of the given milliseconds.
-    pub sleep_ms: &'a mut dyn FnMut(u32),
+    /// A sleep of the given microseconds.
+    pub sleep_us: &'a mut dyn FnMut(u64),
 }
 
 #[cfg(test)]
@@ -5521,7 +5519,7 @@ mod tests {
         fn idle_wait(
             &mut self,
             _: &(),
-            most: u32,
+            most: u64,
             now_us: &mut dyn FnMut() -> u64,
             others: impl IntoIterator<Item = LinkWait>,
             beside: Option<LinkWait>,
@@ -5558,7 +5556,7 @@ mod tests {
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
                 now_us: &mut || 0,
-                sleep_ms: &mut |_| {},
+                sleep_us: &mut |_| {},
             };
             self.links
                 .end_faces(&mut self.table, tells_peers, drain, each);
@@ -5999,9 +5997,9 @@ mod tests {
     impl LinkWaits for NoneReady {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
 
-        fn wait_ready(&self, _on: &mut [LinkWait], _timeout_ms: u32) -> usize {
+        fn wait_ready(&self, _on: &mut [LinkWait], _timeout_us: u64) -> usize {
             0
         }
 
@@ -6657,9 +6655,9 @@ mod tests {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         for (due_ms, bound) in [
-            (None, Some(10)),
-            (Some(4), Some(4)),
-            (Some(25), Some(10)),
+            (None, Some(10_000)),
+            (Some(4), Some(4_000)),
+            (Some(25), Some(10_000)),
             (Some(0), None),
         ] {
             let task = local.spawn_local(async { DriverOutcome::Terminated });
@@ -6674,15 +6672,15 @@ mod tests {
             let wait = links.idle_wait(
                 room,
                 WaitedFaces::beside(&*table, LentRows::of(&[0])),
-                10,
+                10_000,
                 &mut || 0u64,
                 core::iter::empty(),
                 None,
             );
             match bound {
                 Some(bound) => assert!(
-                    matches!(wait, IdleWait::Input { ms, ref on, .. }
-                        if ms == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                    matches!(wait, IdleWait::Input { us, ref on, .. }
+                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
                     "a timer due in {due_ms:?}"
                 ),
                 None => assert!(
@@ -6773,12 +6771,17 @@ mod tests {
                 None,
             )
             .expect("the port is bound");
-        for (due_ms, bound) in [(None, 10), (Some(4), 4), (Some(25), 10), (Some(0), 0)] {
+        for (due_ms, bound) in [
+            (None, 10_000),
+            (Some(4), 4_000),
+            (Some(25), 10_000),
+            (Some(0), 0),
+        ] {
             due.set(due_ms);
-            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
             assert!(
-                matches!(wait, IdleWait::Input { ms, ref on, .. }
-                    if ms == bound && *on == [LinkWait::input(WaitOn::Socket(9))]),
+                matches!(wait, IdleWait::Input { us, ref on, .. }
+                    if us == bound && *on == [LinkWait::input(WaitOn::Socket(9))]),
                 "a timer due in {due_ms:?}"
             );
             faces.waited(wait);
@@ -6915,7 +6918,7 @@ mod tests {
                     None,
                 )
                 .expect("the port is bound");
-            let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let mut wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
             assert!(
                 matches!(&wait, IdleWait::Input { on, .. }
                     if *on == [LinkWait::input(WaitOn::Socket(9))]),
@@ -6924,7 +6927,7 @@ mod tests {
             wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
             faces.waited(wait);
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
             let expected = if starts {
                 LinkWait::input_or_room(WaitOn::Socket(9))
             } else {
@@ -6969,7 +6972,7 @@ mod tests {
                     None,
                 )
                 .expect("the port is bound");
-            let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let mut wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
             wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
             faces.waited(wait);
             assert!(faces.ports_to_ask(), "the wait found the port ready");
@@ -7075,21 +7078,21 @@ mod tests {
                 faces.links.wake_links_with(core::task::Waker::from(tally));
             }
             let wake = LinkWait::input(WaitOn::Wake(0));
-            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], Some(wake));
-            let ms = match &wait {
-                IdleWait::Input { on, ms, .. } if *on == [wake] => Some(*ms),
+            let wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], Some(wake));
+            let us = match &wait {
+                IdleWait::Input { on, us, .. } if *on == [wake] => Some(*us),
                 _ => None,
             };
             faces.waited(wait);
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
             if woken {
-                assert_eq!(ms, Some(10), "the read waits its bound for the wake");
+                assert_eq!(us, Some(10_000), "the read waits its bound for the wake");
                 assert!(!faces.ports_to_ask(), "a sleeping port is no port to ask");
                 assert_eq!(asked.get(), 0, "and is asked for nothing");
             } else {
                 assert_eq!(
-                    ms,
-                    Some(1),
+                    us,
+                    Some(1_000),
                     "CONTROL: a port with no wake is looked at again"
                 );
                 assert!(faces.ports_to_ask(), "CONTROL: and asked at every look");
@@ -7193,15 +7196,15 @@ mod tests {
     #[derive(Default)]
     struct Asked {
         entries: core::sync::atomic::AtomicUsize,
-        ms: core::sync::atomic::AtomicU32,
+        us: core::sync::atomic::AtomicU64,
     }
 
     impl LinkWaits for Asked {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
             self.entries.store(on.len(), Ordering::Relaxed);
-            self.ms.store(timeout_ms, Ordering::Relaxed);
+            self.us.store(timeout_us, Ordering::Relaxed);
         }
 
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
@@ -7607,13 +7610,13 @@ mod tests {
     impl LinkWaits for RoomTicks {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
             self.waits.fetch_add(1, Ordering::SeqCst);
             if on.iter().any(|wait| wait.input || !wait.room) {
                 self.input_asked.store(true, Ordering::SeqCst);
             }
             self.clock_us
-                .fetch_add(u64::from(timeout_ms.min(1)) * 1_000, Ordering::SeqCst);
+                .fetch_add(timeout_us.min(LOOK_US), Ordering::SeqCst);
         }
 
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
@@ -7655,7 +7658,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || clock.load(Ordering::SeqCst),
-            sleep_ms: &mut |_| panic!("every link names its room"),
+            sleep_us: &mut |_| panic!("every link names its room"),
         });
         assert_eq!(
             fast_seen.ended_at_us.get(),
@@ -7708,14 +7711,18 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || clock.load(Ordering::SeqCst),
-            sleep_ms: &mut |ms| {
-                slept.borrow_mut().push(ms);
-                clock.fetch_add(u64::from(ms) * 1_000, Ordering::SeqCst);
+            sleep_us: &mut |us| {
+                slept.borrow_mut().push(us);
+                clock.fetch_add(us, Ordering::SeqCst);
             },
         });
         assert_eq!(seen.ended_at_us.get(), Some(3_000));
         assert_eq!(seen.ended.get(), 1);
-        assert_eq!(*slept.borrow(), [1, 1, 1], "a look of a millisecond each");
+        assert_eq!(
+            *slept.borrow(),
+            [1_000, 1_000, 1_000],
+            "a look of a millisecond each"
+        );
         assert_eq!(
             ticks.waits.load(Ordering::SeqCst),
             0,
@@ -7755,7 +7762,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || clock.load(Ordering::SeqCst),
-            sleep_ms: &mut |_| panic!("the slower link names its room"),
+            sleep_us: &mut |_| panic!("the slower link names its room"),
         });
         assert_eq!(
             held_seen.held_turns.get(),
@@ -7795,7 +7802,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || clock.load(Ordering::SeqCst),
-            sleep_ms: &mut |_| panic!("nothing reached owes"),
+            sleep_us: &mut |_| panic!("nothing reached owes"),
         });
         assert_eq!(
             seen.held_turns.get(),
@@ -7833,7 +7840,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || clock.load(Ordering::SeqCst),
-            sleep_ms: &mut |_| panic!("the link names its room"),
+            sleep_us: &mut |_| panic!("the link names its room"),
         });
         assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
         assert_eq!(
@@ -7860,7 +7867,7 @@ mod tests {
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
             now_us: &mut || 0,
-            sleep_ms: &mut |_| panic!("no drain sleeps"),
+            sleep_us: &mut |_| panic!("no drain sleeps"),
         });
         assert_eq!(
             seen.told.get(),
@@ -11352,18 +11359,38 @@ mod tests {
                 None,
             )
             .expect("a port");
-        match faces.idle_wait(&(), 10, &mut || 0u64, [], None) {
-            IdleWait::Input { on, ms, .. } => {
+        match faces.idle_wait(&(), 10_000, &mut || 0u64, [], None) {
+            IdleWait::Input { on, us, .. } => {
                 assert_eq!(on, [LinkWait::input(WaitOn::Socket(7))]);
-                assert_eq!(ms, 10);
-                faces.waited(IdleWait::on(on, ms));
+                assert_eq!(us, 10_000);
+                faces.waited(IdleWait::on(on, us));
             }
             _ => panic!("the port's wait"),
         }
         assert!(matches!(
-            faces.idle_wait(&(), 10, &mut || 0u64, [], None),
-            IdleWait::Sleep(1)
+            faces.idle_wait(&(), 10_000, &mut || 0u64, [], None),
+            IdleWait::Sleep(1_000)
         ));
+    }
+
+    /// A read's sleep ends at the face's own time to the microsecond: a face backing off until
+    /// 5,000 µs, read at 1,500 µs, is slept on for 3,500 µs, neither short of it (a sleep that ends
+    /// early only to sleep again) nor past it. CONTROL: the face backs off until 5,000 µs. Turned
+    /// red by a bound rounded to whole milliseconds on its way to the wait.
+    #[test]
+    fn a_reads_sleep_ends_at_the_faces_time_to_the_microsecond() {
+        let mut faces = supervisor(Link::Idle, 1);
+        set_life(&mut faces, backing_off());
+        assert_eq!(
+            faces.face(0).map(|face| face.life.phase()),
+            Some(LinkPhase::Backoff { until_us: 5_000 }),
+            "CONTROL: backing off"
+        );
+        let wait = faces.idle_wait(&(), 10_000, &mut || 1_500u64, [], None);
+        assert!(
+            matches!(wait, IdleWait::Sleep(3_500)),
+            "the sleep is the 3,500 µs left of the backoff"
+        );
     }
 
     /// A read sleeps to the end of a wait to dial again, and to the next look of a dial under way
@@ -11382,7 +11409,7 @@ mod tests {
         // The wait one read makes, and how often that read asked the clock.
         let mut read = |faces: &mut Supervised<Net>| {
             reads.set(0);
-            let wait = faces.idle_wait(&(), 10, &mut now, [], None);
+            let wait = faces.idle_wait(&(), 10_000, &mut now, [], None);
             (wait, reads.get())
         };
         let mut faces = supervisor(Link::Idle, 1);
@@ -11392,7 +11419,7 @@ mod tests {
             Some(LinkPhase::Backoff { until_us: 5_000 })
         );
         assert!(
-            matches!(read(&mut faces), (IdleWait::Sleep(4), 1)),
+            matches!(read(&mut faces), (IdleWait::Sleep(4_000), 1)),
             "a face waiting to dial again"
         );
         faces.put_dial(0, dialing(None));
@@ -11401,7 +11428,7 @@ mod tests {
             life_in(&[LinkInput::Open, LinkInput::DialPending]),
         );
         assert!(
-            matches!(read(&mut faces), (IdleWait::Sleep(1), 1)),
+            matches!(read(&mut faces), (IdleWait::Sleep(1_000), 1)),
             "a dial under way is looked at again on the next look, its deadline being later"
         );
         #[cfg(feature = "listen")]
@@ -11502,10 +11529,10 @@ mod tests {
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),
                 1,
             );
-            match faces.idle_wait(&(), 10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms, .. } => {
+            match faces.idle_wait(&(), 10_000, &mut || 0u64, [group], None) {
+                IdleWait::Input { on, us, .. } => {
                     assert_eq!(on, [first, group], "owes {owes}");
-                    assert_eq!(ms, 10);
+                    assert_eq!(us, 10_000);
                 }
                 _ => panic!("a wait on the link and the group"),
             }
@@ -11546,7 +11573,7 @@ mod tests {
                 reads_stopped: stopped,
                 ..ReadFacts::default()
             });
-            match faces.idle_wait(&(), 10, &mut || 0u64, [], None) {
+            match faces.idle_wait(&(), 10_000, &mut || 0u64, [], None) {
                 IdleWait::Input { on: asked, .. } => {
                     assert_eq!(asked, [waited], "owed {owed}, stopped {stopped}");
                 }
@@ -11594,13 +11621,16 @@ mod tests {
         let seen = || (found_seen.get(), empty_seen.get(), own_seen.get());
 
         faces.waited(IdleWait::None);
-        faces.waited(IdleWait::Sleep(1));
+        faces.waited(IdleWait::Sleep(1_000));
         assert_eq!(
             seen(),
             (None, None, None),
             "a read that made no wait tells nothing"
         );
-        faces.waited(IdleWait::on(vec![LinkWait::input(WaitOn::Socket(3))], 10));
+        faces.waited(IdleWait::on(
+            vec![LinkWait::input(WaitOn::Socket(3))],
+            10_000,
+        ));
         assert_eq!(
             seen(),
             (Some(true), Some(false), None),
@@ -11625,7 +11655,7 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let first = LinkWait::input(WaitOn::Socket(3));
         let group = LinkWait::input(WaitOn::Socket(9));
-        for (room, waited, ms) in [(2, vec![first, group], 10), (1, vec![first], 1)] {
+        for (room, waited, us) in [(2, vec![first, group], 10_000), (1, vec![first], 1_000)] {
             let link = Link::Placed(waited_wire(&local, WaitOn::Socket(3), false));
             let mut faces: Supervised<Net> = Supervised::new(
                 Net,
@@ -11638,10 +11668,10 @@ mod tests {
                 room,
             )
             .expect("the heap holds the waits");
-            match faces.idle_wait(&(), 10, &mut || 0u64, [group], None) {
-                IdleWait::Input { on, ms: bound, .. } => {
+            match faces.idle_wait(&(), 10_000, &mut || 0u64, [group], None) {
+                IdleWait::Input { on, us: bound, .. } => {
                     assert_eq!(on, waited, "room {room}");
-                    assert_eq!(bound, ms, "room {room}");
+                    assert_eq!(bound, us, "room {room}");
                     assert_eq!(on.capacity(), room, "the buffer is not grown");
                 }
                 _ => panic!("a wait on the link, room {room}"),
@@ -11728,10 +11758,10 @@ mod tests {
     fn a_wait_on_links_is_the_stacks_for_the_whole_time() {
         let link = LinkWait::input(WaitOn::Socket(3));
         let asked = Asked::default();
-        let mut wait = IdleWait::on(vec![link], 10);
+        let mut wait = IdleWait::on(vec![link], 10_000);
         wait.wait(&asked, |_| panic!("no sleep"));
         assert_eq!(asked.entries.load(Ordering::Relaxed), 1);
-        assert_eq!(asked.ms.load(Ordering::Relaxed), 10);
+        assert_eq!(asked.us.load(Ordering::Relaxed), 10_000);
         assert!(matches!(wait, IdleWait::Input { ref on, .. } if *on == [link]));
     }
 
@@ -11751,11 +11781,11 @@ mod tests {
         impl LinkWaits for Counted {
             type Wake = crate::session_drive::StackWake;
 
-            fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {
                 self.plain.fetch_add(1, Ordering::Relaxed);
             }
 
-            fn wait_ready(&self, _on: &mut [LinkWait], _timeout_ms: u32) -> usize {
+            fn wait_ready(&self, _on: &mut [LinkWait], _timeout_us: u64) -> usize {
                 self.ready.fetch_add(1, Ordering::Relaxed);
                 0
             }
@@ -11767,7 +11797,7 @@ mod tests {
 
         let link = LinkWait::input(WaitOn::Socket(3));
         let stack = Counted::default();
-        let mut wait = IdleWait::on(vec![link], 10);
+        let mut wait = IdleWait::on(vec![link], 10_000);
         wait.wait(&stack, |_| panic!("no sleep"));
         let found = wait.found().to_vec();
         let IdleWait::Input { on, .. } = wait else {
@@ -11807,9 +11837,9 @@ mod tests {
         impl LinkWaits for LastOnce {
             type Wake = crate::session_drive::StackWake;
 
-            fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
 
-            fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {
+            fn wait_ready(&self, on: &mut [LinkWait], _timeout_us: u64) -> usize {
                 if self.waits.fetch_add(1, Ordering::Relaxed) > 0 {
                     return 0;
                 }
@@ -11826,7 +11856,7 @@ mod tests {
         let first = LinkWait::input(WaitOn::Socket(3));
         let last = LinkWait::input(WaitOn::Socket(5));
         let stack = LastOnce::default();
-        let mut wait = IdleWait::on(vec![first, last], 10);
+        let mut wait = IdleWait::on(vec![first, last], 10_000);
         assert_eq!(wait.found(), [first, last], "every entry before the wait");
         wait.wait(&stack, |_| panic!("no sleep"));
         assert_eq!(wait.found(), [last], "CONTROL: the entry found ready");
@@ -11866,7 +11896,7 @@ mod tests {
             )
             .expect("the port is bound");
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-        let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let mut wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
         assert!(
             matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(9))]),
             "the read waits on the port"
@@ -11876,7 +11906,7 @@ mod tests {
         for _ in 0..3 {
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         }
-        let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let mut wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
         wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
         faces.waited(wait);
         for _ in 0..3 {
@@ -11969,7 +11999,7 @@ mod tests {
             )
             .expect("the port is bound");
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
-        let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let mut wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
         wait.wait(&NoneReady, |_| panic!("no sleep"));
         faces.waited(wait);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
@@ -11981,7 +12011,7 @@ mod tests {
         let port = LinkWait::input(WaitOn::Socket(9));
         let mut look = faces.idle_wait(&(), 0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [port]),
+            matches!(look, IdleWait::Input { ref on, us: 0, .. } if *on == [port]),
             "a read bounded at nothing looks at the port for no time"
         );
         look.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
@@ -12016,7 +12046,7 @@ mod tests {
                 None,
             )
             .expect("the port is bound");
-        let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
         assert!(
             !matches!(wait, IdleWait::Input { .. }),
             "the read has no room to wait on the port"
@@ -12233,7 +12263,7 @@ mod tests {
         let port = LinkWait::input(WaitOn::Socket(9));
         // The wait a read makes now, handed back.
         let wait_of = |faces: &mut Supervised<Ports>| {
-            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let wait = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
             let on_port = matches!(wait, IdleWait::Input { ref on, .. } if *on == [port]);
             let none = matches!(wait, IdleWait::None);
             faces.waited(wait);
@@ -12292,17 +12322,17 @@ mod tests {
         set_life(&mut faces, backing_off());
         assert!(
             matches!(
-                faces.idle_wait(&(), 10, &mut || 1_000u64, [], None),
-                IdleWait::Sleep(4)
+                faces.idle_wait(&(), 10_000, &mut || 1_000u64, [], None),
+                IdleWait::Sleep(4_000)
             ),
             "CONTROL: a sleep to the next dial"
         );
-        match faces.idle_wait(&(), 10, &mut || 1_000u64, [], Some(wake)) {
-            IdleWait::Input { on, ms, .. } => {
+        match faces.idle_wait(&(), 10_000, &mut || 1_000u64, [], Some(wake)) {
+            IdleWait::Input { on, us, .. } => {
                 assert_eq!(on, [wake]);
-                assert_eq!(ms, 4, "the sleep's time");
+                assert_eq!(us, 4_000, "the sleep's time");
                 // The wait is handed back, as a read does, so the next read has the buffer.
-                faces.waited(IdleWait::on(on, ms));
+                faces.waited(IdleWait::on(on, us));
             }
             _ => panic!("a sleep beside a wake waits on it"),
         }
@@ -12311,7 +12341,7 @@ mod tests {
             set_life(&mut faces, standing_by());
             assert!(
                 matches!(
-                    faces.idle_wait(&(), 10, &mut || 0u64, [], Some(wake)),
+                    faces.idle_wait(&(), 10_000, &mut || 0u64, [], Some(wake)),
                     IdleWait::None
                 ),
                 "the wake made a wait of its own"
@@ -12325,10 +12355,10 @@ mod tests {
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
         );
-        match faces.idle_wait(&(), 10, &mut || 0u64, [], Some(wake)) {
-            IdleWait::Input { on, ms, .. } => {
+        match faces.idle_wait(&(), 10_000, &mut || 0u64, [], Some(wake)) {
+            IdleWait::Input { on, us, .. } => {
                 assert_eq!(on, [link, wake], "the wake after the links");
-                assert_eq!(ms, 10);
+                assert_eq!(us, 10_000);
             }
             _ => panic!("a wait on the link and the wake"),
         }
@@ -12354,8 +12384,11 @@ mod tests {
             .as_ref()
             .map(Vec::as_ptr)
             .expect("the room holds its buffer");
-        let first = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
-        let IdleWait::Input { ref on, ms: 10, .. } = first else {
+        let first = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
+        let IdleWait::Input {
+            ref on, us: 10_000, ..
+        } = first
+        else {
             panic!("CONTROL: the first wait waits on the link");
         };
         assert_eq!(*on, [link], "CONTROL: the first wait waits on the link");
@@ -12369,10 +12402,11 @@ mod tests {
             faces.room.waits.as_ref().is_some_and(Vec::is_empty),
             "the buffer comes back emptied"
         );
-        let (second, made) =
-            crate::table_tests::allocations(|| faces.idle_wait(&(), 10, &mut || 0u64, [], None));
+        let (second, made) = crate::table_tests::allocations(|| {
+            faces.idle_wait(&(), 10_000, &mut || 0u64, [], None)
+        });
         assert!(
-            matches!(second, IdleWait::Input { ref on, ms: 10, .. } if *on == [link] && core::ptr::eq(on.as_ptr(), reserved)),
+            matches!(second, IdleWait::Input { ref on, us: 10_000, .. } if *on == [link] && core::ptr::eq(on.as_ptr(), reserved)),
             "the buffer put back serves the next wait"
         );
         assert_eq!(made, 0, "the buffer put back is the one reserved");
@@ -12405,15 +12439,15 @@ mod tests {
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
         );
-        let bounded = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let bounded = faces.idle_wait(&(), 10_000, &mut || 0u64, [], None);
         assert!(
-            matches!(bounded, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
+            matches!(bounded, IdleWait::Input { ref on, us: 10_000, .. } if *on == [link]),
             "CONTROL: a bound above nothing waits on the link for that long"
         );
         faces.waited(bounded);
         let look = faces.idle_wait(&(), 0, &mut || 0u64, [], None);
         assert!(
-            matches!(look, IdleWait::Input { ref on, ms: 0, .. } if *on == [link]),
+            matches!(look, IdleWait::Input { ref on, us: 0, .. } if *on == [link]),
             "a read bounded at nothing looks at the link for no time"
         );
         faces.waited(look);

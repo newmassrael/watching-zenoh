@@ -18,6 +18,15 @@
 // The build-mode SSOT lives in lwip-sys's build.rs; this crate only
 // relays the bit (no codegen — wz-session-lwip consumes the rx-pool
 // SSOTs through wz-link-lwip's already-emitted socket aliases).
+//
+// It relays one statement of the runtime the same way: whether the runtime's
+// datagram socket declares its waits (`DatagramSocket::Waits`, the heap form's),
+// as the cfg `wz_runtime_heap_waits`. Cargo unifies the runtime's features across
+// the graph, so this crate's `alloc` and `session-slot` cannot say it: another
+// crate can give the runtime the heap while this one names neither form. The
+// runtime states it (`links = "wz_runtime_coop"`) as `DEP_WZ_RUNTIME_COOP_HEAP_WAITS`.
+
+const HEAP_WAITS: &str = "DEP_WZ_RUNTIME_COOP_HEAP_WAITS";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(lwip_real_build)");
@@ -27,5 +36,11 @@ fn main() {
     let mode = std::env::var("DEP_LWIP_LWIP_REAL_BUILD").unwrap_or_default();
     if mode == "1" {
         println!("cargo:rustc-cfg=lwip_real_build");
+    }
+
+    println!("cargo:rustc-check-cfg=cfg(wz_runtime_heap_waits)");
+    println!("cargo:rerun-if-env-changed={HEAP_WAITS}");
+    if std::env::var(HEAP_WAITS).is_ok_and(|declared| declared == "1") {
+        println!("cargo:rustc-cfg=wz_runtime_heap_waits");
     }
 }

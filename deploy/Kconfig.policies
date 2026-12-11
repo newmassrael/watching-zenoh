@@ -1802,39 +1802,6 @@ config WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_ADVANCED_MISS_SELF_RETRACT
-	bool "advanced-miss-self-retract"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_ADVANCED_MISS_SELF_RETRACT
-	help
-	  Whether a sample-miss listener may be undeclared from inside a callback of the
-	  same session, its own included. Off, as zenoh-pico's, the listeners are called
-	  with their lock held and count no call, so such an undeclare waits on that
-	  lock. On, each listener's calls are counted and a retracted listener's closure
-	  is let go of by its last call. A build without the advanced-miss-self-retract
-	  capability has only off.
-	  Upstream: zenoh-pico calls its sample-miss handlers with its subscriber's lock
-	  held, and its undeclare of a miss listener takes that lock
-	  (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-	  `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`).
-
-config WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF
-	bool "advanced-miss-self-retract allows off" if WZ_POLICY_ADVANCED_MISS_SELF_RETRACT
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON
-	bool "advanced-miss-self-retract allows on" if !WZ_POLICY_ADVANCED_MISS_SELF_RETRACT
-	default y
-	depends on WZ_CAP_ADVANCED_MISS_SELF_RETRACT
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_SCOUT_GROUP_SOCKET
 	bool "scout-group-socket"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

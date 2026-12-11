@@ -4089,6 +4089,10 @@ layer_c0_test_discipline() {
     # cannot cover a gate that reads no file (gate 0p reads the clone's config).
     _runci_leg hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --selftest
     _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --check
+    # What the hook's exit status says (the landing queue judges a candidate by it): 1 where a gate
+    # refused, however many did, and 2 where one could not judge.
+    _runci_leg push_verdict_gate.selftest -- python3 scripts/lib/push_verdict_gate.py --selftest
+    _runci_leg push_verdict_gate --after push_verdict_gate.selftest -- python3 scripts/lib/push_verdict_gate.py --check
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).

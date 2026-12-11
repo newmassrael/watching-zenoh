@@ -164,13 +164,7 @@
           "helper": "wz_session_core::sample::timestamp_strictly_newer",
           "count": 1,
           "why": "two timestamps compared in one body (f474196a89)"
-        },
-        {
-          "helper": "<wz_session_core::ext_listeners::ExtListenerRows>::each_locked",
-          "count": 1,
-          "why": "an owner's listeners walked in one body (753fd1a6ec), its rows held in L3 (61d476c560)"
-        },
-        {
+        },        {
           "helper": "<wz_ext_pubsub::advanced_subscriber::state::State>::parts",
           "count": 1,
           "why": "a subscriber state's outlet handed out in one body (dec62043ba)"

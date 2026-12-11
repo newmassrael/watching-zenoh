@@ -99,7 +99,7 @@ fn a_session_without_its_read_task_round_trips_by_its_steps_alone() {
     });
     let waits = sim.take_waits();
     assert!(
-        waits.iter().all(|&ms| ms == 0),
+        waits.iter().all(|&us| us == 0),
         "a step bounded at nothing waits for no input: {waits:?}"
     );
 }
@@ -191,14 +191,14 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
     SessionDrive::step_once(&*engine, 0).expect("the session steps");
     let stepped = sim.take_waits();
     assert!(
-        stepped.iter().all(|&ms| ms == 0),
+        stepped.iter().all(|&us| us == 0),
         "a step bounded at nothing does not wait for input: {stepped:?}"
     );
     SessionDrive::read(&*engine, false).expect("the session reads");
     let read = sim.take_waits();
     assert_eq!(
         read.iter().max(),
-        Some(&100),
+        Some(&100_000),
         "CONTROL: a read of no bound of its own waits up to 100 ms: {read:?}"
     );
 }

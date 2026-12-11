@@ -1405,7 +1405,7 @@ mod routed_queries {
                 wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -1689,7 +1689,7 @@ mod routed_queries {
                 wz_capi_port::GetAsk {
                     keyexpr: ASKED,
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -2934,7 +2934,8 @@ mod routed_namespace {
                             &QueryOptions::get()
                                 .with_allowed_destination(Locality::Remote)
                                 .with_timeout_ms(60_000)
-                                .with_consolidation(ConsolidationMode::None),
+                                .with_consolidation(ConsolidationMode::None)
+                                .ask(),
                         ),
                     },
                     None,
@@ -3148,7 +3149,7 @@ mod routed_shared_memory {
             from.get_shm_on_wire(
                 SENT,
                 &WireKey::literal(),
-                &opts,
+                &opts.ask(),
                 buffer,
                 None,
                 wz_capi_port::ReplyCallback::shared(
@@ -3262,7 +3263,8 @@ mod routed_shared_memory {
                     of: wz_capi_port::GetOf::Query(
                         &QueryOptions::get()
                             .with_allowed_destination(Locality::Remote)
-                            .with_timeout_ms(60_000),
+                            .with_timeout_ms(60_000)
+                            .ask(),
                     ),
                 },
                 None,
@@ -3590,7 +3592,7 @@ mod routed_shared_memory {
                     .get_shm_on_wire(
                         SENT,
                         &WireKey::literal(),
-                        &opts,
+                        &opts.ask(),
                         issued.send_handle(),
                         None,
                         wz_capi_port::ReplyCallback::shared(
@@ -4168,7 +4170,8 @@ mod node_shared_key_ids {
                 of: wz_capi_port::GetOf::Query(
                     &QueryOptions::get()
                         .with_timeout_ms(60_000)
-                        .with_consolidation(ConsolidationMode::None),
+                        .with_consolidation(ConsolidationMode::None)
+                        .ask(),
                 ),
             },
             None,

@@ -730,12 +730,12 @@ def land_item(said: str) -> str | None:
     return found[-1] if found else None
 
 
-def submit_item(root: Path) -> int:
-    """Submits the checkout's HEAD to the landing queue, as a session does (`scripts/land.sh`), and
+def submit_item(root: Path, commit: str) -> int:
+    """Submits `commit`, the checkout's, to the landing queue, as a session does (`scripts/land.sh`), and
     waits for its end (`--wait`): the next reading is then of a main that holds this one's rows or
     of one that returned them, never of one with this item still open, which would submit them twice.
     The exit is the wait's (0 landed, 1 returned), or the submission's when nothing was submitted."""
-    done = subprocess.run(["bash", "scripts/land.sh"], cwd=root, check=False,
+    done = subprocess.run(["bash", "scripts/land.sh", "--commit", commit], cwd=root, check=False,
                           capture_output=True, text=True)
     sys.stdout.write(done.stdout + done.stderr)
     item = land_item(done.stdout)
@@ -744,7 +744,7 @@ def submit_item(root: Path) -> int:
     return subprocess.run(["bash", "scripts/land.sh", "--wait", item], cwd=root, check=False).returncode
 
 
-def land_change(root: Path, text: str, message: str, submit: Callable[[Path], int]) -> tuple[int, str]:
+def land_change(root: Path, text: str, message: str, submit: Callable[[Path, str], int]) -> tuple[int, str]:
     """`--land`: the file written as `text`, committed alone on a branch named for the commit it
     is read at, and submitted (`submit`), when it differs from the checkout's; nothing when it does
     not, so a reading that changes nothing lands nothing. The checkout must be clean: what is
@@ -763,7 +763,7 @@ def land_change(root: Path, text: str, message: str, submit: Callable[[Path], in
         msg = Path(scratch) / "message"
         msg.write_text(message, encoding="utf-8")
         git(root, "commit", "-q", "-F", str(msg), "--", WRITES)
-    rc = submit(root)
+    rc = submit(root, git(root, "rev-parse", "HEAD").strip())
     return rc, f"submitted the rows read at {base[:12]} to the landing queue (land.sh exit {rc})"
 
 
@@ -1051,10 +1051,10 @@ def selftest() -> int:
         expect("the file's history is its units at each commit that changed it",
                [units for _, units in history] == [["Z8"], []], history)
 
-        submitted: list[Path] = []
+        submitted: list[tuple[Path, str]] = []
 
-        def submit(at: Path) -> int:
-            submitted.append(at)
+        def submit(at: Path, commit: str) -> int:
+            submitted.append((at, commit))
             return 0
 
         same = (repo / red_lanes.RED_LANES).read_text(encoding="utf-8")
@@ -1072,7 +1072,7 @@ def selftest() -> int:
         changed = g("show", "--name-only", "--format=", "HEAD").split()
         expect("a reading that changes rows is one commit of the file alone, on a branch named for its "
                "base, submitted once",
-               rc == 0 and submitted == [repo] and changed == [red_lanes.RED_LANES]
+               rc == 0 and submitted == [(repo, g("rev-parse", "HEAD"))] and changed == [red_lanes.RED_LANES]
                and g("rev-parse", "HEAD^") == landing
                and g("rev-parse", "--abbrev-ref", "HEAD") == f"red-sheriff-{landing[:12]}"
                and (repo / red_lanes.RED_LANES).read_text(encoding="utf-8") == got.text

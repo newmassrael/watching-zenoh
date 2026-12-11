@@ -27,7 +27,7 @@ use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
@@ -155,22 +155,9 @@ pub(crate) struct Script {
     stopped: Mutex<Vec<TickerId>>,
     /// The holds of the columns that own the jobs started, by job.
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
-    /// The listener rows of the script's subscribers ([`wz_capi_port::SessionApi::ext_listeners`]).
-    ext: ScriptRows,
     /// How many events were recorded each time the engine's let-goes were joined
     /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
     let_gos_joined: Mutex<Vec<usize>>,
-}
-
-/// The script's listener rows, a table that grows on the heap.
-struct ScriptRows(Box<wz_session_core::ext_listeners::ExtListenerRows>);
-
-impl Default for ScriptRows {
-    fn default() -> Self {
-        Self(wz_session_core::ext_listeners::ExtListenerRows::boxed(
-            true, true,
-        ))
-    }
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -673,12 +660,12 @@ impl wz_capi_port::SessionApi for Script {
 
     fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.
-        let wz_capi_port::GetOf::Query(opts) = ask.of else {
+        let wz_capi_port::GetOf::Query(query) = ask.of else {
             return Err(Refusal::NotBuilt);
         };
         if self.gets_refused.load(Ordering::SeqCst) {
@@ -712,13 +699,13 @@ impl wz_capi_port::SessionApi for Script {
         self.event(format!("get {keyexpr}"));
         self.gets.lock().unwrap().push(GetRecord {
             keyexpr: keyexpr.to_owned(),
-            parameters: String::from_utf8(opts.sent_parameters().unwrap_or_default().into_owned())
+            parameters: String::from_utf8(query.parts.metadata().parameters.unwrap_or_default())
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-            stated: String::from_utf8(opts.parameters.as_deref().unwrap_or_default().to_vec())
+            stated: String::from_utf8(query.parts.parameters.to_vec())
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-            destination: opts.allowed_destination,
+            destination: query.allowed_destination,
             legs,
             owner,
             callback: kept,
@@ -858,10 +845,6 @@ impl wz_capi_port::SessionApi for Script {
 
     fn has_router_peer(&self) -> bool {
         false
-    }
-
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext.0)
     }
 
     fn admit_declared(
@@ -1439,7 +1422,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/other",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&QueryOptions::get()),
+                of: wz_capi_port::GetOf::Query(&QueryAsk::PLAIN),
             },
             None,
             ReplyCallback::shared(|_| {}),
@@ -2917,22 +2900,18 @@ fn shared_holding_back_in(
     shared
 }
 
-/// A get's end runs the finish the tag its row kept names, which reads the same finish back for
-/// each kind, a source's tag kept whole. Turned red by a tag that drops the kind's bits or the
-/// source's, or reads them back at another place (`Finish::tag`, `Finish::of_tag`).
+/// A get's end runs the finish the tag its row kept names, which reads the same finish back, a
+/// source's tag kept whole. Turned red by a tag that drops the kind's bit or the source's, or
+/// reads them back at another place (`Finish::tag`, `Finish::of_tag`).
 #[test]
 fn a_gets_end_runs_the_finish_its_tag_names() {
     let source = super::super::state::SourceTag::of_word(3);
-    for finish in [
-        super::Finish::History,
-        super::Finish::Sequenced(source),
-        super::Finish::Timestamped(source),
-    ] {
+    for finish in [super::Finish::History, super::Finish::Source(source)] {
         assert_eq!(super::Finish::of_tag(finish.tag()), finish);
     }
     assert_ne!(
-        super::Finish::Sequenced(source).tag(),
-        super::Finish::Timestamped(source).tag(),
+        super::Finish::History.tag(),
+        super::Finish::Source(source).tag(),
         "the kind is in the tag"
     );
 }
@@ -3043,7 +3022,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     super::issue_get(
         shared,
         "demo/data/@adv/**",
-        &QueryOptions::get(),
+        &QueryAsk::PLAIN,
         super::Finish::History,
     );
 
@@ -3256,8 +3235,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         Some(4),
         Some(Duration::from_millis(1_500)),
     );
-    let opts = super::get_options(shared, &parameters);
-    let parts = opts.query_parts();
+    let parts = super::asked(shared, &parameters).parts;
     let lent = (
         parts.parameters.as_ptr(),
         parts.parameters.len(),
@@ -3265,7 +3243,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     );
     let during = allocations() - before;
 
-    assert_eq!(during, 0, "the parameters and the options allocate nothing");
+    assert_eq!(during, 0, "the parameters and the query allocate nothing");
     assert_eq!(
         lent,
         (
@@ -3276,7 +3254,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         "the get reads the caller's bytes and writes the flag after them"
     );
     assert_eq!(
-        opts.sent_parameters().as_deref(),
+        parts.metadata().parameters.as_deref(),
         Some(
             crate::advanced_subscriber::plans::history_selector(
                 Some(4),
@@ -4739,36 +4717,170 @@ fn an_entity_role_names_the_plane_its_refusal_lacks() {
     );
 }
 
-/// A sample-miss listener is a row of the engine's listener rows owned by the subscription's row:
-/// declared there, retracted by its handle, and the rest taken with the subscriber. Turned red by a
-/// listener kept in the subscriber's part (`sample_miss_listener` registering there), or a teardown
-/// that leaves its rows standing (`Rows`' drop).
+/// A sample-miss listener is a row of its subscriber's own table: declared there, told each hole,
+/// retracted by its handle, and the rest let go of with the subscriber. Turned red by a handle
+/// that retracts nothing (`retract_miss`), or a teardown that leaves the listeners standing
+/// (`retract_all` in `Rows::retract`).
 #[test]
-fn a_miss_listener_is_a_row_of_its_subscriptions_listener_rows() {
+fn a_miss_listener_is_a_row_of_its_subscribers_table() {
     let script = Script::new(1);
     let subscriber = EngineSubscriber::declare(
         &engine(&script),
         "demo/data",
-        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        AdvancedSubscriberOptions::new(),
         |_| {},
     )
     .expect("the subscriber declares");
-    let owner = super::owner_of(subscriber.rows.subscriber.expect("its row"));
-    let first = subscriber.sample_miss_listener(|_| {});
-    let _second = subscriber.sample_miss_listener(|_| {});
-    assert_eq!(
-        script.ext.0.declared(owner),
-        2,
-        "two rows of the subscription's"
-    );
+    let (one, two) = (Arc::new(()), Arc::new(()));
+    let (in_one, in_two) = (Arc::clone(&one), Arc::clone(&two));
+    let first = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_one;
+    });
+    let _second = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_two;
+    });
+    assert_eq!((Arc::strong_count(&one), Arc::strong_count(&two)), (2, 2));
     drop(first);
-    assert_eq!(script.ext.0.declared(owner), 1, "its handle retracts one");
+    assert_eq!(Arc::strong_count(&one), 1, "its handle retracts one");
+    assert_eq!(Arc::strong_count(&two), 2);
     drop(subscriber);
+    assert_eq!(Arc::strong_count(&two), 1, "the subscriber takes the rest");
+}
+
+/// A listener undeclared from inside its own call: the undeclare returns, the call ends, the
+/// closure is let go of once it has, and the next hole is told to nobody. Run on a thread of its
+/// own and awaited with a bound, as a retraction that waits for the walk calling it never returns.
+/// Turned red by a walk that calls a listener under a lock its retraction takes (`each_locked`).
+#[test]
+fn a_listener_undeclared_from_its_own_call_returns_and_is_told_no_more() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+    let (done, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let script = Script::new(1);
+        let subscriber = EngineSubscriber::declare(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new(),
+            |_| {},
+        )
+        .expect("the subscriber declares");
+        let own: Arc<Mutex<Option<super::super::state::SampleMissListener>>> =
+            Arc::new(Mutex::new(None));
+        let told = Arc::new(AtomicUsize::new(0));
+        let held = Arc::new(());
+        let (me, count, in_closure) = (Arc::clone(&own), Arc::clone(&told), Arc::clone(&held));
+        let listener = subscriber.sample_miss_listener(move |_| {
+            let _ = &in_closure;
+            count.fetch_add(1, SeqCst);
+            let taken = me.lock().unwrap().take();
+            if let Some(listener) = taken {
+                listener.undeclare();
+            }
+        });
+        *own.lock().unwrap() = Some(listener);
+        let mut live = script.callback(0);
+        live(&sample(0, 10).record());
+        live(&sample(4, 14).record());
+        let after_first = Arc::strong_count(&held);
+        live(&sample(8, 18).record());
+        let _ = done.send((told.load(SeqCst), after_first, Arc::strong_count(&held)));
+        drop(live);
+        drop(subscriber);
+    });
+    let (told, after_first, after_second) = outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an undeclare made inside its own call returns");
+    assert_eq!(told, 1, "told the first hole, and not the second");
     assert_eq!(
-        script.ext.0.declared(owner),
-        0,
-        "the subscriber takes the rest"
+        after_first, 1,
+        "the closure let go of once its call returned"
     );
+    assert_eq!(after_second, 1);
+}
+
+/// A listener whose subscriber went first retracts nothing: the subscriber's undeclare let go of
+/// its closure, and the listener's own undeclare after it finds nothing and holds nothing. Turned
+/// red by a teardown that leaves the listener's closure standing.
+#[test]
+fn a_listener_retracted_after_its_subscriber_retracts_nothing() {
+    let script = Script::new(1);
+    let subscriber = EngineSubscriber::declare(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new(),
+        |_| {},
+    )
+    .expect("the subscriber declares");
+    let held = Arc::new(());
+    let in_closure = Arc::clone(&held);
+    let listener = subscriber.sample_miss_listener(move |_| {
+        let _ = &in_closure;
+    });
+    assert_eq!(
+        Arc::strong_count(&held),
+        2,
+        "the listener holds its closure"
+    );
+    drop(subscriber);
+    assert_eq!(Arc::strong_count(&held), 1, "the subscriber let go of it");
+    listener.undeclare();
+    assert_eq!(Arc::strong_count(&held), 1);
+}
+
+/// A subscriber holds as many listeners as its bound, each told every hole, and refuses one past
+/// it, whose closure is let go of at once and never called; a second subscriber's listeners are
+/// told its own holes alone. Turned red by a bound counted across subscribers, or a hole told to
+/// another subscriber's listeners.
+#[test]
+fn a_subscriber_tells_its_own_listeners_up_to_its_bound() {
+    let script = Script::new(1);
+    let declare = || {
+        EngineSubscriber::declare(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new(),
+            |_| {},
+        )
+        .expect("the subscriber declares")
+    };
+    let (first, second) = (declare(), declare());
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let listeners: Vec<_> = (0..wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS)
+        .map(|n| {
+            let told = Arc::clone(&told);
+            first.sample_miss_listener(move |miss| told.lock().unwrap().push((n, miss.nb())))
+        })
+        .collect();
+    let held = Arc::new(());
+    let in_closure = Arc::clone(&held);
+    let refused = first.sample_miss_listener(move |_| {
+        let _ = &in_closure;
+        panic!("a listener past the bound is never called");
+    });
+    assert_eq!(Arc::strong_count(&held), 1, "its closure let go of at once");
+    let other = Arc::new(Mutex::new(Vec::new()));
+    let o = Arc::clone(&other);
+    let _second_listener =
+        second.sample_miss_listener(move |miss| o.lock().unwrap().push(miss.nb()));
+    let mut live = script.callback(0);
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
+    let expected: Vec<(usize, u32)> = (0..wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS)
+        .map(|n| (n, 2))
+        .collect();
+    assert_eq!(
+        *told.lock().unwrap(),
+        expected,
+        "each told once, in the order declared"
+    );
+    assert!(
+        other.lock().unwrap().is_empty(),
+        "the other subscriber was told nothing"
+    );
+    drop(live);
+    drop(refused);
+    drop(listeners);
 }
 
 /// A subscriber run in the background is the engine's alone: its handle let go of holds nothing of

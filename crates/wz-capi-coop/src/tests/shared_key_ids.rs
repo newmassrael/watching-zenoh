@@ -322,7 +322,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
             wz_capi_port::GetAsk {
                 keyexpr: "lab/q/x",
                 wire: &WireKey::aliased(43, Some("/x".to_owned())),
-                of: wz_capi_port::GetOf::Query(&remote_get()),
+                of: wz_capi_port::GetOf::Query(&remote_get().ask()),
             },
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -395,7 +395,7 @@ mod shared_get_allocations {
                     wz_capi_port::GetAsk {
                         keyexpr: "lab/q/x",
                         wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&opts),
+                        of: wz_capi_port::GetOf::Query(&opts.ask()),
                     },
                     None, // SAFETY: the counter is a static, which outlives every get.
                     unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -1266,7 +1266,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
         wz_capi_port::GetAsk {
             keyexpr: "lab/z",
             wire: &WireKey::aliased(44, None),
-            of: wz_capi_port::GetOf::Query(&remote_get()),
+            of: wz_capi_port::GetOf::Query(&remote_get().ask()),
         },
         None,
         ReplyCallback::shared(move |_: &ReplyRef<'_>| {

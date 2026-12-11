@@ -1537,7 +1537,7 @@ def selftest() -> int:
     rc, lines, _ = check_texts(runci_fx, [{"jobs": {"push": push_job}}], bx_none, decl_fx,
                                tables=({}, {}, {}, {}), doors=())
     # Red if the plan of a lane no workflow runs is passed, or refused without naming the lane.
-    assert rc == 2 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
+    assert rc == 1 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
     cases += 1
     nightly = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1pw"}]}
     rc, lines, passed = check_texts(runci_fx, [{"jobs": {"push": push_job}}, {"jobs": {"n": nightly}}],
@@ -1599,7 +1599,7 @@ def check_texts(
     try:
         units = plan(runci, only, hosted, commands, packages, parted, parts, tools, doors=doors)
     except ValueError as e:
-        return 2, [str(e)], ""
+        return 1, [str(e)], ""
     findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
     findings += asked_tool_findings(units, bx)
     if findings:
@@ -1658,7 +1658,7 @@ def check_tree(spec: str) -> int:
         text = read(path)
         if text is None:
             print(f"runci_plan: {path} is not in {where}", file=sys.stderr)
-            return 2
+            return 1
         texts[path] = text
     # The files of the tree that hold a door, listed by git from the same objects `read` reads.
     found = _git("grep", "-l", "-F", "-e", fixtures.NETWORK_CALL, *([rev] if rev else ["--cached"]),

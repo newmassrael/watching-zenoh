@@ -54,7 +54,8 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
                 wire: &WireKey::literal(),
                 of: wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
-                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
+                        .ask(),
                 ),
             },
             None,
@@ -370,7 +371,8 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 wire: &WireKey::literal(),
                 of: wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
-                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
+                        .ask(),
                 ),
             },
             None,
@@ -506,7 +508,8 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 wire: &WireKey::literal(),
                 of: wz_capi_port::GetOf::Query(
                     &super::get::remote_get()
-                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None),
+                        .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None)
+                        .ask(),
                 ),
             },
             None,

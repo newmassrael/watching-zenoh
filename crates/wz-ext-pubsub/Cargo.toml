@@ -131,8 +131,6 @@ engine-host = [
     "dep:wz-capi-port",
     # The late publishers' liveliness subscriber and the detection token, which the host orders.
     "wz-capi-port/liveliness",
-    # The sample-miss listeners, rows of the engine's listener rows owned by the subscription.
-    "wz-capi-port/ext-listeners",
     # The side subscriptions, routed through the subscription's column.
     "wz-capi-port/column-sides",
     "wz-capi-port/key-anchors",

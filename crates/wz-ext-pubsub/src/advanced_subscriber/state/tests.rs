@@ -83,11 +83,11 @@ fn silent(retransmission: bool) -> State {
     )
 }
 
-/// A source state that has delivered up to `last_delivered`.
+/// A sequenced source state that has delivered up to `last_delivered`.
 #[cfg(feature = "advanced-recovery")]
 fn source_at(last_delivered: Option<u32>) -> SourceState {
     let mut state = SourceState::new(NOW);
-    state.last_delivered = last_delivered;
+    state.last_delivered = last_delivered.map(u64::from);
     state
 }
 
@@ -95,9 +95,7 @@ fn source_at(last_delivered: Option<u32>) -> SourceState {
 /// set the table up.
 #[cfg(feature = "advanced-recovery")]
 fn put(machine: &mut State, key: EntityGlobalId, state: SourceState) {
-    machine
-        .sources
-        .insert(SourceKey::Sequenced(key), SourceRow::Sequenced(state));
+    machine.sources.insert(SourceKey::Sequenced(key), state);
 }
 
 /// Whether `machine` has a row for the sequenced source `key`.
@@ -109,28 +107,22 @@ fn has(machine: &State, key: &EntityGlobalId) -> bool {
 /// The state of the sequenced source `key`, which has a row.
 #[cfg(any(feature = "advanced-retention", feature = "advanced-history"))]
 fn seq<'a>(machine: &'a State, key: &EntityGlobalId) -> &'a SourceState {
-    match &machine.sources[&SourceKey::Sequenced(*key)] {
-        SourceRow::Sequenced(state) => state,
-        SourceRow::Timestamped(_) => panic!("a sequenced source's row holds a sequenced state"),
-    }
+    &machine.sources[&SourceKey::Sequenced(*key)]
 }
 
 /// The state of the sequenced source `key`, which has a row, to change.
 #[cfg(feature = "advanced-recovery")]
 fn seq_mut<'a>(machine: &'a mut State, key: &EntityGlobalId) -> &'a mut SourceState {
     match machine.sources.get_mut(&SourceKey::Sequenced(*key)) {
-        Some((_, SourceRow::Sequenced(state))) => state,
-        _ => panic!("a sequenced source with a row of its kind"),
+        Some((_, state)) => state,
+        None => panic!("a sequenced source with a row"),
     }
 }
 
 /// The state of the timestamped source `key`, which has a row.
 #[cfg(feature = "advanced-history")]
-fn ts<'a>(machine: &'a State, key: &TimestampZid) -> &'a TimestampedState {
-    match &machine.sources[&SourceKey::Timestamped(key.clone())] {
-        SourceRow::Timestamped(state) => state,
-        SourceRow::Sequenced(_) => panic!("a timestamped source's row holds a timestamped state"),
-    }
+fn ts<'a>(machine: &'a State, key: &TimestampZid) -> &'a SourceState {
+    &machine.sources[&SourceKey::Timestamped(key.clone())]
 }
 
 /// A put on `demo/data` carrying `SourceInfo(zid 0x02, eid 7, sn)` and one payload byte.
@@ -786,7 +778,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
     assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
     assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
 
-    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2);
+    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2u64);
     assert!(
         state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
         "something delivered, a get out holds the beacon back"
@@ -1153,9 +1145,6 @@ fn recovery_completing_mid_history_defers_flush() {
         .sources
         .get_mut(&SourceKey::Sequenced(src(&key.0, key.1)))
         .unwrap();
-    let SourceRow::Sequenced(row) = row else {
-        panic!("a sequenced source's row");
-    };
     let mut held = state.held.expect("the state's own hold-back");
     assert!(
         held.hold_in(
@@ -1238,7 +1227,7 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
     assert_eq!(ts(&state, &ts_src(&other)).pending_queries, 1);
 
     // A get's terminal Final closes one.
-    state.finish_timestamped_recovery(tag);
+    state.finish_recovery(tag);
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
@@ -1363,9 +1352,7 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
 
     // Every row busy: a new source has none, and its sample still goes on.
     for (_, _, row) in state.sources.iter_mut() {
-        if let SourceRow::Sequenced(source) = row {
-            source.pending_queries = 1;
-        }
+        row.pending_queries = 1;
     }
     delivered.lock().unwrap().clear();
     assert!(state
@@ -1565,20 +1552,15 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
     let zid = vec![0x0Du8];
     assert!(state.handle_late_publisher(&zid, 0, NOW).is_some());
     assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    let kinds: Vec<(bool, bool)> = state
+    let kinds: Vec<bool> = state
         .sources
         .iter_mut()
-        .map(|(_, key, row)| {
-            (
-                matches!(key, SourceKey::Sequenced(_)),
-                matches!(row, SourceRow::Sequenced(_)),
-            )
-        })
+        .map(|(_, key, _)| matches!(key, SourceKey::Sequenced(_)))
         .collect();
     assert_eq!(
         kinds,
-        vec![(true, true), (false, false)],
-        "a row of each kind, keyed and held as its kind, in the order met"
+        vec![true, false],
+        "a row of each kind, keyed as its kind, in the order met"
     );
     // Fill the rest of the table with sequenced sources, each with a get in flight.
     let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
@@ -1593,10 +1575,10 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
     );
 }
 
-/// The one drain of a source's held records goes least key first, hands on each record its
-/// callback admits and lets the others go unseen, and leaves none of the source's held and another
-/// source's untouched. Turned red by a drain that skips the least key, hands on a record its
-/// callback refused, or leaves one held.
+/// The one drain of a source's held records goes least key first, hands on each record that goes
+/// past the last delivered and lets the others go unseen, and leaves none of the source's held and
+/// another source's untouched. Turned red by a drain that skips the least key, hands on a record
+/// at or before the last delivered, or leaves one held.
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
@@ -1611,6 +1593,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
     let mut on_job: OnJob = None;
+    let source = SourceKey::Sequenced(src(&[0x02], 7));
+    let mut drained = source_at(Some(4));
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
         // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the
@@ -1628,11 +1612,15 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             source_jobs: false,
             on_job: &mut on_job,
         };
-        let (mut drained, mut other) = (Chain::default(), Chain::default());
+        let mut other = Chain::default();
         for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
             let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
             sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
-            let chain = if in_drained { &mut drained } else { &mut other };
+            let chain = if in_drained {
+                &mut drained.held
+            } else {
+                &mut other
+            };
             assert!(
                 out.hold(
                     chain,
@@ -1642,21 +1630,80 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
                 "the span has chunks free"
             );
         }
-        let mut seen = Vec::new();
-        out.drain(&mut drained, Order::Sn, &mut |key, _, _| {
-            seen.push(key);
-            key != 5
-        });
-        assert_eq!(seen, [3, 5, 7], "least key first, each once");
-        assert_eq!(drained.len(), 0, "nothing of the source is left held");
+        out.drain(&source, &mut drained);
+        assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
+        assert_eq!(
+            drained.last_delivered,
+            Some(7),
+            "the last handed on is the last delivered"
+        );
         assert_eq!(other.len(), 1, "another source's record stays");
         assert!(out.first(&other, Order::Sn).is_some());
     }
     assert_eq!(
         *delivered.lock().unwrap(),
-        [3, 7],
-        "the refused one went unseen"
+        [5, 7],
+        "least key first; the one at or before the last delivered went unseen"
     );
+}
+
+/// Two sequenced sources whose samples arrive interleaved, each with a hole, and a timestamped one
+/// beside them: each source holds back and hands on in its own order through the one admission,
+/// a source's get end releases its own held samples alone, and the timestamped source drops an
+/// instant before its last. Turned red by an admission that keys one source's samples to another's
+/// row, a get end that drains another source, or a timestamped key read in a sequenced order
+/// (instant 300 after 200 is then a hole and is held back).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn two_sources_interleaved_hand_each_in_its_order() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    assert!(state
+        .ingest(from_publisher(1, 0, vec![0xA0]), true, NOW)
+        .is_none());
+    assert!(state
+        .ingest(from_publisher(2, 0, vec![0xB0]), true, NOW)
+        .is_none());
+    let a = state
+        .ingest(from_publisher(1, 2, vec![0xA2]), true, NOW)
+        .expect("source 1's hole asks for it");
+    let b = state
+        .ingest(from_publisher(2, 2, vec![0xB2]), true, NOW)
+        .expect("source 2's hole asks for it");
+    assert_eq!((a.source, a.from_sn), (src(&[0x02], 1), Some(1)));
+    assert_eq!((b.source, b.from_sn), (src(&[0x02], 2), Some(1)));
+    assert!(state
+        .ingest(from_publisher(1, 3, vec![0xA3]), true, NOW)
+        .is_none());
+    assert!(state.ingest(timestamped(200, 0xC2), true, NOW).is_none());
+    assert!(state.ingest(timestamped(150, 0xC1), true, NOW).is_none());
+    assert!(state
+        .ingest(from_publisher(2, 1, vec![0xB1]), false, NOW)
+        .is_none());
+    state.finish_recovery(b.tag);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB0, 0xC2, 0xB1, 0xB2],
+        "source 2's hole filled hands on its held sample; source 1's stay held"
+    );
+    state.finish_recovery(a.tag);
+    assert!(state.ingest(timestamped(300, 0xC3), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB0, 0xC2, 0xB1, 0xB2, 0xA2, 0xA3, 0xC3],
+        "source 1's get end hands on its own, past the hole it gave up"
+    );
+    let misses = misses.lock().unwrap();
+    assert_eq!(misses.len(), 1, "one hole given up");
+    assert_eq!((misses[0].source(), misses[0].nb()), (src(&[0x02], 1), 1));
 }
 
 /// A sequenced and a timestamped source of one subscriber hold their samples back through the one

@@ -446,12 +446,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
-    /// history its declaration is owed (`Session::hand_history`), one at a time by the one
-    /// hand-out every sample and token takes ([`Self::call_pinned`]): under the session's lock the
-    /// next token's key is copied into a buffer of this frame and a call is begun on the row, the
-    /// lock is let go of and the call made, and the next token is looked for from where the last
-    /// stood. A session closed meanwhile, or the subscriber undeclared, hands no more; a row whose
-    /// last call one of these was is let go of as that call ends.
+    /// history its declaration with history is owed, on this thread by one walk of the one
+    /// hand-out every sample and token takes ([`Self::pin_and_call`], [`Walk::History`]): each
+    /// pin copies the next token's key into the walk's buffer under the session's lock and begins
+    /// a call on the row, the lock is let go of and the call made, and the next pin looks from
+    /// where the last stood. A session closed meanwhile, or the subscriber undeclared, hands no
+    /// more; a row whose last call one of these was is let go of as that call ends.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_history(&self, handle: LivelinessSubscriberHandle) {
         const {
@@ -460,69 +460,64 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "a history's token is handed by a call pinned in the room of every pin"
             );
         }
-        let mut cursor = HistoryCursor::default();
-        // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
-        // key is compiled to the build's longest.
-        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
-        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-        loop {
-            let next = {
-                let Some(core) = self.live() else {
-                    break;
-                };
-                let tables = tables(&core.0.app);
-                let Some(id) = tables
-                    .liveliness_subscribers()
-                    .get(handle)
-                    .map(|subscriber| subscriber.id())
-                else {
-                    break;
-                };
-                // The session's own tokens follow its peers' where the ABI tells them to it.
-                #[cfg(feature = "liveliness-to-self")]
-                let next = registry::next_history_or_own_token(
-                    &core.0.app,
-                    &core.0.faces,
-                    u64::from(id),
-                    cursor,
-                    core.0.engine.config.liveliness_to_self.is_some(),
-                );
-                #[cfg(not(feature = "liveliness-to-self"))]
-                let next =
-                    registry::next_history_token(&core.0.app, &core.0.faces, u64::from(id), cursor);
-                let Some((at, leg, token_id, text)) = next else {
-                    break;
-                };
-                key.clear();
-                if key.push_str(text).is_err() {
-                    break;
-                }
-                let Some(call) =
-                    tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(handle))
-                else {
-                    break;
-                };
-                // The room was emptied by the last hand-out, and holds a call at least.
-                if calls.put(call).is_err() {
-                    break;
-                }
-                (at, leg, token_id)
-            };
-            let (at, leg, token_id) = next;
-            cursor = at;
-            let keyexpr = key.as_str();
-            let sample = wz_session_core::declare::liveliness_sample::LivelinessSample {
-                kind: LivelinessSampleKind::Put,
-                keyexpr,
-                token_id,
-            };
-            self.call_pinned(
-                &mut calls,
-                true,
-                Walk::Token(sample, None, Some(leg)),
-                false,
-            );
+        let Some(held) = self.live() else {
+            return;
+        };
+        let mut history = HistoryWalk::new(handle);
+        self.pin_and_call(held, Walk::History(&mut history), false);
+    }
+
+    /// Pin under `held`, into `calls`, the call of the next token `history` owes its subscriber,
+    /// the token's key copied into the walk's buffer so no lock is held while it is handed:
+    /// whether the history has none left (the subscriber undeclared, or every token handed).
+    #[cfg(feature = "liveliness")]
+    fn pin_history(
+        &self,
+        held: &LiveCore<'_, L, C, Abi>,
+        history: &mut HistoryWalk,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
+    ) -> bool {
+        let core = &held.0;
+        let tables = tables(&core.app);
+        let Some(id) = tables
+            .liveliness_subscribers()
+            .get(history.handle)
+            .map(|subscriber| subscriber.id())
+        else {
+            return true;
+        };
+        // The session's own tokens follow its peers' where the ABI tells them to it.
+        #[cfg(feature = "liveliness-to-self")]
+        let next = registry::next_history_or_own_token(
+            &core.app,
+            &core.faces,
+            u64::from(id),
+            history.cursor,
+            core.engine.config.liveliness_to_self.is_some(),
+        );
+        #[cfg(not(feature = "liveliness-to-self"))]
+        let next =
+            registry::next_history_token(&core.app, &core.faces, u64::from(id), history.cursor);
+        let Some((at, leg, token_id, text)) = next else {
+            return true;
+        };
+        history.key.clear();
+        if history.key.push_str(text).is_err() {
+            return true;
         }
+        let Some(call) = tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(
+            history.handle,
+        )) else {
+            return true;
+        };
+        // The room was emptied by the last hand-out, and holds a call at least.
+        if calls.put(call).is_err() {
+            return true;
+        }
+        history.cursor = at;
+        history.leg = leg;
+        history.token_id = token_id;
+        false
     }
 
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
@@ -546,7 +541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
     /// subscribers its fan reaches, or the queryables its query reaches, each with a hold taken on
     /// the query's Final. Whether the walk reached the table's end; a walk of the rows it names
-    /// alone (a history's) pins none and has none left.
+    /// alone (a routed token's) pins none and has none left, and a history's pins its next token.
     pub(super) fn pin_walk(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
@@ -567,6 +562,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
             Walk::Token(_, None, _) => return true,
+            #[cfg(feature = "liveliness")]
+            Walk::History(history) => return self.pin_history(held, history, calls),
             #[cfg(feature = "queryable")]
             Walk::Query(query, _) => PinReach::Query(query),
             Walk::Verdict(matching) => PinReach::Verdict {
@@ -625,6 +622,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Only a lost link's token retractions are handed past the session's end, so a build
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
+        #[cfg(test)]
+        self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
         let mut reached: usize = 0;
         // Judged once here, before the first call, so every subscriber the key reaches reads the
         // one verdict and no frame is judged again as a second frame.
@@ -693,8 +692,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(feature = "liveliness")]
                         Listener::Tokens(row) => {
-                            if let (true, &Walk::Token(sample, _, leg)) = (open, &walk) {
-                                self.tell_token(row, entity.retired(), sample, leg);
+                            match (open, &walk) {
+                                (true, &Walk::Token(sample, _, leg)) => {
+                                    self.tell_token(row, entity.retired(), sample, leg);
+                                }
+                                (true, Walk::History(history)) => {
+                                    let sample = history.sample();
+                                    self.tell_token(
+                                        row,
+                                        entity.retired(),
+                                        sample,
+                                        Some(history.leg),
+                                    );
+                                }
+                                _ => {}
                             }
                             // SAFETY: as a subscriber's.
                             unsafe { super::finish(call) }
@@ -819,7 +830,7 @@ pub(super) enum Walk<'w, 'r> {
     /// A sample, for the subscribers `fan` reaches.
     Sample(&'w SampleRef<'r>, &'w mut PinnedFanOut<'r>),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
-    /// its pinner named alone (a history's), with the leg it came through where it came through
+    /// its pinner named alone (a routed token's), with the leg it came through where it came through
     /// one (a face's place, or the session's own tokens'), which each row is told it through.
     #[cfg(feature = "liveliness")]
     Token(
@@ -827,12 +838,53 @@ pub(super) enum Walk<'w, 'r> {
         Option<&'w mut PinnedFanOut<'r>>,
         Option<u64>,
     ),
+    /// The history a liveliness subscriber's declaration is owed, a token a pin: each pin takes the
+    /// next token the session knows into the walk and pins the subscriber's row alone.
+    #[cfg(feature = "liveliness")]
+    History(&'w mut HistoryWalk),
     /// A peer's query, for the queryables it reaches.
     #[cfg(feature = "queryable")]
     Query(&'w mut PinnedQuery<'r>, QueryFrom),
     /// The verdict a matching listener is owed, for the one listener each pin finds owed one: the
     /// pin writes the verdict here as it begins the listener's call.
     Verdict(bool),
+}
+
+/// What a history's walk ([`Walk::History`]) carries from one pin to the next: the subscriber it
+/// is owed to, where it stands among the tokens the session knows, and the token its last pin
+/// took, whose key is copied here so the call is made with no lock held.
+#[cfg(feature = "liveliness")]
+pub(super) struct HistoryWalk {
+    handle: LivelinessSubscriberHandle,
+    cursor: HistoryCursor,
+    // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
+    // key is compiled to the build's longest.
+    key: wz_session_core::bounded::PlacedText<{ caps::MAX_KEYEXPR_BYTES }>,
+    leg: u64,
+    token_id: u64,
+}
+
+#[cfg(feature = "liveliness")]
+impl HistoryWalk {
+    /// The history owed to the subscriber `handle` names, before its first token.
+    fn new(handle: LivelinessSubscriberHandle) -> Self {
+        Self {
+            handle,
+            cursor: HistoryCursor::default(),
+            key: wz_session_core::bounded::PlacedText::new(),
+            leg: 0,
+            token_id: 0,
+        }
+    }
+
+    /// The token the last pin took, as its subscriber is told it.
+    fn sample(&self) -> LivelinessSample<'_> {
+        LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: self.key.as_str(),
+            token_id: self.token_id,
+        }
+    }
 }
 
 /// What a query's walk reads of the face the query came over, read with the query: the

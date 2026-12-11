@@ -1059,6 +1059,24 @@ fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<Session
     open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
 }
 
+/// How long a read that would sleep looks for input awake first, for the sessions of the process:
+/// the microseconds the variable's text `text` states, zero for a read that sleeps at once, or
+/// [`READ_SPIN_US`] where it states none.
+#[cfg(feature = "concurrent-reads")]
+fn read_spin(text: Option<&[u8]>) -> core::time::Duration {
+    let stated = text
+        .and_then(|text| core::str::from_utf8(text).ok())
+        .and_then(|text| text.trim().parse().ok());
+    core::time::Duration::from_micros(stated.unwrap_or(READ_SPIN_US))
+}
+
+/// The budget of [`read_spin`] where the process states none. On a pinned loopback round trip of
+/// 8 bytes, 30, 50 and 100 us read the same median and 99th percentile and 10 us a longer median,
+/// so the middle of the plateau is taken; it is spent whole only by a look that finds nothing,
+/// after which the next waits look no more (`wz_capi_coop::set_read_spin`).
+#[cfg(feature = "concurrent-reads")]
+const READ_SPIN_US: u64 = 50;
+
 /// [`open_config`] with the keep-alives sent where `lease` says: beside the read, as zenoh-c's
 /// are, or by the read, as zenoh-pico's are, which a test opens to read the difference.
 fn open_keeping(
@@ -1074,6 +1092,8 @@ fn open_keeping(
     if let Some(code) = keeps.refuses(&plan) {
         return Err(NotOpened::Refused(code));
     }
+    #[cfg(feature = "concurrent-reads")]
+    wz_capi_coop::set_read_spin(wz_host_sync::env_var(c"WZ_CAPI_RX_BUSY_POLL_US", read_spin));
     open_planned(plan, keeps, shm_clients, lease)
 }
 
@@ -1649,6 +1669,20 @@ mod tests {
                 .with_timeout_ms(1234)
                 .timeout_ms
         );
+    }
+
+    /// A read looks awake as long as the process's variable states, in microseconds, zero among
+    /// them, and as long as the build says where the variable is unset or states no count. Turned
+    /// red by a variable left unread, or one that cannot turn the looks off.
+    #[cfg(feature = "concurrent-reads")]
+    #[test]
+    fn a_read_looks_awake_as_long_as_the_variable_states() {
+        let us = core::time::Duration::from_micros;
+        assert_eq!(read_spin(None), us(READ_SPIN_US));
+        assert_eq!(read_spin(Some(b"not a number")), us(READ_SPIN_US));
+        assert_eq!(read_spin(Some(b"\xff")), us(READ_SPIN_US));
+        assert_eq!(read_spin(Some(b" 7 ")), us(7));
+        assert_eq!(read_spin(Some(b"0")), us(0));
     }
 
     /// A client of zenoh's default document (`z_config_default`, its batch zenoh's own) whose one

@@ -228,12 +228,12 @@ struct KeptWaits {
 impl LinkWaits for KeptWaits {
     type Wake = <<HostLinks as SessionLinks<LinkCount>>::Waits as LinkWaits>::Wake;
 
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
-        self.inner.wait(on, timeout_ms);
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+        self.inner.wait(on, timeout_us);
     }
 
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        self.inner.wait_ready(on, timeout_ms)
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        self.inner.wait_ready(on, timeout_us)
     }
 
     fn attach(&self, on: WaitOn) {
