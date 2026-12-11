@@ -2183,7 +2183,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn parts(&mut self) -> (&mut EngineState<L, C, Abi>, Legs<'_, C, L, Abi>) {
         let Self { engine, slot, held } = self;
         let (core, tx) = held.parts();
-        (core, Legs::planned(tx, Draft::new(slot, &engine.direct)))
+        (core, Legs::planned(tx, Draft::new(slot, &*engine.direct)))
     }
 }
 
@@ -4727,6 +4727,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Dial the endpoint the session writes at `row`, as [`Self::dial_row`] does where no
     /// lookup is the row's dial.
+    // Out of line: the dial of a row and the dial of the node a look found each make one.
+    #[inline(never)]
     fn dial_endpoint(&self, state: &mut EngineState<L, C, Abi>, row: usize) -> LinkInput {
         let at = self.at();
         let transport = &state.engine.transport;
@@ -4752,7 +4754,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the lookup's row alone until the lookup writes the node's, and the Scout sent. What it came
     /// to at once: under way, or refused where no socket opens. `None` for a face that dials
     /// what its config lists.
+    // Out of line: the open's look and the read's look each reach it, and each inlined carried the
+    // lookup's begin of its own.
     #[cfg(feature = "lookup-walk")]
+    #[inline(never)]
     fn begin_look(&self, state: &mut EngineState<L, C, Abi>) -> Option<LinkInput> {
         // Only the dial role's face, at the table's first row, walks over the session's own
         // endpoints.
@@ -4785,7 +4790,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// told it goes over them, and the first dialled at once in the lookup's place; none found is
     /// the lookup's row refused. A lookup still waiting holds the dial under way to the lookup's
     /// budget (`LinkLife::hold_dial_until`). `None` where no lookup is under way.
+    // Out of line: as `Self::begin_look`, for the lookup's step and the rows it writes.
     #[cfg(feature = "lookup-walk")]
+    #[inline(never)]
     fn step_look(&self, state: &mut EngineState<L, C, Abi>, now_us: u64) -> Option<LinkInput> {
         use crate::look_up::LookStep;
         let at = self.at();
@@ -4793,33 +4800,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let lookup = state.engine.lookup.as_mut()?;
-        match lookup.step(now_us) {
-            LookStep::Idle => None,
+        // The rows the node a look found is written as; a look that found none writes none.
+        let rows = match lookup.step(now_us) {
+            LookStep::Idle => return None,
             LookStep::Waiting => {
                 if let (Some(place), Some(until_us)) = (state.faces.get_mut(at), lookup.until_us())
                 {
                     place.row.life.hold_dial_until(until_us);
                 }
-                Some(LinkInput::Tick)
+                return Some(LinkInput::Tick);
             }
-            LookStep::NoneFound => {
-                keep_refusal(state, at, EndpointAt::Dial(0), Refusal::NoNodeFound);
-                Some(LinkInput::DialRefused)
-            }
+            LookStep::NoneFound => 0,
             LookStep::Found => {
                 let endpoints = &mut state.engine.transport.endpoints;
                 endpoints.clear_dials();
-                let rows = lookup.write_rows(|text| endpoints.write_dial(text).is_ok());
-                if rows == 0 {
-                    keep_refusal(state, at, EndpointAt::Dial(0), Refusal::NoNodeFound);
-                    return Some(LinkInput::DialRefused);
-                }
-                if let Some(place) = state.faces.get_mut(at) {
-                    place.row.life.walk_over(rows);
-                }
-                Some(self.dial_endpoint(state, 0))
+                lookup.write_rows(|text| endpoints.write_dial(text).is_ok())
             }
+        };
+        if rows == 0 {
+            keep_refusal(state, at, EndpointAt::Dial(0), Refusal::NoNodeFound);
+            return Some(LinkInput::DialRefused);
         }
+        if let Some(place) = state.faces.get_mut(at) {
+            place.row.life.walk_over(rows);
+        }
+        Some(self.dial_endpoint(state, 0))
     }
 
     /// Ask the dial under way in the face's record once over the session's links: what its answer

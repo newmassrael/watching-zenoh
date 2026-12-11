@@ -373,9 +373,10 @@ scout-datagram = [
 # dial has its dial role's walk scout for the first node that answers and dial where it answers, at
 # its open, as zenoh's client and zenoh-pico's open do, and again after each loss under the session's
 # `lookup-after-loss` policy, as zenoh-pico's reopen does. One walk in the engine for every ABI: the
-# sockets it asks by are the ABI's (`look_up::LookupSockets`), opened in a place its held places lay
-# out (`HeldPlaces::with_lookup`) as each look begins and let go of as it ends, so a look after the
-# open takes no memory. The session's window rules and the two codecs, as `scout-datagram`'s.
+# sockets it asks by are the ABI's (`look_up::LookupSockets`), opened as each look begins and let go
+# of as it ends in a transmit slot of the session's links, or in a place its held places lay out
+# (`HeldPlaces::with_lookup`) where the slots are too short, so a look after the open takes no
+# memory. The session's window rules and the two codecs, as `scout-datagram`'s.
 lookup-walk = [
     "wz-runtime-coop/session-unicast",
     "wz-session-core/scouting-active",

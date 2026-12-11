@@ -921,6 +921,11 @@ impl<F: CellFlag> LinkTables<F> {
         self.rx.size()
     }
 
+    /// The links' outbound buffers: what a user other than a link claims one of for a while.
+    pub const fn tx(&self) -> LentByteCells<F> {
+        self.tx
+    }
+
     /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
     pub const fn rx(&self) -> CountedByteCells<F> {
         self.rx

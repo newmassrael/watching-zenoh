@@ -3380,13 +3380,13 @@ const fn dial_role_shape(
 
 /// The shapes the build holds besides the dial role's for a session whose config names no link
 /// and whose walk looks its node up (`crate::scout::look_ask`): one where the build scouts, whose
-/// region alone holds the place of the lookup's sockets, so a session that dials the endpoints its
-/// config lists, asked first, reserves none of it.
+/// region alone holds the place of the lookup's sockets where a transmit slot is too short for it,
+/// so a session that dials the endpoints its config lists, asked first, reserves none of it.
 #[cfg(any(wz_preset_regions, test))]
 const LOOKED_UP_SHAPES: usize = cfg!(any(feature = "scout", feature = "scout-mcu")) as usize;
 
 /// The shape of the dial role's session whose walk looks its node up ([`LOOKED_UP_SHAPES`]):
-/// the dial role's (`dial_role_shape`) with the place of the lookup's sockets.
+/// the dial role's (`dial_role_shape`) with room for the place of the lookup's sockets.
 #[cfg(all(
     any(wz_preset_regions, test),
     any(feature = "scout", feature = "scout-mcu")
@@ -4434,9 +4434,10 @@ mod preset_region_tests {
 
     /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
     /// endpoints its config lists first and the one whose walk looks its node up after it, and no
-    /// other shape looks up: the first region holds no place for the lookup's sockets and the
-    /// second does. Turned red by the looked-up shape asked first, which a session that lists its
-    /// endpoints would open by, or by a lookup's place laid out in every region.
+    /// other shape looks up: the second region takes no byte more than the first, its looks taking
+    /// a transmit slot, or holds the lookup's place whole where a slot is too short for it. Turned
+    /// red by the looked-up shape asked first, which a session that lists its endpoints would open
+    /// by, or by a lookup's place laid out in every region.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
     fn the_dial_roles_shape_that_looks_up_follows_the_one_that_lists() {
@@ -4463,7 +4464,7 @@ mod preset_region_tests {
             let listed = listed.reserved_bytes().expect("the region's bytes");
             let looked = looked.reserved_bytes().expect("the region's bytes");
             assert!(
-                looked >= listed + crate::scout::LOOKUP_PLACE.size(),
+                looked == listed || looked >= listed + crate::scout::LOOKUP_PLACE.size(),
                 "{looked} B for the looked-up dial role, {listed} B for the listed one"
             );
         }

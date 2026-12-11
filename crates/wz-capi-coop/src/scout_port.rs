@@ -73,6 +73,10 @@ type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]) -> bool);
 /// where they are the same `static`.
 pub struct LookupPort {
     layout: Layout,
+    /// The place of a lookup over these sockets, and where in it what a look keeps lies
+    /// (`look_up::place_of`).
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) look: (Layout, usize),
     init: unsafe fn(NonNull<u8>),
     open: unsafe fn(NonNull<u8>, &ScoutAsk, &AskSockets<'_>) -> bool,
     send: unsafe fn(NonNull<u8>, &[u8]) -> bool,
@@ -88,6 +92,8 @@ impl LookupPort {
     pub const fn of<T: LookupSockets>() -> Self {
         Self {
             layout: Layout::new::<Option<T>>(),
+            #[cfg(feature = "lookup-walk")]
+            look: crate::look_up::place_of(Layout::new::<Option<T>>()),
             init: init::<T>,
             open: open::<T>,
             send: send::<T>,
@@ -206,25 +212,25 @@ pub(crate) struct PortPlace {
 }
 
 impl PortPlace {
-    /// `place`, of `bytes`, written with no sockets of `port`'s; `None` where it is too small
-    /// for them or aligned short of them.
+    /// `place`, which holds the port's layout, aligned for it, written with no sockets of `port`'s.
     ///
     /// # Safety
-    /// The place is valid for reads and writes of its bytes for as long as the value is, holds no
-    /// value to drop, and is reached by nothing else.
-    pub(crate) unsafe fn new(
-        port: &'static LookupPort,
-        place: NonNull<u8>,
-        bytes: usize,
-    ) -> Option<Self> {
-        let layout = port.layout();
-        let aligned = place.as_ptr().align_offset(layout.align()) == 0;
-        if layout.size() > bytes || !aligned {
-            return None;
-        }
-        // SAFETY: the place holds the port's layout, aligned, and no value.
+    /// The place is of the port's layout, valid for reads and writes for as long as the value is,
+    /// holds no value to drop, and is reached by nothing else.
+    pub(crate) unsafe fn over(port: &'static LookupPort, place: NonNull<u8>) -> Self {
+        // SAFETY: the caller's contract.
         unsafe { (port.init)(place) };
-        Some(Self { port, place })
+        Self { port, place }
+    }
+
+    /// The place of what a look keeps beside the sockets ([`LookupPort`]'s `look`).
+    ///
+    /// # Safety
+    /// The place is one of a lookup over the port, `look`'s layout.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) unsafe fn beside(&self) -> NonNull<u8> {
+        // SAFETY: the caller's contract.
+        unsafe { self.place.add(self.port.look.1) }
     }
 
     /// Open the sockets of a scout of `ask`, as `sockets` states: whether one opened.
@@ -416,13 +422,10 @@ pub(crate) fn scout_once<T: LookupSockets>(
 ) {
     let port: &'static LookupPort = const { &LookupPort::of::<T>() };
     let mut place = MaybeUninit::<Option<T>>::uninit();
-    let bytes = core::mem::size_of::<Option<T>>();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
-    let at = unsafe { PortPlace::new(port, NonNull::from(&mut place).cast(), bytes) };
-    if let Some(at) = at {
-        run_on(&at, clock, ask, sockets, record, buffer);
-    }
+    let at = unsafe { PortPlace::over(port, NonNull::from(&mut place).cast()) };
+    run_on(&at, clock, ask, sockets, record, buffer);
 }
 
 /// [`scout_once`] over the sockets at `at`: one body for every type of sockets.
