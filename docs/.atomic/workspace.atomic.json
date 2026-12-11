@@ -8202,6 +8202,43 @@
       "carry_forward_bullets": [
         "codec-C6 and C9 wait for the SCE pin."
       ]
+    },
+    "Round 5193": {
+      "decision_summary": "Repair the night run's declared reds.",
+      "changes_bullets": [
+        "fix(pico-upstream): Declare the perf pair not carried on Linux too.",
+        "fix(c11): Generate each generic instance and the charts' one variant.",
+        "build(codegen): Regenerate the charts that read the feature model.",
+        "chore(c11): Record the chart variants, serde units and varint growth.",
+        "fix(pico-upstream): Say it is the router that stops the perf pair."
+      ],
+      "verification_bullets": [
+        "194 selftests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5194": {
+      "decision_summary": "Let a zenoh-c publisher's bare put take the send place alone, end a put's walk at the last place held, and repair the session-core test build.",
+      "changes_bullets": [
+        "feat(capi-c): Put a publisher's plain puts by its filter's plan.",
+        "test(capi-c): Ask a local subscriber only of a build that has one.",
+        "test(session-core): Read the lifted filter only where one is kept.",
+        "fix(session-core): Name the latch a retired get's call ends by."
+      ],
+      "verification_bullets": [
+        "15 wz-capi-c coop tests, 3 wz-capi-coop and 25 session-core tests pass on the merged tip; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fan-in cells are measured after landing."
+      ]
     }
   },
   "inventory_entries": {
