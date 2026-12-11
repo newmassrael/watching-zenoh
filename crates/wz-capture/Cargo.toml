@@ -65,6 +65,12 @@ fixtures = ["network-codecs", "wz-app-frame/fixtures"]
 # and without it. Layer C1cap runs the test with this on.
 message-payload = ["wz-app-frame/message-payload"]
 
+# `wz-app-frame`'s `transfer-endpoint` (a node that sends and receives by a transfer protocol), for
+# the tests that read a capture of two such nodes and hold what the capture says of each transfer to
+# what the nodes said of it (`transfer_endpoint_tests`). A feature and not a dev-dependency
+# feature, for the reason `message-payload` gives above.
+transfer-endpoint = ["wz-app-frame/transfer-endpoint"]
+
 # R311y855 — the FIELD walker, and DEFAULT-OFF, which is the one place this
 # crate's default set says no.
 #

@@ -7,7 +7,7 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::runs::{Added, Runs};
-use super::{Admission, Endpoint, Event, Node, Offer};
+use super::{Admission, Endpoint, Event, Node, Offer, Written};
 use crate::transfer_message::{self, Class, Cut, Message, NoPlace, Role, To};
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
@@ -208,7 +208,7 @@ impl Endpoint<'_, '_> {
     }
 
     /// Write the first reply.
-    pub(super) fn write_reply(&mut self) -> Option<(Class, Option<Node>, usize)> {
+    pub(super) fn write_reply(&self, out: &mut [u8]) -> Option<Written> {
         let reply = self.replies[0]?;
         let given = [
             (Role::Id, reply.id),
@@ -223,7 +223,7 @@ impl Endpoint<'_, '_> {
             (Role::Initiator, self.options.me),
             (Role::Reason, reply.reason),
         ];
-        let len = transfer_message::write(&self.plan, reply.class, &given, self.buffer)?;
+        let len = transfer_message::write(&self.plan, reply.class, &given, out)?;
         Some((reply.class, reply.node, len))
     }
 

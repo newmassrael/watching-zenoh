@@ -187,6 +187,9 @@ mod transfer_ledger_tests;
 mod transfer_row_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
+// What a capture says of the transfers two endpoints of one protocol made on a link.
+#[cfg(all(test, feature = "transfer-endpoint"))]
+mod transfer_endpoint_tests;
 pub use wz_app_frame::segment_sender;
 #[cfg(test)]
 mod segment_sender_tests;

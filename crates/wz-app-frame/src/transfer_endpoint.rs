@@ -55,7 +55,7 @@ pub struct Options {
     pub id: u64,
     /// The count of its first transfer's id.
     pub first: u64,
-    /// The most bytes of a message one piece carries; 0 for as many as the buffer holds.
+    /// The most bytes of a message one piece carries; a protocol that states how many overrules it.
     pub piece_bytes: usize,
     /// How long a receiver's answer to an offer is awaited, in milliseconds.
     pub answer_ms: u64,
@@ -107,8 +107,6 @@ pub struct Storage<'s, 'w> {
     pub places: &'s mut [Option<PlaceSlot>],
     /// The bytes of the messages being received, shared out evenly between the places.
     pub room: &'s mut [u8],
-    /// The sample being put: [`buffer_bytes`] of them at least.
-    pub buffer: &'s mut [u8],
 }
 
 /// Why no endpoint is made of a plan and a storage.
@@ -116,30 +114,8 @@ pub struct Storage<'s, 'w> {
 pub enum NewRefused {
     /// The plan has no piece.
     NoPiece,
-    /// The buffer does not hold a sample.
-    BufferShort {
-        /// The bytes it takes.
-        need: usize,
-        /// The bytes it has.
-        have: usize,
-    },
-}
-
-/// How many bytes a sample of `plan` takes at most, whose pieces carry `piece_bytes` of their
-/// message.
-pub fn buffer_bytes(plan: &TransferPlan<'_>, piece_bytes: usize) -> usize {
-    let rows = Class::ALL
-        .into_iter()
-        .filter_map(|class| Some((class, plan.class(class)?)));
-    rows.map(|(class, row)| {
-        let header = written_max(row.layout);
-        match class {
-            Class::Piece => header.saturating_add(piece_bytes),
-            _ => header,
-        }
-    })
-    .max()
-    .unwrap_or(0)
+    /// Nothing says how many bytes of a message a piece carries.
+    NoPieceBytes,
 }
 
 /// A node a message goes to.
@@ -337,6 +313,9 @@ enum Owed {
     Piece(usize, Option<usize>),
 }
 
+/// A sample written: its class, the node it is put to, and its length.
+type Written = (Class, Option<Node>, usize);
+
 /// A node that takes part in a transfer protocol.
 pub struct Endpoint<'s, 'w> {
     plan: TransferPlan<'s>,
@@ -346,7 +325,6 @@ pub struct Endpoint<'s, 'w> {
     places: &'s mut [Option<PlaceSlot>],
     room: &'s mut [u8],
     place_bytes: usize,
-    buffer: &'s mut [u8],
     /// The most bytes of a message a piece carries.
     piece_bytes: usize,
     replies: [Option<Reply>; REPLIES],
@@ -369,26 +347,17 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             receivers,
             places,
             room,
-            buffer,
         } = storage;
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
-        let have = buffer.len();
-        let header = written_max(piece.layout);
         let piece_bytes = match plan.piece_size {
             Some(PieceSize::Bytes(bytes)) => usize::try_from(bytes).unwrap_or(usize::MAX),
-            _ if options.piece_bytes == 0 => have.saturating_sub(header).max(1),
             _ => options.piece_bytes,
         };
         let said = transfer_message::role_cell(piece.roles, Role::ChunkBytes);
         let most = said.map_or(u64::MAX, |cell| cell.max_value());
         let piece_bytes = piece_bytes.min(usize::try_from(most).unwrap_or(usize::MAX));
-        // A node that sends nothing puts no piece.
-        let need = match messages.is_empty() {
-            true => buffer_bytes(&plan, 0),
-            false => buffer_bytes(&plan, piece_bytes),
-        };
-        if have < need {
-            return Err(NewRefused::BufferShort { need, have });
+        if piece_bytes == 0 && !messages.is_empty() {
+            return Err(NewRefused::NoPieceBytes);
         }
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
@@ -402,7 +371,6 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             places,
             room,
             place_bytes,
-            buffer,
             piece_bytes,
             replies: [None; REPLIES],
             written: None,
@@ -410,6 +378,20 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             count: options.first,
             handle: 0,
         })
+    }
+
+    /// How many bytes a sample it puts has at most.
+    pub fn sample_bytes(&self) -> usize {
+        let of = |class: Class| match (self.plan.class(class), class) {
+            (None, _) => 0,
+            (Some(row), Class::Piece) if !self.messages.is_empty() => {
+                written_max(row.layout).saturating_add(self.piece_bytes)
+            }
+            // A node that sends nothing puts no piece.
+            (Some(_), Class::Piece) => 0,
+            (Some(row), _) => written_max(row.layout),
+        };
+        Class::ALL.into_iter().map(of).max().unwrap_or(0)
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
@@ -474,12 +456,16 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         receivers.chain(places).min()
     }
 
-    /// The sample to put next. The same one until [`Self::settle`] says what came of it, or what
-    /// was said meanwhile makes it needless.
-    pub fn pending(&mut self) -> Option<Put<'_>> {
+    /// Write the sample to put next into `out`. It is the same one until [`Self::settle`] says what
+    /// came of it, or what was said meanwhile makes it needless. `None` when there is none, and
+    /// where `out` is shorter than [`Self::sample_bytes`].
+    pub fn pending<'b>(&mut self, out: &'b mut [u8]) -> Option<Put<'b>> {
+        if out.len() < self.sample_bytes() {
+            return None;
+        }
         let (owed, class, node, len) = loop {
             let owed = self.owed()?;
-            match self.write(owed) {
+            match self.write(owed, out) {
                 Some((class, node, len)) => break (owed, class, node, len),
                 None => self.give_up_on(owed),
             }
@@ -491,7 +477,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             channel: usize::from(row.channel),
             to: row.to,
             node,
-            bytes: self.buffer.get(..len)?,
+            bytes: out.get(..len)?,
         })
     }
 
@@ -513,12 +499,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         self.owed_to_receivers().or_else(|| self.owed_piece())
     }
 
-    /// Write `owed` into the buffer: its class, the node it is for, and its length.
-    fn write(&mut self, owed: Owed) -> Option<(Class, Option<Node>, usize)> {
+    /// Write `owed` into `out`.
+    fn write(&self, owed: Owed, out: &mut [u8]) -> Option<Written> {
         let (class, node, len) = match owed {
-            Owed::Reply => self.write_reply(),
-            Owed::Said(at, class) => self.write_said(at, class),
-            Owed::Piece(at, to) => self.write_piece(at, to),
+            Owed::Reply => self.write_reply(out),
+            Owed::Said(at, class) => self.write_said(at, class, out),
+            Owed::Piece(at, to) => self.write_piece(at, to, out),
         }?;
         let row = self.plan.class(class)?;
         (row.to == To::Key || node.is_some()).then_some((class, node, len))
