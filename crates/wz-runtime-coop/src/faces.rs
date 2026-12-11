@@ -3934,7 +3934,17 @@ impl<
         texts: &EndpointTexts<Q>,
     ) -> LinkInput {
         self.put_dial(faces, at, Dial::begun(begun));
-        self.answer_dial(faces, at, texts)
+        let Some(PlaceMut {
+            face,
+            row,
+            up,
+            dials,
+            ..
+        }) = faces.place_mut(at)
+        else {
+            return LinkInput::DialPending;
+        };
+        self.answer_dial(face, row, up, dials, texts)
             .unwrap_or(LinkInput::DialPending)
     }
 
@@ -3981,9 +3991,9 @@ impl<
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
     /// [`Dial::answer_on`] reads them. This is the one reading of a face's link for its life: every
     /// owner that steps a face's life reads it here.
-    // Out of line, so its caller reads the role as a value and takes one path for either role.
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    // Always inlined: an engine reads its faces in one place, its look at a face's life, which
+    // this is the body of.
+    #[inline(always)]
     pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
         &mut self,
         faces: &mut P,
@@ -3993,17 +4003,12 @@ impl<
         texts: &EndpointTexts<Q>,
     ) -> FaceRead {
         let role = P::role_at(at);
-        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
-        if FacePlaces::place(faces, at).is_some_and(|place| place.dials.is_some()) {
-            if let Some(input) = self.answer_dial(faces, at, texts) {
-                return FaceRead { role, input };
-            }
-        }
         let Some(PlaceMut {
             face,
             row: face_row,
             told,
-            ..
+            up,
+            dials,
         }) = faces.place_mut(at)
         else {
             return FaceRead {
@@ -4011,6 +4016,12 @@ impl<
                 input: LinkInput::Tick,
             };
         };
+        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
+        if dials.is_some() {
+            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
+                return FaceRead { role, input };
+            }
+        }
         #[cfg(not(feature = "connectivity"))]
         let _ = told;
         let Some(life) = face.life(face_row) else {
@@ -4043,34 +4054,30 @@ impl<
         FaceRead { role, input }
     }
 
-    /// Ask the dial under way in the face at `at` once over these links ([`Dial::answer_on`]),
+    /// Ask the dial under way in `dials`, the row of the dials of the place of `face` (its row
+    /// `row`, what its life left of its link `up`), once over these links ([`Dial::answer_on`]),
     /// where it lies, and place what the network answered: the link it made held in the face's
     /// record for its handshake ([`FaceRecord::hold_made`]), or why it refused kept in the face's
     /// place ([`FaceUp::keep`]), named by the endpoint the dial reached, the session's own its
     /// face's life dials unless the dial names one apart; the dial let go of and the face holding
     /// no link. The input its life takes; `None` while the network has not answered, and for a
-    /// face that holds no dial or lies past the table. `texts` are the session's endpoints, which
+    /// face that holds no dial or no life. `texts` are the session's endpoints, which
     /// a refused address's next is begun as an address of. Out of line and cold: a dial asked as
     /// it is put and one under way at a read of its face take their answer in this one body, and
     /// no read once a link is made reaches it.
     #[cold]
     #[inline(never)]
-    fn answer_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
+    fn answer_dial<Q: Storage>(
         &mut self,
-        faces: &mut P,
-        at: usize,
+        face: &mut F,
+        row: &F::Row,
+        up: &mut FaceUp,
+        dials: &mut DialPlace<L::Dial>,
         texts: &EndpointTexts<Q>,
     ) -> Option<LinkInput> {
-        // The faces apart from the links, so that a refused address can begin its host's next on
-        // the links while its face is held.
+        // The faces lie apart from the links, so that a refused address can begin its host's next
+        // on the links while its face is held.
         let links = &self.links;
-        let PlaceMut {
-            face,
-            row,
-            up,
-            dials,
-            ..
-        } = faces.place_mut(at)?;
         // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
         let endpoint_row = face.life(row)?.endpoint_row();
         let dial = dials.as_mut()?;
