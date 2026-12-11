@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The fuzz crate of the pico extension builds again: it fills the start field of the open options.
+'''
+changes = '''
+- fix(fuzz): Open the far end's session at its open.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
