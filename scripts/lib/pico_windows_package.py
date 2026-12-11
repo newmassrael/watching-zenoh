@@ -55,7 +55,7 @@ of a package is found on a Linux host before a Windows runner builds it. One ver
 exit 1 when any failed.
 
 `--type-check-release` is `--type-check` of every profile a release ships (`RELEASE_PROFILES`)
-in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
+in the form a release ships, for x64 and x86 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
 `--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 and
@@ -4101,11 +4101,12 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     return checks
 
 
-# The width `--type-check-release` checks the release profiles for: x64, the width the push run's
-# Windows package job builds. A file compiled for Windows alone, in one profile's feature set (a
-# Windows file of the single-threaded arm that reaches a module of the multi-threaded one), is
-# compiled by no check of a Linux host but this one, and by that job only after the change lands.
-RELEASE_CHECK_ARCHES = ("x64",)
+# The widths `--type-check-release` checks the release profiles for: every width a release ships
+# (`ARCHES`). A file compiled for Windows alone, in one profile's feature set (a Windows file of the
+# single-threaded arm that reaches a module of the multi-threaded one), is compiled by no check of a
+# Linux host but this one, and by the Windows package job only after the change lands.
+# `--dll-check-release` links for its own widths (`RELEASE_DLL_CHECK_ARCHES`).
+RELEASE_CHECK_ARCHES = ("x64", "x86")
 
 
 def release_type_checks() -> tuple[list[str], list[str], list[str]]:
@@ -6857,10 +6858,13 @@ def selftest() -> int:
            split_envs[f"{EXT_CRATE} release"] == {"WZ_LIMIT_Y": "4"}
            and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"})
     # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
-    # form or the x64 width leaves them.
-    expect("the release checks are every release profile, for x64, in the form a release ships",
-           release_type_checks() == (list(RELEASE_PROFILES), ["x64"], list(RELEASE_FORMS))
-           and ARCHES["x64"][0] == "x86_64-pc-windows-msvc")
+    # form or a width a release ships leaves them.
+    expect("the release checks are every release profile, for every width a release ships, in the form "
+           "a release ships",
+           release_type_checks() == (list(RELEASE_PROFILES), ["x64", "x86"], list(RELEASE_FORMS))
+           and list(RELEASE_CHECK_ARCHES) == list(ARCHES)
+           and [ARCHES[arch][0] for arch in RELEASE_CHECK_ARCHES] == ["x86_64-pc-windows-msvc",
+                                                                       "i686-pc-windows-msvc"])
     if wz_config.kconfiglib_module() is not None:
         # The single-threaded release profile's check compiles the Windows files of the library
         # without the modules of the multi-threaded arm, so a Windows file's `use` of one of them is
