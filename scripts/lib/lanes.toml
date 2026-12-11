@@ -856,8 +856,10 @@ class = "D"
 tier = "postsubmit"
 cadence = "change"
 # capability_cost_gate.py builds the C library of each case, the artifact crate of wz-capi-pico
-# and wz-capi-c itself (`artifact_package`).
+# and wz-capi-c itself (`artifact_package`). The size ledger's leg compiles the allocator of its
+# heap area from the tree the ledger names by a value (size_ledger_gate.py, reading_lane_findings).
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
+decl = ["vendor/picolibc-malloc/**"]
 
 [[lane]]
 id = "C1tw"
@@ -866,8 +868,9 @@ class = "D"
 tier = "postsubmit"
 cadence = "change"
 # size_ledger_gate.py --landing builds the API twin, the artifact crate of wz-capi-pico, as C1cs's
-# first leg does.
+# first leg does, and the allocator of its heap area from the tree the ledger names by a value.
 packages = ["crates:wz-capi-pico-lib"]
+decl = ["vendor/picolibc-malloc/**"]
 
 [[lane]]
 id = "C1pl"
