@@ -895,8 +895,8 @@ unsafe fn endpoint_options(
 /// `zext_transfer_endpoint_storage_size` refuses, or a storage shorter than it says;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set; `Z_ERR_CONFIG_INVALID_VALUE` for a
 /// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
-/// the size the protocol states, or a `put_bytes` shorter than a message of the protocol; `Z_OK`
-/// otherwise.
+/// the size the protocol states, a `put_bytes` shorter than a message of the protocol, or an
+/// `end_ms` times `ends` past a `lease_ms` not 0; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or writable; `storage` is null or writable for `len` bytes, left to the
@@ -1007,6 +1007,10 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
             // A `judge_ms` of 0 is read as the default.
             Err(NewRefused::JudgeMs) => {
                 write_refusal(refusal, "options: judge_ms is 0");
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
+            Err(NewRefused::EndsPastLease) => {
+                write_refusal(refusal, "options: end_ms times ends is more than lease_ms");
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -2460,6 +2464,14 @@ mod tests {
             let (code, said) = refused(&mut storage, &sends, protocol(), &small);
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
             assert!(said.starts_with("options: put_bytes "), "{said}");
+            // Its end asked for 3000 ms, past a lease of 2999.
+            let asks = zext_transfer_endpoint_options_t {
+                lease_ms: 2999,
+                ..options(1)
+            };
+            let (code, said) = refused(&mut storage, &sends, protocol(), &asks);
+            assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
+            assert!(said.starts_with("options: end_ms "), "{said}");
             let (code, _) = refused(
                 &mut storage[..PLACE_BYTES - 1],
                 &sends,

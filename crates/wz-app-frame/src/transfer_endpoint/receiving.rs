@@ -7,7 +7,9 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::runs::{Added, Runs};
-use super::{Admission, Endpoint, Event, Node, Offer, Refusal, Unjudged, Verdict, Written};
+use super::{
+    Admission, Endpoint, Event, Node, Offer, Options, Refusal, Unjudged, Verdict, Written,
+};
 use crate::transfer_message::{
     self, AbortReason, Class, Cut, Message, NoPlace, OfferResult, PieceOrder, PieceSize, Role, To,
 };
@@ -112,6 +114,20 @@ struct Terms {
     piece_bytes: u64,
     /// How long it may be silent; 0 for ever.
     lease_ms: u64,
+}
+
+impl Terms {
+    /// How long a place still names the transfer once it is over, since the last message of it
+    /// heard: what the transfer's lease holds its sender's asking and a message's way to, or the
+    /// node's own time where that is longer.
+    const fn linger_ms(&self, options: &Options) -> u64 {
+        let quiet = self.lease_ms.saturating_mul(2);
+        if quiet > options.linger_ms {
+            quiet
+        } else {
+            options.linger_ms
+        }
+    }
 }
 
 /// A place a message is received in.
@@ -334,14 +350,14 @@ impl Endpoint<'_, '_> {
         message.role(Role::Receiver).is_some() || row.is_some_and(|row| row.to == To::Node)
     }
 
-    /// Whether a place renamed by the pieces of another message holds `message`'s name.
-    fn renamed_place_of(&self, message: &Message<'_, '_>) -> bool {
+    /// The place renamed by the pieces of another message that holds `message`'s name.
+    fn renamed_place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
         let called = Called::of(message);
         let renamed = |slot: &Option<PlaceSlot>| {
             slot.as_ref()
                 .is_some_and(|place| place.renamed && place.named(&called))
         };
-        self.places.iter().any(renamed)
+        self.places.iter().position(renamed)
     }
 
     /// The place that names the transfer `message` is of.
@@ -352,6 +368,18 @@ impl Endpoint<'_, '_> {
     }
 
     /// Tell the machine of the place at `at` that `event` happened, and do what it asks for.
+    /// A message of the transfer the place at `at` names was heard: a place that lingers counts
+    /// its time again from now, as the transfer's sender is still there to ask.
+    fn heard(&mut self, at: usize, now_ms: u64) {
+        let Some(place) = &mut self.places[at] else {
+            return;
+        };
+        if clock_of(place.state()) == Some(Clock::Linger) {
+            let linger_ms = place.terms.linger_ms(&self.options);
+            place.due = Some(now_ms.saturating_add(linger_ms));
+        }
+    }
+
     fn drive_place(&mut self, at: usize, event: ReceivingEvent, now_ms: u64) {
         let Some(place) = &mut self.places[at] else {
             return;
@@ -371,7 +399,7 @@ impl Endpoint<'_, '_> {
                 Some(Clock::Decision) => Some(self.options.decide_ms),
                 Some(Clock::Judgement) => Some(self.options.judge_ms),
                 Some(Clock::Lease) => Some(place.terms.lease_ms).filter(|ms| *ms != 0),
-                Some(Clock::Linger) => Some(self.options.linger_ms),
+                Some(Clock::Linger) => Some(place.terms.linger_ms(&self.options)),
                 None => None,
             };
             place.due = wait.map(|ms| now_ms.saturating_add(ms));
@@ -515,6 +543,7 @@ impl Endpoint<'_, '_> {
             _ => {}
         }
         place.again = true;
+        self.heard(at, now_ms);
         self.drive_place(at, ReceivingEvent::OfferRepeated, now_ms);
         Again::Same
     }
@@ -541,18 +570,15 @@ impl Endpoint<'_, '_> {
         {
             return Err(Refusal::InvalidSize);
         }
-        let at = self.place_in(ReceivingState::Free);
-        // A place that remembers a message returned is taken before one that remembers a message
-        // not held: a late end of the first, once forgotten, is answered done as it was.
-        let remembers = |slot: &Option<PlaceSlot>, not_held: bool| {
-            slot.as_ref().is_some_and(|place| match place.state() {
-                ReceivingState::Returned => place.renamed == not_held,
-                ReceivingState::Lost => not_held,
-                _ => false,
-            })
+        // A place that remembers a message there may be taken: a late end of it, once forgotten,
+        // is answered done as it was. One that remembers a message not held is kept until it
+        // stops lingering, or that end would be answered done too.
+        let gives_way = |slot: &Option<PlaceSlot>| {
+            slot.as_ref()
+                .is_some_and(|place| place.state() == ReceivingState::Returned && !place.renamed)
         };
-        let at = at.or_else(|| self.places.iter().position(|slot| remembers(slot, false)));
-        let at = at.or_else(|| self.places.iter().position(|slot| remembers(slot, true)));
+        let at = self.place_in(ReceivingState::Free);
+        let at = at.or_else(|| self.places.iter().position(gives_way));
         let at = at.ok_or(Refusal::Busy)?;
         let lease_ms = message.role(Role::LeaseMs).filter(|ms| *ms != 0);
         let terms = Terms {
@@ -721,8 +747,12 @@ impl Endpoint<'_, '_> {
             }
         }
         let Some(at) = self.place_of(message) else {
+            if let Some(at) = self.renamed_place_of(message) {
+                self.heard(at, now_ms);
+            }
             return;
         };
+        self.heard(at, now_ms);
         match self.join(at, message) {
             Joined::Nothing => {}
             Joined::Part => self.drive_place(at, ReceivingEvent::PieceTaken, now_ms),
@@ -815,12 +845,19 @@ impl Endpoint<'_, '_> {
         from: Option<Node>,
         now_ms: u64,
     ) {
+        let renamed = self.renamed_place_of(message);
         match self.place_of(message) {
-            Some(at) => self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms),
+            Some(at) => {
+                self.heard(at, now_ms);
+                self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms);
+            }
             None if !self.is_addressed(message) => {}
             // Under the name of the message a place holds, whose pieces were another's and were
             // not kept: that one is not there.
-            None if self.renamed_place_of(message) => {
+            None if renamed.is_some() => {
+                if let Some(at) = renamed {
+                    self.heard(at, now_ms);
+                }
                 if let Some(result) = self.plan.result(OfferResult::NotHeld) {
                     let reply = self.reply_to(message, from, Class::EndAnswer);
                     self.reply(Reply { result, ..reply });
@@ -849,6 +886,9 @@ impl Endpoint<'_, '_> {
         now_ms: u64,
     ) {
         let Some(at) = self.place_of(message) else {
+            if let Some(at) = self.renamed_place_of(message) {
+                self.heard(at, now_ms);
+            }
             if self.is_addressed(message) {
                 let reply = self.reply_to(message, from, Class::AbortAnswer);
                 let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);

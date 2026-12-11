@@ -797,6 +797,56 @@ fn a_transfer_started_over_after_a_failure_is_another() {
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 }
 
+/// A place that remembers a failed transfer is not given to another before it stops lingering, so
+/// the failure's late end is still answered: the other is told the receiver is busy for as long
+/// as its sender asks, and one sent once the place is free is taken. Turned red by `open` taking
+/// a place that remembers a message not held.
+#[test]
+fn a_place_that_remembers_a_failure_is_kept_until_it_stops_lingering() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.now, 0);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+    net.send(30, &[2]);
+    net.run(9_000);
+    assert!(
+        net.member(2).received.is_empty(),
+        "the place is still the first's"
+    );
+    assert_eq!(net.ends().len(), 2);
+    assert!(matches!(net.ends()[1], (2, End::Refused, _)), "busy");
+    // Twice the lease of 5000 after the failure the place is free.
+    net.run(2_000);
+    net.send(31, &[2]);
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(31)]);
+    assert_eq!(net.ends().last(), Some(&(2, End::Released, Some(1))));
+}
+
+/// A place that lingers counts its time again from each word of its transfer it hears: a sender
+/// that still asks still finds it. Turned red by `heard` not moving the time a place lingers.
+#[test]
+fn a_place_lingers_from_the_last_word_of_its_transfer_heard() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let lingers = |answers_lost: bool| {
+        let mut net = Net::of(any, 1);
+        net.lost = vec![(1, Class::Piece, 2, 1)];
+        if answers_lost {
+            net.lost.push((2, Class::EndAnswer, 0, 1));
+        }
+        net.send(60, &[2]);
+        net.run(1_500);
+        net.member(2).endpoint.next_due_ms()
+    };
+    // Failed at 0, when the end was first asked: twice the lease of 5000 from then.
+    assert_eq!(lingers(false), Some(10_000));
+    // Asked again at 1000, the first answer lost.
+    assert_eq!(lingers(true), Some(11_000));
+}
+
 /// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
 /// end a receiver is asked, and an abort of either side; one for another node is answered by none.
 /// An end under the name of a message a place holds, whose pieces it did not keep, is not done
@@ -2043,6 +2093,33 @@ fn a_time_to_judge_of_none_is_refused() {
     assert_eq!(made(true, 0), Some(NewRefused::DecideMs));
     assert_eq!(made(true, 1), None);
     assert_eq!(made(false, 0), None);
+}
+
+/// A sender that would ask the end of a transfer for longer than its lease is not made: a receiver
+/// remembers a transfer for twice the lease, the one half for the asking. Turned red by
+/// `Endpoint::new` taking an `end_ms` times `ends` past `lease_ms`.
+#[test]
+fn a_sender_that_asks_past_the_lease_is_refused() {
+    let plan = plan(ASKED);
+    let made = |end_ms, ends, lease_ms| {
+        let options = Options {
+            end_ms,
+            ends,
+            lease_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    assert_eq!(made(1000, 3, 2999), Some(NewRefused::EndsPastLease));
+    assert_eq!(made(1000, 3, 3000), None);
+    assert_eq!(made(1000, 3, 0), None, "a lease of none bounds nothing");
+    assert_eq!(made(u64::MAX, 2, 1), Some(NewRefused::EndsPastLease));
 }
 
 /// A transfer of a protocol with no offer opens with its first piece: where the program judges

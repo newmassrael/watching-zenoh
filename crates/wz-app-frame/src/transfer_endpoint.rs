@@ -26,9 +26,18 @@
 //! An end or an abort of a transfer the node holds no place for, or sends no more, is answered as
 //! done: the node has nothing more to say of it. So a transfer is remembered as it ended while its
 //! place lingers, a failed one as not held, and an end under the name of a message a place holds
-//! or held, whose pieces were another's, is answered `not_held`. Once a place stops lingering the
-//! name is forgotten: a sender still asking then is told the transfer is done, so a place lingers
-//! for longer than a sender asks its end (`Options::linger_ms` past `end_ms` times `ends`).
+//! or held, whose pieces were another's, is answered `not_held`.
+//!
+//! The time a place lingers is a contract on the transfer's lease, as a quiet time is on a
+//! segment's lifetime: a message of the transfer arrives within the lease or never, and a sender
+//! asks its end for no longer than the lease after its last piece (`Endpoint::new` refuses
+//! `end_ms` times `ends` past `lease_ms`). A place lingers for twice the lease since the last
+//! message of the transfer it heard, so every end its sender asks finds it, and a place that
+//! remembers a message not held is not given to another transfer before then: that one is told
+//! the receiver is busy. A protocol whose offer states no lease leaves each side its own
+//! `lease_ms`, and the contract holds where the two are alike. What it cannot hold: every message
+//! of a transfer from its last one heard to an end asked late lost for longer than the place
+//! lingers, the end then answered by a stranger as done.
 //!
 //! # What it does not do
 //!
@@ -91,11 +100,14 @@ pub struct Options {
     pub retry_max_ms: u64,
     /// How long a receiver's word on the end of a transfer is awaited.
     pub end_ms: u64,
-    /// How often a receiver is asked for it in all.
+    /// How often a receiver is asked for it in all: `end_ms` times `ends` is at most `lease_ms`
+    /// where that is not 0, so a sender asks no longer than a receiver remembers.
     pub ends: u32,
-    /// How long a transfer received may be silent where its sender states no time; 0 for ever.
+    /// How long a transfer may be silent where its sender states no time; 0 for ever. It is what
+    /// a message of the transfer is taken to arrive within, or never.
     pub lease_ms: u64,
-    /// How long a place still names the transfer of a message given back.
+    /// How long a place still names a transfer that is over, at least: it does for twice the
+    /// transfer's lease since the last message of it heard, where that is longer.
     pub linger_ms: u64,
     /// Whether the program judges each transfer offered that there is room for: it is told
     /// [`Event::Offered`] and answers with [`Endpoint::admit`]. `false`: every one is taken.
@@ -168,6 +180,9 @@ pub enum NewRefused {
     DecideMs,
     /// The options' `judge_ms` is 0 where the program judges what is received.
     JudgeMs,
+    /// The options ask the end of a transfer for longer than its lease: `end_ms` times `ends`
+    /// past a `lease_ms` that is not 0.
+    EndsPastLease,
 }
 
 /// A node a message goes to.
@@ -527,6 +542,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         }
         if options.judges && options.judge_ms == 0 {
             return Err(NewRefused::JudgeMs);
+        }
+        let asks_ms = options.end_ms.saturating_mul(u64::from(options.ends));
+        if options.lease_ms != 0 && asks_ms > options.lease_ms {
+            return Err(NewRefused::EndsPastLease);
         }
         if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
