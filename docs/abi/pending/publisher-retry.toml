@@ -1,7 +1,0 @@
-summary = '''
-zext_publisher_settings_t gains retry past reserved_end (ZEXT_QOS_RETRY): a publisher set to it
-offers each put and delete that states no retry of its own again to the links that had no room, as
-the retry of zext_publisher_put does. None as a publisher is declared. A program built before it
-hands a shorter struct, whose stated does not name it, and leaves it as it is.
-'''
-change = "addition"

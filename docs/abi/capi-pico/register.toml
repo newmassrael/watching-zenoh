@@ -933,6 +933,17 @@ that refuses the open, with what was stated and what is held (`zext_config_plan_
 is opened, bound, joined or dialled, and the config is left as it was.
 '''
 
+[[revision]]
+revision = 57
+major = 1
+records = ["publisher-retry"]
+summary = '''
+zext_publisher_settings_t gains retry past reserved_end (ZEXT_QOS_RETRY): a publisher set to it
+offers each put and delete that states no retry of its own again to the links that had no room, as
+the retry of zext_publisher_put does. None as a publisher is declared. A program built before it
+hands a shorter struct, whose stated does not name it, and leaves it as it is.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

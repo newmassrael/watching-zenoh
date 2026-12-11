@@ -9494,6 +9494,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5260": {
+      "decision_summary": "A publisher keeps a retry budget of its own, and a write that states none takes it.",
+      "changes_bullets": [
+        "feat(publisher-settings): Keep a publisher's retry among its settings.",
+        "docs(logic-census): Place a publisher's record in its slice.",
+        "fix(publisher-settings): Build without a write's retry.",
+        "feat(session-core): Declare the filter room in the feature document."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
