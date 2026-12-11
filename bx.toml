@@ -764,6 +764,21 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# The same fan-in against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on both sides
+# (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board `rust-stock`).
+[commands.fanin-stock]
+run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block PP,WW"
+artifacts = ["target/pico-compare/last/fanin"]
+memory = { floor_mb = 6144, want_mb = 8192 }
+alone = true
+only_on = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 # THE MCU SPEED MATRIX (docs/mcu-speed-matrix.md): `bx --command mcu-speed`, the default matrix on the one board.
 # Its held figures are the emulator's instruction counts and memory, which a neighbour does not move, but every
 # cell's samples cross the host's router and the emulator's user network in real time, and a cell that lost them

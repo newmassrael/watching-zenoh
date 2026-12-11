@@ -818,10 +818,13 @@ newest landing against the last reading, board by board, and writes what a landi
 
 **A board** is one measurement (`BOARDS` in the module; `perf_landings.py --boards` lists them): its bx command,
 what its run leaves, and the files that are its instrument. `pico-ir` reads the counts of section 3.1, arm W's
-instructions per operation and role, with arm P's apart; `pico-linux` the reading line of the gate of section 5.
+instructions per operation and role, with arm P's apart, and each one's net (the op role less the paced loop, the
+peer role's own net); `pico-linux` measures each landing beside main before it in one run (arm B, the build
+before, from the check set `perf-pair`), the step read as W over B.
 `mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
 matrix by its gate's, and `router-engines`, `c-engines` and `rust-engines` the cells of the engine swaps
-(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's.
+(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's;
+`rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run.
 The Windows widths are boards too, named with what bx cannot yet do for them (their `gap`), and are not read
 until it can.
 
@@ -831,6 +834,12 @@ earlier reading's: the reference of the same run is the control, and intervals t
 never a run again. A repetition wz lost is worse than any figure. Where the newest landing is worse, the
 landings between are halved until each worsening is one landing's; one that no half can be given to is written
 with `since`, unnamed. A landing that changes a board's instrument begins it anew.
+
+**Goals.** Every figure a measurement read is a row of a board with its baseline, its target and, while it
+falls short, the id of the recorded item that pays the gap (`deploy/perf_goals.json`, a step of
+`deploy/size_register.toml` or an item of the file); a board judged by a table of its own (the ceilings of
+section 5, the AP and engine swap tables) names that table. `perf_landings.py --check` refuses a goal short of
+its target with no owner.
 
 **What is owed** is a stack over the best a figure was read at: a worse landing puts the part both readings prove
 on it, a reading proven better takes off the top, whichever landing it is, and a row a person accepted keeps its
