@@ -2829,11 +2829,13 @@ mod batch_walk_tests {
     }
 
     /// Another node's JOIN from a member's address takes the member's place under zenoh's rule: the
-    /// member's departure is told and what it declared retracted under its tag, the node is
-    /// admitted as a new member, and its frames are heard from the numbers its own JOIN states,
-    /// what it declares under a tag of its own. Turned red by a JOIN refused for its id, under
-    /// which the node's own traffic keeps the gone member standing, or by an admission that keeps
-    /// what the gone member declared.
+    /// member's departure is told under the tag its declarations were heard under, by which the
+    /// session's observer retracts them as it is told (`MemberRows::of`), and nothing of them is
+    /// handed again; the node is admitted as a new member, and its frames are heard from the
+    /// numbers its own JOIN states. It takes the row the departure emptied and so that row's tag,
+    /// told only after the departure that retracted what the tag held. Turned red by a JOIN refused
+    /// for its id, under which the node's own traffic keeps the gone member standing, or by a
+    /// departure that names another tag than the gone member's records came under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[test]
     fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
@@ -2855,7 +2857,8 @@ mod batch_walk_tests {
             .expect("a subscription"),
         ));
         let mut walked = |unit: &[u8], now_ms: u64| {
-            let (mut heard, mut declares) = (Heard::default(), Vec::new());
+            let (mut heard, mut declares, mut departed) =
+                (Heard::default(), Vec::new(), Vec::new());
             dispatch_multicast_inbound(
                 &mut d,
                 &local,
@@ -2863,16 +2866,18 @@ mod batch_walk_tests {
                 PEER,
                 now_ms,
                 &mut |event| {
-                    if let IterationEvent::InPlace(record) = &event {
-                        if record.kind() == RecordKind::Declare {
+                    match &event {
+                        IterationEvent::InPlace(record) if record.kind() == RecordKind::Declare => {
                             declares.push(record.sender());
                         }
+                        IterationEvent::MulticastPeerLost(lost) => departed.push(lost.sender),
+                        _ => {}
                     }
                     heard.of(event);
                 },
                 &(),
             );
-            (heard.lost, heard.arrived, declares)
+            (heard.lost, heard.arrived, declares, departed)
         };
 
         assert_eq!(walked(&peer_join(&[0x22; 4]), 1).1, 1);
@@ -2888,9 +2893,10 @@ mod batch_walk_tests {
             (
                 alloc::vec![MulticastPeerLostReason::Replaced],
                 1,
+                Vec::new(),
                 first.clone()
             ),
-            "the departure, the arrival and the member's declaration retracted"
+            "the departure under the member's tag, and the arrival"
         );
         let second = walked(&declaring, 5).2;
         assert_eq!(
@@ -2898,7 +2904,10 @@ mod batch_walk_tests {
             1,
             "the node's frame is heard from its own numbers"
         );
-        assert_ne!(second, first, "under a tag of its own");
+        assert_eq!(
+            second, first,
+            "under the tag of the row the departure emptied"
+        );
 
         let members: Vec<_> = d
             .members()
