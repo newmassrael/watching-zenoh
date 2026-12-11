@@ -80,7 +80,6 @@ fn endpoint(
         receivers: (0..messages * 4).map(|_| None).collect::<Vec<_>>().leak(),
         places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
         room: vec![0; places * place_bytes].leak(),
-        buffer: vec![0; 256].leak(),
     };
     Endpoint::new(plan, options, storage).expect("an endpoint")
 }
@@ -188,7 +187,8 @@ impl Net {
 
     /// Put one sample of the member at `at`, when it has one.
     fn step(&mut self, at: usize) -> bool {
-        let Some(put) = self.members[at].endpoint.pending() else {
+        let mut out = [0; 256];
+        let Some(put) = self.members[at].endpoint.pending(&mut out) else {
             return false;
         };
         let (class, channel, to, bytes) = (put.class, put.channel, put.node, put.bytes.to_vec());
@@ -506,7 +506,7 @@ fn an_answer_for_another_is_none() {
         let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut bytes).unwrap();
         let read = sender.receive(0, &bytes[..len], Some(node(2)), 0, &mut never);
         assert_eq!(read, Ok(()));
-        let said = sender.pending().map(|put| put.class);
+        let said = sender.pending(&mut [0; 64]).map(|put| put.class);
         assert_eq!(said, says, "{id} {by} {to}");
         sender.settle(Outcome::Sent, 0);
     }
@@ -622,7 +622,8 @@ fn a_receiver_no_link_reaches_is_gone() {
         }
     }
     let sender = &mut net.members[0].endpoint;
-    let put = sender.pending().expect("a piece");
+    let mut out = [0; 64];
+    let put = sender.pending(&mut out).expect("a piece");
     assert_eq!((put.class, put.node), (Class::Piece, Some(node(3))));
     sender.settle(Outcome::Unreachable, 0);
     net.settle();
@@ -639,10 +640,13 @@ fn a_put_is_pending_until_it_is_settled() {
     let mut net = Net::of(ASKED, 1);
     net.send(60, &[2]);
     let sender = &mut net.members[0].endpoint;
-    let first = sender.pending().map(|put| put.bytes.to_vec());
-    assert_eq!(sender.pending().map(|put| put.bytes.to_vec()), first);
+    let first = sender.pending(&mut [0; 64]).map(|put| put.bytes.to_vec());
+    assert_eq!(
+        sender.pending(&mut [0; 64]).map(|put| put.bytes.to_vec()),
+        first
+    );
     sender.settle(Outcome::Sent, 0);
-    assert_eq!(sender.pending(), None);
+    assert_eq!(sender.pending(&mut [0; 64]), None);
     sender.settle(Outcome::Unreachable, 0);
     net.run(10_000);
     assert_eq!(
@@ -739,7 +743,7 @@ fn an_offer_that_comes_late_changes_nothing() {
     net.send(60, &[2]);
     let offer = net.members[0]
         .endpoint
-        .pending()
+        .pending(&mut [0; 64])
         .map(|put| put.bytes.to_vec());
     while net.ids(Class::Piece).len() < 3 {
         net.step(0);
@@ -888,7 +892,7 @@ fn what_cannot_be_sent_is_refused() {
         (whole(9), &[2, 0x10000], SendRefused::Unwritable),
     ] {
         assert_eq!(sender.send(bytes, 5, &receivers(to)), Err(why));
-        assert_eq!(sender.pending(), None, "{why:?}");
+        assert_eq!(sender.pending(&mut [0; 64]), None, "{why:?}");
     }
     assert_eq!(
         sender.send(whole(9), 0x10000, &two),
@@ -901,31 +905,31 @@ fn what_cannot_be_sent_is_refused() {
 }
 
 #[test]
-fn a_storage_that_holds_no_sample_makes_no_endpoint() {
+fn an_endpoint_says_how_long_its_samples_are() {
     let asked = plan(ASKED);
-    assert_eq!(buffer_bytes(&asked, 0), 16);
-    assert_eq!(buffer_bytes(&asked, 40), 45);
-    for (sends, have, wanted) in [
-        (1, 44, Some(45)),
-        (1, 45, None),
-        (0, 15, Some(16)),
-        (0, 16, None),
-    ] {
+    let sends = |messages, piece_bytes| {
         let storage = Storage {
-            messages: (0..sends).map(|_| None).collect::<Vec<_>>().leak(),
+            messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
             receivers: Vec::new().leak(),
             places: Vec::new().leak(),
             room: Vec::new().leak(),
-            buffer: vec![0; have].leak(),
         };
         let options = Options {
-            piece_bytes: 40,
+            piece_bytes,
             ..Options::default()
         };
-        let made = Endpoint::new(asked, options, storage).err();
-        let wanted = wanted.map(|need| NewRefused::BufferShort { need, have });
-        assert_eq!(made, wanted, "{sends} {have}");
-    }
+        Endpoint::new(asked, options, storage).map(|endpoint| endpoint.sample_bytes())
+    };
+    assert_eq!(sends(1, 40), Ok(45));
+    assert_eq!(sends(1, 4), Ok(16), "what is said is longer than a piece");
+    assert_eq!(sends(0, 40), Ok(16), "what only receives puts no piece");
+    assert_eq!(sends(0, 0), Ok(16));
+    assert_eq!(sends(1, 0), Err(NewRefused::NoPieceBytes));
+    let mut net = Net::of(ASKED, 1);
+    net.send(30, &[2]);
+    let sender = &mut net.members[0].endpoint;
+    assert_eq!(sender.pending(&mut [0; 15]), None, "no room for one");
+    assert!(sender.pending(&mut [0; 16]).is_some());
 }
 
 #[test]
@@ -937,7 +941,7 @@ fn a_payload_that_is_no_message_is_said_so() {
     assert_eq!(none, Err(NoMessage::NoClass));
     let none = receiver.receive(2, &[9; 16], None, 0, &mut never);
     assert_eq!(none, Err(NoMessage::NoClass));
-    assert_eq!(receiver.pending(), None);
+    assert_eq!(receiver.pending(&mut [0; 64]), None);
 }
 
 #[test]

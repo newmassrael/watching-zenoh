@@ -106,6 +106,17 @@ pub fn write(
     given: &[(Role, u64)],
     out: &mut [u8],
 ) -> Option<usize> {
+    let values = values_of(plan, class, given)?;
+    message_layout::write(plan.class(class)?.layout, &values, out)
+}
+
+/// Whether every number of `given` fits its place in a message of `class`, which the protocol has.
+pub fn fits(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)]) -> bool {
+    values_of(plan, class, given).is_some()
+}
+
+/// The fields of a message of `class` with the numbers `given`.
+fn values_of(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)]) -> Option<Values> {
     let row = plan.class(class)?;
     let mut values = Values::default();
     let held = row.when.iter().copied();
@@ -117,7 +128,7 @@ pub fn write(
             return None;
         }
     }
-    message_layout::write(row.layout, &values, out)
+    Some(values)
 }
 
 /// Why a piece stands nowhere in its message.

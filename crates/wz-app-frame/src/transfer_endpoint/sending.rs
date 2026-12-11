@@ -9,7 +9,7 @@ use wz_session_core::transfer_procedure::{
 };
 
 use super::receiving::Reply;
-use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused};
+use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Written};
 use crate::transfer_message::{self, Class, IdCount, Message, PieceSize, Role, To};
 
 /// A message being sent.
@@ -68,6 +68,15 @@ impl ReceiverSlot {
     fn takes_pieces(&self) -> bool {
         self.peer.state() == PeerState::Accepted
     }
+}
+
+/// A piece of a message being sent.
+struct Piece<'w> {
+    /// Its numbers.
+    given: [(Role, u64); 9],
+    chunk: &'w [u8],
+    /// The node it is put to, where it is one.
+    node: Option<Node>,
 }
 
 /// How the receivers of a message stand.
@@ -187,12 +196,18 @@ impl<'w> Endpoint<'_, 'w> {
             return false;
         };
         message.offset = (message.whole.len() - 1) / message.piece * message.piece;
-        let says = [Class::Offer, Class::End].map(|class| self.plan.class(class).is_some());
-        let fits = (0..self.receivers.len()).all(|of| {
-            !self.is_of(of, at)
-                || (!says[0] || self.write_said(of, Class::Offer).is_some())
-                    && (!says[1] || self.write_said(of, Class::End).is_some())
-                    && self.write_piece(at, Some(of)).is_some()
+        let mut of_message = (0..self.receivers.len()).filter(|of| self.is_of(*of, at));
+        let fits = of_message.all(|of| {
+            let said = |class| match (self.plan.class(class), self.said_of(of, class)) {
+                (Some(_), Some((given, _))) => transfer_message::fits(&self.plan, class, &given),
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            let piece = self.piece_of(at, Some(of));
+            let piece = piece.is_some_and(|piece| {
+                transfer_message::fits(&self.plan, Class::Piece, &piece.given)
+            });
+            said(Class::Offer) && said(Class::End) && piece
         });
         if let Some(message) = &mut self.messages[at] {
             message.offset = 0;
@@ -404,15 +419,15 @@ impl<'w> Endpoint<'_, 'w> {
         takes.find(|(of, _)| *of >= cursor).map(|(of, _)| of)
     }
 
-    /// Write the message of `class` to the receiver at `of`.
-    pub(super) fn write_said(
-        &mut self,
-        of: usize,
-        class: Class,
-    ) -> Option<(Class, Option<Node>, usize)> {
+    /// The numbers of a message of `class` to the receiver at `of`, and its node.
+    fn said_of(&self, of: usize, class: Class) -> Option<([(Role, u64); 10], Node)> {
         let receiver = self.receivers[of].as_ref()?;
         let message = self.messages[receiver.message].as_ref()?;
         let total = message.whole.len() as u64;
+        let moved = match class {
+            Class::End => total,
+            _ => message.offset as u64,
+        };
         let given = [
             (Role::Id, message.id),
             (Role::Sender, self.options.me),
@@ -421,26 +436,22 @@ impl<'w> Endpoint<'_, 'w> {
             (Role::Total, total),
             (Role::PieceBytes, self.piece_bytes as u64),
             (Role::LeaseMs, self.options.lease_ms),
-            (
-                Role::Moved,
-                match class {
-                    Class::End => total,
-                    _ => message.offset as u64,
-                },
-            ),
+            (Role::Moved, moved),
             (Role::Initiator, self.options.me),
             (Role::Reason, message.reason),
         ];
-        let len = transfer_message::write(&self.plan, class, &given, self.buffer)?;
-        Some((class, Some(receiver.node), len))
+        Some((given, receiver.node))
     }
 
-    /// Write the next piece of the message at `at`.
-    pub(super) fn write_piece(
-        &mut self,
-        at: usize,
-        to: Option<usize>,
-    ) -> Option<(Class, Option<Node>, usize)> {
+    /// Write the message of `class` to the receiver at `of`.
+    pub(super) fn write_said(&self, of: usize, class: Class, out: &mut [u8]) -> Option<Written> {
+        let (given, node) = self.said_of(of, class)?;
+        let len = transfer_message::write(&self.plan, class, &given, out)?;
+        Some((class, Some(node), len))
+    }
+
+    /// The next piece of the message at `at`.
+    fn piece_of(&self, at: usize, to: Option<usize>) -> Option<Piece<'w>> {
         let message = self.messages[at].as_ref()?;
         let receiver = to.and_then(|of| self.receivers[of].as_ref());
         let rest = message.whole.get(message.offset..)?;
@@ -457,10 +468,25 @@ impl<'w> Endpoint<'_, 'w> {
             (Role::Last, u64::from(chunk.len() == rest.len())),
             (Role::ChunkBytes, chunk.len() as u64),
         ];
-        let header = transfer_message::write(&self.plan, Class::Piece, &given, self.buffer)?;
+        Some(Piece {
+            given,
+            chunk,
+            node: receiver.map(|r| r.node),
+        })
+    }
+
+    /// Write the next piece of the message at `at`.
+    pub(super) fn write_piece(
+        &self,
+        at: usize,
+        to: Option<usize>,
+        out: &mut [u8],
+    ) -> Option<Written> {
+        let Piece { given, chunk, node } = self.piece_of(at, to)?;
+        let header = transfer_message::write(&self.plan, Class::Piece, &given, out)?;
         let end = header.checked_add(chunk.len())?;
-        self.buffer.get_mut(header..end)?.copy_from_slice(chunk);
-        Some((Class::Piece, receiver.map(|r| r.node), end))
+        out.get_mut(header..end)?.copy_from_slice(chunk);
+        Some((Class::Piece, node, end))
     }
 
     /// Whether a message of `class` names its receiver: one that does not is said to all of them.
