@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Take the D5 size step: the client and the api image both shrink (nostd -1,466 B, api -4,311 B on the base it was measured at).
+'''
+changes = '''
+- docs(size): Put D5-left on its branch.
+- feat(session-core): Fold each limit nothing after the build states.
+- test(session-core): Read the tables' zero as the build's bounds.
+- refactor(session-core): Hold a kind's bound as its gap from the build's.
+- refactor(session-core): Keep the key arena's block-making one body.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
