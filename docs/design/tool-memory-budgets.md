@@ -92,10 +92,12 @@ at where that is less (`memory.max` of each level, less what others there hold).
 * **Ended, not swapped.** Past its limit the watcher says so on stderr and signals the tool,
   where `OverBudget`, a `SystemExit` of status 75, is raised once: no `except Exception`
   catches it, its finally blocks run (`subprocess.run` ends its program), uncut, and it
-  ends. A process that catches it and comes to hold 1.25 times the limit is killed, with
-  every process it started.
+  ends. A process that catches it and grows by a quarter of its limit after it was told is
+  killed, with every process it started: how far past its limit it stood when it was told,
+  and how soon it ends, are the machine's and not its own.
 * **Stopped with what it runs.** At the first read past its limit a tool's processes (a pool's
-  workers, the programs it waits on) are killed, then the stop is raised in it: a pool left
+  workers, the programs it waits on) are killed as the stop is raised in it (first, or the end of the worker it waits on lets it
+  end 0 before it was told): a pool left
   running while the tool's finally blocks join it went on growing (15 workers took a 16 GB
   grant to its ceiling on 12-10). A tool that catches the stop still ends 75.
 * **Nothing left behind.** A fork of a held tool asks the kernel for SIGKILL when the process

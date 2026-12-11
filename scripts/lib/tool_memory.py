@@ -43,8 +43,8 @@ whose signal would cut what it is in (an `unlink` is not retried after EINTR) an
 fork of it is not a fork of a threaded process. Past the limit the watcher ends what the tool runs
 (a pool's workers, its programs), says so and tells the tool once (`STOP_SIGNAL`), which raises
 `OverBudget` there, a SystemExit of status `OVER_BUDGET` that no `except Exception` catches, so its
-finally blocks run and it ends; a tool that comes to hold `HARD_FACTOR` times the limit after that
-is killed. The watcher ends with the tool. `room_mb` is what a tool may still take and `pool_size` how many
+finally blocks run and it ends; a tool that comes to hold `HARD_SHARE` of the limit more than it held
+when it was told is killed. The watcher ends with the tool. `room_mb` is what a tool may still take and `pool_size` how many
 workers of a size it has room for. Before it runs, a tool outside bx reserves its MB in a
 ledger every held tool of the machine reads under a lock (`reserve`), and waits while the
 reservations would pass `MACHINE_SHARE` of the machine: a caller that starts one per commit and
@@ -100,8 +100,10 @@ WAIT_SECONDS = 0.25
 #: prctl's option that names the signal a process gets when the thread that forked it ends.
 PR_SET_PDEATHSIG = 1
 PR_GET_PDEATHSIG = 2
-#: A stopped tool past this many times its limit is ended at once.
-HARD_FACTOR = 1.25
+#: A stopped tool that comes to hold this share of its limit more than it did when it was told is ended
+#: at once. What it held then is the machine's: a watcher that reads late finds a tool far past its limit,
+#: and how long the tool takes to end is not its to choose. That it grows on is.
+HARD_SHARE = 0.25
 _HEADER = re.compile(r'\[tool\."([^"\\]+)"\]')
 _INT = re.compile(r"mem_mb = ([1-9][0-9]*)")
 _WHERE = re.compile(r'where = "([a-z]+)"')
@@ -369,15 +371,18 @@ def hold(script: str, argv: list[str] | None = None) -> int:
     _prctl()
     state = {"over": False, "parent": owner}
     _HELD.update(budget=budget, owner=owner, limit_mb=mb)
-    if not (sites.isdigit() and int(sites)):
-        # A traced run holds its traces too: what ends it is the measuring run's cap.
-        _HELD["watched"] = _start_watcher(owner, mb, budget.name)
 
     def stop(signum: int, _frame: object) -> None:
         # Once: the watcher goes on telling it, which from here on interrupts nothing.
         signal.signal(signum, signal.SIG_IGN)
         state["over"] = True
         raise OverBudget(OVER_BUDGET)
+
+    # Before the watcher that sends it: a tool past its limit already would end by the signal.
+    signal.signal(STOP_SIGNAL, stop)
+    if not (sites.isdigit() and int(sites)):
+        # A traced run holds its traces too: what ends it is the measuring run's cap.
+        _HELD["watched"] = _start_watcher(owner, mb, budget.name)
 
     def forking() -> None:
         state["parent"] = os.getpid()
@@ -409,7 +414,6 @@ def hold(script: str, argv: list[str] | None = None) -> int:
             os._exit(OVER_BUDGET)
 
     atexit.register(ended)
-    signal.signal(STOP_SIGNAL, stop)
     signal.signal(signal.SIGTERM, terminated)
     os.register_at_fork(before=forking, after_in_child=forked)
     atexit.register(release)
@@ -469,9 +473,10 @@ def _start_watcher(owner: int, mb: int, name: str) -> int:
 def _watch(ended: int, owner: int, mb: int, name: str) -> None:
     """Until the pipe `ended` ends with the tool `owner`: read what it and its forks hold every
     `HOLD_SECONDS` (less often where the reading itself takes long, as the proportional sum of
-    gigabytes does). The first time they hold more than `mb`, end what the tool runs and tell it
-    (`STOP_SIGNAL`), which it heeds once; past `HARD_FACTOR` times that, end it."""
+    gigabytes does). The first time they hold more than `mb`, tell the tool (`STOP_SIGNAL`), which it
+    heeds once, and end what it runs; a tool that grows by `HARD_SHARE` of `mb` after that is ended."""
     told = False
+    line_kb = mb * 1024
     killed: set[int] = set()
     took = 0.0
     while not select.select([ended], [], [], max(HOLD_SECONDS, min(took, 1.0)))[0]:
@@ -479,7 +484,7 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
         line = _read(f"/proc/{owner}/cmdline")
         pids = [owner, *(p for p in _descendants(owner) if p not in killed and _read(f"/proc/{p}/cmdline") == line)]
         held = sum(_status_kb(p)[1] for p in pids)
-        if held > mb * 1024 and len(pids) > 1:
+        if held > line_kb and len(pids) > 1:
             # Forks share pages, which that sum counts once each.
             held = sum(_pss_kb(p) for p in pids)
         took = time.monotonic() - start
@@ -487,12 +492,20 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
             # A signal that comes as the tool enters a sleep or a wait is not seen before that ends.
             with contextlib.suppress(OSError):
                 os.kill(owner, STOP_SIGNAL)
-        if held <= mb * 1024 * (HARD_FACTOR if told else 1):
+        if held <= line_kb:
             continue
-        # What it runs ends first: a pool's workers left running while the tool's finally blocks
+        runs = _descendants(owner)
+        # Told before what it waits on ends: the end of a worker it waits for would let the tool run on
+        # to its own end, 0, before it was told.
+        with contextlib.suppress(OSError):
+            os.kill(owner, signal.SIGKILL if told else STOP_SIGNAL)
+        if not told:
+            # Read once the tool was told: it may grow for as long as this process waits for a core.
+            line_kb = max(line_kb, _status_kb(owner)[1]) + int(mb * 1024 * HARD_SHARE)
+        # What it runs ends with it: a pool's workers left running while the tool's finally blocks
         # wait on them go on growing past the limit (a pool of 15 took a 16 GB grant so), and
         # what they make is not used by a tool that is ending.
-        for pid in _descendants(owner):
+        for pid in runs:
             # One takes a while to give back what it held.
             killed.add(pid)
             with contextlib.suppress(OSError):
@@ -502,8 +515,6 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
                 f"stopped with what it runs (tool-memory-budgets.md)")
         with contextlib.suppress(OSError):
             os.write(2, f"{name}: {said}\n".encode())
-        with contextlib.suppress(OSError):
-            os.kill(owner, signal.SIGKILL if told else STOP_SIGNAL)
         if told:
             return
         told = True
