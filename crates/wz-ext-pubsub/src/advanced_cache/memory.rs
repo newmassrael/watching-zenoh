@@ -155,7 +155,7 @@ impl CacheMemory {
     /// them, one under way having finished under the lock, and the memory keeps and answers
     /// nothing. Again, it does nothing.
     pub fn let_go(&self) {
-        drop(self.table.lock_called().take());
+        *self.table.lock_called() = None;
     }
 }
 

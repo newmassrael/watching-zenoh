@@ -418,7 +418,7 @@ fn let_go_made(made: MadeCache) {
     let MadeCache { rows, memory, back } = made;
     match memory {
         MadeIn::Session(memory) => CacheIn::new(rows, memory).retract(),
-        MadeIn::Lent(memory) => drop(memory),
+        MadeIn::Lent(memory) => memory.let_go(),
     }
     drop(back);
 }
