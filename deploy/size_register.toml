@@ -1504,7 +1504,8 @@ branch = "group1-gkn1"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [200, 500]
+estimate = [100, 300]
+measured = ["pico-api-coop-nostd=-158"]
 after = ["GKN-2"]
 deletes = ["each endpoint reader's own walk of its pairs"]
 

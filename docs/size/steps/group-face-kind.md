@@ -360,7 +360,10 @@ Five readers of an endpoint's text are in the `api` image: `parse_group_locator`
   reader), the one copy of the text its row keeps, and the joins: capability zenoh-pico's 482 B
   (`_z_endpoint_udp_multicast_valid`, `__get_ip_from_iface`) has not got.
 
-GKN-3 target: `api` and `pdef` each -200 to -500; `nostd` not above base. The register's 1,000 to
+GKN-3 target: `api` and `pdef` each -100 to -300; `nostd` not above base. Measured on the
+branch (`size-verdict.sh` against GKN-2's tip): `api` -158, `pdef` -149, `nostd` -10; the one walk
+(`Pairs::next`, 175 B out of line) against `parse_multicast_locator` -124, `parse_group_locator`
+-98, `link_config` -90 and `locator_text::reading` -21. The register's 1,000 to
 1,500, which assumed the group's keys read by `link_config`, is withdrawn with this reading.
 
 ## 7. Steps on the branch
@@ -374,7 +377,7 @@ choreography is built once (section 8).
 | step | change | deletes | tests that hold it | estimate (`api`) |
 |---|---|---|---|---:|
 | GKN-2 | section 6.2: R1, R2, R3 | the unrolled `let_go_every`, the second fragment arm, the inlined lifecycle copies | `face_rejoin`'s (`a_member_that_leaves_gives_its_buffers_back`, `a_member_past_the_fixed_rows_rejoins_in_a_grown_row`, `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once`), `group_step`'s and `multicast_dispatch`'s by name, a new one that every fixed and grown row is let go | 1,600 to 2,100 |
-| GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`, `an_empty_pair_of_either_span_is_passed_over`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 200 to 500 |
+| GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`, `an_empty_pair_of_either_span_is_passed_over`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 100 to 300 (measured 158) |
 | GKN-1 | section 6.2: O1, O2 | two interface selectors, the open's by-value parts | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 400 to 700 |
 | GK4 | one owed answer: a member's query and Interest answered through the face's records, its owed answer the records' `owed_answer` | `RowReplies`, `StageReplies` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 500 to 1,200 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value | `build_answered_join`, `first_group_steps`, `GroupRow::place`'s by-value parts | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due` | 800 to 1,500 |
