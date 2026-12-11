@@ -1362,7 +1362,7 @@ def selftest() -> int:
            ["2: 2.0s/42s/42s", "1: 0.8s/0.8s/0.8s"])
     expect("a step of another name follows the known ones",
            [ln.split()[0] for ln in said[2:9]],
-           ["preflight", "descriptor", "wait", "cleanup", "on", "window", "preflight"])
+           ["descriptor", "preflight", "wait", "cleanup", "on", "window", "descriptor"])
     expect("the lines passed over are said", said[-1].strip().startswith("4 line(s)"), True)
 
     failed = arms.count(False)
