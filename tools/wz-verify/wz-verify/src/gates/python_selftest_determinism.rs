@@ -79,6 +79,7 @@ use std::time::{Duration, Instant, SystemTime};
 use regex::Regex;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::ast::{Tree, C, K};
+use wz_corpus::hold;
 use wz_corpus::own_time::{pace, OwnTime};
 use wz_corpus::py::J;
 use wz_corpus::trace::{Outside, CLOCK};
@@ -1434,6 +1435,7 @@ fn check(cx: &Context, guard: f64) -> Report {
     // The receipts only spare runs: a store that cannot be read or written runs every member,
     // and says why.
     let started = ledger::now();
+    let reading = Instant::now();
     let given = host_given(cx);
     cx.tracer().outside(RECEIPTS).note();
     // This file judges every member's two runs: its source is in every key.
@@ -1470,14 +1472,18 @@ fn check(cx: &Context, guard: f64) -> Report {
     // it spared and why the rest run.
     for (path, key) in &keys.key {
         if let Key::Unkeyed(why) = key {
-            eprintln!("python-selftest-determinism: no key, runs every time: {path}: {why}");
+            hold::note(&format!(
+                "python-selftest-determinism: no key, runs every time: {path}: {why}"
+            ));
         }
     }
-    eprintln!(
-        "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest",
+    hold::note(&format!(
+        "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest, which \
+         took {:.1}s to read",
         paths.len(),
-        keys.inherited.len()
-    );
+        keys.inherited.len(),
+        reading.elapsed().as_secs_f64()
+    ));
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
     let runner = host_runner(cx, cx.root(), &given);
@@ -1514,12 +1520,13 @@ fn check(cx: &Context, guard: f64) -> Report {
     // short still says where its time went and the next one takes it up; the report below keeps the
     // lines in path order.
     let ended = |result: &Judged| {
-        eprintln!(
+        hold::note(&format!(
             "python-selftest-determinism: {:<16} {:7.1}s  {}",
             result.verdict.name(),
             result.seconds,
             result.path
-        );
+        ));
+        hold::got_further();
         if let Some(filing) = &filing {
             filing.ended(result);
         }
@@ -1862,6 +1869,7 @@ fn keys_of(
             keys.inherited.insert(path.clone(), commit);
         }
         keys.key.insert(path.clone(), key);
+        hold::got_further();
     }
     Ok(keys)
 }

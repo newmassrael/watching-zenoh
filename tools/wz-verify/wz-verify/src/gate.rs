@@ -535,7 +535,8 @@ pub fn hold_over_this_repository(gate: &'static dyn Gate) {
 }
 
 /// How much time of its own (`wz_corpus::own_time`) one run of a hold over this repository may take
-/// before the hold fails and leaves it running. A run that never ends would otherwise hold the
+/// without saying it got further (`wz_corpus::hold::got_further`) before the hold fails and
+/// leaves it running. A run that never ends would otherwise hold the
 /// whole test run, and with it every other hold's result, until whatever runs it gives up. A busy
 /// machine moves no verdict: what it keeps a run waiting is not the run's. Twelve minutes is over
 /// twice the longest run of a gate that ends, as each hold writes it: 348 s,
