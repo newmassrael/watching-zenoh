@@ -11,6 +11,9 @@ use super::*;
 use crate::engine::state_places::OwnVacant;
 use wz_session_core::face_table::MadePlace;
 
+/// The dial role's place of the session's face table, made by the open before anything is written.
+type DialPlace<C, L, Abi> = MadePlace<registry::FacePlace<FaceRec<C, L, Abi>>>;
+
 /// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
 /// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
 fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
@@ -285,9 +288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its first face, and the open writes the dial role's there once nothing after it may refuse
     /// (`Session::assemble`). Refused when the allocator has no room for it; what it made is the
     /// table's, given back with it.
-    pub(in crate::engine) fn dial_place(
-        &mut self,
-    ) -> Result<MadePlace<registry::FacePlace<FaceRec<C, L, Abi>>>, ArenaRefused> {
+    pub(in crate::engine) fn dial_place(&mut self) -> Result<DialPlace<C, L, Abi>, ArenaRefused> {
         // SAFETY: as `Self::endpoints`.
         let faces = unsafe { &mut (*self.state_at()).faces };
         faces.make_place(0).ok_or_else(|| {
