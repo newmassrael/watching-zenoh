@@ -91,6 +91,7 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
+  <sce:feature name="filter-room"/>
   <sce:feature name="growing-chains" requires="alloc reassembly"/>
   <sce:feature name="handshake-regions"/>
   <sce:feature name="heap-tables-refused"/>
@@ -110,6 +111,7 @@
   <sce:feature name="keyexpr-wildcard-single"/>
   <sce:feature name="lease-expiry-close"/>
   <sce:feature name="lifecycle-contract"/>
+  <sce:feature name="limit-selection"/>
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="limits-zenoh"/>
   <sce:feature name="link-admission" requires="alloc"/>
@@ -126,6 +128,7 @@
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-token" requires="codec-declare declare-final rx-control"/>
   <sce:feature name="log"/>
+  <sce:feature name="model"/>
   <sce:feature name="multicast-declarations" requires="alloc codec-declare codec-push session-multicast"/>
   <sce:feature name="multicast-ingress-gate" requires="alloc session-multicast"/>
   <sce:feature name="multicast-locator-keys"/>
