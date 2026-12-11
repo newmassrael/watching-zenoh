@@ -4942,6 +4942,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             );
         }
         self.published = to;
+        // A handle that counts the tellings is owed none of what stood before it: the count is
+        // read off it alone, from here on.
+        if !<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS {
+            return;
+        }
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_entity(&mut cursor) {
             if row.callback.kind() == ListenerKind::Samples {
@@ -5180,11 +5185,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             |row| {
                 let kind = row.callback.kind();
                 // A reader apart from the tables reads a subscriber's row until it is told the
-                // row goes, so it is told before the row is retired or leaves its slot.
-                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
-                    && row.callback.samples().is_some())
-                .then(|| core::ptr::NonNull::from(row));
-                if told.is_some() {
+                // row goes, so it is told before the row is retired or leaves its slot. Only a
+                // reader handed the rows is told one again where the undeclaration is refused: a
+                // count of the tellings has moved already, and reads no row.
+                let withdrawn = <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+                    && row.callback.samples().is_some();
+                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS
+                    && withdrawn)
+                    .then(|| core::ptr::NonNull::from(row));
+                if withdrawn {
                     published.withdrawn(handle.place());
                 }
                 ListenerGoing {
