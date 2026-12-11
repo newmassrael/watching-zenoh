@@ -86,8 +86,8 @@ use wz_session_core::text_out::FixedText;
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
-    GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
-    JoinedPorts, SplitGroup,
+    GroupBuffer, GroupHalves, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
+    GroupTransport, JoinedPorts, SplitGroup,
 };
 use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
@@ -1430,7 +1430,8 @@ impl DatagramSocket for AppDatagramSocket {
 /// reply its reader answers) reaches the program.
 pub struct AppGroupTransport {
     held: Option<Rc<Held>>,
-    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
+    /// The half that receives, while the transport is held whole ([`Self::join`]); a stack's join
+    /// hands it apart ([`Self::join_bounded`]).
     receive: Option<AppGroupReceive>,
 }
 
@@ -1457,17 +1458,26 @@ pub struct AppGroupReceive {
 
 impl AppGroupTransport {
     /// Join the group `locator` names (a `udp/` locator with `#iface=`) over `transport`, the
-    /// group's link held to the session's queue bound.
+    /// group's link held to the session's queue bound, its two halves held as one transport.
     pub fn join(
         transport: &SessionTransport,
         waits: &AppWaits,
         locator: &str,
     ) -> Result<Self, LinkOpenError> {
-        Self::join_bounded(transport, waits, locator, None, GroupBuffer::Unsized)
+        Self::join_bounded(transport, waits, locator, None, GroupBuffer::Unsized).map(Self::whole)
+    }
+
+    /// The two halves of a group held as one transport, which receives through its own reads.
+    fn whole(halves: GroupHalves<Self>) -> Self {
+        Self {
+            receive: Some(halves.receive),
+            ..halves.transport
+        }
     }
 
     /// [`Self::join`] whose open waits on `bound`, a sleep of the session's clock, when there is
-    /// one ([`AppLinks::with_open_bound`]), receiving into what the session gave the group
+    /// one ([`AppLinks::with_open_bound`]), its two halves made apart, receiving into what the
+    /// session gave the group
     /// (`SessionLinks::lend_groups`): a buffer it lent, or one of the group's own of the length it
     /// sized or of the widest datagram. A buffer of its own the heap refuses is
     /// [`LinkOpenError::Exhausted`], before the program is asked.
@@ -1477,16 +1487,19 @@ impl AppGroupTransport {
         locator: &str,
         bound: Option<&OpenBound>,
         rx: GroupBuffer,
-    ) -> Result<Self, LinkOpenError> {
+    ) -> Result<GroupHalves<Self>, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
         // A join the program of a bound transport answers later is kept under way, and no session
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
         let Port { held, under_way } =
             open_port(transport, waits, AppLinkKind::Group, locator, bound)?;
         let held = Rc::new(held);
-        Ok(Self {
-            held: Some(Rc::clone(&held)),
-            receive: Some(AppGroupReceive {
+        Ok(GroupHalves {
+            transport: Self {
+                held: Some(Rc::clone(&held)),
+                receive: None,
+            },
+            receive: AppGroupReceive {
                 held: Some(held),
                 under_way,
                 rx,
@@ -1494,7 +1507,7 @@ impl AppGroupTransport {
                 lent_from: None,
                 kept: false,
                 oversized: 0,
-            }),
+            },
         })
     }
 
@@ -1665,10 +1678,6 @@ impl GroupTransport for AppGroupTransport {
 
 impl SplitGroup for AppGroupTransport {
     type Receive = AppGroupReceive;
-
-    fn split_receive(&mut self) -> Option<AppGroupReceive> {
-        self.receive.take()
-    }
 }
 
 impl GroupReceive for AppGroupReceive {
@@ -2095,6 +2104,11 @@ where
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
     /// which is what the table opens as a group. Any other endpoint is no group the program's
     /// transport carries, and is refused before the program is asked.
+    // The room of the program's table for every row the session takes, taken once at its open.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        self.transport.count_rows(links, ports);
+    }
+
     /// Every link opened from now on, and every one a listener opened after this takes, claims its
     /// buffers from `tables`, and its row of the program's transport is taken now, one for each
     /// link the tables hold.
@@ -2135,7 +2149,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<AppGroupTransport, LinkOpenError> {
+    ) -> Result<GroupHalves<AppGroupTransport>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -3043,23 +3057,27 @@ mod tests {
     }
 
     /// The two halves of a group hold its link apart: a datagram sent while the receive half lends
-    /// one (a reply its reader answers) reaches the program, the half split out reads what the
-    /// transport no longer does, and the link is closed once both halves left it. The CONTROL is
-    /// the transport's own receive after the split, which finds nothing. Turned red by a receive
-    /// that holds the link while it lends, a split that leaves the transport receiving, or a leave
-    /// of one half that closes the link under the other.
+    /// one (a reply its reader answers) reaches the program, the receive half reads what the
+    /// transport does not, and the link is closed once both halves left it. The CONTROL is the
+    /// transport's own receive, which finds nothing. Turned red by a receive that holds the link
+    /// while it lends, a join that leaves the transport receiving, or a leave of one half that
+    /// closes the link under the other.
     #[test]
     fn a_datagram_sent_inside_the_split_receive_reaches_the_program() {
         let (script, transport) = transport();
-        let mut group = AppGroupTransport::join(
+        let GroupHalves {
+            transport: mut group,
+            receive: mut half,
+        } = AppGroupTransport::join_bounded(
             &session(&transport, 64),
             &AppWaits::new(Arc::clone(&transport)),
             "udp/239.7.7.7:7447#iface=lan7",
+            None,
+            GroupBuffer::Unsized,
         )
         .expect("joined");
         let handle = group.held.as_ref().unwrap().handle;
-        let mut half = group.split_receive().expect("the receive half");
-        assert!(group.split_receive().is_none(), "taken out once");
+        assert!(group.receive.is_none(), "the transport holds no receive");
         transport
             .received(handle, b"ask", Some("udp/198.51.100.20:7447"))
             .unwrap();
@@ -3072,7 +3090,7 @@ mod tests {
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"reply");
         assert!(
             !group.recv_with(&mut |_, _| {}),
-            "CONTROL: the split transport reads nothing"
+            "CONTROL: the sending half reads nothing"
         );
         group.close();
         assert!(
@@ -3415,6 +3433,7 @@ mod tests {
                 None,
                 rx,
             )
+            .map(AppGroupTransport::whole)
             .expect("joined")
         };
 
@@ -3503,7 +3522,7 @@ mod tests {
                 crate::group_transport::GroupOptions::default(),
             )
             .expect("a group in the table's buffer");
-        assert!(first.lends_until_next_receive());
+        assert!(first.receive.lends_until_next_receive());
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
@@ -3521,8 +3540,9 @@ mod tests {
             1,
             "the refused group never reached the program"
         );
-        first.close();
-        drop(first.give_back_rx().expect("the lent buffer"));
+        first.transport.close();
+        first.receive.close();
+        drop(first.receive.give_back_rx().expect("the lent buffer"));
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
     }
 
@@ -3594,7 +3614,10 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         ));
         assert!(script.opens.lock().unwrap().is_empty());
-        let mut group = links
+        let GroupHalves {
+            transport: mut group,
+            receive: mut reads,
+        } = links
             .open_group(
                 pinned,
                 &group_of(pinned),
@@ -3617,7 +3640,7 @@ mod tests {
             .received(handle, b"member", Some("udp/198.51.100.20:7447"))
             .unwrap();
         let mut seen = Vec::new();
-        assert!(group.recv_with(&mut |bytes, src| seen.push((bytes.to_vec(), src))));
+        assert!(reads.recv_with(&mut |bytes, src| seen.push((bytes.to_vec(), src))));
         assert_eq!(
             seen,
             [(
@@ -3626,6 +3649,7 @@ mod tests {
             )]
         );
         group.close();
+        reads.close();
         assert_eq!(
             script.closes.lock().unwrap().as_slice(),
             [handle],
@@ -4089,18 +4113,14 @@ mod tests {
     fn a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it() {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
-        let mut joined = AppLinks::new(session(&unbound, 64))
+        let joined = AppLinks::new(session(&unbound, 64))
             .open_group(
                 endpoint,
                 &group_of(endpoint),
                 crate::group_transport::GroupOptions::default(),
             )
             .expect("CONTROL: a group joined at once");
-        assert_eq!(
-            joined.split_receive().map(|receive| receive.opening()),
-            Some(GroupOpen::Joined),
-            "CONTROL"
-        );
+        assert_eq!(joined.receive.opening(), GroupOpen::Joined, "CONTROL");
 
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
@@ -4111,14 +4131,16 @@ mod tests {
         ] {
             script.opens.lock().unwrap().clear();
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
-            let mut group = links
+            let GroupHalves {
+                transport: mut group,
+                receive,
+            } = links
                 .open_group(
                     endpoint,
                     &group_of(endpoint),
                     crate::group_transport::GroupOptions::default(),
                 )
                 .expect("a join under way is not refused");
-            let receive = group.split_receive().expect("the group's receive");
             assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");
             assert!(!group.open(), "a group under way is not open");
             transport

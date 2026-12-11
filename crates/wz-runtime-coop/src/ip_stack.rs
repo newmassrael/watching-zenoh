@@ -1184,7 +1184,7 @@ where
         _endpoint: &str,
         group: &GroupLocator,
         options: GroupOptions,
-    ) -> Result<G::Transport, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<G::Transport>, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
         self.groups.join(group, options, rx)
     }
@@ -3066,6 +3066,19 @@ mod tests {
         ));
     }
 
+    /// The receive half of a test's group that carries nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    struct NoInput;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    impl crate::group_transport::GroupReceive for NoInput {
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn close(&mut self) {}
+    }
+
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn group_of(endpoint: &str) -> wz_session_core::group_locator::GroupLocator {
@@ -3106,10 +3119,7 @@ mod tests {
             }
         }
         impl crate::group_transport::SplitGroup for Held {
-            type Receive = crate::group_transport::NoReceive;
-            fn split_receive(&mut self) -> Option<Self::Receive> {
-                None
-            }
+            type Receive = NoInput;
         }
 
         /// Joins every group, and records whether each was handed a buffer.
@@ -3124,13 +3134,16 @@ mod tests {
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
-            ) -> Result<Held, LinkOpenError> {
+            ) -> Result<crate::group_transport::GroupHalves<Held>, LinkOpenError> {
                 let lent = match rx {
                     crate::group_transport::GroupBuffer::Lent(buf) => Some(buf),
                     _ => None,
                 };
                 self.lent.borrow_mut().push(lent.is_some());
-                Ok(Held(lent))
+                Ok(crate::group_transport::GroupHalves {
+                    transport: Held(lent),
+                    receive: NoInput,
+                })
             }
         }
         let joiner = || Joiner {
@@ -3176,7 +3189,8 @@ mod tests {
                 &group,
                 crate::group_transport::GroupOptions::default(),
             )
-            .expect("a group in the table's buffer");
+            .expect("a group in the table's buffer")
+            .transport;
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
@@ -3241,10 +3255,7 @@ mod tests {
             }
         }
         impl crate::group_transport::SplitGroup for Quiet {
-            type Receive = crate::group_transport::NoReceive;
-            fn split_receive(&mut self) -> Option<Self::Receive> {
-                None
-            }
+            type Receive = NoInput;
         }
 
         /// Joins every group, and records the length of each buffer it was handed, `None` for
@@ -3260,13 +3271,16 @@ mod tests {
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
                 rx: GroupBuffer,
-            ) -> Result<Quiet, LinkOpenError> {
+            ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 let sized = match rx {
                     GroupBuffer::Sized(bytes) => Some(bytes),
                     _ => None,
                 };
                 self.seen.borrow_mut().push(sized);
-                Ok(Quiet)
+                Ok(crate::group_transport::GroupHalves {
+                    transport: Quiet,
+                    receive: NoInput,
+                })
             }
         }
 
@@ -3322,10 +3336,7 @@ mod tests {
             }
         }
         impl crate::group_transport::SplitGroup for Quiet {
-            type Receive = crate::group_transport::NoReceive;
-            fn split_receive(&mut self) -> Option<Self::Receive> {
-                None
-            }
+            type Receive = NoInput;
         }
 
         /// Joins the one group it names, and records every group it was asked for and what the
@@ -3342,7 +3353,7 @@ mod tests {
                 group: &GroupLocator,
                 options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
-            ) -> Result<Quiet, LinkOpenError> {
+            ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 assert!(
                     matches!(rx, crate::group_transport::GroupBuffer::Unsized),
                     "links given no group buffers"
@@ -3351,7 +3362,10 @@ mod tests {
                 self.asked.borrow_mut().push(at);
                 self.stated.borrow_mut().push(options);
                 if at.ip() == Ipv4Addr::new(239, 1, 2, 3) {
-                    Ok(Quiet)
+                    Ok(crate::group_transport::GroupHalves {
+                        transport: Quiet,
+                        receive: NoInput,
+                    })
                 } else {
                     Err(LinkOpenError::Refused)
                 }
@@ -3371,7 +3385,8 @@ mod tests {
                 &group_of(joins),
                 crate::group_transport::GroupOptions::default(),
             )
-            .expect("the joiner joins the group it names");
+            .expect("the joiner joins the group it names")
+            .transport;
         assert!(joined.open());
         let off = GroupOptions {
             loopback: Some(wz_session_core::policy::MulticastLoopback::Off),

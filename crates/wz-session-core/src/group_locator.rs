@@ -33,7 +33,7 @@ use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 use crate::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
-use crate::locator_grammar::{config_value, config_values, span_in, span_text};
+use crate::locator_grammar::{config_value, config_values, pairs, span_in, span_text};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the key whose presence in a `udp/`
 /// endpoint's config span makes the endpoint a group pico's listen opens.
 pub const IFACE_KEY: &str = "iface";
@@ -49,11 +49,6 @@ const DSCP_KEY: &str = "dscp";
 const RELIABILITY_KEY: &str = "rel";
 /// The one value of [`RELIABILITY_KEY`] a group's link keeps: best effort.
 const BEST_EFFORT: &str = "0";
-/// What separates two `key=value`s of an endpoint's metadata.
-const METADATA_SEPARATOR: crate::ascii_split::AsciiSep<1> =
-    crate::ascii_split::AsciiSep::of_char(';');
-/// What separates a key of an endpoint's metadata from its value.
-const METADATA_FIELD: crate::ascii_split::AsciiSep<1> = crate::ascii_split::AsciiSep::of_char('=');
 
 /// The shortest text a group endpoint's config span can follow: the shortest multicast address
 /// written (`ff00::`) on port 0.
@@ -339,12 +334,8 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
 
 /// Whether every `key=value` of `metadata` is one a group's link keeps.
 fn kept_metadata(metadata: &str) -> Result<(), GroupLocatorError> {
-    let kept = crate::ascii_split::split(metadata, METADATA_SEPARATOR)
-        .filter(|pair| !pair.is_empty())
-        .all(|pair| {
-            crate::ascii_split::split_once(pair, METADATA_FIELD)
-                == Some((RELIABILITY_KEY, BEST_EFFORT))
-        });
+    let kept =
+        pairs(metadata).all(|pair| pair == Ok((RELIABILITY_KEY, BEST_EFFORT)) || pair == Err(""));
     if kept {
         Ok(())
     } else {
@@ -457,6 +448,43 @@ mod tests {
             [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))]
         );
         assert_eq!((v6.ttl(), v6.bind(), v6.dscp()), (None, None, None));
+    }
+
+    /// An empty pair of either span is passed over: the metadata keeps only `rel=0` and the config
+    /// reads its keys around it; a pair with no `=` in the metadata is refused as a key not kept.
+    /// Turned red by a reader of the metadata that refuses an empty pair, or passes over a pair
+    /// with no `=`.
+    #[test]
+    fn an_empty_pair_of_either_span_is_passed_over() {
+        let group = udp("udp/239.1.2.3:7447?;rel=0;#;iface=eth0;;");
+        assert_eq!(group.iface(), Some("eth0"));
+        assert!(udp("udp/239.1.2.3:7447?#iface=eth0").iface().is_some());
+        assert_eq!(
+            parse_group_locator("udp/239.1.2.3:7447?rel=0;best"),
+            Err(GroupLocatorError::MetadataNotKept)
+        );
+    }
+
+    /// An endpoint with two bad keys is refused for the one judged first, whatever the order they
+    /// are written in: the interface, then every `join`, then the rest. A bad `join` written
+    /// after a good one refuses the endpoint as well. Turned red by a reader that judges the keys
+    /// in the order they are written, or one that stops at the first `join`.
+    #[test]
+    fn two_bad_keys_are_refused_for_the_first_one_judged() {
+        assert_eq!(
+            parse_group_locator("udp/239.1.2.3:7447#ttl=x;join=10.0.0.1"),
+            Err(GroupLocatorError::BadValue(JOIN_KEY))
+        );
+        assert_eq!(
+            parse_group_locator("udp/239.1.2.3:7447#join=239.1.2.4;join=10.0.0.1"),
+            Err(GroupLocatorError::BadValue(JOIN_KEY))
+        );
+        assert_eq!(
+            parse_group_locator("udp/[ff05::1]:7447#join=239.1.2.4"),
+            Err(GroupLocatorError::BadValue(JOIN_KEY)),
+            "a join of the other family"
+        );
+        assert!(parse_group_locator("udp/239.1.2.3:7447#other=1;iface=eth0").is_ok());
     }
 
     /// The endpoint is kept as written, in its case and the form its address was written in, and

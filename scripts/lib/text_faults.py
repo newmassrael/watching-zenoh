@@ -116,17 +116,18 @@ def place(faults: dict[str, int], symbols: list[tuple[int, int, str]], spans: li
     return out
 
 
-def outside_lines(outside: set[str], lines: list[str]) -> tuple[list[str], int]:
-    """The list's `lines` with the lines of the functions `outside` after them, by name, each line once; and how many
+def outside_lines(outside: set[str], lines: list[str],
+                  merged: dict[str, list[str]] | None = None) -> tuple[list[str], int]:
+    """The list's `lines` with the lines of the functions `outside` after them, by name, each line once, a function
+    the compiler merged with others (`merged`, `run_text.merged_names`) by the lines of each of them; and how many
     of those functions no line can place (`run_text.section_patterns` takes no such name)."""
     added = list(lines)
     unplaceable = 0
     for name in sorted(outside):
-        pattern = run_text.section_patterns(name)
-        if pattern is None:
+        patterns = run_text.placed_lines(name, merged or {})
+        if not patterns:
             unplaceable += 1
-        elif pattern not in added:
-            added.append(pattern)
+        added += [pattern for pattern in patterns if pattern not in added]
     return added, unplaceable
 
 
@@ -135,9 +136,10 @@ def read_profile(path: pathlib.Path) -> str:
     return subprocess.run([*FAULT_SCRIPT, str(path)], capture_output=True, text=True, check=True).stdout
 
 
-def placed_roles(library: pathlib.Path, profiles: list[pathlib.Path]) -> tuple[dict[str, Placed], dict[str, int]]:
-    """Each role's `Placed` of the faults `profiles` place in `library`'s code, and the size of each of its text
-    symbols by name; an input that does not read is refused (`run_text.Refused`)."""
+def placed_roles(library: pathlib.Path,
+                 profiles: list[pathlib.Path]) -> tuple[dict[str, Placed], list[tuple[int, int, str]]]:
+    """Each role's `Placed` of the faults `profiles` place in `library`'s code, and its text symbols
+    (`run_text.text_symbols`); an input that does not read is refused (`run_text.Refused`)."""
     try:
         data = library.read_bytes()
         spans = laid_spans(elf_facts.sections(data))
@@ -152,8 +154,12 @@ def placed_roles(library: pathlib.Path, profiles: list[pathlib.Path]) -> tuple[d
         into = roles.setdefault(group, {})
         for name, count in fault_names(text, library.name).items():
             into[name] = into.get(name, 0) + count
-    return ({group: place(faults, symbols, spans) for group, faults in sorted(roles.items())},
-            {name: size for _, size, name in symbols})
+    return {group: place(faults, symbols, spans) for group, faults in sorted(roles.items())}, symbols
+
+
+def symbol_sizes(symbols: list[tuple[int, int, str]]) -> dict[str, int]:
+    """The size of each text symbol of `symbols` (`run_text.text_symbols`) by name."""
+    return {name: size for _, size, name in symbols}
 
 
 def said(placed: dict[str, Placed], sizes: dict[str, int], library: str) -> int:
@@ -176,24 +182,25 @@ def said(placed: dict[str, Placed], sizes: dict[str, int], library: str) -> int:
 
 def report(library: pathlib.Path, profiles: list[pathlib.Path]) -> int:
     try:
-        placed, sizes = placed_roles(library, profiles)
+        placed, symbols = placed_roles(library, profiles)
     except run_text.Refused as why:
         print(f"text-faults refused: {why}", file=sys.stderr, flush=True)
         return 2
-    return said(placed, sizes, library.name)
+    return said(placed, symbol_sizes(symbols), library.name)
 
 
 def add(library: pathlib.Path, script: pathlib.Path, profiles: list[pathlib.Path]) -> int:
     try:
-        placed, sizes = placed_roles(library, profiles)
+        placed, symbols = placed_roles(library, profiles)
         head, lines = run_text.run_text_parts(script.read_text(encoding="utf-8"))
     except (OSError, run_text.Refused) as why:
         print(f"text-faults refused: {why}", file=sys.stderr, flush=True)
         return 2
-    verdict = said(placed, sizes, library.name)
+    verdict = said(placed, symbol_sizes(symbols), library.name)
     if verdict != 1:
         return verdict
-    added, unplaceable = outside_lines({n for p in placed.values() for n in p.outside}, lines)
+    added, unplaceable = outside_lines({n for p in placed.values() for n in p.outside}, lines,
+                                       run_text.merged_names(symbols))
     try:
         script.write_text(head + run_text.run_text_body(added), encoding="utf-8")
     except OSError as why:
@@ -252,6 +259,16 @@ def selftest() -> int:
            "pattern takes is counted, not added",
            added == [run_text.section_patterns("z_open"), run_text.section_patterns("z_scout")]
            and unplaceable == 1 and outside_lines(set(), listed) == (listed, 0))
+    merged = run_text.merged_names([(0x100, 4, "z_bytes_loan"), (0x100, 4, "z_closure_sample_loan"),
+                                    (0x200, 8, "z_scout")])
+    expect("a function outside the run that the compiler merged with others adds the line of each of them, since "
+           "its code lies in the section of one of them",
+           outside_lines({"z_closure_sample_loan", "z_scout"}, listed, merged)
+           == ([*listed, run_text.section_patterns("z_bytes_loan"), run_text.section_patterns("z_closure_sample_loan"),
+                run_text.section_patterns("z_scout")], 0)
+           and outside_lines({"z_closure_sample_loan"}, listed)
+           == ([*listed, run_text.section_patterns("z_closure_sample_loan")], 0)
+           and symbol_sizes([(0x100, 4, "z_bytes_loan"), (0x200, 8, "z_scout")]) == {"z_bytes_loan": 4, "z_scout": 8})
     script = run_text.NEW_HEAD + run_text.run_text_body(listed)
     head, lines = run_text.run_text_parts(script)
     expect("a list written with the added lines reads back as run-text writes it",

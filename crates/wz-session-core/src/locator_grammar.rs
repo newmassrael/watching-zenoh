@@ -96,6 +96,33 @@ impl<'a> Iterator for BytePieces<'a> {
     }
 }
 
+/// The pairs of a `key=value;...` span, as [`split_byte`] gives its pieces: each `Ok((key, value))`,
+/// cut at its first `=`, or `Err(pair)` for a pair with no `=`, which names no key, an empty pair
+/// among them. The one walk of a span's pairs, for every reader of one (a group's endpoint, a
+/// scout's, a link's config and its metadata, a serial link's options), each reading the keys it
+/// knows by its own rules; a reader that refuses a pair naming no key passes over an empty one
+/// first, as zenoh-pico's and upstream's readers do. A reader that passes over every pair naming
+/// no key ([`config_values`]) needs none of that telling and keeps the two cuts.
+pub fn pairs(span: &str) -> Pairs<'_> {
+    Pairs(split_byte(span, PAIR_SEPARATOR))
+}
+
+/// The iterator [`pairs`] answers.
+pub struct Pairs<'a>(BytePieces<'a>);
+
+impl<'a> Iterator for Pairs<'a> {
+    type Item = Result<(&'a str, &'a str), &'a str>;
+
+    // Out of line where a build has a group's and a scout's endpoints to read beside a link's
+    // config and metadata: each reader carried a copy of its own of the cut. A build without
+    // groups has the two readers alone, where a call costs more than the copies.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
+    fn next(&mut self) -> Option<Self::Item> {
+        let pair = self.0.next()?;
+        Some(split_once_byte(pair, KEY_SEPARATOR).ok_or(pair))
+    }
+}
+
 /// The config span of an endpoint: everything after its first `#`, empty when it has none, as
 /// zenoh's `config()` reads it (endpoint.rs:49-54). The span `split_locator_parts` answers as
 /// `config` for the endpoint's body, read without splitting the rest.
@@ -390,8 +417,8 @@ const fn bool_text(flag: bool) -> &'static str {
 /// zenoh has an opinion, wz takes zenoh's.
 fn options(config: &str) -> SerialOptions {
     let mut options = SerialOptions::UPSTREAM;
-    for pair in split_byte(config, PAIR_SEPARATOR) {
-        let Some((key, value)) = split_once_byte(pair, KEY_SEPARATOR) else {
+    for pair in pairs(config) {
+        let Ok((key, value)) = pair else {
             continue;
         };
         match key {
@@ -595,9 +622,9 @@ pub fn stream_buffers(config: &str) -> Result<StreamBuffers, BadStreamBuffer<'_>
 /// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
 /// no key ([`config_value`]), is a pair left.
 pub fn names_only(config: &str, keys: &[&str]) -> bool {
-    split_byte(config, PAIR_SEPARATOR).all(|pair| {
-        pair.is_empty()
-            || split_once_byte(pair, KEY_SEPARATOR).is_some_and(|(key, _)| keys.contains(&key))
+    pairs(config).all(|pair| match pair {
+        Ok((key, _)) => keys.contains(&key),
+        Err(pair) => pair.is_empty(),
     })
 }
 
@@ -665,6 +692,32 @@ mod tests {
         SerialTextError, UnixpipeLocatorText, UnixpipeTextError, SERIAL_DEFAULT_BAUDRATE,
     };
     use crate::text_out::FixedText;
+
+    /// The pairs of a span are the pieces a split at `;` gives, each cut at its first `=`, a pair
+    /// with no `=` (an empty one among them) handed as it is. Turned red by a walk that drops an
+    /// empty pair, cuts at a later `=`, or drops the last pair.
+    #[test]
+    fn the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals() {
+        let walked: std::vec::Vec<_> = super::pairs(";a=1;;b;c=x=y;d=").collect();
+        assert_eq!(
+            walked,
+            [
+                Err(""),
+                Ok(("a", "1")),
+                Err(""),
+                Err("b"),
+                Ok(("c", "x=y")),
+                Ok(("d", ""))
+            ]
+        );
+        assert_eq!(super::pairs("").collect::<std::vec::Vec<_>>(), [Err("")]);
+        assert_eq!(
+            super::pairs("k=v").collect::<std::vec::Vec<_>>(),
+            [Ok(("k", "v"))]
+        );
+        assert!(super::names_only(";so_sndbuf=1;;", &["so_sndbuf"]));
+        assert!(!super::names_only("so_sndbuf=1;b", &["so_sndbuf"]));
+    }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for
     /// each empty run and one for an empty text. Turned red by a split that drops an empty piece

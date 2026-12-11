@@ -1530,10 +1530,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                     Refusal::GroupCapBeyondTable,
                 ))
             })?;
-        let halves =
-            self.engine.transport.open_group(plan).map_err(|why| {
-                OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why))
-            })?;
+        let halves = self.engine.transport.open_group(plan).map_err(|why| {
+            OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(row),
+                Refusal::Link(why),
+            ))
+        })?;
         #[cfg(all(test, feature = "std"))]
         super::seams::group_join_answered(row);
         let declarations = group.declarations;
