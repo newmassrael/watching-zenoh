@@ -1705,13 +1705,16 @@ mod tests {
         }
     }
 
-    /// The NICs a subject names, as a rule reads them.
+    /// The NICs a subject names, as a rule reads them, in a row of places with the names first: a
+    /// build with no allocator reads them too.
     #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
-    fn nics(subject: &wz_session_core::link::LinkSubject) -> Option<alloc::vec::Vec<&str>> {
-        subject
-            .interfaces
-            .as_ref()
-            .map(|names| names.iter().collect())
+    fn nics(subject: &wz_session_core::link::LinkSubject) -> Option<[Option<&str>; 3]> {
+        subject.interfaces.as_ref().map(|subject| {
+            let mut names = subject.iter();
+            let held = [names.next(), names.next(), names.next()];
+            assert_eq!(names.next(), None, "more NICs than a test here names");
+            held
+        })
     }
 
     /// The bounds of a runtime that states nothing.
@@ -1728,7 +1731,7 @@ mod tests {
         use wz_session_core::link::LinkKind;
         let subject = group_subject(&Nics, LinkKind::Udp, Some("lo"), BUILD);
         assert_eq!(subject.kind, Some(LinkKind::Udp));
-        assert_eq!(nics(&subject), Some(alloc::vec!["lo"]));
+        assert_eq!(nics(&subject), Some([Some("lo"), None, None]));
     }
 
     /// A group joined on a NIC named by an address is on the NICs the transport's stack names for
@@ -1741,7 +1744,7 @@ mod tests {
     #[test]
     fn a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it() {
         use wz_session_core::link::LinkKind;
-        let held = Some(alloc::vec!["eth0", "eth1"]);
+        let held = Some([Some("eth0"), Some("eth1"), None]);
         let at = Some("192.0.2.7");
         assert_eq!(nics(&group_subject(&Nics, LinkKind::Udp, at, BUILD)), held);
         assert_eq!(
@@ -1778,7 +1781,7 @@ mod tests {
                 Some("192.0.2.8"),
                 BUILD
             )),
-            Some(alloc::vec![]),
+            Some([None; 3]),
             "an address no NIC holds"
         );
         let one = wz_session_core::link::InterfaceBounds { count: 1, ..BUILD };
