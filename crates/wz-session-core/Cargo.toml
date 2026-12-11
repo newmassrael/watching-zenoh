@@ -491,13 +491,27 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
 
-# `shared-key-ids` compiles in the key ids every node of a deployment shares (`shared_key_ids`): a
-# dictionary an open is given, the forms of the `key-wire-form` policy that send a key by its id
-# without a declaration, and the receive path's reading of an id that only the dictionary holds.
-# The dictionary is held on the heap and shared between a session's links, so it needs `alloc`.
-# Without it a build has none of this: no dictionary on a session, and the policy's values other
-# than `declared` are refused by the engine that opens the session.
-shared-key-ids = ["alloc"]
+# `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
+# `key-wire-form` policy that need no dictionary, the form a link is installed with and the
+# endpoints stated a form apart from the session's, read from a document's `zext/key-ids/links`.
+# Each link's form is held on the heap with the link, so it needs `alloc`. Without it a session
+# names every key as upstream does, and the policy's values other than `declared` are refused by
+# the engine that opens the session.
+key-wire-forms = ["alloc"]
+
+# `keyexpr-declare-on-use` compiles in the `on-use` value of the `key-wire-form` policy: a link
+# under it is told a key expression of this node only just before the first message that names a
+# key by it, and keeps which ones it was told, so a retraction goes only where the declaration
+# went. Without it a session or an endpoint opened with `on-use` is refused at the open.
+keyexpr-declare-on-use = ["key-wire-forms"]
+
+# `shared-key-ids` compiles in the key ids every node of a deployment shares: a dictionary an open
+# is given, the `shared` form of the `key-wire-form` policy that sends a key by its id without a
+# declaration, and the receive path's reading of an id that only the dictionary holds. It names
+# keys on each link as `key-wire-forms` does, which it turns on. The dictionary is held on the
+# heap and shared between a session's links. Without it an open is given no dictionary, so
+# `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
+shared-key-ids = ["key-wire-forms"]
 
 # §5.23 — the admin space (`adminspace-core`, `-fixed`, `-write`, `-metrics`,
 # `-introspection-handlers`, `-plugins-handlers`, `-config-hotreload`,

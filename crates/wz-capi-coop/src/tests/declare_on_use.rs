@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session whose link declares a key expression only at its first use (`on-use`, the
+//! `keyexpr-declare-on-use` capability), read off what reaches the router's stand-in
+//! (`tests::sim`): a key expression the program declares and never names on the link is never
+//! declared to it, one it puts on is declared just before the first put, a subscriber names its
+//! key by the declaration told just before it, a token names its key whole, and a retraction goes
+//! only where the declaration went. The CONTROL is the same session under `declared`, upstream's
+//! form, which declares every key expression as it is made. Every test runs under each seed of
+//! its list. The keys are synthetic.
+
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::shared_key_ids::KeyIdsAtOpen;
+use wz_session_core::sink::SampleRef;
+
+use super::sim::{each_seed, Sim, STAND_IN_AT};
+use super::CatchAll;
+use crate::OpenKeyIds;
+
+/// What a declaration the router was sent names, for [`super::Seen::on_use_wire`]: its kind
+/// and the id it is known by (a key expression's own), or the id it names its key by (a
+/// subscriber's and a token's, 0 for a whole key). `None` for a declaration of another kind.
+pub(super) fn named_by(
+    body: &wz_codecs::declare::DeclareViewVariant<'_>,
+) -> Option<(&'static str, u64)> {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    match body {
+        V::CodecZenohDeclKexpr(key) => Some(("keyexpr", key.id)),
+        V::CodecZenohUndeclKexpr(gone) => Some(("undeclare-keyexpr", gone.id)),
+        V::CodecZenohDeclSubscriber(subscriber) => {
+            Some(("subscriber", id_of(&subscriber.keyexpr.body)))
+        }
+        V::CodecZenohDeclToken(token) => Some(("token", id_of(&token.keyexpr.body))),
+        _ => None,
+    }
+}
+
+/// The id a key on the wire is named by, 0 for a whole key.
+pub(super) fn id_of(body: &wz_codecs::wireexpr::WireexprViewVariant<'_>) -> u64 {
+    u64::from(wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(body).0)
+}
+
+/// The defaults, with `form` as the session's key-wire form.
+fn policy_of(form: KeyWireForm) -> SessionPolicy {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_key_wire_form(form)
+        .expect("a host build allows every value of the key-wire form");
+    policy
+}
+
+fn remote() -> PublishOptions<'static> {
+    PublishOptions::put().with_locality(Locality::Remote)
+}
+
+/// What the router was sent of a session under `policy` whose link to it is stated `link`
+/// (`None`: the session's form), with the ids of its two declarations: the session declares
+/// `lab/unused` and `lab/used`, puts twice on `lab/used` by its declaration, lets both go and puts
+/// a mark by its text, which reaches the router after everything the link was sent before it.
+/// The router hears both puts on `lab/used` whatever the form.
+fn wire_under(
+    seed: u64,
+    policy: SessionPolicy,
+    link: Option<KeyWireForm>,
+) -> (Vec<(&'static str, u64)>, u64, u64) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::Held);
+    let mut at_open = KeyIdsAtOpen::default();
+    if let Some(form) = link {
+        at_open.set_link(&format!("udp/{STAND_IN_AT}"), form);
+    }
+    let engine = sim.open_keyed_under(sim.config(), policy, OpenKeyIds::new(at_open));
+    let unused = engine
+        .acquire_keyexpr("lab/unused")
+        .expect("a session with ids left declares");
+    let used = engine
+        .acquire_keyexpr("lab/used")
+        .expect("a session with ids left declares");
+    let (unused_id, used_id) = (u64::from(unused.mapping_id()), u64::from(used.mapping_id()));
+    let wire = WireKey::aliased(used.mapping_id(), None).at_row(used.row());
+    for value in [b"one", b"two"] {
+        engine
+            .publish_on_wire_all("lab/used", &wire, value, &remote())
+            .expect("a put the link carries");
+    }
+    used.release(&*engine);
+    unused.release(&*engine);
+    engine
+        .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
+        .expect("a put the link carries");
+    sim.turns_until("the router to hear the mark", || {
+        router.seen(|s| s.samples.iter().any(|(key, _)| key == "lab/mark"))
+    });
+    assert_eq!(
+        router.seen(|s| s
+            .samples
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Vec<_>>()),
+        [
+            ("lab/used".to_owned(), b"one".to_vec()),
+            ("lab/used".to_owned(), b"two".to_vec()),
+            ("lab/mark".to_owned(), b"mark".to_vec()),
+        ],
+        "the router resolves each put's key"
+    );
+    (router.seen(|s| s.on_use_wire.clone()), unused_id, used_id)
+}
+
+/// The order an `on-use` link is sent the declarations and puts of [`wire_under`] in.
+fn on_use_order(used: u64) -> Vec<(&'static str, u64)> {
+    vec![
+        ("keyexpr", used),
+        ("push", used),
+        ("push", used),
+        ("undeclare-keyexpr", used),
+        ("push", 0),
+    ]
+}
+
+/// Under `on-use` the link is told `lab/used` just before the first put that names it and never
+/// told `lab/unused`, and is sent the retraction of the one it was told alone. Turned red by a
+/// link told a declaration when the session makes it (`tell_keyexpr`), by a put sent before its
+/// declaration or with a declaration again (`named_on_use`), or by a retraction of a declaration
+/// the link was never told (`send_undeclare_kexpr`).
+#[test]
+fn an_on_use_session_declares_a_key_just_before_its_first_put() {
+    each_seed(|seed| {
+        let (wire, _, used) = wire_under(seed, policy_of(KeyWireForm::OnUse), None);
+        assert_eq!(wire, on_use_order(used));
+    });
+}
+
+/// CONTROL: under `declared` both declarations reach the router as the session makes them,
+/// before any put, and both are retracted.
+#[test]
+fn a_declared_session_declares_every_key_as_it_is_made() {
+    each_seed(|seed| {
+        let (wire, unused, used) = wire_under(seed, policy_of(KeyWireForm::Declared), None);
+        assert_eq!(
+            wire,
+            [
+                ("keyexpr", unused),
+                ("keyexpr", used),
+                ("push", used),
+                ("push", used),
+                ("undeclare-keyexpr", used),
+                ("undeclare-keyexpr", unused),
+                ("push", 0),
+            ]
+        );
+    });
+}
+
+/// An endpoint stated `on-use` apart from a session under `declared` is told its declarations
+/// as a session under `on-use` is, and a statement for another endpoint leaves the link at the
+/// session's form. Turned red by forms that read the session's form for a link stated apart
+/// (`LinkKeyForms::form_of`), or a stated endpoint that reaches every link.
+#[test]
+fn an_endpoint_stated_on_use_apart_from_the_session_declares_on_use() {
+    each_seed(|seed| {
+        let (wire, _, used) = wire_under(
+            seed,
+            policy_of(KeyWireForm::Declared),
+            Some(KeyWireForm::OnUse),
+        );
+        assert_eq!(wire, on_use_order(used));
+        let (wire, unused, _) = wire_under(
+            seed,
+            policy_of(KeyWireForm::OnUse),
+            Some(KeyWireForm::Declared),
+        );
+        assert_eq!(
+            wire.first(),
+            Some(&("keyexpr", unused)),
+            "CONTROL: an endpoint stated `declared` under an `on-use` session"
+        );
+    });
+}
+
+/// A subscriber an `on-use` session declares by a key expression of its own names its key by
+/// that declaration, told just before it; a token's key goes whole, with no declaration first.
+/// Turned red by a subscriber sent before its key's declaration, or a token that names its key
+/// by one (`entity_key_on_link`).
+#[test]
+fn an_on_use_session_tells_a_subscribers_key_before_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_under(sim.config(), policy_of(KeyWireForm::OnUse));
+        let key = engine
+            .acquire_keyexpr("lab/sub")
+            .expect("a session with ids left declares");
+        let id = u64::from(key.mapping_id());
+        engine
+            .declare_entity_on_wire(
+                "lab/sub",
+                WireKey::aliased(key.mapping_id(), None).at_row(key.row()),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares");
+        #[cfg(feature = "liveliness")]
+        {
+            let alive = engine
+                .acquire_keyexpr("lab/alive")
+                .expect("a session with ids left declares");
+            engine
+                .declare_entity_on_wire(
+                    "lab/alive",
+                    WireKey::aliased(alive.mapping_id(), None).at_row(alive.row()),
+                    None,
+                    wz_capi_port::EntityOrder::token(),
+                )
+                .expect("the engine has liveliness");
+        }
+        let told = if cfg!(feature = "liveliness") { 3 } else { 2 };
+        sim.turns_until("the router to be told every declaration", || {
+            router.seen(|s| s.on_use_wire.len() >= told)
+        });
+        let wire = router.seen(|s| s.on_use_wire.clone());
+        assert_eq!(
+            wire.get(..2),
+            Some(&[("keyexpr", id), ("subscriber", id)][..])
+        );
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            wire.get(2..),
+            Some(&[("token", 0)][..]),
+            "a token's key goes whole"
+        );
+    });
+}

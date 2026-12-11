@@ -422,7 +422,8 @@
               "enum": [
                 "declared",
                 "shared",
-                "literal"
+                "literal",
+                "on-use"
               ],
               "default": "declared",
               "x-zext-scope": "link",
@@ -2507,7 +2508,8 @@
                     "enum": [
                       "declared",
                       "shared",
-                      "literal"
+                      "literal",
+                      "on-use"
                     ]
                   }
                 },

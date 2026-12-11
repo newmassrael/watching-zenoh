@@ -14,42 +14,49 @@
 //! state the same in the document's `zext/key-ids`; what these doors state goes over it, as the
 //! policy doors go over the document's policies.
 //!
+//! The form of an endpoint is the `key-wire-forms` capability's, which the `shared-key-ids`
+//! capability brings with the dictionary: a build of the forms alone states a form per endpoint
+//! and refuses a dictionary, so a form that needs one is refused at the open.
+//!
 //! What every build has here is the open's judgement of the key-wire form (`admit_at_open`): a
 //! session whose form, or an endpoint's, is `shared` and whose config states no dictionary is
-//! refused, and so is any form but `declared` in a build without the capability. A refusal is the
+//! refused, and so is any form but `declared` in a build without the forms. A refusal is the
 //! code `z_open` answers, before anything is dialled.
 
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 use core::ffi::{c_char, CStr};
 
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 use wz_session_core::limits::SessionLimits;
-#[cfg(not(feature = "shared-key-ids"))]
+#[cfg(not(feature = "key-wire-forms"))]
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "shared-key-ids")]
-use wz_session_core::shared_key_ids::{
-    form_in_domain, key_wire_form_named, KeyIds, KeyIdsAtOpen, KeyIdsRefused,
-};
+use wz_session_core::shared_key_ids::KeyIds;
+#[cfg(feature = "key-wire-forms")]
+use wz_session_core::shared_key_ids::KeyIdsRefused;
+#[cfg(feature = "key-wire-forms")]
+use wz_session_core::shared_key_ids::{form_in_domain, key_wire_form_named, KeyIdsAtOpen};
 
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 use crate::ffi::guarded;
 #[cfg(feature = "shared-key-ids")]
 use crate::prelude::*;
 use crate::result::ZResult;
-#[cfg(not(feature = "shared-key-ids"))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "shared-key-ids")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::Z_ERR_OVERFLOW;
+#[cfg(feature = "key-wire-forms")]
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// The config behind a loaned handle, or `None` for a null one.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigState> {
     if config.is_null() || (*config).handle.is_null() {
         return None;
@@ -116,22 +123,23 @@ pub unsafe extern "C" fn zext_config_set_key_ids(
 }
 
 /// State the key-wire form of the link to `locator` apart from the session's: `form` is
-/// `"declared"`, `"shared"` or `"literal"`, as the policy names its values, and `locator` an
-/// endpoint the config dials or listens on, written as the config writes it. A link to an
+/// `"declared"`, `"shared"`, `"literal"` or `"on-use"`, as the policy names its values, and
+/// `locator` an endpoint the config dials or listens on, written as the config writes it. A link to an
 /// endpoint no statement names takes the session's form; a second statement for one endpoint
 /// replaces the first. The peer's zid is not known before the handshake, so a link is named by
 /// its endpoint.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or form; `Z_EINVAL` for text that is not
 /// UTF-8, an empty locator, or a form the policy has no value of; `ZEXT_ERR_POLICY_OFF` for a
-/// form the build's domain of `key-wire-form` leaves out. A `shared` form needs the dictionary,
+/// form the build's domain of `key-wire-form` leaves out, and for `on-use` in a build without the
+/// `keyexpr-declare-on-use` capability. A `shared` form needs the dictionary,
 /// which `z_open` checks: a config that states one with no dictionary is refused there with
 /// `Z_EINVAL`. A refused call leaves the config as it was.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config; `locator` and `form` must be null or
 /// NUL-terminated strings.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_config_set_key_wire_form(
     config: *mut z_loaned_config_t,
@@ -175,26 +183,36 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
 /// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
 /// states a dictionary, or when `policy`'s `liveliness-interest-keyexprs` is `omit` and a form is
 /// not `shared`; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
-/// `MAX_SHARED_KEY_IDS` in `limits` admits.
-#[cfg(feature = "shared-key-ids")]
+/// `MAX_SHARED_KEY_IDS` in `limits` admits; `ZEXT_ERR_UNSUPPORTED` when a form is `on-use` in a
+/// build without the `keyexpr-declare-on-use` capability. A build of the forms alone holds no
+/// dictionary, so it reads no limit.
+#[cfg(feature = "key-wire-forms")]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     policy: &SessionPolicy,
     limits: &SessionLimits,
 ) -> Result<KeyIdsAtOpen, ZResult> {
     let at_open = cfg.key_ids.over(cfg.policies.document_key_ids()?);
-    at_open.forms_under(policy).map_err(|_| Z_EINVAL)?;
+    at_open
+        .forms_under(policy)
+        .map_err(|refused| match refused {
+            KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
+            _ => Z_EINVAL,
+        })?;
+    #[cfg(feature = "shared-key-ids")]
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
     }
+    #[cfg(not(feature = "shared-key-ids"))]
+    let _ = limits;
     Ok(at_open)
 }
 
-/// See the twin with the capability. A build without it names keys as upstream does and no other
+/// See the twin with the capability. A build without the forms names keys as upstream does and no other
 /// way: any form but `declared` is [`ZEXT_ERR_UNSUPPORTED`], and so is `omit` as the key
 /// expressions a liveliness interest asks for, which needs the shared form. A comparison the open makes in
 /// line, and nothing at all where the build's domain of the policy is that one value.
-#[cfg(not(feature = "shared-key-ids"))]
+#[cfg(not(feature = "key-wire-forms"))]
 #[inline(always)]
 pub(crate) fn admit_at_open(cfg: &ConfigState, policy: &SessionPolicy) -> Result<(), ZResult> {
     let _ = cfg;
@@ -207,16 +225,16 @@ pub(crate) fn admit_at_open(cfg: &ConfigState, policy: &SessionPolicy) -> Result
 }
 
 /// The key ids the cooperative engine's open is handed: those [`admit_at_open`] admitted, or
-/// none in a build without the capability.
+/// none in a build without the forms.
 #[inline(always)]
 pub(crate) fn coop_key_ids(
-    #[cfg(feature = "shared-key-ids")] at_open: KeyIdsAtOpen,
+    #[cfg(feature = "key-wire-forms")] at_open: KeyIdsAtOpen,
 ) -> wz_capi_coop::OpenKeyIds {
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     {
         wz_capi_coop::OpenKeyIds::new(at_open)
     }
-    #[cfg(not(feature = "shared-key-ids"))]
+    #[cfg(not(feature = "key-wire-forms"))]
     {
         wz_capi_coop::OpenKeyIds::none()
     }
@@ -224,6 +242,7 @@ pub(crate) fn coop_key_ids(
 
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod tests {
+    use super::forms_tests::{loaned, policy_of};
     use super::*;
     #[allow(unused_imports)]
     use crate::prelude::*;
@@ -231,22 +250,6 @@ mod tests {
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::policy::KeyWireForm;
-
-    /// `state` as the loaned config the doors are handed.
-    fn loaned(state: &mut ConfigState) -> z_loaned_config_t {
-        z_loaned_config_t {
-            handle: state as *mut ConfigState as *mut core::ffi::c_void,
-            _pad: [core::ptr::null_mut(); 3],
-        }
-    }
-
-    fn policy_of(form: KeyWireForm) -> SessionPolicy {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_key_wire_form(form)
-            .expect("a host build allows every value of the key-wire form");
-        policy
-    }
 
     #[test]
     fn the_door_hands_the_config_its_dictionary_and_takes_it_back() {
@@ -336,52 +339,6 @@ mod tests {
                 .and_then(|held| held.key_of(41)),
             Some("lab/rig/alpha"),
             "a refused call leaves the dictionary handed before"
-        );
-    }
-
-    #[test]
-    fn the_form_door_states_an_endpoint_apart_and_refuses_by_code() {
-        let mut state = ConfigState::default();
-        let state_for = |state: &mut ConfigState, locator: *const c_char, form: *const c_char| {
-            let mut config = loaned(state);
-            unsafe { zext_config_set_key_wire_form(&mut config, locator, form) }
-        };
-        let endpoint = c"tcp/192.0.2.7:7447".as_ptr();
-        assert_eq!(state_for(&mut state, endpoint, c"literal".as_ptr()), Z_OK);
-        assert_eq!(state_for(&mut state, endpoint, c"shared".as_ptr()), Z_OK);
-        assert_eq!(
-            state.key_ids.links,
-            [("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Shared)],
-            "a second statement for one endpoint replaces the first"
-        );
-        assert_eq!(
-            state_for(&mut state, endpoint, c"Literal".as_ptr()),
-            Z_EINVAL,
-            "a form the policy has no value of"
-        );
-        assert_eq!(
-            state_for(&mut state, c"".as_ptr(), c"literal".as_ptr()),
-            Z_EINVAL,
-            "an empty locator"
-        );
-        assert_eq!(
-            state_for(&mut state, core::ptr::null(), c"literal".as_ptr()),
-            Z_ERR_NULL
-        );
-        assert_eq!(
-            state_for(&mut state, endpoint, core::ptr::null()),
-            Z_ERR_NULL
-        );
-        assert_eq!(
-            unsafe {
-                zext_config_set_key_wire_form(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
-            },
-            Z_ERR_NULL
-        );
-        assert_eq!(
-            state.key_ids.links.len(),
-            1,
-            "a refused call leaves the config as it was"
         );
     }
 
@@ -589,5 +546,152 @@ mod tests {
             Ok(KeyIdsAtOpen::default()),
             "a refused document leaves the config as it was"
         );
+    }
+}
+
+/// What a build of the forms has, with or without the dictionary.
+#[cfg(all(test, feature = "key-wire-forms"))]
+mod forms_tests {
+    use super::*;
+    #[allow(unused_imports)]
+    use crate::prelude::*;
+    use wz_session_core::policy::KeyWireForm;
+
+    /// `state` as the loaned config the doors are handed.
+    pub(super) fn loaned(state: &mut ConfigState) -> z_loaned_config_t {
+        z_loaned_config_t {
+            handle: state as *mut ConfigState as *mut core::ffi::c_void,
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    pub(super) fn policy_of(form: KeyWireForm) -> SessionPolicy {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        policy
+    }
+
+    #[test]
+    fn the_form_door_states_an_endpoint_apart_and_refuses_by_code() {
+        let mut state = ConfigState::default();
+        let state_for = |state: &mut ConfigState, locator: *const c_char, form: *const c_char| {
+            let mut config = loaned(state);
+            unsafe { zext_config_set_key_wire_form(&mut config, locator, form) }
+        };
+        let endpoint = c"tcp/192.0.2.7:7447".as_ptr();
+        assert_eq!(state_for(&mut state, endpoint, c"literal".as_ptr()), Z_OK);
+        assert_eq!(state_for(&mut state, endpoint, c"shared".as_ptr()), Z_OK);
+        assert_eq!(
+            state.key_ids.links,
+            [("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Shared)],
+            "a second statement for one endpoint replaces the first"
+        );
+        assert_eq!(
+            state_for(&mut state, endpoint, c"Literal".as_ptr()),
+            Z_EINVAL,
+            "a form the policy has no value of"
+        );
+        assert_eq!(
+            state_for(&mut state, c"".as_ptr(), c"literal".as_ptr()),
+            Z_EINVAL,
+            "an empty locator"
+        );
+        assert_eq!(
+            state_for(&mut state, core::ptr::null(), c"literal".as_ptr()),
+            Z_ERR_NULL
+        );
+        assert_eq!(
+            state_for(&mut state, endpoint, core::ptr::null()),
+            Z_ERR_NULL
+        );
+        assert_eq!(
+            unsafe {
+                zext_config_set_key_wire_form(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
+            },
+            Z_ERR_NULL
+        );
+        assert_eq!(
+            state.key_ids.links.len(),
+            1,
+            "a refused call leaves the config as it was"
+        );
+    }
+
+    /// A config that states no dictionary opens under every form but `shared`, for the session
+    /// or an endpoint, in a build of the forms with or without the dictionary. Turned red by an
+    /// open that takes `shared` with nothing to name keys by, or refuses `literal`.
+    #[test]
+    fn with_no_dictionary_the_open_refuses_shared_alone() {
+        let limits = SessionLimits::defaults();
+        let mut state = ConfigState::default();
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            assert!(admit_at_open(&state, &policy_of(form), &limits).is_ok());
+        }
+        assert_eq!(
+            admit_at_open(&state, &policy_of(KeyWireForm::Shared), &limits),
+            Err(Z_EINVAL)
+        );
+        state
+            .key_ids
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal);
+        let at_open = admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits)
+            .expect("an endpoint stated literal needs no dictionary");
+        assert!(!at_open.holds_dictionary());
+        state
+            .key_ids
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
+        assert_eq!(
+            admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits),
+            Err(Z_EINVAL),
+            "an endpoint stated shared needs the dictionary"
+        );
+    }
+
+    /// `on-use` is taken through the door and at the open, for the session and for an endpoint,
+    /// where the build carries it (`keyexpr-declare-on-use`); elsewhere the door answers that the
+    /// build's domain leaves it out and the open that the build does not carry it, each by its
+    /// code, and the config stays as it was. Turned red by a build that opens under a form it
+    /// cannot carry out, or that refuses the form it carries.
+    #[test]
+    fn on_use_is_taken_where_the_build_carries_it_and_refused_by_code_elsewhere() {
+        const AT: &str = "tcp/192.0.2.7:7447";
+        let limits = SessionLimits::defaults();
+        let mut state = ConfigState::default();
+        let stated = {
+            let mut config = loaned(&mut state);
+            unsafe {
+                zext_config_set_key_wire_form(
+                    &mut config,
+                    c"tcp/192.0.2.7:7447".as_ptr(),
+                    c"on-use".as_ptr(),
+                )
+            }
+        };
+        let session = admit_at_open(&state, &policy_of(KeyWireForm::OnUse), &limits).map(|_| ());
+        if cfg!(feature = "keyexpr-declare-on-use") {
+            assert_eq!(stated, Z_OK);
+            assert_eq!(state.key_ids.links, [(AT.to_owned(), KeyWireForm::OnUse)]);
+            assert_eq!(session, Ok(()), "the session's form");
+            assert_eq!(
+                admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits).map(|_| ()),
+                Ok(()),
+                "an endpoint's form"
+            );
+        } else {
+            assert_eq!(stated, ZEXT_ERR_POLICY_OFF);
+            assert!(
+                state.key_ids.links.is_empty(),
+                "a refused call leaves the config as it was"
+            );
+            assert_eq!(session, Err(ZEXT_ERR_UNSUPPORTED), "the session's form");
+            state.key_ids.set_link(AT, KeyWireForm::OnUse);
+            assert_eq!(
+                admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits).map(|_| ()),
+                Err(ZEXT_ERR_UNSUPPORTED),
+                "an endpoint's form"
+            );
+        }
     }
 }

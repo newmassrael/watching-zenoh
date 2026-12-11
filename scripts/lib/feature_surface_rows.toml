@@ -160,6 +160,7 @@
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
+"axis_reachable wz-runtime-coop key-wire-forms" = ""
 
 # `link-expiry` joins with its OFF_AXIS row: its sites are methods
 # (`TlsDial::closing_at_expiry`, `ErasedSocket::expiry_left_ms`), nested, and
@@ -184,7 +185,7 @@
 # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
 # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
 # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
-# and `shared-key-ids` join as `group`'s methods do: every site is a method of
+# and `key-wire-forms` join as `group`'s methods do: every site is a method of
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
 "axis_reachable wz-runtime-coop listen" = ""
 "axis_reachable wz-runtime-coop query" = ""
@@ -214,7 +215,6 @@
 "axis_reachable wz-runtime-coop session-slot" = ""
 "axis_reachable wz-runtime-coop session-unicast" = ""
 "axis_reachable wz-runtime-coop session-unicast-accept" = ""
-"axis_reachable wz-runtime-coop shared-key-ids" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 "axis_reachable wz-runtime-coop transport-multilink" = ""
@@ -444,6 +444,7 @@
 "off_axis wz-capi-coop handshake-offer" = "`handshake-offer` gates `SessionHandshakeOffer`, the levels each link's InitSyn announces in place of the session's own (`CoopConfig::handshake_offer`, an empty enum of the same name without it), which the zenoh crate's `internal` turns on and the crate's own `tests::handshake_axes` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop interceptors" = "`interceptors` gates `SessionTrafficPolicy`, the traffic policy `CoopConfig::traffic_policy` judges each record a face's peer sends and each message a link sends by (an empty enum of the same name without it), which the crate's own `tests::access_rules` and `tests::traffic_rules` run between two sessions of the simulated world"
 "off_axis wz-capi-coop key-set-closed" = "`key-set-closed` gates `Session::hold_key_set`, the closed key set an assembled engine holds before its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` runs"
+"off_axis wz-capi-coop key-wire-forms" = "`key-wire-forms` gates `OpenKeyIds::new`, the key-wire forms of the session's endpoints an open hands the session, which the pico ABI's open hands it from `zext_config_set_key_wire_form` and `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `LeaseTurn`, `LeaseTurnRefused` and `Session::lease_turn`, the keep-alives a thread of the ABI's sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` holds (an empty enum of the same name without it), which the crate's own `tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative session turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
@@ -470,7 +471,7 @@
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"
-"off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared` and `OpenKeyIds::new`, the dictionary and the endpoints' key-wire forms an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
+"off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared`, the dictionary an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
 "off_axis wz-capi-coop time-base" = "`time-base` gates `ClockMoves`, the word of a clock the program moves that ends a read's wait, which the pico ABI's time base hands the engine and the crate's own `clock_moves_tests` run"
 "off_axis wz-capi-coop tls-mbedtls" = ""
 "off_axis wz-capi-coop tls-rustls" = ""
@@ -632,6 +633,7 @@
 # doors inside it. Off by default, as upstream has no such doors.
 "off_axis wz-capi-pico instance-key" = ""
 "off_axis wz-capi-pico key-set-closed" = ""
+"off_axis wz-capi-pico key-wire-forms" = ""
 "off_axis wz-capi-pico keyexpr-on-links" = ""
 
 # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
@@ -776,7 +778,7 @@
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico session-step" = ""
 
-# `shared-key-ids` gates the doors `zext_config_set_key_ids` and
+# `shared-key-ids` gates the door `zext_config_set_key_ids` and `key-wire-forms` the door
 # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico shared-key-ids" = ""
@@ -861,14 +863,14 @@
 "off_axis wz-capi-pico-ext transfer-receiver" = ""
 "off_axis wz-capi-pico-ext transfer-sender" = ""
 "off_axis wz-capi-pico-ext unstable-api" = ""
-"off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run. `queryable` and `liveliness` gate `EntityOrder::queryable`, `EntityOrder::history_cache`, `EntityOrder::token` and `EntityOrder::liveliness_subscriber`, and the `OrderKind` variants of those kinds: the orders of the kinds a build with that capability declares, which the doors of the engines that serve them make and this crate's `tests::an_order_states_its_kind_and_is_taken_apart_by_it` runs; without either an order states a subscriber alone"
+"off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `key-wire-forms` gates `wire_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run. `queryable` and `liveliness` gate `EntityOrder::queryable`, `EntityOrder::history_cache`, `EntityOrder::token` and `EntityOrder::liveliness_subscriber`, and the `OrderKind` variants of those kinds: the orders of the kinds a build with that capability declares, which the doors of the engines that serve them make and this crate's `tests::an_order_states_its_kind_and_is_taken_apart_by_it` runs; without either an order states a subscriber alone"
 "off_axis wz-capi-port column-sides" = ""
 "off_axis wz-capi-port key-anchors" = ""
+"off_axis wz-capi-port key-wire-forms" = ""
 "off_axis wz-capi-port liveliness" = ""
 "off_axis wz-capi-port os-sys" = ""
 "off_axis wz-capi-port owned-key-rests" = ""
 "off_axis wz-capi-port queryable" = ""
-"off_axis wz-capi-port shared-key-ids" = ""
 "off_axis wz-capi-port shared-sinks" = "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, `LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, `SharedLiveliness`, `SharedLivelinessFn` and `SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. `key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an object of the ABI's alive past its declaration, which the advanced subscriber's host, the Rust API and the cooperative engine's `liveliness` tests make and this crate's own `tests::a_kept_` run; without it `KeyAnchor` is of no size, which `tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` holds. `owned-key-rests` gates `WireKey::aliased`, a key whose rest is a copy of its own, which the Rust API and the advanced subscriber's host make, `key-anchors` names and this crate's own `tests::an_owned_rest_` run; without it a key has no drop, which `tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. `column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and `ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's column by the route its engine's form has, which an engine whose ABI hosts the advanced plane names, the advanced subscriber's host declares and the cooperative engine's and the core's `column` tests run; without it each sink keeps its callback forms alone. `os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads `std` makes, of the host's own calls, for a host library built without `std`, and gates the port's own `face_record` with `std`, a host's record of a face; every site is `any(std, os-sys)`, so it gates no name a default build lacks, and the pico ABI's default `os-host` turns it on"
 
 # `test-groups` gates `pub mod test_groups`, the in-memory groups the cooperative engine's
@@ -1023,7 +1025,7 @@
 # `pub mod transport` the derivation probes, and the group methods of `TransportState`
 # (`open_group`, `add_group`, `groups_due_ms` and the rest), `query` and `queryable`
 # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
-# `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
+# `write_answers`, `group_answer_sink`), and `key-wire-forms` the key-wire form of a
 # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
 # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
 # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
@@ -1061,6 +1063,7 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
+"off_axis wz-runtime-coop key-wire-forms" = ""
 
 # `link-expiry` joins: the close of a link when the certificate chain its peer presented
 # expires (`TlsDial::closing_at_expiry`, `session_drive::EXPIRY_LOOK_MAX_MS`), selected by
@@ -1115,7 +1118,6 @@
 # (`Faces::write_owed_now`, `owing_waits`), selected by `wz-capi-coop`'s `listen`; sites
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop session-unicast-accept" = ""
-"off_axis wz-runtime-coop shared-key-ids" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop transport-multilink" = ""

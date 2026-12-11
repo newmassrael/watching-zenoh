@@ -274,13 +274,13 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
-    ("wz-runtime-coop", "shared-key-ids"): Exemption(
+    ("wz-runtime-coop", "key-wire-forms"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "
-        "cooperative engine forwards its `shared-key-ids` to; the engine's leg with "
-        "it runs the shared key id tests",
+        "cooperative engine forwards its `key-wire-forms` to and its `shared-key-ids` "
+        "implies; the engine's leg with shared key ids runs the key-wire form tests",
         (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/shared-key-ids"'),
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/key-wire-forms"'),
             (
                 "scripts/lib/nondefault_test_legs.toml",
                 '"wz-capi-coop:tests::shared_key_ids:::da050f60 shared-key-ids" = ""',

@@ -638,24 +638,30 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
     z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
     size_t count);
+#endif /* ZEXT_FEATURE_SHARED_KEY_IDS */
 
+#if defined(ZEXT_FEATURE_KEY_WIRE_FORMS) && ZEXT_FEATURE_KEY_WIRE_FORMS == 1
 /* State the key-wire form of the link to locator apart from the session's:
- * form is "declared", "shared" or "literal", as the key-wire-form policy
+ * form is "declared", "shared", "literal" or "on-use", as the key-wire-form policy
  * names its values, and locator an endpoint the config dials or listens on,
  * written as the config writes it. A link whose endpoint no statement names
  * takes the session's form; a second statement for one endpoint replaces the
  * first. A link is named by its endpoint because the peer's zid is not known
  * before the handshake. Part of the unstable surface, and present only in a
- * build with the shared-key-ids capability.
+ * build with the key-wire-forms capability, which shared-key-ids brings. A
+ * shared form needs the dictionary: z_open refuses it with Z_EINVAL in a
+ * config that states none.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or form; Z_EINVAL for text
  * that is not UTF-8, an empty locator, or a form the policy has no value of;
  * ZEXT_ERR_POLICY_OFF for a form the build's domain of key-wire-form leaves
- * out. A refused call leaves the config as it was. */
+ * out, and for "on-use" in a build without the keyexpr-declare-on-use
+ * capability, whose z_open refuses a session stated on-use with
+ * ZEXT_ERR_UNSUPPORTED. A refused call leaves the config as it was. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_key_wire_form(z_loaned_config_t *config, const char *locator,
                               const char *form);
-#endif /* ZEXT_FEATURE_SHARED_KEY_IDS */
+#endif /* ZEXT_FEATURE_KEY_WIRE_FORMS */
 
 /* ================================================ pointer types of the functions */
 

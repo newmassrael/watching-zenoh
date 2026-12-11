@@ -1246,7 +1246,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
         };
         match *change {
-            Delta::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
+            Delta::Keyexpr(id, key) => super::tell_keyexpr(actions, id, key),
             #[cfg(not(feature = "group"))]
             Delta::Interest(interest) => super::send_interest(interest.into(), actions),
             #[cfg(feature = "group")]
@@ -1260,7 +1260,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
                 complete,
                 ..
             } => actions
-                .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
+                .send_declare_entity(
+                    kind,
+                    id,
+                    super::entity_key_on_link(actions, kind, key),
+                    complete,
+                )
                 .is_ok(),
             #[cfg(feature = "liveliness")]
             Delta::Ask {

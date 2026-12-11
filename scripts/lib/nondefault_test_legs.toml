@@ -1408,6 +1408,13 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
+
+# A session whose link declares a key expression at its first use (`on-use`, the
+# `keyexpr-declare-on-use` capability) against the router's stand-in: what is declared, when, and
+# what is retracted, beside `declared`; a token's key is read with `liveliness`. NOT YET MEASURED.
+"wz-capi-coop:tests::declare_on_use:::6e77cc47" = "wz-capi-coop|hook|tests::declare_on_use::|"
+"wz-capi-coop:tests::declare_on_use:::6e77cc47 keyexpr-declare-on-use" = ""
+"wz-capi-coop:tests::declare_on_use:::6e77cc47 liveliness" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0" = "wz-capi-coop|hook|tests::direct_receive::|"
 "wz-capi-coop:tests::direct_receive:::74c98ed0 -default" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0 face-send-places" = ""
@@ -1975,6 +1982,11 @@
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef link-pipeline" = ""
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef tables-on-use" = ""
+
+# A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` at the open,
+# for the session and for an endpoint. NOT YET MEASURED.
+"wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
+"wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
 
 # The crate in the form of a `threads` image with no host lock: the environment withholds the
 # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
@@ -3160,6 +3172,13 @@
 "wz-capi-pico:config_plan:::1b0df47c config-plan" = ""
 "wz-capi-pico:config_plan:::1b0df47c object-pool-region" = ""
 
+# The module of a pico config's policies in a build of the key-wire forms without the dictionary
+# (`key-wire-forms`): a document's `zext/key-ids/links` is read and its dictionary refused by
+# name, which no other row builds. NOT YET MEASURED.
+"wz-capi-pico:config_policy::tests:::40c99008" = "wz-capi-pico|hook|config_policy::tests::|"
+"wz-capi-pico:config_policy::tests:::40c99008 config-document" = ""
+"wz-capi-pico:config_policy::tests:::40c99008 key-wire-forms" = ""
+
 # The same module in a build with the key ids a config states (`shared-key-ids`): the door's
 # reading of `zext/key-ids` against the tree reader, and the arms that capability turns on in the
 # other tests of the module, are compiled in no other build, so no row above runs them.
@@ -3715,6 +3734,17 @@
 "wz-capi-pico:key_ids:::821ad718" = "wz-capi-pico|hook|key_ids::|"
 "wz-capi-pico:key_ids:::821ad718 shared-key-ids" = ""
 
+# The door of an endpoint's key-wire form and the open's judgement of it where the build carries
+# `on-use` (`key_ids::forms_tests`, `keyexpr-declare-on-use`): the door and the open take it, for
+# the session and for an endpoint. NOT YET MEASURED.
+"wz-capi-pico:key_ids::forms_tests:::3f354e7c" = "wz-capi-pico|hook|key_ids::forms_tests::|"
+"wz-capi-pico:key_ids::forms_tests:::3f354e7c keyexpr-declare-on-use" = ""
+
+# The same module in a build of the forms without the dictionary, which refuses `shared` alone.
+# NOT YET MEASURED.
+"wz-capi-pico:key_ids::forms_tests:::643275c1" = "wz-capi-pico|hook|key_ids::forms_tests::|"
+"wz-capi-pico:key_ids::forms_tests:::643275c1 key-wire-forms" = ""
+
 # The same document through the pico ABI's document door, over which its key-id doors go
 # (`key_ids::tests`, built with `shared-key-ids` and `config-document`); and the twin of a
 # build with the document door and without the capability, which refuses the member.
@@ -4055,9 +4085,9 @@
 "wz-capi-port:declare_request::tests:::b328d40d liveliness" = ""
 
 # How an Interest names its key on a link of each key-wire form, the rule both engines take
-# from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
-"wz-capi-port:link_form_tests:::821ad718" = "wz-capi-port|hook|link_form_tests::|"
-"wz-capi-port:link_form_tests:::821ad718 shared-key-ids" = ""
+# from the port (`interest_on_link`): its unit tests compile only with `key-wire-forms`.
+"wz-capi-port:link_form_tests:::643275c1" = "wz-capi-port|hook|link_form_tests::|"
+"wz-capi-port:link_form_tests:::643275c1 key-wire-forms" = ""
 
 # A Rust program's own closure as a subscriber's or a matching listener's callback, which an
 # engine with a Rust API hands the port and a C library never does (`shared-sinks`): the call
@@ -6468,6 +6498,20 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 session-unicast" = ""
+
+# What a retraction names on a link under `on-use` (`keyexpr-declare-on-use`), in the heap
+# session's build with every declaration kind, where the link holds the key expressions it
+# declared. NOT YET MEASURED.
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6" = "wz-session-core|hook|session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told|"
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 declare-keyexpr" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 declare-queryable" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 declare-token" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 declare-undeclare" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 keyexpr-declare-on-use" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a" = "wz-session-core|hook|session_actions::bundle_tests::lease_expiry::|"
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a session-unicast" = ""
@@ -6872,6 +6916,17 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
+
+# The key-wire forms where the build carries `on-use` (`shared_key_ids::forms_tests`,
+# `keyexpr-declare-on-use`): a link told a declaration at its first use retracts only what it was
+# told. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::3f354e7c" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::3f354e7c keyexpr-declare-on-use" = ""
+
+# The same module in a build of the forms without the dictionary (`key-wire-forms` alone): a link
+# names a key by its form, and a document's dictionary is refused by name. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::643275c1" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::643275c1 key-wire-forms" = ""
 
 # The cookie MAC's SHA-256 compiled small (`sha256-compact`: `sha2`'s rolled compression in
 # place of its unrolled one and of the SHA-NI form it picks at run time), which the pico ABI's

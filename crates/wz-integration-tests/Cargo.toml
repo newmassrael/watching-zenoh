@@ -301,6 +301,9 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
     # The pico serial leg's wz end listens on a `serial/` endpoint, a tty of the host.
     "transport_serial",
 ] }
+# tests/it/files/wz_keyexpr_declare_on_use_interop.rs opens sessions of that API under the
+# `on-use` key-wire form, which only an engine that carries the capability opens under.
+wz-capi-coop = { path = "../wz-capi-coop", default-features = false, features = ["keyexpr-declare-on-use"] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # `wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does.rs` runs the wz client of SCE
