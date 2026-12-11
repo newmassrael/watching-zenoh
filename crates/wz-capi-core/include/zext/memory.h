@@ -4,8 +4,9 @@
  *
  * zext/memory.h -- where the library's memory lies: fixed pools for its
  * objects, channels in the program's memory, the TLS library's memory, a
- * program's memory for an area of the library, the most memory a session holds, an advanced publisher's history, a session's
- * region and a scout's window.
+ * program's memory for an area of the library, the most memory a session
+ * holds, an advanced publisher's history, a session's region and a scout's
+ * window.
  *
  * Memory a program hands to one of these functions is that function's alone
  * until it is given back: no two spans lent at once overlap. The library does
@@ -566,14 +567,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * is refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. A block off the alignment
  * asked is released at once and counts as none.
  *
- * Z_OK; Z_EINVAL for an area with no name here, a memory that states neither a
- * region nor functions or both, a region off its alignment or of no bytes, a
- * struct_size short of the struct, and while the area holds a block, of the
- * program's memory or the library's; ZEXT_ERR_UNSUPPORTED for the TLS area in
- * a build without the capability, or a member this build lacks. A refused
- * call changes nothing. A NULL memory gives the area back to the library,
- * and what was provided before is the program's again.
- * Since revision @abi-revision(memory-provider). Requires: memory-provider. */
+ * Since revision @abi-revision(memory-provider). */
+
+/* An area of the library's memory (THE AREAS), and the alignment a region
+ * provided for one starts on (THE MEMORY). */
 typedef uint8_t zext_memory_area_t;
 #define ZEXT_MEMORY_OBJECT_POOLS ((zext_memory_area_t)0)
 #define ZEXT_MEMORY_TLS ((zext_memory_area_t)1)
@@ -597,6 +594,18 @@ typedef struct zext_memory_t {
   void *context;                   /* handed to both */
 } zext_memory_t;
 
+/* The blocks of area come from what memory states (THE MEMORY), or, with a
+ * NULL memory, from the library again, and what was provided before is the
+ * program's again. Z_OK; Z_EINVAL for an area with no name here, a memory
+ * that states neither a region nor functions or both, a region off its
+ * alignment or of no bytes, a struct_size short of the struct, and, a NULL
+ * memory too, while the area holds a block, of the program's memory or the
+ * library's. Once the TLS library has started, the TLS area refuses every
+ * memory, and a NULL one where the library started on the program's memory.
+ * ZEXT_ERR_UNSUPPORTED for ZEXT_MEMORY_TLS in a build without the
+ * tls-mbedtls capability, or a memory that sets a member this build lacks.
+ * A refused call changes nothing. Requires: the memory-provider capability.
+ * Since revision @abi-revision(memory-provider). */
 #if defined(ZEXT_FEATURE_MEMORY_PROVIDER) && ZEXT_FEATURE_MEMORY_PROVIDER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
