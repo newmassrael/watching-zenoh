@@ -6249,7 +6249,11 @@ mod tests {
             Arena::span(LentByteCells::head_bytes(2) + 2)
         );
         assert_eq!(Arena::byte_cells_bytes(64, 0), Some(0));
-        assert_eq!(Arena::byte_cells_bytes(u32::MAX as usize + 1, 1), None);
+        // A size past what a record holds is one past 32 bits, which only a wider usize names.
+        if let Ok(size) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert_eq!(Arena::byte_cells_bytes(size, 1), None);
+        }
+        assert_eq!(Arena::byte_cells_bytes(1, u32::MAX as usize), None);
         let mut arena = arena_of(1 << 8);
         let short = arena
             .lend_byte_cells(1, 2)
