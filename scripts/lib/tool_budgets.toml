@@ -1,14 +1,14 @@
 # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md),
-# read by scripts/lib/tool_memory.py and by the session guard.
+# read by scripts/lib/tool_memory.py, scripts/lib/tool_memory_gate.py and the session guard.
 #
 # [tool."<script>"] holds every run of the tool whose flag has no table of its own;
 # [tool."<script> <flag>"] holds that run. mem_mb is the most MB the run may hold: its own
 # process and its forks, each page once; the programs it runs (a build's compilers) are not
 # counted; the tool ends past it, or past its share of a smaller grant (tool_memory.hold).
-# A --selftest table is also measured by `tool_memory.py --check`. where = "bx" sends the run to
+# A --selftest table is also measured by `tool_memory_gate.py --check`. where = "bx" sends the run to
 # bx: a session does not run it on its own machine.
 #
-# The values were set from the census of 2026-12-10 (tool_memory.py --census through bx): a
+# The values were set from the census of 2026-12-10 (tool_memory_gate.py --census through bx): a
 # selftest at 1.5 times its peak here or there, at least 128 MB; a tool at twice the most it held
 # of its own or 1.5 times what it and its programs held, at least 512 MB.
 # A budget is raised only by a change that says, measured, why the tool holds more.
@@ -452,15 +452,34 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Digests trees through lane_digest, which holds what an analysis of a tree holds.
+# Measured 2026-12-11 through bx, an empty plan store: a derivation at 198 MB with 3 workers of at
+# most 352 MB, 1387 MB in all. Room for it and five workers (lane_digest._forked).
 [tool."dll_lanes.py"]
-mem_mb = 12288
+mem_mb = 3072
 where = "local"
 
-# Census 2026-12-10 (bx): 26 MB its own, 2071 MB with what it runs.
+# Two such derivations, one after the other.
 [tool."dll_lanes.py --check"]
-mem_mb = 4096
+mem_mb = 3072
 where = "bx"
+
+# 26 MB its own (the census above): what reads a commit's lanes is a process of its own, the tool's
+# own table; this one waits for it, and hours for the fleet.
+[tool."dll_lanes.py --follow"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --judge"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --pick"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --reds"]
+mem_mb = 512
+where = "local"
 
 [tool."dll_lanes.py --selftest"]
 mem_mb = 128
@@ -773,16 +792,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Analyses whole trees. Measured 12-10 through bx: --check at 2642 MB of its own with a worker
-# per core; with one worker it makes every analysis itself and held 7122 MB when a 7168 MB cap
-# stopped it. Its caches of a made analysis stay in the process; until they go with the analysis
-# the budget is what it holds, and its workers fit the room beside it (tool_memory.room_for).
+# Analyses whole trees, in the workers a derivation starts (dll_lanes.py), as many as fit the room
+# beside it (_forked).
 [tool."lane_digest.py"]
-mem_mb = 12288
+mem_mb = 3072
 where = "local"
 
 [tool."lane_digest.py --check"]
-mem_mb = 12288
+mem_mb = 3072
 where = "bx"
 
 [tool."lane_digest.py --selftest"]
@@ -1478,11 +1495,11 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-[tool."tool_memory.py"]
+[tool."tool_memory_gate.py"]
 mem_mb = 512
 where = "local"
 
-[tool."tool_memory.py --selftest"]
+[tool."tool_memory_gate.py --selftest"]
 mem_mb = 384
 where = "local"
 

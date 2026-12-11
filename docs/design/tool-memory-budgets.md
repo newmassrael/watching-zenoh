@@ -5,7 +5,9 @@ Every python tool of `scripts/lib` has a memory budget, written once in
 on the tool's representative input by a gate. A tool that starts to grow with its input
 is stopped by its own budget before it can take the machine, and a change that makes it
 grow is refused by the gate before it lands. `scripts/lib/tool_memory.py` is the one
-module that reads the table, holds a process to it and measures a run.
+module that reads the table and holds a process to it, imported by every tool;
+`scripts/lib/tool_memory_gate.py` measures a run and is the gate. They are two, so that a tool
+that holds itself is not read as reading what the gate reads.
 
 ## What happened
 
@@ -120,7 +122,7 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
 
 ### Measured on its representative input
 
-`tool_memory.py --check` is red where
+`tool_memory_gate.py --check` is red where
 
 * a tool of `scripts/lib` (a file with a `__main__` block) has no `[tool."<script>"]`,
   or its `__main__` does not call `tool_memory.hold(__file__)`;
@@ -134,7 +136,7 @@ from /proc while it runs and judged as `hold` judges it, its largest processes n
 a machine down the way the tool it measures did. A selftest takes seconds, so the check
 is a gate a push can run; `--all` is the lane's.
 
-`tool_memory.py --census` measures every `--selftest` and `--check` of `scripts/lib` and
+`tool_memory_gate.py --census` measures every `--selftest` and `--check` of `scripts/lib` and
 `scripts/host-bench` one after another, a line each as it ends; it is how the budgets
 were first set, and runs through bx.
 
@@ -153,7 +155,7 @@ every one; bounding them by commit is the next step, each one a pure function of
 
 ### Where a tool holds it
 
-`tool_memory.py --measure --sites N -- SCRIPT ARGS` runs the tool with its allocations traced
+`tool_memory_gate.py --measure --sites N -- SCRIPT ARGS` runs the tool with its allocations traced
 and writes the N source lines that hold most of them, when it ends or when the measurement's cap
 stops it (it is asked with SIGUSR1 and given time to write them first). A tool past its budget is
 fixed at those lines, not given more.

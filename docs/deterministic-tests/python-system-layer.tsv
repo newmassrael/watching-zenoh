@@ -28,7 +28,7 @@ scripts/lib/commit_verdict.py	pending	clock,thread,process	owed a seam: the self
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/derive_inputs.py	system	process	its subject is a commit's content as git writes it: the selftest projects commits of a fixture repository it makes and compares each projection's tree with the one git writes
 scripts/lib/derived_merge.py	system	process	its subject is a derived file as a merge driver gets it from the host's tools: the selftest has git merge the copies of a fixture repository it makes, rustfmt lay a generated Rust file out as the commit hook grades it, and cargo fetch and resolve the locks of a fixture workspace from a registry and a git remote it writes to disk
-scripts/lib/dll_lanes.py	pending	clock,thread,process	owed a seam: the selftest times its derivations on the host clock, reads verdicts through commit_verdict's prefetch pool and asks git of the tree it unpacks
+scripts/lib/dll_lanes.py	pending	clock,thread,random,process	owed a seam: the selftest times its derivations on the host clock, reads lanes through lane_digest's planner, whose own row is pending, writes receipts through gate_ledger's publication and asks git of the trees it makes
 scripts/lib/doc_rows.py	system	process	its subject is git's text merge as a merge driver is handed it: the selftest has git merge-file merge three copies it writes, the ancestor's lines kept and the markers at the size asked for, and merges the rows of each conflict
 scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
@@ -73,7 +73,7 @@ scripts/lib/size_register_gate.py	system	process	its subject is branch reachabil
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stream_fault.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/tokio_exit_ratchet.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for; the driver itself is handed a text merge of its own
-scripts/lib/tool_memory.py	system	clock,thread,process	its subject is a process's memory as the kernel accounts it: the selftest runs child interpreters that grow by known amounts and reads their peaks back, waiting on the host clock and over a worker pool
+scripts/lib/tool_memory_gate.py	system	clock,thread,process	its subject is a process's memory as the kernel accounts it: the selftest runs child interpreters that grow by known amounts and reads their peaks back, waiting on the host clock and over a worker pool
 scripts/lib/tree_root.py	system	process	its subject is a checkout as git holds it: the selftest commits fixture repositories it makes and reads each identity through git (its index, its untracked files, a submodule it clones and its gitlinks), so the tree git sees is what it judges
 scripts/lib/upstream_feature_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_release_distance.py	pending	process	census 2026-11-28: reached before the gate

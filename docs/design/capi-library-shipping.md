@@ -600,8 +600,8 @@ Each commit names the debt it works toward; the repaying round closes the three 
 ## 8. The DLL lanes of a commit, for a pinning repository's pin
 
 A repository that pins wz and ships the DLL moves its pin to a newer commit of wz when that
-commit's DLL lanes hold fewer reds than the pinned commit's, and keeps moving it until they are
-all green (owner, 2026-12-09). Which lanes are the DLL's is derived, never listed:
+commit's DLL lanes hold fewer reds than the pinned commit's, a lane not judged counted as a red, and
+keeps moving it until they are all green (owner, 2026-12-09, 2026-12-11). Which lanes are the DLL's is derived, never listed:
 `scripts/lib/dll_lanes.py` derives them from the DLL's crate closure by the definitions of the
 commit it is asked about, so a lane added, split or moved to another job is counted from the
 commit that makes the change on.
@@ -656,7 +656,7 @@ none of it. The running reader's modules (`scripts/lib` beside `dll_lanes.py`) a
 the unpacked tree's, so the tree's manifests, configurations, lane declarations and workflow are
 read as that commit has them, and the lanes are planned by the commit's own script's parting
 (`lane_digest.lanes`, `judged=False`). The program runs in place, from a checkout or an
-unpacked tree of the reader's commit, and is refused with no `commit_verdict.py` beside it.
+unpacked tree of the reader's commit.
 
 ### 8.2 What it is not
 
@@ -682,21 +682,21 @@ unpacked tree of the reader's commit, and is refused with no `commit_verdict.py`
   schema word it states (`lane_decl.py`), and a leg table in the shell form of a tree from before
   the row tables is read as that form, so a pinned commit's lanes, and the reds a pin moves on,
   are its own. A tree with no lane declaration (before `wz-lanes/1`) has no lane to count: its
-  line is not comparable, and `--pick` says so. Any other definition the reader no longer reads
+  line says so (`predates`), and `--pick` never picks it. Any other definition the reader no longer reads
   as that tree wrote it (a profile, a dispatch script it cannot part) refuses the derivation
   there, with the reason, and is not guessed.
 
 ### 8.3 The contract
 
 `dll_lanes.py --lanes [--at REV]` prints the derivation as one JSON line and reads no network.
-`dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]`, run in a checkout of the
-clone, prints one JSON line for each `SHA`, in their order, that a pinning repository's candidate
-picker reads:
+`dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]`, run in a worktree of the
+clone whose receipts count (8.4), prints one JSON line for each `SHA`, in their order, that a pinning
+repository reads:
 
-    {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
-     "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
-     "unjudged": [{"lane", "job", "why", "owed_by"?, "class"}, ...],
-     "unjudged_by": {"no-run": N, "elsewhere": N, "night-only": N, "other": N}}
+    {"sha": SHA, "at": REV, "lanes": [lane, ...], "jobs": [job, ...], "digests": {unit: digest},
+     "reds": [{"lane", "unit", "job", "conclusion", "judged_at"}, ...],
+     "unjudged": [{"lane", "unit", "job", "why"}, ...],
+     "hosted": {SHA: {"runs": [{"run", "status", "conclusion"}]} or {"unread": why}}}
 
 - `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
 - A derivation is kept by the hash of `at`'s tree and of the running reader (every module of
@@ -707,67 +707,55 @@ picker reads:
 - A tree no store holds analyses for (a clone that never planned, or a commit that changes the
   planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
   workers are what the run was given (`jobs.py`: the least of its CPUs, its cgroup's quota, bx's
-  grant and the workers of 768 MB its memory holds, said on stderr as a `wz-jobs:` line), unless
+  grant and the workers of 512 MB its memory holds, said on stderr as a `wz-jobs:` line), unless
   `WZ_JOBS` asks; the caller may name another clone's planner store with `WZ_PLAN_STORE`
   (`plan_store.py`).
-- The verdicts are `commit_verdict.read_commit`'s, the one reader of a commit's hosted verdicts
-  (`commit-verdicts.md`), the running copy asked of `ci.yml` by `at`'s units: the runs of `SHA` (its push runs, the
-  nights and change runs named for it), each unit's newest judging instance, and a unit a run's plan
-  skipped for a pass at the same key, which is a pass. `run` names the one run read, null for none;
-  `runs` stands in its place when there are several.
-- A unit that runs a DLL lane is in `reds` when its verdict is `fail` (`failure`, `timed_out`)
-  and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
-  `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
-  DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
-- Each unit not judged has a `class`, and `unjudged_by` counts them (8.4).
-- A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
-  "because": "unjudged N"`, and its reds are not counted against another commit's. A commit whose
-  tree has no lane declaration is not comparable either, with empty `reds` and `unjudged` and
-  `"because": "<sha12> predates the lane declaration (scripts/lib/lanes.toml)"`. With `--ask` it
-  asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
-  unless an ask newer than its runs waits or a run of the commit has not ended, and names the ask
-  in `asked` (8.4).
-- `--pick PINNED CANDIDATE...` answers the pin, the candidates given newest first: the first
-  that is comparable and holds fewer reds than the pinned commit, itself comparable; when the
-  pinned commit holds none, the first that holds none either, so a green pin moves to the newest
-  green commit. A pinned commit with reds moves to none that holds as many. Else none, with why
-  (`because`: `reds X < Y, ...`, `reds 0 = 0, the newest green candidate, ...`, or `no
-  comparable candidate ...`). Whether a candidate qualifies depends on its line and the pinned
-  commit's alone, so the candidates are read newest first and the first that qualifies ends the
-  reading: an older one cannot be first. With `--ask`, a pinned commit not comparable reads the
-  newest candidate too, so the runs of both are asked at once. `lines` holds what was read, with
-  each line's `unjudged_by`. Each line read is said on stderr with its judgement, its classes
-  when it has units not judged, and the seconds of its derivation and verdict, the source of a
-  flow record of the pick.
-- Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
-  derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.
+- **A verdict is this clone's own.** A hosted run judges nothing here: a push's run is replaced
+  while it waits, so most commits of main have none, and a rule that waits for one holds the pin
+  where it is (owner, 2026-12-11; the pin stood two days). A unit of a lane (the lane, or one part
+  of a parted one) has the verdict the clone's receipts (`gate_ledger.py`, `<git common
+  directory>/wz-receipts`) give its digest at `SHA`, whichever commit they were judged on: a lane no
+  change moved is judged once. `hosted` names the runs of `ci.yml` of the commit for a person.
+- A unit is in `reds` when its receipts failed (`failure`) or both passed and failed (`flaky`),
+  `judged_at` the commit of the newest, and in `unjudged` when none judged it: `not run`, or `not
+  measured: <why>` when the fleet ran it and gave no verdict. A DLL lane no unit of `SHA` runs is
+  `not owed`, which counts nothing.
+- A commit whose tree has no lane declaration has no lane to count: `predates` says so.
+- `--pick PINNED CANDIDATE...` answers the pin, the candidates given newest first. A commit counts
+  its reds and its units not judged, each as a red. The candidate that counts fewest is picked when
+  that is fewer than the pinned commit counts; of several that count as few, the newest. When the
+  pinned commit counts none, the newest candidate that counts none is, so a green pin moves to the
+  newest green commit. All green stays the goal: what is loosened is only that a commit with a
+  unit not judged can be picked. Never picked: the pinned commit, one that predates the
+  declaration, one no unit of which a receipt judges. The answer is the line of the commit picked, or
+  of the newest candidate, with `pinned`, `pick` (null for none), `because`, `pin_reds` and
+  `pin_unjudged` (the pinned commit's two lists), and `lines`, the counts of each commit read.
+- Each unit that counts is said by name on stderr, a unit not judged with why, under its
+  commit's counts and the seconds of its derivation and receipts.
+- Exit 0 answered; 2 a usage error, or a definition or units that cannot be read (the reason on
+  stderr, and no line for that SHA and those after it).
 
-### 8.4 Why a unit is not judged, and the runs asked for it
+### 8.4 The judging for a pin
 
-A verdict is a unit's at its content, not a commit's. `commit_verdict` carries one across commits
-two ways: a pass a run's plan reused for the unit's key is the pass of the run and commit the
-plan names (`inherited`), and a run of a neighbouring commit gives the unit its verdict when the
-unit's fingerprint, its lane digest with its job's definition, is the same at both commits
-(`in_range`). A unit neither reaches is not judged, and `unjudged_class` says why, from the
-reader's unit and the runs of the commit itself (a neighbour's run is not one of them, nor a run
-of a kind that does not owe the unit: a push run lists a night's job as skipped):
+`dll_lanes.py --judge SHA --tree DIR` runs the units of `SHA` no receipt judges and no other, in one
+`bx --checks ci` call from the worktree `DIR`, as `scripts/postsubmit.sh` does: every unit runs
+whatever fails, each ends as a receipt that names the call's log. It prints the line of `--reds`; 0
+when every unit is judged then, 1 when not. `--plan` says how many would run, which, and the time
+bx's timings give them, and runs nothing (it needs no `DIR`).
 
-| class | the unit | what judges it |
-|---|---|---|
-| `no-run` (a) | owed by the push; no run of the commit that owes it ran it (none, or one cancelled before it, a push run a newer one replaced) | the candidate's push run, asked |
-| `elsewhere` (b) | skipped by a run of the commit whose ci.yml has a plan job and whose plan is not read (expired): the skip may be a reuse | a run of the commit, asked |
-| `night-only` (c) | as (a), owed only by dispatched runs (the night, a change run) | the candidate's night, asked |
-| `other` (d) | not owed, a run of the commit still coming, or one that ended without judging it (cancelled after it started, skipped after a red step) | a run of the commit, asked unless one is coming or none can |
+`dll_lanes.py --follow PINNED --tree DIR` is the one command of a service that keeps a pin: it
+fetches main, judges its tip and the pinned commit, and prints what `--pick` of the two prints as
+the last line of its stdout. A pinned commit's units are run once; after that a call runs what
+main's tip moved. This is no step of a landing: no lane runs before `scripts/land.sh` (owner,
+2026-12-05), and what runs here judges a commit that landed, for the pin.
 
-`--ask` asks for the runs a line lacks (`ask_titles`): a unit the push owes by the candidate's
-push run (`CI @ <sha>`), one a night owes by the night (`CI night @ <sha>`, `night` true), one
-only a change run owes by every run of the candidate. A unit not owed, or one a run is running,
-asks for none, and a commit a run of which has not ended asks for nothing: that run may judge it.
-An ask of the same runs made after the newest run read waits for its runs and is not asked again
-(`pending_ask`, read from the dispatcher's runs, the one record every machine that asks shares).
-Each ask made or found is appended to `asks.tsv` beside the derivations (`asked_at`, `sha`,
-`titles`, the dispatcher's run or `refused`, whether it is new, the line's classes), for a
-person to read. Nothing waits for the runs: the next `--pick` reads their verdicts.
-
-A plan that is not made (`lane_verdicts.py`, "The jobs a run did not judge") runs every job and
-reuses nothing, so no unit of its run is (b): what such a run did not judge is (a), (c) or (d).
+- `DIR` is a worktree of the clone made for the judging alone, with a detached HEAD: it is checked
+  out at each commit judged, since bx sends a checkout and a receipt binds to committed bytes. One on
+  a branch, with changes, of another clone, or the one the program runs from is refused.
+- One judging of a clone runs at a time. A second waits for the first, and then finds its
+  receipts; with `--no-wait` it ends at once with exit 5.
+- It ends with the process that started it, and its bx job ends a while after nobody waits for it.
+- A unit the fleet did not measure twice at one digest is not run again for six hours, so a unit
+  no machine can run is not asked for at every call; `--again` asks at once.
+- A commit that cannot be judged (no bx, a worktree refused) keeps its units not judged, each
+  counted as a red, and the pick is made of what is known.

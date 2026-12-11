@@ -769,7 +769,8 @@ class Bounded(dict):
 #: id hold the same bytes, and one read serves both.
 _BLOBS = Bounded(16 << 20)
 #: Their texts: a reader that keys its own work by a text finds the same string while it is held.
-_TEXTS = Bounded(32 << 20)
+#: Weighed by the bytes they take: a text with a character past Latin-1 takes two for each.
+_TEXTS = Bounded(32 << 20, lambda _oid, text: len(text) * (1 if text.isascii() else 2))
 
 
 class _CatFile:
@@ -986,6 +987,9 @@ def selftest() -> int:
     # Red if a cache holds more than its most, lets go of what was taken last, or loses count.
     expect("a bounded cache lets go of what was taken longest ago", taken == ["aaaa", "bbbb", "aaaa", "cccc"]
            and list(few) == ["a", "c"] and few.held == 8, (list(few), few.held))
+    wide = _TEXTS.weigh("", "\u2014" * 10)
+    # Red if a text is weighed by its characters and not by what it takes.
+    expect("a text is weighed by the bytes it takes", (wide, _TEXTS.weigh("", "a" * 10)) == (20, 10), wide)
     few.take("d", lambda: "d" * 40)
     few.take("e", lambda: "e")
     expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
