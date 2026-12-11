@@ -14424,7 +14424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
-        let ports = held.listen_rows()?;
+        let port_rows = held.listen_rows()?;
         let wait_room = read_wait_room(&config);
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
@@ -14672,7 +14672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*transport).links),
                 links,
                 #[cfg(feature = "listen")]
-                ports,
+                port_rows,
             );
             // Two links to one node are judged as the node's peers judge them: by the two zids,
             // in the order of the session's `link-tie-order`.
