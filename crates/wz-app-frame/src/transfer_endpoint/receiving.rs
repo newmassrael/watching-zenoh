@@ -153,9 +153,10 @@ pub struct PlaceSlot {
     reason: u64,
     /// The reason its sender gave it up for.
     said: Option<u64>,
-    /// When its transfer failed. The failure is told with no clock, so the time it is remembered
-    /// for is counted from then.
-    failed_ms: u64,
+    /// When a word of its transfer was last heard. A place lingers from then, not from when it
+    /// came to linger: no word of the transfer is on its way longer than the lease after it, by
+    /// which the time a sender made again keeps quiet is reckoned.
+    heard_ms: u64,
     /// Whether the program was told of what it holds.
     told: bool,
     /// Whether the program is still to be told of a transfer that opened with its first piece.
@@ -190,7 +191,7 @@ impl PlaceSlot {
             why: Failure::Broken,
             reason: 0,
             said: None,
-            failed_ms: 0,
+            heard_ms: 0,
             told: false,
             opened: false,
             refusal: Refusal::Busy,
@@ -374,9 +375,10 @@ impl Endpoint<'_, '_> {
         let Some(place) = &mut self.places[at] else {
             return;
         };
+        place.heard_ms = place.heard_ms.max(now_ms);
         if clock_of(place.state()) == Some(Clock::Linger) {
             let linger_ms = place.terms.linger_ms(&self.options);
-            place.due = Some(now_ms.saturating_add(linger_ms));
+            place.due = Some(place.heard_ms.saturating_add(linger_ms));
         }
     }
 
@@ -387,9 +389,6 @@ impl Endpoint<'_, '_> {
         let before = place.state();
         let asked = place.receiving.drive(event);
         let state = place.state();
-        if state == ReceivingState::Failed && before != ReceivingState::Failed {
-            place.failed_ms = now_ms;
-        }
         // The time counted is its state's clock's: a move that keeps the clock keeps the time.
         if clock_of(state) != clock_of(before) || asked.has(Receiving::COUNT_TIME) {
             place.due = None;
@@ -402,7 +401,11 @@ impl Endpoint<'_, '_> {
                 Some(Clock::Linger) => Some(place.terms.linger_ms(&self.options)),
                 None => None,
             };
-            place.due = wait.map(|ms| now_ms.saturating_add(ms));
+            let from = match clock_of(state) {
+                Some(Clock::Linger) => place.heard_ms,
+                _ => now_ms,
+            };
+            place.due = wait.map(|ms| from.saturating_add(ms));
         }
         if asked.has(Receiving::TELL_PROGRAM) {
             match told_of(state) {
@@ -535,7 +538,13 @@ impl Endpoint<'_, '_> {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
                 return Again::Over;
             }
-            // What failed is not taken up again: offered again, it is another message.
+            // An offer under the id of a transfer that failed is late while the place lingers: the
+            // sender takes the id up again only after it, by its quiet time. Answered, it would
+            // start the failed message again under a sender that was told it is not there.
+            ReceivingState::Lost if self.plan.id_count.is_some() => {
+                self.heard(at, now_ms);
+                return Again::Same;
+            }
             ReceivingState::Lost => {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
                 return Again::Over;
@@ -683,6 +692,7 @@ impl Endpoint<'_, '_> {
         place.terms = terms;
         place.again = false;
         place.renamed = false;
+        place.heard_ms = now_ms;
         place.empty();
         self.drive_place(at, event, now_ms);
     }
@@ -704,12 +714,15 @@ impl Endpoint<'_, '_> {
             | ReceivingState::Judging
             | ReceivingState::Quiet
             | ReceivingState::EndAsked => place.renamed = true,
-            ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost
-                if offered =>
-            {
+            ReceivingState::Lingering | ReceivingState::Returned if offered => {
                 let terms = place.terms;
                 self.take(at, terms, ReceivingEvent::OfferTaken, now_ms);
             }
+            // A piece of a transfer that failed is late, whatever its place: joined, it would
+            // revive a message its sender was told is not there. Another message under the id
+            // comes with an offer, which frees the place. With no offer a first piece is all that
+            // starts the next message, which cannot be told from a late one.
+            ReceivingState::Lost if offered => {}
             ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost => {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms)
             }
@@ -1017,11 +1030,11 @@ impl Endpoint<'_, '_> {
                     reason: place.said,
                     bytes: place.arrived.bytes() as u64,
                 };
-                // It is remembered from when it failed, for as long as one returned is.
-                let failed_ms = place.failed_ms;
-                self.drive_place(at, ReceivingEvent::FailureTold, failed_ms);
-                if self.options.linger_ms == 0 {
-                    self.drive_place(at, ReceivingEvent::LingerOver, failed_ms);
+                // It is remembered for as long as one returned is, from the last word heard.
+                let (heard_ms, lingers) = (place.heard_ms, place.terms.linger_ms(&self.options));
+                self.drive_place(at, ReceivingEvent::FailureTold, heard_ms);
+                if lingers == 0 {
+                    self.drive_place(at, ReceivingEvent::LingerOver, heard_ms);
                 }
                 Some(event)
             }
@@ -1051,7 +1064,10 @@ impl Endpoint<'_, '_> {
         self.drive_place(place, ReceivingEvent::MessageReturned, now_ms);
         // A place renamed lingers too: the transfer that took its name is not there, and is
         // answered so while it lingers rather than as a stranger.
-        if self.options.linger_ms == 0 {
+        let lingers = self.places[place]
+            .as_ref()
+            .map_or(0, |slot| slot.terms.linger_ms(&self.options));
+        if lingers == 0 {
             self.drive_place(place, ReceivingEvent::LingerOver, now_ms);
         }
         true

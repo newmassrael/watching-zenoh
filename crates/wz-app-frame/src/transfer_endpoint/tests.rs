@@ -776,10 +776,10 @@ fn a_failed_transfer_is_not_there_however_late_its_end_is_asked() {
     assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
 }
 
-/// A sender that starts over under the id of a transfer that failed sends another message: the
-/// place that remembers the failure takes it as new, and nothing of the first is joined to it.
-/// Turned red by an offer again of a lost transfer being answered as the old one, or joined to
-/// what arrived of it.
+/// A sender that starts over under the id of a transfer that failed sends another message: its
+/// endpoint keeps its quiet time, by when the place that remembered the failure stopped lingering,
+/// and the message is taken as new, nothing of the first joined to it. Turned red by an endpoint
+/// made again offering at once, which the place answers nothing for as a late offer.
 #[test]
 fn a_transfer_started_over_after_a_failure_is_another() {
     let any = edited(ASKED, &[("strict", "any")]);
@@ -791,9 +791,17 @@ fn a_transfer_started_over_after_a_failure_is_another() {
     assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
     net.lost.clear();
     net.members[0].events.clear();
-    net.members[0].endpoint = endpoint(plan(any), options(1), 2, (0, 0));
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(any), options, 2, (0, 0));
     net.send(50, &[2]);
-    net.settle();
+    // The place stops lingering at 10 000, twice the lease after the failure; the quiet time
+    // is over at 15 000.
+    net.run(14_999);
+    assert_eq!(net.ids(Class::Offer), [1]);
+    net.run(1);
     assert_eq!(net.ids(Class::Offer), [1, 1]);
     assert_eq!(net.member(2).received, [whole(50)]);
     assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);

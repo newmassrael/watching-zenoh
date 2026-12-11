@@ -42,8 +42,11 @@
 //! The same lease keeps apart the transfers of two endpoints a node has one after the other under
 //! the same ids: an endpoint made puts nothing of what it sends, and takes nothing it hears for an
 //! answer to it, for three times the lease since it is first told the time, by when every word on
-//! the former one's transfers has come or never will (a receiver holds a word back no longer than
-//! the lease: `Endpoint::new` refuses a program's time to judge past it). Its `Options::continues` says its ids go on from the
+//! the former one's transfers has come or never will. The three are a sum: the lease the former
+//! endpoint's last word takes to reach a receiver, the lease the receiver holds a word on it back
+//! at most (the end of the transfer's lease, or the program's time to judge, which
+//! `Endpoint::new` refuses past the lease), and the lease that word takes back. A quiet time of
+//! twice a segment's lifetime has the same ground; the time held back is what this one adds. Its `Options::continues` says its ids go on from the
 //! former one's instead, and then it sends at once.
 //!
 //! # What it does not do
