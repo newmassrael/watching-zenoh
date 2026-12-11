@@ -466,6 +466,22 @@ install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sc
 packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
 needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 
+# THE HOST C AND C++ COMPILER this repository and each repository that pins it build and measure
+# with on x86-64 Linux: GCC 13.3.0 with binutils 2.42 in one prefix, built from the GNU source
+# releases by `scripts/toolchain/cc/install.sh` from the digests in `scripts/toolchain/cc/pin.json`.
+# A pinning repository keeps the same two files at the same path, so a machine builds it once (one
+# key). Its defaults are upstream's, not a distribution's: hardening a build needs is stated by the
+# build's own flags, not inherited from whichever compiler a machine has.
+[platform.linux.tools.cc]
+version_file    = "scripts/toolchain/cc/pin.json"
+version_pattern = '^ "version": "([0-9.]+)"'
+path            = "~/.local/gcc/{version}/bin/cc"
+check           = "{version}"
+prefix_link     = "~/.local/gcc/{version}"
+install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
+install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
+packages        = ["g++", "make", "m4", "bzip2", "xz-utils", "curl"]
+
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
 # not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
