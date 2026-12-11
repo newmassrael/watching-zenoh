@@ -44,13 +44,15 @@ fn upstream_hello_with_locator() -> Vec<u8> {
     frame
 }
 
-/// Decodes `frame` with `$decode`, asserts every byte was consumed, and
-/// returns the value.
+/// Reads `frame` as `$view` reads it for an observer, which the decoder here is too,
+/// asserts every byte was consumed, and returns the value.
 macro_rules! read_whole {
-    ($decode:expr, $frame:expr) => {{
+    ($view:ident, $frame:expr) => {{
         let frame: &[u8] = $frame;
         let mut cursor = SceCursor::new(frame);
-        let value = $decode(&mut cursor).expect("the document reads the frame");
+        let value = cursor
+            .read_frame(|reader| $view::read_with(reader, &mut wz_codecs::Observer))
+            .expect("the document reads the frame");
         assert_eq!(cursor.remaining(), 0, "the document read the frame whole");
         value
     }};

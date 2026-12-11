@@ -4873,8 +4873,12 @@ mod head_read_tests {
     /// the entries its walk yields: the reading the one-pass reader is held to.
     fn by_the_document(wire: &[u8]) -> HeadRead {
         let mut cursor = SceCursor::new(wire);
-        let view =
-            wz_codecs::transport_frame_header::TransportFrameHeaderView::decode(&mut cursor)?;
+        let view = cursor.read_frame(|reader| {
+            wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
+                reader,
+                &mut Observer,
+            )
+        })?;
         let carrier = ExtCarrier::Transport(F);
         let mut refused = None;
         let mut priority = Priority::DEFAULT;
@@ -4941,8 +4945,12 @@ mod head_read_tests {
         wire: &[u8],
     ) -> Result<(bool, u64, Vec<ExtEntryOwned>, usize), InboundParseError> {
         let mut cursor = SceCursor::new(wire);
-        let view =
-            wz_codecs::transport_frame_header::TransportFrameHeaderView::decode(&mut cursor)?;
+        let view = cursor.read_frame(|reader| {
+            wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
+                reader,
+                &mut Observer,
+            )
+        })?;
         let entries = crate::ext_view::walked(view.extensions.as_option());
         let chain = crate::ext_chain::collect_ext_chain(entries)?;
         Ok((
@@ -4972,8 +4980,12 @@ mod head_read_tests {
     #[cfg(feature = "reassembly")]
     fn fragment_by_the_document(wire: &[u8]) -> Result<FragmentRead, InboundParseError> {
         let mut cursor = SceCursor::new(wire);
-        let view =
-            wz_codecs::transport_fragment_header::TransportFragmentHeaderView::decode(&mut cursor)?;
+        let view = cursor.read_frame(|reader| {
+            wz_codecs::transport_fragment_header::TransportFragmentHeaderView::read_with(
+                reader,
+                &mut Observer,
+            )
+        })?;
         let mut markers = crate::extfragment::FragmentMarkers::NONE;
         let mut priority = Priority::DEFAULT;
         for entry in crate::ext_view::walked(view.extensions.as_option()) {
