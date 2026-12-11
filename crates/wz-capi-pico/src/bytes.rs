@@ -1135,7 +1135,8 @@ impl StringState {
             let mut at = 0;
             for part in parts {
                 block.write(at, part);
-                at += part.len();
+                // No further than `len`, the sum that was checked.
+                at = at.wrapping_add(part.len());
             }
             block.write(len, &[0]);
         }
