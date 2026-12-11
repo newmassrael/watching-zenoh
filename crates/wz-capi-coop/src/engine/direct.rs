@@ -1142,10 +1142,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 self.engine.send_answers_owed();
                 AfterRecord::NOTHING
             }
+            // A get past its deadline ends before the reply is admitted
+            // (`Session::time_out_due_gets`), and is handed out after the reply's call.
             #[cfg(feature = "query")]
             RecordKind::Response => {
+                let mut held = held;
+                self.engine.time_out_due_gets(&mut held.0);
+                let gets_ended = self.engine.ended_gets(&held.0);
                 self.response(held, record);
-                AfterRecord::NOTHING
+                AfterRecord {
+                    gets_ended,
+                    watches: false,
+                }
             }
             // Read by the pending gets alone. The leg it ends is the session's own ask and stages
             // nothing for the face's peer; the get it ends is read off this hold and handed out
@@ -1153,6 +1161,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 let mut held = held;
+                self.engine.time_out_due_gets(&mut held.0);
                 held.0.hand().dispatch_reply(
                     face,
                     #[cfg(wz_group_senders)]
@@ -8726,7 +8735,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
             // A get the sweep timed out is handed out once the lock is let go of (`SessionServed`).
             #[cfg(feature = "query")]
-            core.time_out_gets(now_us / 1000);
+            core.time_out_gets(now_us);
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
             let written = core.matching.written();
@@ -10264,7 +10273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.services.set(core.engine.services.get() + 1);
                 // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
                 #[cfg(feature = "query")]
-                core.time_out_gets(now_us / 1000);
+                core.time_out_gets(now_us);
             }
             let moved = if moves_link {
                 #[cfg(test)]

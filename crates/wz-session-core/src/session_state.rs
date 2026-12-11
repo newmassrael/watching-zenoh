@@ -196,19 +196,21 @@ where
 
 impl<P: SessionParts> SessionState<P> {
     /// At or before the earliest pending get's deadline: a query's or a liveliness snapshot's, on
-    /// any face, read off the tables, whose rows the gets are. A get that ended may leave it early;
-    /// the tables' walk of the expired gets settles it ([`SessionTables::time_out_gets`]).
-    pub fn next_get_deadline_ms(&self) -> Option<u64> {
+    /// any face, read off the tables, whose rows the gets are, on the clock and in the unit the
+    /// driver set their deadlines in. A get that ended may leave it early; the tables' walk of the
+    /// expired gets settles it ([`SessionTables::time_out_gets`]).
+    pub fn next_get_deadline(&self) -> Option<u64> {
         self.tables().next_get_deadline()
     }
 
-    /// End the session's gets whose deadline passed by `now_ms`, each timed out where it stands,
-    /// its callback owed a timeout after what it held. The tables keep a due time at or before the
+    /// End the session's gets whose deadline passed by `now`, a reading of the clock their
+    /// deadlines were set on, in their unit, each timed out where it stands, its callback owed a
+    /// timeout after what it held. The tables keep a due time at or before the
     /// earliest deadline of a standing get, read with no walk, so a call no get is due at walks
     /// none; a walk runs to its end, where the tables settle the due time on the gets still
     /// standing.
-    pub fn time_out_gets(&mut self, now_ms: u64) {
-        self.tables_mut().time_out_gets(now_ms);
+    pub fn time_out_gets(&mut self, now: u64) {
+        self.tables_mut().time_out_gets(now);
     }
 }
 
@@ -481,7 +483,7 @@ mod tests {
         let state = new_state::<Unwatched>();
         assert_eq!(state.tables().next_get_deadline(), None, "no get stands");
         assert_eq!(
-            state.next_get_deadline_ms(),
+            state.next_get_deadline(),
             state.tables().next_get_deadline(),
             "read off the tables"
         );
@@ -524,7 +526,7 @@ mod tests {
             "a get due later stands"
         );
         assert_eq!(
-            state.next_get_deadline_ms(),
+            state.next_get_deadline(),
             Some(100),
             "the due time moved past the get that timed out"
         );
@@ -562,7 +564,7 @@ mod tests {
             "CONTROL: a get that owes nothing ends answered"
         );
         assert_eq!(
-            state.next_get_deadline_ms(),
+            state.next_get_deadline(),
             Some(30),
             "CONTROL: an end leaves the due time where it was"
         );
@@ -582,7 +584,7 @@ mod tests {
             )
         );
         assert_eq!(
-            state.next_get_deadline_ms(),
+            state.next_get_deadline(),
             Some(120),
             "the due time is the deadline of the one get that stands"
         );
@@ -590,7 +592,7 @@ mod tests {
         assert_eq!(end(&state, late), Some(GetEnd::Standing), "not due yet");
         state.time_out_gets(120);
         assert_eq!(end(&state, late), Some(GetEnd::TimedOut));
-        assert_eq!(state.next_get_deadline_ms(), None, "no get stands");
+        assert_eq!(state.next_get_deadline(), None, "no get stands");
     }
 
     /// The state numbers the session's entities by the ids its tables hand out, each once.

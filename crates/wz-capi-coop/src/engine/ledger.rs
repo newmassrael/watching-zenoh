@@ -25,10 +25,10 @@ pub(super) struct Seen {
 pub(super) struct Due {
     /// When the links are next due, in microseconds of the session's clock; `u64::MAX` when never.
     pub(super) links_us: u64,
-    /// The earliest deadline of a pending get, in milliseconds of the session's clock, as the
+    /// The earliest deadline of a pending get, in microseconds of the session's clock, as the
     /// index of the gets' deadlines answers it; `u64::MAX` when none has one.
     #[cfg(feature = "query")]
-    pub(super) gets_ms: u64,
+    pub(super) gets_us: u64,
 }
 
 /// The bookkeeping's due time and what it last saw.
@@ -140,27 +140,30 @@ impl Ledger {
         self.owed = true;
     }
 
-    /// A leg of a get was held, with its deadline at `deadline_ms` when it has one: the
+    /// A leg of a get was held, with its deadline at `deadline_us` when it has one: the
     /// bookkeeping that sweeps the get falls due by then, never later than it was. Where that
     /// lowered the due time, the read watching the ledger is woken, so its wait ends by the new
     /// due; a leg whose deadline is no earlier than the due standing wakes nothing, so a run of
     /// gets asked within one deadline wakes the read once.
     #[cfg(feature = "query")]
     #[inline]
-    pub(super) fn owe_leg_due(&mut self, deadline_ms: Option<u64>) {
-        let Some(due_ms) = deadline_ms else {
+    pub(super) fn owe_leg_due(&mut self, deadline_us: Option<u64>) {
+        let Some(due_us) = deadline_us else {
             return;
         };
         // Told apart from the read's due: the turns' own next instant is what this deadline may
-        // precede, and a run of gets within one deadline wakes them once.
+        // precede, and a run of gets within one deadline wakes them once. The turns count whole
+        // milliseconds, the first at or past the deadline the one that sweeps it.
         #[cfg(feature = "lease-beside-read")]
-        if due_ms < self.lease_turn_ms {
-            self.lease_turn_ms = due_ms;
-            if let Some(lease) = self.lease.as_ref() {
-                lease.wake_by_ref();
+        {
+            let due_ms = due_us.div_ceil(1000);
+            if due_ms < self.lease_turn_ms {
+                self.lease_turn_ms = due_ms;
+                if let Some(lease) = self.lease.as_ref() {
+                    lease.wake_by_ref();
+                }
             }
         }
-        let due_us = due_ms.saturating_mul(1000);
         if due_us >= self.next_due_us {
             return;
         }
@@ -194,7 +197,7 @@ impl Ledger {
         self.moved();
         #[cfg(feature = "query")]
         {
-            self.next_due_us = due.links_us.min(due.gets_ms.saturating_mul(1000));
+            self.next_due_us = due.links_us.min(due.gets_us);
         }
         #[cfg(not(feature = "query"))]
         {
@@ -219,7 +222,7 @@ mod tests {
         Due {
             links_us,
             #[cfg(feature = "query")]
-            gets_ms: u64::MAX,
+            gets_us: u64::MAX,
         }
     }
 
@@ -343,10 +346,10 @@ mod tests {
         let mut ledger = Ledger::new();
         ledger.settle(links(u64::MAX), SEEN);
         assert!(!ledger.owes(u64::MAX - 1, SEEN), "CONTROL: nothing is due");
-        ledger.owe_leg_due(Some(5));
+        ledger.owe_leg_due(Some(5_000));
         assert!(!ledger.owes(4_999, SEEN), "owed before the leg's deadline");
         assert!(ledger.owes(5_000, SEEN), "not owed at the leg's deadline");
-        ledger.owe_leg_due(Some(9));
+        ledger.owe_leg_due(Some(9_000));
         assert!(ledger.owes(5_000, SEEN), "a later deadline raised it");
         ledger.owe_leg_due(None);
         assert!(ledger.owes(5_000, SEEN), "a leg with no deadline raised it");
@@ -381,15 +384,15 @@ mod tests {
         let mut ledger = Ledger::watching(Some(core::task::Waker::from(count.clone())));
         ledger.settle(links(u64::MAX), SEEN);
         assert_eq!(woken(), 0, "a settling woke the read");
-        ledger.owe_leg_due(Some(5));
+        ledger.owe_leg_due(Some(5_000));
         assert_eq!(woken(), 1, "the first lowering woke no read");
-        ledger.owe_leg_due(Some(9));
+        ledger.owe_leg_due(Some(9_000));
         assert_eq!(woken(), 1, "a later deadline woke the read");
-        ledger.owe_leg_due(Some(5));
+        ledger.owe_leg_due(Some(5_000));
         assert_eq!(woken(), 1, "the deadline standing woke the read");
         ledger.owe_leg_due(None);
         assert_eq!(woken(), 1, "a leg with no deadline woke the read");
-        ledger.owe_leg_due(Some(3));
+        ledger.owe_leg_due(Some(3_000));
         assert!(ledger.owes(3_000, SEEN), "CONTROL: the due time lowered");
         assert_eq!(woken(), 2, "the second lowering woke the read once more");
     }
@@ -402,11 +405,11 @@ mod tests {
     #[test]
     fn a_service_settles_the_due_time_from_the_gets() {
         let mut ledger = Ledger::new();
-        ledger.owe_leg_due(Some(5));
+        ledger.owe_leg_due(Some(5_000));
         ledger.settle(
             Due {
                 links_us: u64::MAX,
-                gets_ms: 40,
+                gets_us: 40_000,
             },
             SEEN,
         );
@@ -415,7 +418,7 @@ mod tests {
         ledger.settle(
             Due {
                 links_us: 2_000,
-                gets_ms: 40,
+                gets_us: 40_000,
             },
             SEEN,
         );
@@ -449,10 +452,10 @@ mod tests {
         #[cfg(feature = "query")]
         {
             let owed = ledger.moves();
-            ledger.owe_leg_due(Some(5));
+            ledger.owe_leg_due(Some(5_000));
             let lowered = ledger.moves();
             assert_ne!(lowered, owed, "a leg that lowered the due left the count");
-            ledger.owe_leg_due(Some(9));
+            ledger.owe_leg_due(Some(9_000));
             ledger.owe_leg_due(None);
             assert_eq!(
                 ledger.moves(),
