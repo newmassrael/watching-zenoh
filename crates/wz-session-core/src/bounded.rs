@@ -1228,9 +1228,11 @@ unsafe impl ZeroEmpty for SetHandle {}
 /// The policy of storage taken on use: [`Region`]'s shape, its memory taken from the allocator by
 /// each table at its first value rather than reserved when the session opens. A table is made with
 /// its count and no memory ([`BoundedVec::counted`]); its first value takes all its count's rows in
-/// one allocation ([`FirstUse`](crate::on_use::FirstUse)), which never grows nor moves, so a row
-/// stays where it was put as on the lent policy, and a value past the count, or one the allocator
-/// refuses, is handed back as one past [`Static`]'s `N` is. A row keeps its key as an allocation of
+/// one allocation ([`FirstUse`](crate::on_use::FirstUse)), which never grows nor moves; a slot map's
+/// rows are taken a page at a time instead, as a row first reaches each page
+/// ([`PagedRows`](crate::on_use::PagedRows)), and no page moves either. So a row stays where it was
+/// put as on the lent policy, and a value past the count, or one the allocator refuses, is handed
+/// back as one past [`Static`]'s `N` is. A row keeps its key as an allocation of
 /// its own ([`HeapKey`](crate::on_use::HeapKey)), counted against the session's key budget
 /// ([`KeyBudget`](crate::on_use::KeyBudget)), so a key past the budget is refused as one past the
 /// key arena is. A table never used takes nothing.

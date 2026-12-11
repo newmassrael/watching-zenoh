@@ -1614,8 +1614,8 @@ fn a_region_table_keeps_the_table_contract() {
     keeps_the_table_contract(&mut placed::<u32, CONTRACT_ROWS>());
 }
 
-/// The on-use policy keeps the table contract, its two columns' rows taken from the allocator at
-/// its first insert, all of the count at once, and never moved. Turned red by a column of that
+/// The on-use policy keeps the table contract, its metadata column taken from the allocator at its
+/// first insert and its rows a page at a time, and never moved. Turned red by a column of that
 /// policy that moves its rows, or that a count does not bound.
 #[cfg(feature = "alloc")]
 #[test]

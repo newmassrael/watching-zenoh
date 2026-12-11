@@ -338,3 +338,38 @@ before any design:
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
+
+## 8. A table's rows a page at a time
+
+An on-use session took each slot map's whole count of rows at its first insert: the entity table
+42,688 B (232 rows of 184) and the declared keys' 10,624 B (332 of 32) in the tcp round trip cell's
+held heap (`perf_matrix.py heap-sites`, 53,328 B in two blocks under `take_column`), for the one or
+two rows a role writes. The rows' column of that policy is now `on_use::PagedRows`: pages of the
+most rows a power of two counts that fit in 4,096 B (16 entity rows, 128 key rows), each taken as a
+row first reaches it, the list of their places taken with the first. Rows never move, so a handle's
+place and a lent row's address stay as they were. The metadata column (8 B a row) is still taken
+whole at the first insert.
+
+Every column is read by one body: `slot_map::RowsAt` is `{first, pages, shift}`, and a row's place
+is `list[at >> shift] + (at & mask) * stride`, where `list` is `pages`, or the one-entry list
+`&first` for a flat column (`shift` the word's bits less one, so every row is in page 0). The
+growable policy's chunked column is the same list, 32 rows to a page, so the flag that told it
+apart is gone. A build without `alloc` keeps `RowsAt` the one place it was.
+
+The forms set aside:
+
+- **R, the list's place kept in the table** (one more word a table, read by every `at()`): a
+  table's rows would be reached through a field the column writes as it grows, so a lend of the
+  rows would need that field in a `Cell` beside the table, 8 B more for every table of every
+  build, and a write on a read path.
+- **A, the flat column's place written as a page list of one by its address as an integer**: the
+  one-entry list is then an integer turned back into a pointer, which holds only under exposed
+  provenance, which the strict-provenance interpreter (`Vmiri`) refuses. `&first` of the value
+  `RowsAt` itself is a pointer with its provenance, at no cost.
+
+The tests (`slot_map::tests::a_paged_*`, `on_use::tests::a_page_holds_*`, the latter in the
+interpreter's unit `paged-rows`) read: the first insert takes the metadata column, the list and one
+page; rows across a page's edge read, change and are found by address; earlier rows stay where they
+were; the count bounds the pages; a refused page leaves the table as it was and is taken after; a
+refused list or first page takes nothing; the drop gives back every page taken and drops each row
+once.
