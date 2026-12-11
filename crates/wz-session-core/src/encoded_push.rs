@@ -44,6 +44,9 @@ const FLAG_PUSH_M: u8 = 0x40;
 const FLAG_PUSH_Z: u8 = 0x80;
 /// The `T` flag of a Put's header: a timestamp follows it.
 const FLAG_PUT_T: u8 = 0x20;
+/// The bits of a body's header that name its message, and the Put's name among them.
+const BODY_ID_MASK: u8 = 0x1F;
+const BODY_ID_PUT: u8 = 0x01;
 
 /// What a router rewrites of a Push it relays: the key form it is sent under, the routing source
 /// it names and the hop budget it carries. Every other byte of it is sent as it came, but the
@@ -265,6 +268,18 @@ impl<'a> RelayPush<'a> {
     /// The QoS the Push is sent with, which decides whether a send of it may be dropped.
     pub fn qos(&self) -> QosLevel {
         self.qos
+    }
+
+    /// The payload bytes of the Put relayed, none of another body ([`RoutedPush::payload_len`]):
+    /// what a destination that holds the Push counts it at, as it counts a message of its own.
+    /// Read where the received Push lies when asked, so a fan-out no destination holds reads none.
+    pub fn payload_len(&self) -> usize {
+        match self.received {
+            Received::Lent { tail, chain_len } => {
+                lent_payload_len(tail.get(chain_len..).unwrap_or_default())
+            }
+            Received::Held(push) => RoutedPush::Held(push).payload_len(),
+        }
     }
 
     /// Whether the Push's payload may be held in shared memory, which a session maps for its own
@@ -635,6 +650,16 @@ fn chain_entries(chain: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// The payload bytes of `body`, the body of a Push the receive lent, read as the receive read it
+/// ([`crate::put_payload::view_payload_len`]): none of a body that is no Put, or does not read.
+fn lent_payload_len(body: &[u8]) -> usize {
+    if body.first().map(|header| header & BODY_ID_MASK) != Some(BODY_ID_PUT) {
+        return 0;
+    }
+    wz_codecs::msg_put::MsgPutView::decode(&mut SceCursor::new(body))
+        .map_or(0, |put| crate::put_payload::view_payload_len(&put))
+}
+
 /// The bytes of the timestamp a Put's `body` carries after its header, none when its `T` flag is
 /// clear. A timestamp the bytes do not hold whole is the codec's refusal of them.
 #[cfg(feature = "pubsub-timestamp")]
@@ -811,6 +836,20 @@ impl SplicedPush<'_> {
     /// What the send reads of the Push besides its bytes.
     pub fn encoded(&self) -> &EncodedPush {
         self.encoded
+    }
+
+    /// The head this Push is spliced under, owned, or `None` when it is the head its bytes were
+    /// encoded under: what a destination that keeps the Push for later keeps beside a counted
+    /// reference to the shared bytes, so that a destination sent the encoded form keeps nothing.
+    pub fn own_head(&self) -> Option<PushHead> {
+        let encoded = self
+            .encoded
+            .bytes
+            .get(..self.encoded.tail_at)
+            .unwrap_or_default();
+        (self.head != encoded).then(|| PushHead {
+            bytes: self.head.to_vec(),
+        })
     }
 
     /// The bytes the Push is framed as.
@@ -1066,6 +1105,35 @@ mod tests {
         }
     }
 
+    /// A destination that keeps a spliced Push keeps no head of its own for the form the bytes were
+    /// encoded under, and an owned copy of any other form's head, which splices to the same bytes;
+    /// the payload count is the Put's own, whatever its key form. Turned red by a head kept for the
+    /// encoded form, or a payload counted from the encoding.
+    #[test]
+    fn a_kept_head_is_only_another_forms_and_the_payload_is_the_puts() {
+        let id = build_push_aliased(9, None, b"").expect("an id").keyexpr;
+        for (case, received, keyexpr) in received_puts() {
+            let encoded = RelayPush::leaf(&received, keyexpr)
+                .expect("a literal key")
+                .encode();
+            assert!(encoded.spliced().own_head().is_none(), "{case}");
+            let head = encoded.head_for(&id);
+            let kept = encoded
+                .spliced_under(&head)
+                .own_head()
+                .expect("another form's head is kept");
+            assert_eq!(kept, head, "{case}");
+            let payload = match &received.body {
+                crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
+                    crate::put_payload::payload_len(put)
+                }
+                _ => 0,
+            };
+            let relay = RelayPush::leaf(&received, keyexpr).expect("a literal key");
+            assert_eq!(relay.payload_len(), payload, "{case}");
+        }
+    }
+
     /// A Push under an id of the receiver's mapping is re-keyed as one under the sender's: the head
     /// that is cut out is the received one, whatever its length and its `M` flag, and a literal
     /// in that arm keeps its own head. Turned red by an encoding that cuts the head by the length
@@ -1172,6 +1240,7 @@ mod tests {
                 "{case}: read back"
             );
             assert_eq!(lent.timestamp(), held.timestamp(), "{case}");
+            assert_eq!(lent.payload_len(), held.payload_len(), "{case}: payload");
             assert!(
                 lent.as_received().is_none(),
                 "{case}: no held message to lend"

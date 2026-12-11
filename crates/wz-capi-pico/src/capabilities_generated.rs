@@ -129,6 +129,8 @@ capabilities! {
     124 "link-report"
     125 "scout-storage"
     126 "link-tcp"
+    127 "peer-slots"
+    128 "query-request-id"
 }
 
 retired_capabilities! {

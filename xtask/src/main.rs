@@ -599,6 +599,17 @@ fn regen_statecharts_and_pools(root: &Path) {
         "serde_leb128_value",
         "serde_bool_byte",
         "serde_bool_value",
+        // The replay cache's subscriber: the cell a held-back live sample goes in, or none.
+        "held_sample_cell",
+        // A value per instance (wz-session-core `instance_admission`): whether a value is recorded
+        // for an instance, which the instance keyer's last values and the replay cache's rings ask.
+        "instance_value_admission",
+        // The publication caches (wz-session-core `publication_cache_store`): what a cache does
+        // with a sample its session published, which zenoh-ext's and zenoh-c's caches ask.
+        "publication_cache_store",
+        // The locator directory (wz-session-core `locator_directory`): when a source's
+        // confirmation of a hint ends, and which source may confirm for which lifetime.
+        "locator_hint_end",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls

@@ -501,6 +501,10 @@ mod sessions {
             mime_len: 0,
             schema: core::ptr::null(),
             schema_len: 0,
+            text_mime: core::ptr::null(),
+            text_mime_len: 0,
+            text_schema: core::ptr::null(),
+            text_schema_len: 0,
         }
     }
 

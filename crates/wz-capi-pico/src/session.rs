@@ -1309,6 +1309,10 @@ pub(crate) enum OpenRefused {
     /// no entity.
     #[cfg(feature = "entity-link-table")]
     EntityLinks,
+    /// A table of peers (`zext_config_set_peer_slots`) on a session whose
+    /// `entity-link-restriction` is off, which no set would read.
+    #[cfg(feature = "peer-slots")]
+    PeerSlots,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
     /// (`zext_config_set_key_set`) on a session whose `key-set` is open, or a `closed` this build or
     /// its engine does not install.
@@ -1359,6 +1363,8 @@ impl OpenRefused {
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+            #[cfg(feature = "peer-slots")]
+            Self::PeerSlots => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(feature = "gossip")]
             Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
@@ -1451,6 +1457,12 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(feature = "entity-link-table")]
     if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
         return Err(OpenRefused::EntityLinks);
+    }
+    // A table of peers names slots only a set reads, which the policy that lets an entity have
+    // one admits.
+    #[cfg(feature = "peer-slots")]
+    if !cfg.peer_slots.is_empty() && !policy.entity_link_restriction() {
+        return Err(OpenRefused::PeerSlots);
     }
     #[cfg(feature = "key-set-closed")]
     let states_key_set = cfg.key_set.is_some();
@@ -1660,6 +1672,8 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
+    #[cfg(feature = "peer-slots")]
+    let peer_slots = cfg.peer_slots;
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -1699,6 +1713,8 @@ unsafe fn open_request(
         entity_links,
         #[cfg(feature = "key-set-closed")]
         key_set,
+        #[cfg(feature = "peer-slots")]
+        peer_slots,
         #[cfg(feature = "link-settings")]
         link_settings,
         #[cfg(feature = "session-groups")]
@@ -2940,6 +2956,10 @@ pub(crate) struct OpenRequest {
     /// the session's gate.
     #[cfg(feature = "key-set-closed")]
     key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
+    /// The config's table of peers, which the engine judges against its links' slots and reads
+    /// as each face comes up.
+    #[cfg(feature = "peer-slots")]
+    peer_slots: &'static [wz_session_core::link_restriction::PeerSlotRow],
     /// What each link states apart from the session's, which the cooperative engine reads where
     /// it makes each link (`crate::link_settings`).
     #[cfg(feature = "link-settings")]
@@ -5001,6 +5021,13 @@ unsafe fn open_on_coop(
             engine.hold_key_set(catalogue);
         }
     });
+    // The config's table of peers, judged against the slots the engine numbers its links by and
+    // held before any face comes up.
+    #[cfg(feature = "peer-slots")]
+    let assembled = assembled.and_then(|engine| match engine.name_peers(request.peer_slots) {
+        Ok(_) => Ok(engine),
+        Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
+    });
     // The config's place goes back once the texts are in the session's rows, before the first link
     // is opened.
     drop(config);
@@ -5173,6 +5200,10 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // A table of peers that gives a node a slot of the session's own links, which the door
+        // could not judge before the open knew its ports and groups.
+        #[cfg(feature = "peer-slots")]
+        OpenError::PeerSlots(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(
             ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
         )

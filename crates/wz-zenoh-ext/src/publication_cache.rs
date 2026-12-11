@@ -19,7 +19,9 @@
 // the cache's keys as the key expressions they are held as, where upstream reads each back from its
 // text unchecked; the task ends when its subscriber's or its queryable's channel does, where
 // upstream's asks the closed channel again without waiting; and a cache in the background keeps
-// its task, where upstream's is cancelled as its builder resolves.
+// its task, where upstream's is cancelled as its builder resolves. What the task does with a
+// sample it stores is asked of wz-session-core's `publication_cache_store`, the rule zenoh-c's
+// cache asks too; it decides as upstream's step does.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -29,6 +31,7 @@ use std::{
     time::Duration,
 };
 
+use wz_session_core::publication_cache_store::{store_fate, StoreFate};
 use zenoh::{
     handlers::FifoChannelHandler,
     internal::{bail, runtime::ZRuntime, ResolveFuture, TerminatableTask},
@@ -291,7 +294,6 @@ impl PublicationCache {
         let serve = async move {
             let mut cache: HashMap<OwnedKeyExpr, VecDeque<Sample>> =
                 HashMap::with_capacity(resources_limit.unwrap_or(32));
-            let limit = resources_limit.unwrap_or(usize::MAX);
             loop {
                 tokio::select! {
                     // on publication received by the local subscriber, store it
@@ -303,18 +305,29 @@ impl PublicationCache {
                                 sample.key_expr().clone()
                             };
 
-                            if let Some(queue) = cache.get_mut(queryable_key_expr.as_keyexpr()) {
-                                if queue.len() >= history {
-                                    queue.pop_front();
+                            let rings = cache.len();
+                            let queue = cache.get_mut(queryable_key_expr.as_keyexpr());
+                            match store_fate(queue.as_ref().map(|queue| queue.len()), history, rings, resources_limit) {
+                                StoreFate::Append => {
+                                    if let Some(queue) = queue {
+                                        queue.push_back(sample);
+                                    }
                                 }
-                                queue.push_back(sample);
-                            } else if cache.len() >= limit {
-                                tracing::error!("PublicationCache on {}: resource_limit exceeded - can't cache publication for a new resource",
-                                pub_key_expr);
-                            } else {
-                                let mut queue: VecDeque<Sample> = VecDeque::new();
-                                queue.push_back(sample);
-                                cache.insert(queryable_key_expr.into(), queue);
+                                StoreFate::ReplaceOldest => {
+                                    if let Some(queue) = queue {
+                                        queue.pop_front();
+                                        queue.push_back(sample);
+                                    }
+                                }
+                                StoreFate::Drop => {
+                                    tracing::error!("PublicationCache on {}: resource_limit exceeded - can't cache publication for a new resource",
+                                    pub_key_expr);
+                                }
+                                StoreFate::NewRing => {
+                                    let mut queue: VecDeque<Sample> = VecDeque::new();
+                                    queue.push_back(sample);
+                                    cache.insert(queryable_key_expr.into(), queue);
+                                }
                             }
                         } else {
                             // The subscriber is gone, and the queryable with it.

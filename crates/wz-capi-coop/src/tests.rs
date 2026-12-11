@@ -6168,7 +6168,7 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
     assert_eq!(refusal("", Refusal::LinkLost), "the link was lost");
     assert_eq!(
         refusal("tcp/127.0.0.1:7447", Refusal::TextTooLong),
-        "tcp/127.0.0.1:7447: the endpoint is longer than MAX_LOCATOR_LEN"
+        format!("tcp/127.0.0.1:7447: {}", text_too_long())
     );
     // A text longer than a row reads as the whole characters that fit in one, and no more.
     let long = format!(
@@ -6177,7 +6177,8 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
     );
     let read = refusal(&long, Refusal::TextTooLong);
     let kept = read
-        .strip_suffix(": the endpoint is longer than MAX_LOCATOR_LEN")
+        .strip_suffix(text_too_long().as_str())
+        .and_then(|read| read.strip_suffix(": "))
         .expect("the text, then why");
     assert!(long.starts_with(kept), "a cut at a character's end");
     assert!(kept.len() <= wz_session_core::caps::MAX_LOCATOR_LEN);
@@ -6285,10 +6286,7 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
 
     let router = Router::start(CatchAll::None);
     let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
-    let read = format!(
-        "{}: the endpoint is longer than MAX_LOCATOR_LEN",
-        &long[..MAX_LOCATOR_LEN]
-    );
+    let read = format!("{}: {}", &long[..MAX_LOCATOR_LEN], text_too_long());
     let dialling = || CoopConfig {
         endpoints: vec![long.clone()],
         ..config(&router)
@@ -6348,6 +6346,16 @@ fn an_endpoint_text_longer_than_a_row_is_refused_by_name() {
         };
         assert_eq!(why.reads_as(&long).to_string(), read);
     }
+}
+
+/// Why an endpoint longer than the build's bound is refused, as the program reads it: the bound and
+/// the limit that raises it.
+fn text_too_long() -> String {
+    format!(
+        "the endpoint is longer than MAX_LOCATOR_LEN ({} bytes): raise the build's \
+         MAX_LOCATOR_LEN limit",
+        wz_session_core::caps::MAX_LOCATOR_LEN
+    )
 }
 
 /// What the refusal of an open of `config` reads as when a program prints it: its endpoint's text

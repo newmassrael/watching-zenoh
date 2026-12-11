@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The instant a source's confirmation of a locator hint ends, confirmed at `now_ms`: the largest
+  uint64 for a `permanent` one, which lasts until the source withdraws it, else `lifetime_ms`
+  after `now_ms`, saturating; absent when the source may not confirm a hint for that lifetime.
+
+  The source is `declared` (the node's own configuration), `hello` (a scouting Hello), or
+  neither (the link-state flood). A declared hint must be permanent: nothing but its withdrawal
+  ends it. A Hello's must not be, since no message ever withdraws it (soft state). The flood's
+  may be either: it withdraws a node it dropped, or gives a lifetime.
+
+  The session core's locator directory (wz-session-core `locator_directory`,
+  `LocatorDirectory::confirm`) asks it of every confirmation, and refuses one it answers absent
+  for as of another source.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="locator_hint_end"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="declared" type="bool"/>
+    <sce:param name="hello" type="bool"/>
+    <sce:param name="permanent" type="bool"/>
+    <sce:param name="now_ms" type="uint64"/>
+    <sce:param name="lifetime_ms" type="uint64"/>
+    <sce:return type="optional&lt;uint64&gt;"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="declared &amp;&amp; !permanent">
+      <sce:return expr="null"/>
+    </sce:if>
+    <sce:if cond="hello &amp;&amp; permanent">
+      <sce:return expr="null"/>
+    </sce:if>
+    <sce:if cond="permanent">
+      <sce:return expr="18446744073709551615"/>
+    </sce:if>
+    <sce:return expr="saturatingAdd(now_ms, lifetime_ms)"/>
+  </sce:body>
+</scxml>

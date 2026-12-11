@@ -650,6 +650,32 @@ fn the_builds_limits_and_the_schema_are_refused_by_name() {
 
 // ---- the last values -----------------------------------------------------
 
+/// The generated admission: an instance outside the storage is refused as that before its value
+/// is measured, a value as long as the room is kept, and one byte more is too long.
+#[test]
+fn a_last_value_is_admitted_by_its_instance_then_its_length() {
+    let mut last = LastValues::new(vec![0u8; 4], 2, 2).expect("room for two of two");
+    assert_eq!(
+        last.record(5, b"far too long"),
+        Err(RecordError::NoSuchInstance {
+            instance: 5,
+            instances: 2
+        }),
+        "the instance is judged before the length"
+    );
+    last.record(1, b"ab")
+        .expect("a value as long as the room fits");
+    assert_eq!(last.last(1), Some(&b"ab"[..]));
+    assert_eq!(
+        last.record(1, b"abc"),
+        Err(RecordError::TooLong {
+            len: 3,
+            capacity: 2
+        })
+    );
+    assert_eq!(last.last(1), Some(&b"ab"[..]));
+}
+
 #[test]
 fn the_last_value_of_each_instance_is_kept_in_the_callers_storage() {
     let mut last = LastValues::new(vec![0u8; 8], 2, 4).expect("room for two of four");

@@ -21,7 +21,8 @@
 
 use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::sync::atomic::AtomicU64;
 use std::sync::Weak;
 
 #[cfg(feature = "shared-key-ids")]
@@ -157,7 +158,14 @@ pub(super) struct SharedCarrier<'a> {
     /// it, made for the first of them.
     #[cfg(feature = "shared-key-ids")]
     named: OnceCell<NamedHead>,
+    /// The number the fan-out is known by to the faces that hold its Put ([`Self::held_id`]), 0
+    /// until the first of them asks. A number and not the held copy itself, so that a fan-out no
+    /// face holds drops what it dropped before faces held a share of it.
+    held_id: Cell<u64>,
 }
+
+/// The numbers [`SharedCarrier::held_id`] gives, one a fan-out that a face holds the Put of.
+static NEXT_HELD_ID: AtomicU64 = AtomicU64::new(1);
 
 impl<'a> SharedCarrier<'a> {
     /// The fan-out of `leaf`, the received Put as a leaf is sent it.
@@ -170,7 +178,18 @@ impl<'a> SharedCarrier<'a> {
             unheld: OnceCell::new(),
             #[cfg(feature = "shared-key-ids")]
             named: OnceCell::new(),
+            held_id: Cell::new(0),
         }
+    }
+
+    /// The number no other fan-out of this process is known by, given on the first call: what a
+    /// face that holds the Put finds the fan-out's shared copy under ([`OnTables::held_share`]).
+    pub(super) fn held_id(&self) -> u64 {
+        if self.held_id.get() == 0 {
+            self.held_id
+                .set(NEXT_HELD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        }
+        self.held_id.get()
     }
 
     /// What a send reads of the carrier besides its bytes: its QoS, whether its payload may name
@@ -515,6 +534,19 @@ mod tests {
             );
         }
         assert_eq!(encodes.get(), 1, "one encode for three asks");
+    }
+
+    /// A fan-out is given its number once, on the first ask, and no other fan-out is given it.
+    /// Turned red by a number given again on each ask, or one two fan-outs share.
+    #[test]
+    fn a_fan_out_is_numbered_once_and_alone() {
+        let push = build_push_literal("demo/a", b"x").expect("build literal push");
+        let carrier = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
+        let other = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
+        let id = carrier.held_id();
+        assert_ne!(id, 0, "0 is the number of a fan-out no face holds");
+        assert_eq!(carrier.held_id(), id, "asked again, the same number");
+        assert_ne!(other.held_id(), id, "another fan-out, another number");
     }
 
     /// A carrier asks whether its faces share its bytes once per channel however many faces ask,

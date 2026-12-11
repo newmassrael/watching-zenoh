@@ -5066,9 +5066,10 @@ def limit_spec_rust(lim: dict) -> list[str]:
     out += rust_assoc_const("READ_FROM_SNAPSHOT", "bool", limit_read_rust(lim))
     out += rust_assoc_const("CAPACITY", "Option<usize>", limit_capacity_rust(lim))
     if bound and lim.get("open_count") is True and "most" in lim:
-        domain = f"LimitDomain::of_count_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT)"
+        domain = (f"LimitDomain::of_count_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT, "
+                  "UNSELECTED)")
     elif bound and lim.get("open_count") is True:
-        domain = "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT)"
+        domain = "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
     elif bound and "most" in lim:
         domain = (f"LimitDomain::of_bound_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT, "
                   "DEFAULTS_ONLY)")
@@ -5279,9 +5280,18 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "use crate::policy_binding::Driven;",
         "",
         "/// Whether a limit's domain keeps only the build's value: what `WZ_LIMIT_DOMAINS` states, else",
-        "/// whether the target has no operating system.",
+        "/// whether the target has no operating system or nothing after the build states a limit.",
         'const DEFAULTS_ONLY: bool = limit_defaults_only(option_env!("WZ_LIMIT_DOMAINS"));',
         "",
+    ]
+    if any(lim.get("open_count") is True for lim in lims):
+        out += [
+            "/// Whether a count the open reserves memory for keeps only the build's value as well: nothing",
+            "/// after the build states a limit.",
+            'const UNSELECTED: bool = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));',
+            "",
+        ]
+    out += [
         "/// The capacity of a limit the fixed storage profile sizes storage by and the heap profile",
         "/// does not: `value` where the build's tables are fixed in size, none where they grow.",
         "const fn fixed_capacity(value: usize) -> Option<usize> {",
@@ -10047,10 +10057,13 @@ def cmd_selftest() -> int:
     expect("an open count that is not true is refused",
            any("`open_count` is `true` or absent" in p for p in count_problems(open_count=False)))
     counted = decl_of({**sample, "limit": [{**sample["limit"][0], "open_count": True}]})
-    expect("an open count's domain is every count up to the build's value, in every build",
-           "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT)"
+    expect("an open count's domain is every count up to the build's value, and that value alone "
+           "in a build nothing after which states a limit",
+           "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
            in emit_rust_limit_snapshots(counted)
-           and "of_count(" not in emit_rust_limit_snapshots(decl_of(sample)))
+           and "const UNSELECTED: bool" in emit_rust_limit_snapshots(counted)
+           and "of_count(" not in emit_rust_limit_snapshots(decl_of(sample))
+           and "UNSELECTED" not in emit_rust_limit_snapshots(decl_of(sample)))
 
     def process_count_problems(**lim: object) -> list[str]:
         return validate_open_counts({"limit": [{**sample["limit"][0], "storage": "capacity",

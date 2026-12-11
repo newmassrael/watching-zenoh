@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a publication cache does with a sample this session published: the cache keeps a ring of
+  at most `history` samples for each key, and at most `limit` keys.
+
+    0 - append it to its key's ring, which holds `held` samples, fewer than `history`.
+    1 - append it after dropping the oldest of its key's ring, which is full.
+    2 - start a ring for its key, which the cache does not hold yet, with it.
+    3 - drop it: its key is new and the cache already holds `rings` keys, `limit` or more.
+
+  `key_held` says whether the cache holds a ring for the sample's key; `held` is that ring's
+  length, read only when it does. A cache with no limit of keys passes the largest `limit`.
+  A sample of a new key beyond the limit is dropped rather than another key evicted, and a ring
+  whose length is `history` or more drops its oldest, as zenoh-ext's `PublicationCache` does
+  (`zenoh-ext/src/publication_cache.rs` @ `if queue.len() >= history {`). Comparisons alone: it
+  cannot fail.
+
+  wz-session-core `publication_cache_store` maps the code to its `StoreFate`; both publication
+  caches ask it of every sample they store: zenoh-ext's (wz-zenoh-ext `publication_cache`) and
+  zenoh-c's (wz-capi-c `zenoh_ext`, `CacheCore::store`).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="publication_cache_store"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="key_held" type="bool"/>
+    <sce:param name="held" type="uint64"/>
+    <sce:param name="history" type="uint64"/>
+    <sce:param name="rings" type="uint64"/>
+    <sce:param name="limit" type="uint64"/>
+    <sce:return type="uint8"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="key_held &amp;&amp; held &gt;= history">
+      <sce:return expr="1"/>
+    </sce:if>
+    <sce:if cond="key_held">
+      <sce:return expr="0"/>
+    </sce:if>
+    <sce:if cond="rings &gt;= limit">
+      <sce:return expr="3"/>
+    </sce:if>
+    <sce:return expr="2"/>
+  </sce:body>
+</scxml>

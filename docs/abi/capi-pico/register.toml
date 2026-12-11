@@ -858,6 +858,37 @@ preset promises; a name that changes nothing would be a false surface, so the ca
 the API takes its final form, with no freeze.
 '''
 
+[[revision]]
+revision = 53
+major = 1
+records = ["clock-get-time", "encoding-text-parts", "locality-is-valid", "peer-slots", "query-request-id"]
+summary = '''
+zext_clock_get_time, in the clock-source capability: the time since the Unix epoch from the clock
+z_timestamp_new reads (the first registered clock that can say, else the system clock), with no
+session; ZEXT_ERR_TIMESTAMP_GENERATION_FAILED when clocks are registered and none can say. A door
+added, nothing changed.
+
+zext_encoding_parts_t gains text_mime and text_schema past its base: the encoding read as the text
+it was made from, the default id's schema split at its first ';' (zenoh-pico keeps a text whose
+MIME its table does not name whole as the default id's schema), and mime and schema again for every
+other encoding. The base ends where they begin, so a program built before them hands a shorter
+struct and is written no further.
+
+zext_locality_is_valid, in the locality-check capability beside zenoh-pico's two predicates:
+whether a z_locality_t is one of the three values zenoh-pico names, which the predicates read as
+admitting both and so cannot tell from Z_LOCALITY_ANY. A door added, nothing changed.
+
+A config's table of peers (the peer-slots capability): zext_config_set_peer_slots lends rows that
+give a node, by its zid, a slot of its own besides the slot of its link, so a set naming the slot
+reaches that node's face alone; zext_peer_slot_row_t is the row. Off, as in the zenoh-pico preset,
+the door is not in the library.
+
+The id of the REQUEST a query came in (the query-request-id capability): zext_query_get_request_id
+writes the id its sender wrote on the link, which every reply and the final go back under, and
+answers ZEXT_ERR_NOT_FOUND for a query the session asked of itself. Off, as in the zenoh-pico
+preset, the door is not in the library.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1961,3 +1992,13 @@ since = 50
 id = 126
 name = "link-tcp"
 since = 51
+
+[[capability]]
+id = 127
+name = "peer-slots"
+since = 53
+
+[[capability]]
+id = 128
+name = "query-request-id"
+since = 53

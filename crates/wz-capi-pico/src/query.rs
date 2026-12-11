@@ -584,6 +584,13 @@ impl QueryMarshal {
         self.link_peer
     }
 
+    /// The id of the REQUEST the query came in, as its sender wrote it; `None` for a query the
+    /// session asked of itself, which came in none. An escaped copy keeps both.
+    #[cfg(feature = "query-request-id")]
+    pub(crate) fn request_id(&self) -> Option<wz_session_core::wire_id::RequestId> {
+        (!self.is_local).then_some(self.rid)
+    }
+
     /// Lend how the query is answered and kept while the callback runs, so this marshal can answer
     /// and be escaped. Called only by the dispatch; a marshal without it does neither, by
     /// construction.

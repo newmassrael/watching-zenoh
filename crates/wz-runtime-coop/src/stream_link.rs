@@ -725,16 +725,6 @@ impl SockFamily {
         }
     }
 
-    /// The scheme the ends of the family's links are written under.
-    pub const fn scheme(self) -> &'static str {
-        match self {
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
-            #[cfg(feature = "vsock")]
-            Self::Vsock => crate::session_drive::VSOCK_SCHEME,
-        }
-    }
-
     /// What a link of the family reports of itself to a connectivity plane: its kind, on no
     /// interface this engine names.
     #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
@@ -860,32 +850,15 @@ impl<'a> StreamEnds<'a> {
     }
 
     /// Whether the build names both ends where it keeps them: an IP end as [`ends_fit`] asks of
-    /// the build's pair of locators, a FIFO by the length of its locator, `unixpipe/` and its
-    /// path, which a face's row holds as text.
+    /// the build's pair of locators, a named one as a face's row holds it
+    /// ([`LinkEnds::held_whole`]).
     pub fn fit(self) -> bool {
         match self {
             Self::Ip { proto, local, peer } => ends_fit(proto, local, peer),
             #[cfg(feature = "unixpipe")]
-            Self::Unixpipe { local, peer } => [local, peer].into_iter().all(|path| {
-                wz_session_core::locator_grammar::UNIXPIPE_SCHEME
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(path.len())
-                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
-            }),
+            named @ Self::Unixpipe { .. } => named.link_ends().held_whole().is_ok(),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
-            Self::Socket {
-                family,
-                local,
-                peer,
-            } => [local, peer].into_iter().all(|name| {
-                family
-                    .scheme()
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(name.len())
-                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
-            }),
+            named @ Self::Socket { .. } => named.link_ends().held_whole().is_ok(),
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,

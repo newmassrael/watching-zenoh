@@ -12,10 +12,7 @@
 //! make. No shipped form is that build (the tokio, cooperative and no-heap images all lend), so
 //! the copy is accepted there rather than given a writer of its own.
 
-#[cfg(any(
-    all(feature = "alloc", feature = "transport-fragmentation"),
-    feature = "transport-tx-lend"
-))]
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
 use core::cell::Cell;
 
 use crate::link::{BoxedLinkDriver, LinkRoom, RoomAnswer, RoomWait, SessionRuntime};
@@ -24,18 +21,22 @@ use crate::reliability::Reliability;
 #[cfg(wz_whole_frames)]
 use sce_forge_runtime::codec::CodecError;
 
+#[cfg(feature = "transport-tx-lend")]
+use crate::send_place::Reserved;
 #[cfg(wz_whole_frames)]
 use crate::send_place::WholeFrame;
 use crate::send_place::{BatchBytes, BatchFor, BatchLend, PlaceOffer, PlaceWire, Waited};
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::send_wire_error::SendWireError;
-#[cfg(any(feature = "transport-fragmentation", wz_whole_frames))]
+#[cfg(any(
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend",
+    wz_whole_frames
+))]
 use crate::tx_deadline::PushDeadline;
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::tx_deadline::PushOutcome;
 
-#[cfg(feature = "transport-tx-lend")]
-use super::RoomLent;
 use super::TxRoute;
 
 /// The channel a frame of `reliable` rides.
@@ -47,15 +48,11 @@ fn channel(reliable: bool) -> Reliability {
     }
 }
 
-/// The wire of a link's transport for one send: the route its frames take, and the slot the
-/// conduit's link lent with the room it answered, held for the frame that asked until that frame
-/// takes it or the send ends.
+/// The wire of a link's transport for one send: the route its frames take. It keeps nothing of
+/// a frame's room: a frame's bytes are claimed with the room in one ask of its link
+/// ([`LinkLend`]'s `BatchLend::reserve`), so the batch's lender is the one keeper of both.
 pub struct LinkWire<'r, 'a, R: SessionRuntime> {
     route: &'r TxRoute<'a, R>,
-    /// Given back with the send where no frame took it (`RoomLent`'s drop). Replaced whole by
-    /// each frame's room and taken whole by its claim, so no borrow of it is ever held.
-    #[cfg(feature = "transport-tx-lend")]
-    room: Cell<RoomLent<'r, R>>,
     /// Whether the send put a chain down for its sender, which may not wait between two of its
     /// fragments and asked for a chain its lane cannot hold whole.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
@@ -67,8 +64,6 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
     pub fn new(route: &'r TxRoute<'a, R>) -> Self {
         Self {
             route,
-            #[cfg(feature = "transport-tx-lend")]
-            room: Cell::new(RoomLent::none()),
             #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
             put_down: Cell::new(false),
         }
@@ -149,25 +144,11 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
             });
     }
 
-    /// The room of the queue the frame's class leaves by on the link the conduit routes to; a
-    /// link that lends its slots from a pool lends the frame's with the answer, which the
-    /// frame's claim takes ([`LinkLend`]). A link whose writer went closes its send gate.
+    /// The room of the queue the frame's class leaves by on the link the conduit routes to. A
+    /// lending build asks it with the frame's slot instead (`LinkLend`'s `BatchLend::reserve`).
+    /// A link whose writer went closes its send gate.
     fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
         let reliability = channel(reliable);
-        #[cfg(feature = "transport-tx-lend")]
-        let answer = {
-            let on = self.route.conduit_link_on(reliability, priority);
-            let (answer, lent) = match on.tx().hold() {
-                Some(driver) => {
-                    BoxedLinkDriver::wait_for_room_lent(&*driver, reliability, priority, wait)
-                }
-                None => (RoomAnswer::at_once(LinkRoom::Gone), None),
-            };
-            // The slot an earlier frame was lent and did not take goes back as this one replaces it.
-            self.room.set(RoomLent { on: Some(on), lent });
-            answer
-        };
-        #[cfg(not(feature = "transport-tx-lend"))]
         let answer =
             self.route
                 .with_conduit_link(reliability, priority, |link| match link.hold() {
@@ -559,54 +540,30 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// what its message is bounded to, a fragment for what it can take on the wire (the place
     /// bounds it), and every other batch for the whole budget.
     fn claim(&mut self, wire: &LinkWire<'r, 'a, R>, want: usize, what: BatchFor) -> bool {
-        #[cfg(not(feature = "tx-lend-only"))]
-        let want = if what.kind == crate::send_place::BatchKind::Frame {
-            core::cmp::min(want, self.frame_want)
-        } else {
-            want
-        };
-        #[cfg(feature = "tx-lend-only")]
+        #[cfg(feature = "transport-tx-lend")]
         {
-            if let SlotAnswer::Lent(open, _spare) =
-                wire.lend_slot(conduit_of::<R>(what.priority), want, what)
-            {
-                self.lent_slot(open, _spare, what);
-                return true;
-            }
-            let _ = wire.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            false
+            self.lend(wire, want, what, None) == Reserved::Claimed
         }
-        #[cfg(not(feature = "tx-lend-only"))]
+        #[cfg(not(feature = "transport-tx-lend"))]
         {
-            #[cfg(feature = "transport-tx-lend")]
-            let lent = match wire.lend_slot(conduit_of::<R>(what.priority), want, what) {
-                SlotAnswer::Lent(open, spare) => {
-                    self.lent_slot(open, spare, what);
-                    return true;
-                }
-                SlotAnswer::None => Lent::NoSlot,
-                SlotAnswer::Short => Lent::ShortSlot,
-            };
-            #[cfg(not(feature = "transport-tx-lend"))]
-            let lent = {
-                let _ = wire;
-                Lent::NoSlot
-            };
-            // Grown once to the most a batch asks, and written over by the batches after it.
-            if self.own.len() < want {
-                self.own.resize(want, 0);
-            }
-            #[cfg(all(
-                feature = "transport-batching",
-                feature = "transport-tx-lend",
-                feature = "session-unicast-accept"
-            ))]
-            {
-                self.keeps = true;
-            }
-            self.claim = Some((what, lent));
+            let _ = wire;
+            self.claim_own(self.frame_ask(want, what), what, Lent::NoSlot);
             true
         }
+    }
+
+    /// The claim's slot asked with the frame's room in one ask of the link the conduit routes to
+    /// (`BoxedLinkDriver::wait_for_room_lent`): a slot lent with an answer of no room goes back
+    /// in that ask, and one lent with the room is the claim's, asked for no other.
+    #[cfg(feature = "transport-tx-lend")]
+    fn reserve(
+        &mut self,
+        wire: &LinkWire<'r, 'a, R>,
+        want: usize,
+        what: BatchFor,
+        deadline: &mut PushDeadline,
+    ) -> Reserved {
+        self.lend(wire, want, what, Some(deadline))
     }
 
     /// The slot handed to the link that lent it where the conduit still routes there, and the
@@ -760,10 +717,78 @@ impl LinkLend {
         }
         offered
     }
+
+    /// The bytes a batch of up to `want` opened as `what` says asks for: no more than its
+    /// message is bounded to where it is a frame sent whole (`Self::size_next_frame`).
+    fn frame_ask(&self, want: usize, what: BatchFor) -> usize {
+        if what.kind == crate::send_place::BatchKind::Frame {
+            core::cmp::min(want, self.frame_want)
+        } else {
+            want
+        }
+    }
+
+    /// Claim the place's own buffer for a batch of up to `want` bytes opened as `what` says, for
+    /// the reason `lent` names.
+    fn claim_own(&mut self, want: usize, what: BatchFor, lent: Lent) {
+        // Grown once to the most a batch asks, and written over by the batches after it.
+        if self.own.len() < want {
+            self.own.resize(want, 0);
+        }
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-tx-lend",
+            feature = "session-unicast-accept"
+        ))]
+        {
+            self.keeps = true;
+        }
+        self.claim = Some((what, lent));
+    }
 }
 
 #[cfg(feature = "transport-tx-lend")]
 impl LinkLend {
+    /// Claim a slot of the link the conduit routes to for a batch of up to `want` bytes opened
+    /// as `what` says, with that link's room for the batch's frame asked in the same ask where
+    /// `room` holds the deadline it waits within; where the link lends no slot, or none that
+    /// holds the batch, the place's own buffer, except in a build that has none, where the batch
+    /// is refused for want of a slot and the refusal counted. A frame sent whole asks for what its
+    /// message is bounded to, a fragment for what it can take on the wire (the place bounds it),
+    /// and every other batch for the whole budget.
+    fn lend<R: SessionRuntime>(
+        &mut self,
+        wire: &LinkWire<'_, '_, R>,
+        want: usize,
+        what: BatchFor,
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
+        #[cfg(not(feature = "tx-lend-only"))]
+        let want = self.frame_ask(want, what);
+        match wire.lend_slot(conduit_of::<R>(what.priority), want, what, room) {
+            SlotAnswer::Lent(open, spare) => {
+                self.lent_slot(open, spare, what);
+                Reserved::Claimed
+            }
+            SlotAnswer::NoRoom(room) => Reserved::NoRoom(room),
+            #[cfg(feature = "tx-lend-only")]
+            SlotAnswer::None | SlotAnswer::Short => {
+                let _ = wire.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+                Reserved::Unlent
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            SlotAnswer::None => {
+                self.claim_own(want, what, Lent::NoSlot);
+                Reserved::Claimed
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            SlotAnswer::Short => {
+                self.claim_own(want, what, Lent::ShortSlot);
+                Reserved::Claimed
+            }
+        }
+    }
+
     /// Hold `open`, lent for a batch opened as `what` says; a link whose pool has no other slot
     /// free (`spare` false) has a window's batch leave with its first message.
     fn lent_slot(&mut self, open: crate::tx_lease::OpenSlot, spare: bool, what: BatchFor) {
@@ -796,6 +821,31 @@ enum SlotAnswer {
     None,
     /// A slot too short for the batch, given back.
     Short,
+    /// No room for the batch's frame on the link, or its writer went: no slot asked for.
+    NoRoom(LinkRoom),
+}
+
+/// The room `driver`'s link has for a frame of `reliability` on `priority`, waited for within
+/// `deadline`, which the wait spends, and the slot the link lent with it: `Ok` with that slot
+/// where it has the room, and the room it has otherwise, a slot lent with that answer given back.
+// Out of line: a frame sent whole and a batch's claim ask their room through this one body.
+#[cfg(feature = "transport-tx-lend")]
+#[inline(never)]
+fn room_lent<D: BoxedLinkDriver + ?Sized>(
+    driver: &D,
+    reliability: Reliability,
+    priority: Priority,
+    deadline: &mut PushDeadline,
+) -> Result<Option<crate::link::TxLent>, LinkRoom> {
+    let (answer, lent) = driver.wait_for_room_lent(reliability, priority, deadline.ask());
+    deadline.spend(answer.waited_us);
+    if answer.room == LinkRoom::Free {
+        return Ok(lent);
+    }
+    if let Some(lent) = lent {
+        driver.tx_slot_abort(lent.grant.slot);
+    }
+    Err(answer.room)
 }
 
 /// Which link a lent batch left by.
@@ -814,25 +864,48 @@ enum Led {
 #[cfg(feature = "transport-tx-lend")]
 impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
     /// A slot of up to `want` bytes for a batch opened as `what` says, of the link conduit
-    /// `conduit` routes to, the one that link lent with its room first: held to `want` and
-    /// recorded on that link as the conduit's.
-    fn lend_slot(&self, conduit: usize, want: usize, what: BatchFor) -> SlotAnswer {
+    /// `conduit` routes to: held to `want` and recorded on that link as the conduit's. Where
+    /// `room` holds a deadline the link's room for the batch's frame is waited for within it,
+    /// under the same hold of the link's driver, and the slot it lends with its room is the one
+    /// taken; a link with no room lends none.
+    fn lend_slot(
+        &self,
+        conduit: usize,
+        want: usize,
+        what: BatchFor,
+        room: Option<&mut PushDeadline>,
+    ) -> SlotAnswer {
         let reliability = channel(what.reliable);
         let on = self.route.conduit_link_on(reliability, what.priority);
         let link = on.tx();
-        let Some(record) = link.batch_slots.get(conduit) else {
-            return SlotAnswer::None;
-        };
         let Some(driver) = link.hold() else {
-            return SlotAnswer::None;
+            if room.is_none() {
+                return SlotAnswer::None;
+            }
+            let _ = self.route.writer_gone(reliability, what.priority);
+            return SlotAnswer::NoRoom(LinkRoom::Gone);
         };
-        // The room is taken whole: once its slot is the frame's, or went back, it holds nothing a
-        // later frame or the wire's end could give back.
-        let lent = self.room.replace(RoomLent::none()).take_on(link);
+        let lent = match room {
+            Some(deadline) => match room_lent(&*driver, reliability, what.priority, deadline) {
+                Ok(lent) => lent,
+                Err(room) => {
+                    drop(driver);
+                    if room == LinkRoom::Gone {
+                        let _ = self.route.writer_gone(reliability, what.priority);
+                    }
+                    return SlotAnswer::NoRoom(room);
+                }
+            },
+            None => None,
+        };
+        // A slot lent with the room and not taken goes back with the lease's drop.
         let Some(mut lease) = self
             .route
             .lease_with_room(link, &*driver, lent, want, what.priority)
         else {
+            return SlotAnswer::None;
+        };
+        let Some(record) = link.batch_slots.get(conduit) else {
             return SlotAnswer::None;
         };
         // A build that measures nothing asks the whole budget for a frame sent whole, and writes
@@ -972,19 +1045,16 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             let _ = self.route.writer_gone(reliability, priority);
             return WholeFrame::NoRoom(LinkRoom::Gone);
         };
-        let (answer, lent) =
-            BoxedLinkDriver::wait_for_room_lent(&*driver, reliability, priority, deadline.ask());
-        deadline.spend(answer.waited_us);
-        if answer.room != LinkRoom::Free {
-            if let Some(lent) = lent {
-                BoxedLinkDriver::tx_slot_abort(&*driver, lent.grant.slot);
+        let lent = match room_lent(&*driver, reliability, priority, deadline) {
+            Ok(lent) => lent,
+            Err(room) => {
+                drop(driver);
+                if room == LinkRoom::Gone {
+                    let _ = self.route.writer_gone(reliability, priority);
+                }
+                return WholeFrame::NoRoom(room);
             }
-            drop(driver);
-            if answer.room == LinkRoom::Gone {
-                let _ = self.route.writer_gone(reliability, priority);
-            }
-            return WholeFrame::NoRoom(answer.room);
-        }
+        };
         let Some(lent) = lent else {
             return WholeFrame::Claim { room_asked: true };
         };

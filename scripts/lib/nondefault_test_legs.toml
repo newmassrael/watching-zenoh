@@ -3743,6 +3743,15 @@
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a link-udp" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a os-host" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a single-thread" = ""
+"wz-capi-pico:peer_slots:::8f3529c2" = "wz-capi-pico|hook|peer_slots::|"
+"wz-capi-pico:peer_slots:::8f3529c2 app-transport" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-drive" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-limits" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-policy" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 connectivity" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 peer-slots" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
@@ -3796,6 +3805,11 @@
 # checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
+# The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
+# a null query, in the module only that feature compiles.
+"wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
+"wz-capi-pico:request_id:::c981a47e query-request-id" = ""
 
 # A scout's window in memory the program lends (`scout-storage`): the size door, the lent
 # door over the host's sockets and their refusals (`scout::tests::`); with `config-policy` a
@@ -5766,6 +5780,13 @@
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b" = "wz-session-core|hook|limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent|"
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
 
+# The C library's engine with no door that states a limit (`limits-lent-at-open` without
+# `limit-selection`, which is on by default): every limit is a constant of the build.
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86" = "wz-session-core|hook|limits::tests::a_build_nothing_after_which_states_a_limit_holds_none|"
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 -default" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 alloc" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 limits-lent-at-open" = ""
+
 # An engine that lends a parameter's bytes at the open (`limits-lent-at-open`, a selector the C
 # library's cooperative engine names): the domain of such a parameter stops at the build's value
 # and a value past it is refused by the capacity's name. The one test that reads the selector
@@ -5802,6 +5823,8 @@
 # an engine holds it. Off by default, as upstream reports no link apart.
 "wz-session-core:link_report:::434cc4d3" = "wz-session-core|hook|link_report::|"
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
+"wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
+"wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one

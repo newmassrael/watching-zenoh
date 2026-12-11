@@ -190,6 +190,30 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     /// whether there are any now.
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
+    /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
+    /// waited for within `deadline`, which the wait spends: the bytes are claimed only where the
+    /// link has the room. A lender whose link lends its bytes with its room takes both in one ask;
+    /// every other asks the wire ([`PlaceWire::frame_room`]) and then claims.
+    #[cfg(wz_data_send)]
+    fn reserve(
+        &mut self,
+        wire: &W,
+        want: usize,
+        what: BatchFor,
+        deadline: &mut PushDeadline,
+    ) -> Reserved {
+        let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
+        deadline.spend(answer.waited_us);
+        if answer.room != LinkRoom::Free {
+            return Reserved::NoRoom(answer.room);
+        }
+        if self.claim(wire, want, what) {
+            Reserved::Claimed
+        } else {
+            Reserved::Unlent
+        }
+    }
+
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
     /// `priority`'s conduit, to `wire`: [`PlaceOffer::Full`] leaves the claim, and every other
     /// answer ends it.
@@ -279,6 +303,20 @@ pub enum WholeFrame {
         /// The frame's bytes.
         len: usize,
     },
+}
+
+/// What a lender answered a claim of bytes for a new batch made with the ask of its link's room
+/// for the batch's frame ([`BatchLend::reserve`]): the room and the bytes are one reservation.
+#[cfg(wz_data_send)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reserved {
+    /// The link has the room, and the bytes are the batch's.
+    Claimed,
+    /// The link has the room and lent no bytes for the batch.
+    Unlent,
+    /// The link has no room for the frame ([`LinkRoom::Congested`]), or its writer went
+    /// ([`LinkRoom::Gone`]): nothing is claimed.
+    NoRoom(LinkRoom),
 }
 
 /// What the frame a batch opens with is.
@@ -539,6 +577,10 @@ struct PlaceState {
     /// other message is written on the place until that sender goes on with it or lets it go.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
     kept: Option<KeptChain>,
+    /// How many messages the batch's frame holds: what is read of an open one
+    /// (`SendPlace::open_messages`), and what the loss of a batch loses.
+    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+    messages: u32,
     /// What the batch's loss loses of the messages the place was handed.
     #[cfg(feature = "link-loss-count")]
     loss: BatchLoss,
@@ -550,8 +592,6 @@ struct PlaceState {
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BatchLoss {
-    /// The messages written into the batch's frame; none for a fragment.
-    messages: u32,
     /// `Some(more)` where the batch is a fragment of a chain: whether fragments follow it.
     fragment: Option<bool>,
     /// Whether a fragment of the chain being sent was lost, which loses its message.
@@ -560,17 +600,10 @@ struct BatchLoss {
 
 #[cfg(feature = "link-loss-count")]
 impl BatchLoss {
-    /// A frame opened with one message.
+    /// The batch is a frame.
     #[cfg(wz_data_send)]
     fn opened(&mut self) {
-        self.messages = 1;
         self.fragment = None;
-    }
-
-    /// A message joined the open frame.
-    #[cfg(wz_data_send)]
-    fn joined(&mut self) {
-        self.messages = self.messages.saturating_add(1);
     }
 
     /// A fragment written, the chain's first where `first` says so, followed by more where
@@ -584,16 +617,15 @@ impl BatchLoss {
         if first {
             self.chain_lost = false;
         }
-        self.messages = 0;
         self.fragment = Some(more);
     }
 
-    /// The batch left (`sent`) or was given up: the messages that loses, none counted twice, and
-    /// nothing of the batch kept for the next one.
-    fn settled(&mut self, sent: bool) -> u32 {
+    /// The batch left (`sent`) or was given up, its frame holding `messages`: the messages that
+    /// loses, none counted twice, and nothing of the batch kept for the next one.
+    fn settled(&mut self, sent: bool, messages: u32) -> u32 {
         let lost = match self.fragment {
             None if sent => 0,
-            None => self.messages,
+            None => messages,
             Some(true) => {
                 self.chain_lost |= !sent;
                 0
@@ -604,7 +636,6 @@ impl BatchLoss {
                 lost
             }
         };
-        self.messages = 0;
         self.fragment = None;
         lost
     }
@@ -767,7 +798,7 @@ trait PushIo: PlaceIo {
     fn holds_claim(&mut self) -> bool;
     fn unlent(&self) -> Result<PushOutcome, SendWireError>;
     fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
-    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer;
+    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved;
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -930,8 +961,8 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
         self.lend.fell_short(self.wire)
     }
 
-    fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
-        self.wire.frame_room(priority, reliable, wait)
+    fn reserve(&mut self, want: usize, what: BatchFor, deadline: &mut PushDeadline) -> Reserved {
+        self.lend.reserve(self.wire, want, what, deadline)
     }
 
     #[cfg(all(
@@ -1013,6 +1044,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 stop: None,
                 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
                 kept: None,
+                #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                messages: 0,
                 #[cfg(feature = "link-loss-count")]
                 loss: BatchLoss::default(),
             },
@@ -1084,6 +1117,15 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             .head
             .filter(|_| self.state.open && !self.state.held())
             .map(|head| (head.lane.reliable, head.sn))
+    }
+
+    /// How many messages the frame open at the end of the batch holds, none where no frame is open.
+    #[cfg(feature = "transport-batching")]
+    pub fn open_messages(&self) -> usize {
+        match self.open_frame() {
+            Some(_) => self.state.messages as usize,
+            None => 0,
+        }
     }
 
     /// How many bytes of the batch are written.
@@ -1264,6 +1306,7 @@ impl PlaceState {
         #[cfg(feature = "link-loss-count")]
         {
             self.loss = BatchLoss::default();
+            self.messages = 0;
         }
     }
 
@@ -1404,7 +1447,8 @@ impl PlaceState {
     fn settle<I: Io + ?Sized>(&mut self, io: &mut I, offered: PlaceOffer) {
         #[cfg(feature = "link-loss-count")]
         {
-            let lost = self.loss.settled(offered == PlaceOffer::Sent);
+            let messages = core::mem::take(&mut self.messages);
+            let lost = self.loss.settled(offered == PlaceOffer::Sent, messages);
             if lost != 0 {
                 let lane = self.lane();
                 io.lost_messages(lost, lane.priority, lane.reliable);
@@ -1592,8 +1636,10 @@ impl PlaceState {
             match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
                 Ok(((), written)) => {
                     self.len = at.saturating_add(written);
-                    #[cfg(feature = "link-loss-count")]
-                    self.loss.joined();
+                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                    {
+                        self.messages = self.messages.saturating_add(1);
+                    }
                     return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
@@ -1619,25 +1665,17 @@ impl PlaceState {
         };
         #[cfg(not(wz_whole_frames))]
         let room_asked = false;
-        // The frame's link is asked for its room before the frame is numbered, unless the sender
-        // holds it or it was asked already; a link whose writer went takes nothing more.
-        if !ride.reserved && !room_asked {
-            match frame_room(io, lane, &mut deadline) {
-                LinkRoom::Free => {}
-                LinkRoom::Congested => return Ok(PushOutcome::Congested),
-                LinkRoom::Gone => return Err(writer_gone()),
-            }
-        }
-        if !self.claim(
-            io,
-            lane,
-            if ride.in_window {
-                BatchKind::Batch
-            } else {
-                BatchKind::Frame
-            },
-        ) {
-            return io.unlent();
+        // The frame's link is asked for its room with the bytes, before the frame is numbered,
+        // unless the sender holds it or it was asked already; a link whose writer went takes
+        // nothing more.
+        let kind = if ride.in_window {
+            BatchKind::Batch
+        } else {
+            BatchKind::Frame
+        };
+        let ask = (!ride.reserved && !room_asked).then_some(&mut deadline);
+        if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
+            return answer;
         }
         let sn = sns.next(lane.priority, lane.reliable);
         let flags = frame_flags(lane.reliable);
@@ -1652,8 +1690,7 @@ impl PlaceState {
                 self.len = written;
                 self.head = Some(FrameHead { lane, sn });
                 self.open = true;
-                #[cfg(feature = "link-loss-count")]
-                self.loss.opened();
+                self.opened();
                 io.began();
                 Ok(self.written(io, message.express, ride.in_window, may_wait))
             }
@@ -1715,7 +1752,7 @@ impl PlaceState {
                 #[cfg(feature = "link-loss-count")]
                 {
                     self.loss.opened();
-                    let lost = self.loss.settled(sent);
+                    let lost = self.loss.settled(sent, 1);
                     if lost != 0 {
                         io.lost_messages(lost, lane.priority, lane.reliable);
                     }
@@ -1751,10 +1788,17 @@ impl PlaceState {
     }
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
-    /// batch holds none: whether it holds them now.
-    fn claim<I: Io + ?Sized>(&mut self, io: &mut I, lane: Lane, kind: BatchKind) -> bool {
+    /// batch holds none, with its link's room asked in the same ask where `room` holds the
+    /// deadline the ask waits within (`BatchLend::reserve`).
+    fn claim<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        kind: BatchKind,
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
         let want = self.batch(io);
-        self.claim_up_to(io, lane, kind, want)
+        self.claim_up_to(io, lane, kind, want, room)
     }
 
     /// Claim the lender's bytes for the one fragment `span` names, which leaves alone in its
@@ -1771,28 +1815,37 @@ impl PlaceState {
         io: &mut I,
         lane: Lane,
         span: &crate::frame_encode::FragmentSpan,
-    ) -> bool {
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
         let want = core::cmp::min(span.wire_bound(), self.batch(io));
-        self.claim_up_to(io, lane, BatchKind::Fragment, want)
+        self.claim_up_to(io, lane, BatchKind::Fragment, want, room)
     }
 
-    /// [`Self::claim`] of `want` bytes.
+    /// [`Self::claim`] of `want` bytes. Bytes the batch holds already are its, and no room is
+    /// asked for them.
     fn claim_up_to<I: Io + ?Sized>(
         &mut self,
         io: &mut I,
         lane: Lane,
         kind: BatchKind,
         want: usize,
-    ) -> bool {
-        if !self.claimed {
-            let what = BatchFor {
-                priority: lane.priority,
-                reliable: lane.reliable,
-                kind,
-            };
-            self.claimed = io.claim(want, what);
+        room: Option<&mut PushDeadline>,
+    ) -> Reserved {
+        if self.claimed {
+            return Reserved::Claimed;
         }
-        self.claimed
+        let what = BatchFor {
+            priority: lane.priority,
+            reliable: lane.reliable,
+            kind,
+        };
+        let answer = match room {
+            Some(deadline) => io.reserve(want, what, deadline),
+            None if io.claim(want, what) => Reserved::Claimed,
+            None => Reserved::Unlent,
+        };
+        self.claimed = answer == Reserved::Claimed;
+        answer
     }
 
     /// Let the lender's bytes go where the batch they were claimed for holds nothing written: a
@@ -1831,15 +1884,9 @@ impl PlaceState {
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
-        if !reserved {
-            match frame_room(io, lane, &mut deadline) {
-                LinkRoom::Free => {}
-                LinkRoom::Congested => return Ok(PushOutcome::Congested),
-                LinkRoom::Gone => return Err(writer_gone()),
-            }
-        }
-        if !self.claim(io, lane, BatchKind::Frame) {
-            return io.unlent();
+        let ask = (!reserved).then_some(&mut deadline);
+        if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
+            return answer;
         }
         match self.write_at(io, 0, |buf| body.write_body(&mut TxSink::new(buf))) {
             Ok(((), written)) => {
@@ -1847,8 +1894,7 @@ impl PlaceState {
                 self.head = None;
                 self.lean = Some(lane);
                 self.open = false;
-                #[cfg(feature = "link-loss-count")]
-                self.loss.opened();
+                self.opened();
                 io.began();
                 self.send_batch(io, may_wait);
                 Ok(PushOutcome::Pushed)
@@ -1864,6 +1910,16 @@ impl PlaceState {
                 Ok(PushOutcome::Refused(error))
             }
         }
+    }
+
+    /// The batch is a frame opened with one message.
+    fn opened(&mut self) {
+        #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+        {
+            self.messages = 1;
+        }
+        #[cfg(feature = "link-loss-count")]
+        self.loss.opened();
     }
 
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
@@ -2089,20 +2145,26 @@ impl PlaceState {
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
                     });
-                } else if !self.claim_fragment(io, lane, &span) {
+                } else if self.claim_fragment(io, lane, &span, None) != Reserved::Claimed {
                     return io.unlent();
                 }
             } else {
+                // Asked with the fragment's bytes, unless the sender holds the room (a covered
+                // wait).
                 let room = if !self.room(io, &mut deadline) {
-                    LinkRoom::Congested
-                } else if deadline.is_covered() {
-                    LinkRoom::Free
+                    Reserved::NoRoom(LinkRoom::Congested)
                 } else {
-                    frame_room(io, lane, &mut deadline)
+                    let ask = (!deadline.is_covered()).then_some(&mut deadline);
+                    self.claim_fragment(io, lane, &span, ask)
                 };
                 match room {
-                    LinkRoom::Free => {}
-                    LinkRoom::Gone => return Err(writer_gone()),
+                    Reserved::Claimed => {}
+                    Reserved::Unlent => {
+                        #[cfg(feature = "tx-fragment-credit")]
+                        self.owe_stop(io, sns, lane, span.sn);
+                        return io.unlent();
+                    }
+                    Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
                     // A sender that comes back for its message has the chain kept here, its
                     // number untaken, and nothing else written on the place until it does: the
                     // wait between two fragments is made with nothing held, as the place may not
@@ -2111,7 +2173,7 @@ impl PlaceState {
                     // (`io/zenoh-transport/src/common/pipeline.rs` @
                     // `// Wait for an available batch until deadline`).
                     #[cfg(feature = "alloc")]
-                    LinkRoom::Congested if deadline.keeps_chain() => {
+                    Reserved::NoRoom(_) if deadline.keeps_chain() => {
                         plan.back_to(&span);
                         self.kept = Some(KeptChain {
                             sender: deadline.sender(),
@@ -2123,7 +2185,7 @@ impl PlaceState {
                     }
                     // A probe waited for nothing, so its cut is not the message's expiry: the
                     // message is its caller's, whose own wait for room bounds it.
-                    LinkRoom::Congested => {
+                    Reserved::NoRoom(_) => {
                         #[cfg(feature = "tx-fragment-credit")]
                         self.owe_stop(io, sns, lane, span.sn);
                         return Ok(if deadline.droppable() || deadline.is_probe() {
@@ -2134,16 +2196,13 @@ impl PlaceState {
                     }
                 }
                 // A transport whose fragments are paid for out of a finite budget pays for this
-                // one; one that cannot cuts the chain, outside the budget, as one with no room.
+                // one; one that cannot cuts the chain, outside the budget, as one with no room,
+                // its stop written in the bytes the fragment was claimed.
                 #[cfg(feature = "tx-fragment-credit")]
                 if deadline.credits_fragments() && !io.take_fragment() {
                     self.owe_stop(io, sns, lane, span.sn);
+                    self.release(io);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
-                }
-                if !self.claim_fragment(io, lane, &span) {
-                    #[cfg(feature = "tx-fragment-credit")]
-                    self.owe_stop(io, sns, lane, span.sn);
-                    return io.unlent();
                 }
             }
             let written = self.write_at(io, 0, |buf| {
@@ -2241,7 +2300,7 @@ impl PlaceState {
         use crate::frame_encode::write_stop_fragment;
 
         let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
-        if !self.claim_fragment(io, stop.lane, &span) {
+        if self.claim_fragment(io, stop.lane, &span, None) != Reserved::Claimed {
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -2284,13 +2343,20 @@ impl PlaceState {
     }
 }
 
-/// The room `io`'s link has for a new frame of `lane`, waited for within `deadline`, which
-/// the wait spends.
+/// The push's answer where the claim of a frame's bytes, made with its link's room, holds none:
+/// congested where the link has no room, refused as its writer's where that went, and the
+/// lender's answer where it lent no bytes.
 #[cfg(wz_data_send)]
-fn frame_room<I: Io + ?Sized>(io: &I, lane: Lane, deadline: &mut PushDeadline) -> LinkRoom {
-    let answer = io.frame_room(lane.priority, lane.reliable, deadline.ask());
-    deadline.spend(answer.waited_us);
-    answer.room
+fn claim_answer<I: Io + ?Sized>(
+    claimed: Reserved,
+    io: &I,
+) -> Result<(), Result<PushOutcome, SendWireError>> {
+    match claimed {
+        Reserved::Claimed => Ok(()),
+        Reserved::Unlent => Err(io.unlent()),
+        Reserved::NoRoom(LinkRoom::Gone) => Err(Err(writer_gone())),
+        Reserved::NoRoom(_) => Err(Ok(PushOutcome::Congested)),
+    }
 }
 
 /// The answer of a push whose link's writer went: refused before anything of it is written or
@@ -4520,6 +4586,37 @@ mod tests {
         assert_eq!(socket.room_asks.get(), 2, "one ask for each frame opened");
     }
 
+    /// The place counts the messages of the frame open in it: none before one opens, one more
+    /// for each that joins it, one again where a message of the other channel opens its own, and
+    /// none once the frame left. Turned red by a message that joins uncounted, or a count that
+    /// outlives its frame.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn the_open_frames_messages_are_counted_until_it_leaves() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        assert_eq!(place.open_messages(), 0);
+        for (reliable, counted) in [(true, 1), (true, 2), (false, 1)] {
+            assert_eq!(
+                ride(
+                    &mut place,
+                    &socket,
+                    message(reliable, false),
+                    b"a",
+                    windowed
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(place.open_messages(), counted);
+        }
+        place.flush(&socket);
+        assert_eq!(place.open_messages(), 0, "the frame left");
+    }
+
     /// Each fragment after a chain's first asks its link for room: one with none cuts the chain
     /// there, the blocking message's expiry, the fragments before it gone and, where the build
     /// carries it, the stop fragment at the cut's number after them, and a link whose writer went
@@ -4627,18 +4724,26 @@ mod tests {
     #[cfg(feature = "link-loss-count")]
     #[test]
     fn lost_messages_of_a_batch_given_up_are_each_counted_once() {
-        let mut loss = super::BatchLoss::default();
-        loss.opened();
-        loss.joined();
-        loss.joined();
-        assert_eq!(loss.settled(false), 3, "each message of the frame");
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let socket = Socket::with_room(8);
+        let mut window = place(64, false);
+        for bytes in [b"a", b"b", b"c"] {
+            assert_eq!(
+                ride(&mut window, &socket, message(true, false), bytes, windowed),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        socket.fail.set(true);
+        window.flush(&socket);
+        assert_eq!(socket.lost.get(), 3, "each message of the frame");
         assert_eq!(
-            loss.settled(false),
-            0,
-            "nothing carried into the next batch"
+            ride(&mut window, &socket, message(true, false), b"d", ALONE),
+            Ok(PushOutcome::Pushed)
         );
-        loss.opened();
-        assert_eq!(loss.settled(true), 0, "CONTROL: a batch that left");
+        assert_eq!(socket.lost.get(), 4, "nothing carried into the next batch");
 
         let socket = Socket::with_room(8);
         socket.fail.set(true);
