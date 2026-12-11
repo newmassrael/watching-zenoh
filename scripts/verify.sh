@@ -15,6 +15,8 @@
 #                                                   the units' tests under AddressSanitizer
 #   bash scripts/verify.sh asan programs            the C programs under AddressSanitizer, each then
 #                                                   again under UndefinedBehaviorSanitizer
+#   bash scripts/verify.sh tsan upstream            zenoh-pico's own tests against the library built
+#   bash scripts/verify.sh asan upstream            as the release is, under the sanitizer
 #   bash scripts/verify.sh miri [UNIT...] [-- TEST...]
 #                                                   the interpreter's units
 #   bash scripts/verify.sh units LANE               print the lane's units as they resolve
@@ -48,8 +50,8 @@
 # $WZ_ARTIFACTS/crates/target/verify/<lane>/, one target directory a lane, because each lane's flags
 # change every crate's build.
 #
-# Exit codes: 0 pass; 1 a unit failed, a sanitizer reported, or a unit ran no test; 2 usage or a
-# missing tool.
+# Exit codes: 0 pass; 1 a unit failed, a sanitizer reported, a unit or a test target it names ran no
+# test, or a part ran no program; 2 usage or a missing tool.
 
 set -euo pipefail
 
@@ -191,21 +193,34 @@ run_unit() {
         echo "verify.sh: FAIL $label -- no test passed, so the unit measured nothing; log $log" >&2
         return 1
     fi
+    # A target the unit names is held to a test of its own: the unit's count is its targets' sum.
+    local i
+    local -a held=()
+    for ((i = 0; i + 1 < ${#ca[@]}; i++)); do
+        if [[ "${ca[i]}" == --test ]]; then
+            held+=("${ca[i + 1]}")
+        fi
+    done
+    if ((${#held[@]})) && ! python3 "$plan_py" --held "$log" "${held[@]}"; then
+        echo "verify.sh: FAIL $label -- a test target it names passed no test; log $log" >&2
+        return 1
+    fi
     echo "verify.sh: pass $label -- passed=$passed"
 }
 
 # Every unit of unit_lines under COMMAND..., past a failure: test_lane LANE COMMAND...
 test_lane() {
-    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env
+    local lane="$1" fail=0 ran=0 line id crate cargo_args test_args unit_env harness
     local -a ue=()
     shift
     mkdir -p "$out_home/$lane"
     for line in "${unit_lines[@]}"; do
-        IFS='|' read -r id crate cargo_args test_args unit_env <<<"$line"
-        # The tests named take the place of the unit's own filters.
+        IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
+        # The tests named take the place of the unit's own filters; its harness arguments stay.
         if ((${#picked[@]})); then
             test_args="${picked[*]}"
         fi
+        test_args="$test_args${harness:+ $harness}"
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
         if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
@@ -235,15 +250,17 @@ coverage() {
     # uncovered functions reads back into paths.
     local -x RUSTFLAGS="-Cinstrument-coverage -Zcoverage-options=branch -Csymbol-mangling-version=legacy -Zunstable-options"
     local -x LLVM_PROFILE_FILE="$home/profiles/%m-%p.profraw"
-    local fail=0 line id crate cargo_args test_args report listed
-    local -a ca=() objects=() profiles=() object_args=()
+    local fail=0 line id crate cargo_args test_args unit_env harness report listed
+    local -a ca=() ue=() objects=() profiles=() object_args=()
     for line in "${unit_lines[@]}"; do
-        # The coverage units are built with no environment of their own (`Unit.env`).
-        IFS='|' read -r id crate cargo_args test_args _ <<<"$line"
+        IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
+        test_args="$test_args${harness:+ $harness}"
         read -r -a ca <<<"$cargo_args"
+        # What the unit's build is run with besides its arguments (`Unit.env`, the library's limits).
+        read -r -a ue <<<"$unit_env"
         report="$home/build-$id-$crate.json"
         # The unit's test executables, from cargo's own report of the build the run below reuses.
-        if ! (cd "$repo_root/crates" && cargo "+$channel" test --locked --no-run \
+        if ! (cd "$repo_root/crates" && env "${ue[@]}" cargo "+$channel" test --locked --no-run \
             --message-format=json-render-diagnostics --target "$host" --target-dir "$target_dir" \
             -p "$crate" "${ca[@]}") >"$report"; then
             echo "verify.sh: FAIL coverage $id $crate -- the build failed" >&2
@@ -256,7 +273,7 @@ coverage() {
         fi
         mapfile -t -O "${#objects[@]}" objects <<<"$listed"
         run_unit "$home/test-$id-$crate.log" "coverage $id $crate" "$crate" "$cargo_args" "$test_args" \
-            cargo "+$channel" test --locked --target "$host" --target-dir "$target_dir" || fail=1
+            env "${ue[@]}" cargo "+$channel" test --locked --target "$host" --target-dir "$target_dir" || fail=1
     done
     if ((fail)); then
         echo "verify.sh: coverage -- a unit failed, so no export is written" >&2
@@ -286,12 +303,12 @@ coverage() {
 
 # The C programs of verify_plan.py --programs, each built against the library made with the
 # sanitizer and run (scripts/pico-c-program.sh under WZ_PICO_SANITIZER): the package's build, the
-# cooperative engine with the profile's capabilities. Under AddressSanitizer each program is run
+# cooperative engine with the profile's capabilities, limits and policies. Under AddressSanitizer each program is run
 # again under the C compiler's UndefinedBehaviorSanitizer, which instruments the program alone and
 # links the library built without a sanitizer, so that run sees none of the lane's flags.
 programs() {
-    local lane="$1" sanitizer="$2" features listing line program what log rc fail=0 ran=0 pass
-    local -a program_lines=() passes=("$sanitizer")
+    local lane="$1" sanitizer="$2" features listing line program what log rc fail=0 ran=0 pass build_env
+    local -a program_lines=() passes=("$sanitizer") lib_env=()
     if [[ "$sanitizer" == address ]]; then
         passes+=(undefined)
     fi
@@ -300,8 +317,19 @@ programs() {
         echo "verify.sh: the C library's capabilities did not resolve" >&2
         return 1
     fi
+    # The limits and policies of the profile's whole build, which the library is built in as the
+    # release library is (scripts/pico-c-program.sh reads them from its environment).
+    if ! build_env="$(cd "$repo_root" && plain python3 "$plan_py" --library-env)"; then
+        echo "verify.sh: the C library's limits and policies did not resolve" >&2
+        return 1
+    fi
+    [[ -z "$build_env" ]] || mapfile -t lib_env <<<"$build_env"
     listing="$(python3 "$plan_py" --programs)"
     mapfile -t program_lines <<<"$listing"
+    if ((${#program_lines[@]} == 0)) || [[ -z "${program_lines[0]}" ]]; then
+        echo "verify.sh: FAIL $lane -- verify_plan.py names no C program, so the part would measure none" >&2
+        return 1
+    fi
     mkdir -p "$out_home/$lane"
     for pass in "${passes[@]}"; do
         for line in "${program_lines[@]}"; do
@@ -309,10 +337,11 @@ programs() {
             log="$out_home/$lane/program-$(basename "${program%.c}")-$pass.log"
             set +e
             if [[ "$pass" == "$sanitizer" ]]; then
-                (cd "$repo_root" && WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" ZEXT_EXAMPLE_GROUP_IFACE=lo \
+                (cd "$repo_root" && env "${lib_env[@]}" WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" \
+                    ZEXT_EXAMPLE_GROUP_IFACE=lo \
                     bash scripts/pico-c-program.sh "$program" "$what" "$features") 2>&1 | tee "$log"
             else
-                (cd "$repo_root" && plain env WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" \
+                (cd "$repo_root" && plain env "${lib_env[@]}" WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" \
                     ZEXT_EXAMPLE_GROUP_IFACE=lo UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
                     bash scripts/pico-c-program.sh "$program" "$what" "$features") 2>&1 | tee "$log"
             fi
@@ -333,6 +362,39 @@ programs() {
     return "$fail"
 }
 
+# zenoh-pico's own tests (verify_plan.py --upstream) against the C library built as the release is,
+# its profile's whole build, under the sanitizer (scripts/lib/pico_upstream_programs.py
+# --sanitizer): the library and every program built against it instrumented, zenoh-pico's own peers
+# not. The runner builds the library with the pinned nightly itself, so it runs without the lane's
+# flags. Its exit is the verdict: 0 only when every scenario passed or is one the host is declared
+# not to carry, and at least one passed, so a run that played nothing fails; a report in its log fails
+# the part besides.
+upstream() {
+    local lane="$1" sanitizer="$2" listing log rc
+    local -a args=()
+    if ! listing="$(cd "$repo_root" && plain python3 "$plan_py" --upstream)"; then
+        echo "verify.sh: the arguments of zenoh-pico's tests did not resolve (scripts/lib/verify_plan.py)" >&2
+        return 1
+    fi
+    mapfile -t args <<<"$listing"
+    mkdir -p "$out_home/$lane"
+    log="$out_home/$lane/upstream.log"
+    set +e
+    (cd "$repo_root" && plain python3 scripts/lib/pico_upstream_programs.py "${args[@]}" \
+        --sanitizer "$sanitizer") 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if ((rc != 0)); then
+        echo "verify.sh: FAIL $lane upstream -- exit $rc; log $log" >&2
+        return 1
+    fi
+    if reported_in "$log"; then
+        echo "verify.sh: FAIL $lane upstream -- a sanitizer reported; log $log" >&2
+        return 1
+    fi
+    echo "verify.sh: $lane -- zenoh-pico's tests passed against the library under $sanitizer; log $log"
+}
+
 sanitized() {
     local lane="$1" part="$2" sanitizer
     shift 2
@@ -342,8 +404,9 @@ sanitized() {
     esac
     case "$part" in
         tests) select_args "$@" ;;
-        # The C programs are one run of each; nothing of them is named.
-        programs) (($# == 0)) || usage ;;
+        # The C programs are one run of each, zenoh-pico's tests one run of the sets the plan names;
+        # nothing of them is named.
+        programs | upstream) (($# == 0)) || usage ;;
         *) usage ;;
     esac
     toolchain rust-src
@@ -357,6 +420,10 @@ sanitized() {
     local -x ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=1"
     if [[ "$part" == programs ]]; then
         programs "$lane" "$sanitizer"
+        return
+    fi
+    if [[ "$part" == upstream ]]; then
+        upstream "$lane" "$sanitizer"
         return
     fi
     test_lane "$lane" cargo "+$channel" test -Zbuild-std --target "$host" --target-dir "$build_home/$lane"

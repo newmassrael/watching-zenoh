@@ -30383,8 +30383,10 @@ layer_fzl_fuzz_lint() {
 #   Vcov   line, branch and function coverage of each crate, held to deploy/coverage_floor.json
 #          (tools/wz-verify/wz-verify/src/gates/coverage_floor_gate.rs): a fall fails, a rise prints the tighter row, a row
 #          not filled yet is NOT-MEASURED; the functions no test reached are written beside it.
-#   Vtsan  the units' tests and the C programs of the library under ThreadSanitizer; any report
-#          fails.
+#   Vtsan  the units' tests, the C library's memory instruments (`allocation_faults`,
+#          `no_heap_after_open`), the C programs of the library and zenoh-pico's own tests against the
+#          library built as the release is, under ThreadSanitizer; any report fails, and so does a part
+#          that ran nothing.
 #   Vasan  the same under AddressSanitizer.
 #   Vmiri  the units whose unsafe code lends places of an arena, and the host lock made in its
 #          place, under the Miri interpreter; any undefined behaviour it finds fails.
@@ -30416,6 +30418,7 @@ layer_vtsan_thread_sanitizer() {
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh tsan tests
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh tsan programs
+    _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh tsan upstream
     _runci_legs_close
 }
 
@@ -30428,6 +30431,7 @@ layer_vasan_address_sanitizer() {
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg tests --after verify_plan.selftest -- bash scripts/verify.sh asan tests
     _runci_leg programs --after verify_plan.selftest -- bash scripts/verify.sh asan programs
+    _runci_leg upstream --after verify_plan.selftest -- bash scripts/verify.sh asan upstream
     _runci_legs_close
 }
 

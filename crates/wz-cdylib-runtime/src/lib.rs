@@ -299,7 +299,9 @@ extern "C" {}
 // from the system's runtime DLL by name (`wz-capi-pico`'s `src/os/windows.rs`); and every system
 // call of this crate names its DLL itself (`windows-sys`'s `raw-dylib` imports). So a library
 // links without Visual Studio, and its DLL imports no C runtime DLL of Visual Studio's
-// (`VCRUNTIME140.dll`) for a program's machine to carry.
+// (`VCRUNTIME140.dll`) for a program's machine to carry. A build under a sanitizer is the one that
+// does: there `wz-msvc-runtime` names the toolset's C runtime in its own place, the runtime the
+// toolset's sanitizer runtime stands on.
 
 // The heap a library without `std` allocates from, the global allocator of the C library's
 // artifact (`c_library_runtime!`).

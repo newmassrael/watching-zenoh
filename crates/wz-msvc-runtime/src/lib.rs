@@ -23,6 +23,14 @@
 //! definitions of a name would meet. The labels are in `symbols`; the functions they reach are Rust
 //! functions under Rust names, which the tests call on any x86 host.
 //!
+//! Under a sanitizer an MSVC target's library takes the toolset's C runtime instead, and this crate
+//! defines none of its labels (`toolset_c_runtime`, which `build.rs` sets and whose libraries it
+//! names, by the rule of `c_runtime`): the sanitizer's runtime there is the toolset's, built over
+//! that C runtime, whose static part its libraries bring onto the link and whose entry alone sets
+//! up and runs what the sanitizer registers to run at the exit. So the instrumented library is a
+//! DLL of the toolset's C runtime, as the programs built under the sanitizer beside it are, and the
+//! release, under none, imports no C runtime DLL still.
+//!
 //! `no_builtins`: the copy and fill loops below would otherwise be read by the compiler as the very
 //! functions they implement, and call them.
 
@@ -50,9 +58,13 @@ pub mod int64;
 #[cfg(all(
     windows,
     target_env = "msvc",
-    any(target_arch = "x86", target_arch = "x86_64")
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(toolset_c_runtime)
 ))]
 mod symbols;
+
+#[cfg(test)]
+mod c_runtime;
 
 #[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 mod tests;

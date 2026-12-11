@@ -101,8 +101,21 @@ extern "C" {
  * HELD_LARGE_PAYLOAD_BLOCKS payload blocks. A program that states counts of
  * its own reserves them before its first object instead.
  *
+ * GIVING BACK. The build's pools lie in one block of the memory the library
+ * reserves its sessions' arenas from: on a POSIX host or Windows the
+ * system's fresh pages (mmap, VirtualAlloc), in an image its heap. The block
+ * is held from the first object to zext_object_pool_release, the one
+ * function that gives it back: closing every session and letting go of
+ * every object frees their slots and keeps the block, so the objects made
+ * after take no new memory. A program that never calls it, as zenoh-pico's
+ * examples do not, and every program of a build without the object-pool
+ * capability, which has no such function, holds the block until the process
+ * ends, when the system takes it back. On a host the block is no block of the heap, so a
+ * checker of the heap (valgrind's memcheck) does not report it; the
+ * process's list of its mappings does.
+ *
  * RUNNING. Nothing falls back to the heap. A pool with no free slot, or a
- * build's reservation the heap cannot give, refuses the object: the call that
+ * build's reservation its memory cannot give, refuses the object: the call that
  * wanted it answers ZEXT_ERR_SYSTEM_OUT_OF_MEMORY having made, opened, declared
  * or held nothing (z_config_default, z_config_clone, z_hello_clone, z_open,
  * z_declare_querier, z_declare_keyexpr, the clone and
@@ -215,10 +228,13 @@ zext_object_pool_place(void *base, size_t len,
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
     size_t class_index, zext_object_pool_class_t *out);
 
-/* Give the pools up: the heap's memory is freed and the program's is the
- * program's again; the next object reserves the build's pools again. Z_OK,
- * also when none are reserved; Z_EINVAL while an object is held in them,
- * which keeps them. Requires: the object-pool capability. */
+/* Give the pools up, the one function that gives their memory back: the
+ * build's pools' goes back to the memory it was reserved from (GIVING BACK,
+ * above), that of zext_object_pool_reserve to the heap, and the program's
+ * (zext_object_pool_place) is the program's again; the next object reserves
+ * the build's pools again. Z_OK, also when none are reserved; Z_EINVAL while
+ * an object is held in them or a session is open, which keeps them.
+ * Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
 

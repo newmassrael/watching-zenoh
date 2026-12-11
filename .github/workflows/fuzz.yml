@@ -174,3 +174,99 @@ jobs:
           name: fuzz-crash-${{ matrix.target }}
           path: crates/target/fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
+
+  # The release library itself fuzzed on Windows (L37 of docs/release-proof-pico-windows.md): the
+  # DLL of the release profile linked as the release links it, under rustc's AddressSanitizer with
+  # libFuzzer's coverage, driven by a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer`
+  # that hands a peer's bytes in through the program's transport (scripts/lib/pico_windows_fuzz.py).
+  # Every night beside the third of the Rust targets, since it is the one target of the release DLL
+  # itself. Its record of the digest of the build it fuzzed is uploaded with the run, pass or fail;
+  # a passing night's is adopted into deploy/release_proof_builds.json by a commit
+  # (`pico_windows_fuzz.py --adopt`), which makes the lane of the release form while the release
+  # build stays that build.
+  fuzz-windows:
+    name: fuzz pico_transport on the release DLL (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      WZ_FUZZ_SECONDS: ${{ github.event.inputs.seconds || '1200' }}
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it, so the checkout could not write them.
+      - name: Let git write paths longer than 260 characters
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The products of the job under one short directory: the build writes MSBuild state about 200
+      # characters below its target directory (the composite action pico-windows-package says
+      # where), and MSBuild cannot write a path past Windows' limit of 260. Set before the
+      # interpreter is provisioned, which is a product too.
+      - name: the products of the job under a short directory
+        shell: bash
+        run: echo "WZ_ARTIFACT_ROOT=$(cygpath -w "$RUNNER_TEMP/a")" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        shell: bash
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      # The build under a sanitizer is the fuzz targets' nightly, with the sources of its standard
+      # library, which the build rebuilds under the sanitizer. After the pinned toolchain, which
+      # removes every other.
+      - name: Install the fuzz targets' nightly with its sources
+        shell: bash
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rust-src --target x86_64-pc-windows-msvc
+
+      - name: Set up Python (the run and the configuration reader are python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      # The MSVC toolset the release is built with (pico_windows_package.py MSVC_TOOLSET), held to
+      # its pin as the package's own job holds it.
+      - name: the pinned CMake and MSVC toolset
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt
+          python scripts/lib/pico_windows_package.py --pinned-toolchain
+
+      - name: Restore the corpus of pico_transport on the release DLL
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/target/fuzz/corpus/pico_transport-windows
+          key: fuzz-corpus-pico_transport-windows-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-pico_transport-windows-
+
+      - name: Fuzz pico_transport on the release DLL
+        shell: bash
+        run: |
+          python scripts/lib/pico_windows_fuzz.py --run host-peer-ext-admin --seconds "$WZ_FUZZ_SECONDS" \
+            --corpus crates/target/fuzz/corpus/pico_transport-windows --out crates/target/fuzz/windows
+
+      - name: Save the corpus of pico_transport on the release DLL
+        # From the default branch only, where the schedule runs: an entry a branch run wrote could
+        # be read by no other ref.
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: crates/target/fuzz/corpus/pico_transport-windows
+          key: fuzz-corpus-pico_transport-windows-${{ github.run_id }}
+
+      # The record of the build it fuzzed, the fuzzer's log and what crashed, on every run.
+      - name: Upload the record, the log and what crashed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-windows-pico_transport
+          path: crates/target/fuzz/windows/
+          if-no-files-found: ignore

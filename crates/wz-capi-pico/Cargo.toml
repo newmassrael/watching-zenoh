@@ -1723,6 +1723,13 @@ required-features = [
     "config-drive",
 ]
 
+# The build's region of the pools read in the process's mappings: mapped by the first object and
+# given back to the system by `zext_object_pool_release`. A process of its own, as the pools are the
+# process's; the region is the system's pages on a host (`os-host`).
+[[test]]
+name = "object_pool_region_pages"
+required-features = ["object-pool", "os-host", "peer"]
+
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
 # the program supplies that injects faults. An executable of its own because it counts the
 # process's allocations with a `#[global_allocator]`; every test in it is `#[ignore]`d.

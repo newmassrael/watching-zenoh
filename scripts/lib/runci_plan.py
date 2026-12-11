@@ -396,7 +396,10 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #   Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)"
 #         (`scripts/verify.sh`, which installs the nightly crates/wz-fuzz pins through it); Vtsan and
 #         Vasan build their C programs with `cc` and the pico headers they compile against with
-#         `cmake` (zenoh-pico-sys), each a failure of `scripts/pico-c-program.sh`
+#         `cmake` (zenoh-pico-sys), each a failure of `scripts/pico-c-program.sh`, and play
+#         zenoh-pico's tests (`scripts/lib/pico_upstream_programs.py`), its C++ program compiled
+#         with `c++`, each scenario in a namespace sandbox `bwrap` makes; without it a scenario
+#         whose programs fix a port or a group is NOT-MEASURED and the part fails
 # A program is `needs` (bx runs it), never a package name: the package's NAME differs between
 # releases and machines, and the program is what the lane calls.
 LANE_COMMANDS: dict[str, list[str]] = {
@@ -413,8 +416,8 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
     "Vcov": ["rustup"],
-    "Vtsan": ["cc", "cmake", "rustup"],
-    "Vasan": ["cc", "cmake", "rustup"],
+    "Vtsan": ["bwrap", "c++", "cc", "cmake", "rustup"],
+    "Vasan": ["bwrap", "c++", "cc", "cmake", "rustup"],
     "Vmiri": ["rustup"],
     # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
     # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
