@@ -1279,6 +1279,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every face is to be told the declaration `row` names again, as a face whose peer holds
     /// none of it: what a redeclaration of a row marks.
+    // Out of line: each declaring body calls it, and inlined there it costs each more than its
+    // call.
+    #[inline(never)]
     pub fn tell_again(&mut self, row: DeclaredRow) {
         if !Self::TOLD_KEPT {
             return;
