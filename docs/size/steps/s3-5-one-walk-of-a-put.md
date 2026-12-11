@@ -83,19 +83,24 @@ Beside them: `_z_transport_tx_send_fragment` 433, `__unsafe_z_serialize_zenoh_fr
 
 ### 2.2 wz, by body
 
-Whole bodies, the size-verdict receipts of `83cff1b351` (main, 2026-12-11), in the three images
-the verdict reads:
+Whole bodies, read by function and line with `size_ledger_gate.py --explain ... --lines` on main
+`d18e3baac2` (2026-12-11), in the client's release image (nostd), the api image (api) and the peer
+image (peer):
 
-| unit | nostd | api | pdef |
+| unit | nostd | api | peer |
 |---|---:|---:|---:|
-| L3 decide: `put_on_links`, `decide_put`, `decide_alone`, `live_to_publish`, `publish_filtered`, `publish_on_wire_all` | 3,139 | 5,844 | 5,429 |
-| L3 walk and legs: `put_legs` (nostd), `fan_out_unheld` and its closure, `legs_after_take`, `send_prepared`, `passes_until_room`, `spend_at_links`, `RoomTable`, `LinkLeg::send_as`, `leg_of` | 1,792 | 11,383 | 11,675 |
-| core entry: `push_as`, `send_push_at`, `dispatch_asked`, `dispatch_network_message_in` | 1,677 | 2,235 | 2,235 |
-| transport: `TxRoute::write`, `send_lent_on`, `RingLend::lend`, `PlaceState::*`, `emit_on_link` | 4,890 | 6,307 | 6,307 |
-| total | 11,498 | 25,769 | 25,646 |
+| L3 decide: `put_on_links`, `decide_put`, `decide_alone`, `live_to_publish`, `publish_filtered`, `publish_on_wire_all` | 3,139 | 5,844 | 3,424 |
+| L3 walk and legs: `put_legs` (nostd), `fan_out_unheld` and its closure, `legs_after_take` and `send_prepared` (api), `send_on_links` (peer), `passes_until_room`, `until_room`'s closures, `spend_at_links`, `RoomTable`, `LinkLeg::send_as`, `leg_of` | 1,792 | 11,444 | 5,145 |
+| core entry: `push_as`, `send_push_at`, `dispatch_asked`, `dispatch_network_message_in` | 1,677 | 2,235 | 2,251 |
+| transport: `TxRoute::write`, `TxRoute::send_lent_on`, `RingLend::lend`, `PlaceState::*`, `emit_on_link` | 4,890 | 6,307 | 5,877 |
+| total | 11,498 | 25,830 | 16,697 |
 
-(In the nostd image `TxRoute::write` holds the send place inlined, 2,954 B; in the other two the
-place's `push_within` 1,952 and `chain_from` 1,826 are bodies of their own.)
+(In the nostd image `TxRoute::write` holds the send place inlined, 2,954 B; in the peer image it is
+1,975 B beside `PlaceState::chain_from` 1,613; in the api image the place's `push_within` 1,952 and
+`chain_from` 1,826 are bodies of their own and `TxRoute::write` is 452. The api image sends under
+the session's send lock, the peer image under the session's lock, the nostd image on the dial role's
+one face: the three forms of the walk section 3.2 replaces. The size verdict reads the crate's
+default image (pdef) in the peer image's place.)
 
 `docs/size/readings/session-job-closure.md` read the same three layers in the peer case at
 `b8e1c846cb`: the engine's 7,253 B, the core's `send_place`, `chunks` and `publish_options`
@@ -208,9 +213,10 @@ On the finished replacement, measured once:
 
 - **Size.** `scripts/size-verdict.sh` nostd, api and pdef: no image grows. Target for the unit of
   section 2.2: nostd 11,498 to at most 4,100 (zenoh-pico's 2,999 and the 1,100 of wz-only work
-  `session-job-closure.md` names: lent pushes 700, encoding hints 400); api and pdef at most 7,000,
-  their batching, QoS conduits and fragmentation beside zenoh-pico's 3,475 for the same in its api
-  build (`_z_send_n_batch` 514 with it). A target missed is read by body and named in the verdict.
+  `session-job-closure.md` names: lent pushes 700, encoding hints 400); api 25,830 and peer 16,697
+  to at most 7,000 each, their batching, QoS conduits and fragmentation beside zenoh-pico's 3,475
+  for the same in its api build (`_z_send_n_batch` 514 with it); pdef, which the verdict reads in
+  the peer image's place, to the same. A target missed is read by body and named in the verdict.
 - **Put instructions.** pc5 `opprofile put,none 8` on `host-peer-ext-admin`: wz's put under
   2,835 Ir, the target zenoh-pico's 2,541; the decision, the walk and the entry of section 2.3
   (1,139 together) at most 450.

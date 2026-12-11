@@ -1013,9 +1013,9 @@ branch = "put-walk-l3"
 families = ["publish-tx", "transport", "links"]
 cases = ["*"]
 owner = "put-walk"
-# The bytes section 2.2 of the design names over its targets: nostd 11,498 to 4,100, api 25,769
-# and pdef 25,646 to 7,000.
-estimate = [7398, 18769]
+# The bytes section 2.2 of the design names over its targets, read at d18e3baac2: nostd 11,498
+# to 4,100, peer 16,697 and api 25,830 to 7,000.
+estimate = [7398, 18830]
 
 [[step]]
 id = "S3-1d"
