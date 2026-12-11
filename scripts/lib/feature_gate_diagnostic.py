@@ -1004,6 +1004,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `all(codec-frame, any(rx-control, all(codec-response-final, rx-response)))`.
                 "liveliness-subscriber",
                 "rx-control",
+                # `rx-path-counts` gates the receive's count of the paths its units took
+                # (`unicast_rx::RxPathCounts` and its accessor), which only a receive in place
+                # has: each site is behind `all(rx-in-place, rx-path-counts)`.
+                "rx-path-counts",
                 "rx-response",
                 # `reply-egress-gate` compiles in the egress admission of the replies a session
                 # sends. Both of its public items, the gate's type `ReplyEgressGate` and
@@ -1101,6 +1105,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "query-selector-parameters",
                 "query-source-info",
                 "query-value",
+                # `rx-in-place` gates the in-place receive's METHODS under a simple cfg
+                # (`UnicastRx::dispatch_datagram`, `UnicastTransport::on_datagram` and those
+                # beside them); the count of its paths, a path of its own, is `rx-path-counts`
+                # above.
+                "rx-in-place",
                 "switchboard",
             )
         },
