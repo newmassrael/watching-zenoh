@@ -2617,8 +2617,10 @@ pub struct Session<
     /// transmit lock, and a put that finds it held reaches none of them
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+    /// In no byte where the build's domain leaves `every-face` out, whose answer is then no
+    /// (`Session::drops_whole`).
     #[cfg(wz_drops_whole)]
-    drops_whole: bool,
+    drops_whole: [bool; EVERY_FACE_ALLOWED as usize],
     /// Whether the session's own put reaches its own subscribers, as the `local-subscriber` policy
     /// it opened under says: read with no take of its lock, so a put of a session whose policy is
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
@@ -4412,8 +4414,8 @@ impl WaitingOnSet {
 }
 
 /// Whether the build lets a session select `held-publish-drop = every-face`: where its domain
-/// leaves that value out, no walk judges a put's faces together, and none of that judgement is in
-/// the image.
+/// leaves that value out, a session keeps no answer of its own, no walk judges a put's faces
+/// together, and none of that judgement is in the image.
 #[cfg(wz_drops_whole)]
 const EVERY_FACE_ALLOWED: bool =
     <wz_session_core::policy::HeldPublishDrop as wz_session_core::policy_binding::PolicyValue>::DOMAIN
@@ -15688,9 +15690,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(wz_drops_whole)]
-        let drops_whole = EVERY_FACE_ALLOWED
-            && core.engine.policy.held_publish_drop()
-                == wz_session_core::policy::HeldPublishDrop::EveryFace;
+        let drops_whole = [core.engine.policy.held_publish_drop()
+            == wz_session_core::policy::HeldPublishDrop::EveryFace;
+            EVERY_FACE_ALLOWED as usize];
         #[cfg(feature = "local-subscriber")]
         let local_subscribers = core.engine.policy.local_subscriber();
         #[cfg(feature = "local-queryable")]
@@ -19599,8 +19601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // none where one drops it. Once none does, each face's place is waited for, so no
                 // face drops it behind a sender that took a place since.
                 #[cfg(wz_drops_whole)]
-                let whole =
-                    EVERY_FACE_ALLOWED && first_droppable && self.drops_whole && several(reached);
+                let whole = first_droppable && self.drops_whole() && several(reached);
                 #[cfg(wz_drops_whole)]
                 if whole {
                     if let Some(told) = self.held_anywhere(reached) {
@@ -20697,7 +20698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Under `every-face` a put that may be dropped is judged on each of its faces before any
         // is sent, and one face that drops it drops it on all (`Self::judge_whole`).
-        let last = if EVERY_FACE_ALLOWED && fan.droppable && self.drops_whole {
+        let last = if fan.droppable && self.drops_whole() {
             self.judge_whole(&mut behind, to, last)
         } else {
             last
@@ -20761,6 +20762,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// Whether a droppable put one of its faces drops behind another sender is dropped on every
+    /// face (`held-publish-drop = every-face`): never where the build's domain leaves that out.
+    #[cfg(wz_drops_whole)]
+    fn drops_whole(&self) -> bool {
+        self.drops_whole.contains(&true)
     }
 
     /// The faces `to` up to `last` of a droppable put under `every-face` (`Self::legs_after_take`),
@@ -21121,9 +21129,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Under `every-face` a put that may be dropped is judged on each of its faces before any
         // is sent, and one face that drops it drops it on all (`Self::legs_after_take`).
         #[cfg(wz_drops_whole)]
-        let dropped_whole = EVERY_FACE_ALLOWED
-            && fan.droppable
-            && self.drops_whole
+        let dropped_whole = fan.droppable
+            && self.drops_whole()
             && core.up_wires_on(leg.put.reach).nth(1).is_some()
             && behind.judges_whole(
                 &self.rooms,
