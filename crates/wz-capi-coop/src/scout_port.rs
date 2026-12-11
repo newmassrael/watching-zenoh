@@ -52,9 +52,11 @@ pub trait LookupSockets: Sized + Send + 'static {
     fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self>;
     /// Write `scout` from every socket that asks: whether one sent it.
     fn send(&mut self, scout: &[u8]) -> bool;
-    /// Read every datagram waiting into `buffer`, handing each to `on_datagram`. A socket whose
-    /// read fails is let go of.
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]));
+    /// Read the datagrams waiting one at a time, each to the start of `buffer`, handing each to
+    /// `on_datagram` while it answers `true`: `buffer` is left as the one it answered `false` to
+    /// was read. A datagram longer than `buffer` is handed to nobody, and a socket whose read
+    /// fails is let go of.
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool);
     /// Whether no socket is left to read.
     fn gone(&self) -> bool;
     /// Wait up to `ms` milliseconds for a datagram on any socket, returning at once when one
@@ -62,8 +64,8 @@ pub trait LookupSockets: Sized + Send + 'static {
     fn wait(&mut self, ms: u32);
 }
 
-/// A port's read of every datagram waiting at its place (`LookupSockets::drain`).
-type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]));
+/// A port's read of the datagrams waiting at its place (`LookupSockets::drain`).
+type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]) -> bool);
 
 /// The calls of one type of [`LookupSockets`], over the place laid out for them: each a forward to
 /// the type's own, so the driver that reads them is one body for every platform's sockets. An ABI
@@ -165,7 +167,7 @@ unsafe fn send<T: LookupSockets>(place: NonNull<u8>, scout: &[u8]) -> bool {
 unsafe fn drain<T: LookupSockets>(
     place: NonNull<u8>,
     buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(&[u8]),
+    on_datagram: &mut dyn FnMut(&[u8]) -> bool,
 ) {
     // SAFETY: the caller's contract.
     if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
@@ -236,7 +238,7 @@ impl PortPlace {
         unsafe { (self.port.send)(self.place, scout) }
     }
 
-    fn drain(&self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+    fn drain(&self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
         // SAFETY: as in `open`.
         unsafe { (self.port.drain)(self.place, buffer, on_datagram) }
     }
@@ -339,7 +341,7 @@ impl Scouting {
     /// Read what the sockets at `at` hold, each datagram into `buffer` and each Hello the window
     /// takes into `record`, and the clock at `now_us`: whether the scout goes on. It ends when
     /// its budget has passed, its sockets are gone, or a window that ends at the first Hello took
-    /// one.
+    /// one, which `buffer` is then left as.
     pub(crate) fn step(
         &mut self,
         at: &PortPlace,
@@ -353,6 +355,7 @@ impl Scouting {
             if !window.resolved() {
                 window.datagram(record, datagram);
             }
+            !answered(window)
         });
         let now_ms = now_us / 1000;
         window.tick(now_ms);
@@ -360,8 +363,7 @@ impl Scouting {
         if !gone && !window.resolved() {
             return true;
         }
-        let answered = window.params().exit_on_first && window.trace().record_hello != 0;
-        if gone || answered || !self.again || now_ms >= self.until_ms {
+        if gone || answered(window) || !self.again || now_ms >= self.until_ms {
             return false;
         }
         // A window ends early only where its Scout could not be sent; the next Scout still waits
@@ -386,6 +388,11 @@ impl Scouting {
     pub(crate) fn until_ms(&self) -> u64 {
         self.until_ms
     }
+}
+
+/// Whether `window` ends at the first Hello it takes and took one.
+fn answered(window: &ScoutWindow) -> bool {
+    window.params().exit_on_first && window.trace().record_hello != 0
 }
 
 /// One window of `ask`'s whole budget over sockets of `T` held on this call's frame, as

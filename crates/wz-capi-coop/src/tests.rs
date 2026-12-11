@@ -6908,6 +6908,7 @@ mod shared_key_ids;
 ))]
 mod scout_autoconnect;
 mod sim;
+pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
 // The registry of the session's transports its admin space reads.

@@ -49,11 +49,16 @@ impl LookupSockets for Held {
         true
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
         while let Some(datagram) = INBOX.with(|inbox| inbox.borrow_mut().pop_front()) {
-            let len = datagram.len().min(buffer.len());
-            buffer[..len].copy_from_slice(&datagram[..len]);
-            on_datagram(&buffer[..len]);
+            // One longer than the buffer is handed to nobody.
+            let Some(room) = buffer.get_mut(..datagram.len()) else {
+                continue;
+            };
+            room.copy_from_slice(&datagram);
+            if !on_datagram(room) {
+                break;
+            }
         }
     }
 
@@ -76,7 +81,7 @@ static PORT: LookupPort = LookupPort::of::<Held>();
 /// The bytes of a place of the test's port and one more, so a place can start one byte in.
 const PLACE_BYTES: usize = lookup_place(&LookupPort::of::<Held>()).size() + 1;
 
-/// The place a lookup's sockets and buffers lie in, aligned for any of them.
+/// The place a lookup's sockets and record lie in, aligned for any of them.
 #[repr(C, align(16))]
 struct Place([u8; PLACE_BYTES]);
 
@@ -138,9 +143,9 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
 fn lookup(place: &mut Place) -> Lookup {
     let at = NonNull::from(&mut place.0).cast::<u8>();
     // SAFETY: the place outlives the lookup in each test, which reaches it alone.
-    let (at, buffers) =
+    let (at, record) =
         unsafe { Lookup::placed(&PORT, at, place.0.len()) }.expect("the place holds them");
-    Lookup::over(at, buffers)
+    Lookup::over(at, record)
 }
 
 /// The sixteen-byte zid of the node `zid` (four bytes of it).
@@ -310,7 +315,7 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
 }
 
 /// A place too small for the port's sockets, or aligned short of them, is refused, and a
-/// lookup's place too small for its sockets and its buffers ([`lookup_place`]) or aligned short
+/// lookup's place too small for its sockets and its record ([`lookup_place`]) or aligned short
 /// of them is refused as well. Turned red by a place taken whatever its size or its alignment.
 #[test]
 fn a_place_short_of_the_sockets_is_refused() {
@@ -353,22 +358,23 @@ fn a_looks_dials_are_held_to_the_runtime_limits_static_connect() {
     );
 }
 
-/// A lookup keeps the record of the Hello it took and the bytes each look reads into in its place,
-/// after its sockets, and not in itself: a session keeps of a lookup it may never begin a few
-/// words and the look under way, and the open that makes it moves no buffer through its frame.
-/// Turned red by a lookup that holds the record or the buffer inline (its size past one Hello's
-/// bytes), or a place laid out for the sockets alone.
+/// A lookup keeps the record each look reads into in its place, after its sockets, and not in
+/// itself: a session keeps of a lookup it may never begin a few words and the look under way. The
+/// record's bytes are the one buffer, so the place holds one Hello's and no second. Turned red by
+/// a lookup that holds the record inline (its size past one Hello's bytes), a place laid out for
+/// the sockets alone, or one with a buffer beside the record.
 #[test]
-fn a_lookups_record_and_buffer_lie_in_its_place() {
+fn a_lookups_record_lies_in_its_place_and_is_its_one_buffer() {
+    use wz_session_core::scouting_host::hello_table::FIRST_HELLO_BYTES;
     assert!(
         core::mem::size_of::<Lookup>() < FIRST_HELLO_BYTES,
         "the lookup holds no buffer of a Hello's bytes"
     );
+    let held = core::mem::size_of::<Option<Held>>() + core::mem::size_of::<FirstHello>();
+    let place = lookup_place(&PORT).size();
+    assert!(place >= held, "the place holds the sockets and the record");
     assert!(
-        lookup_place(&PORT).size()
-            >= core::mem::size_of::<Option<Held>>()
-                + core::mem::size_of::<FirstHello>()
-                + FIRST_HELLO_BYTES,
-        "the place holds the sockets, the record and the buffer"
+        place < held + FIRST_HELLO_BYTES,
+        "the place holds no buffer beside the record"
     );
 }

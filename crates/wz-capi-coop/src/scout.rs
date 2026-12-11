@@ -494,8 +494,8 @@ where
         self.0.send(scout)
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
-        self.0.drain(buffer, on_datagram);
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
+        self.0.drain_while(buffer, on_datagram);
     }
 
     fn gone(&self) -> bool {

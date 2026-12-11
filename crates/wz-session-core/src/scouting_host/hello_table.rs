@@ -318,13 +318,20 @@ pub type FirstHelloBytes = [u8; {
 /// The bytes of a lookup's record of one Hello ([`FirstHelloBytes`]).
 pub const FIRST_HELLO_BYTES: usize = core::mem::size_of::<FirstHelloBytes>();
 
-/// The record of a window that looks for one node: the first Hello it takes, kept whole as it
-/// arrived, and every later one passed over. What a dial walk that looks its node up lends its
-/// window, in fixed storage of one Hello: a Hello longer than [`FIRST_HELLO_BYTES`] does not
-/// advance the window, so a window that ends at its first Hello waits for one it can keep, where a
-/// table's would end with nothing kept.
+/// The record of a window that looks for one node: the first Hello it takes, kept whole where it
+/// was read, and none after it read. What a dial walk that looks its node up lends its window, in
+/// fixed storage of one Hello which each datagram is read into ([`Self::reading`]): a Hello longer
+/// than [`FIRST_HELLO_BYTES`] is read into it by no socket whole and handed to nobody, so a window
+/// that ends at its first Hello waits for one it can keep, where a table's would end with nothing
+/// kept.
 pub struct FirstHello {
     bytes: FirstHelloBytes,
+    mark: FirstMark,
+}
+
+/// How much of a [`FirstHello`]'s bytes a window took and how it reads them: what a window records
+/// in, the bytes it is handed being the record's own.
+struct FirstMark {
     /// The length of the Hello kept, zero for none.
     kept: usize,
     /// The length of the Hello staged, zero for none.
@@ -345,55 +352,63 @@ impl FirstHello {
     pub const fn new() -> Self {
         Self {
             bytes: [0; FIRST_HELLO_BYTES],
-            kept: 0,
-            staged: 0,
-            chains: ScoutingExtRule::Refuse,
-            rules: ChainRules::Pico,
+            mark: FirstMark {
+                kept: 0,
+                staged: 0,
+                chains: ScoutingExtRule::Refuse,
+                rules: ChainRules::Pico,
+            },
         }
     }
 
     /// Read each Hello's chain by `chains` and judge it by `rules`, as a table does
     /// ([`HelloTable::read_chains_by`]). A cleared record keeps them.
     pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
-        self.chains = chains;
-        self.rules = rules;
+        self.mark.chains = chains;
+        self.mark.rules = rules;
     }
 
     /// No Hello kept, for the next window.
     pub fn clear(&mut self) {
-        self.kept = 0;
-        self.staged = 0;
+        self.mark.kept = 0;
+        self.mark.staged = 0;
+    }
+
+    /// The record a window that ends at its first Hello takes it in, and the bytes it lies in:
+    /// each datagram is read to their start and handed to the window from there. No bytes where a
+    /// Hello is kept, so nothing is read over it; the reader stops at the Hello the window takes.
+    pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
+        let Self { bytes, mark } = self;
+        let room = match mark.kept {
+            0 => &mut bytes[..],
+            _ => &mut [],
+        };
+        (mark, room)
     }
 
     /// The Hello kept, lent where the record keeps it; `None` before a window took one.
     pub fn hello(&self) -> Option<TableHello<'_>> {
-        if self.kept == 0 {
+        let mark = &self.mark;
+        if mark.kept == 0 {
             return None;
         }
         Some(TableHello {
-            bytes: self.bytes.get(..self.kept)?,
-            chains: self.chains,
-            rules: self.rules,
+            bytes: self.bytes.get(..mark.kept)?,
+            chains: mark.chains,
+            rules: mark.rules,
         })
     }
 }
 
-impl HelloRecord for FirstHello {
+impl HelloRecord for FirstMark {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
         self.staged = 0;
-        if self.kept != 0 {
-            return false;
-        }
         let Some(advertised) = advertised_locators(bytes, self.chains, self.rules) else {
             return false;
         };
         if !hello_advances_window(exit_on_first, advertised) {
             return false;
         }
-        let Some(room) = self.bytes.get_mut(..bytes.len()) else {
-            return false;
-        };
-        room.copy_from_slice(bytes);
         self.staged = bytes.len();
         true
     }

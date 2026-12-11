@@ -55,11 +55,13 @@ impl LookupSockets for Held {
         true
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
         while let Some(datagram) = INBOX.with(|inbox| inbox.borrow_mut().pop_front()) {
             let len = datagram.len().min(buffer.len());
             buffer[..len].copy_from_slice(&datagram[..len]);
-            on_datagram(&buffer[..len]);
+            if !on_datagram(&buffer[..len]) {
+                break;
+            }
         }
     }
 

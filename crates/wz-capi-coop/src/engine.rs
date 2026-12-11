@@ -8398,6 +8398,17 @@ fn sleep_us(us: u64) {
     os::sleep_ms(us.div_ceil(1_000));
 }
 
+/// [`sleep_us`] for a read's wait made with nothing of its session held (`direct`): in a simulated
+/// world whose idle waits spend its clock, a wait of that world, which the system's sleep moves
+/// not at all, so a read that sleeps between two looks would look again for good.
+fn sleep_idle(us: u64) {
+    #[cfg(all(test, feature = "std"))]
+    if crate::tests::sleeps_in_the_world(us) {
+        return;
+    }
+    sleep_us(us);
+}
+
 /// One of the session's own entities whose callback the program registered, as a row of the
 /// session's tables holds it: the tables' row keeps the entity's id, its key, the declaration its
 /// key is named by and what its retraction names, and this everything else the session knows of

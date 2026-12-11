@@ -1434,7 +1434,7 @@ title = "the image's rest row by row, each row derived (RAM)"
 design = "docs/size/steps/mcu-heap-over-pico.md"
 section = "4"
 status = "branch"
-branch = "mcuram-t2b-1211"
+branch = "mcuram-t2a3-1211"
 families = []
 cases = ["*"]
 owner = "mcuram"
@@ -1461,6 +1461,17 @@ into = ["D5-left"]
 families = []
 cases = ["*"]
 owner = "d5"
+
+[[step]]
+id = "heap-T5"
+title = "the static block of the sessions the program opens (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "not-started"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-T2"]
 
 [[step]]
 id = "heap-P1"
