@@ -160,6 +160,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
+    println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
@@ -330,6 +331,13 @@ fn main() {
     // its locks.
     if threads {
         println!("cargo:rustc-cfg=wz_behind_waiters");
+    }
+    // Where a droppable send dropped behind another sender on one of a session's faces may be
+    // dropped on every face instead, as the `held-publish-drop` policy says, each face is judged
+    // before any is sent: only where another thread's send can hold a face, and more than one face
+    // can be up.
+    if threads && takes_faces {
+        println!("cargo:rustc-cfg=wz_drops_whole");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read
     // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
