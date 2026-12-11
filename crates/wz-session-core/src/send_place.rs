@@ -575,7 +575,7 @@ struct PlaceState {
     stop: Option<FrameHead>,
     /// The chain kept for the sender that comes back for it (`PushDeadline::keeps_chain`): no
     /// other message is written on the place until that sender goes on with it or lets it go.
-    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     kept: Option<KeptChain>,
     /// How many messages the batch's frame holds: what is read of an open one
     /// (`SendPlace::open_messages`), and what the loss of a batch loses.
@@ -652,7 +652,7 @@ impl BatchLoss {
 /// with other bytes under the same name, as one that names its message afresh on each pass does
 /// once the way it names a key moved (a plan taken or forgotten, an advanced publisher's next
 /// number); the kept chain is then cut and the message sent as a chain of its own.
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
 #[derive(Debug, Clone, Copy)]
 struct KeptChain {
     sender: u64,
@@ -668,7 +668,11 @@ struct KeptChain {
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
 /// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
 /// once as its sender comes back.
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
 // Out of line: the chain that keeps its message and the return that asks for it each take the
 // digest, and the encode inlined at both cost more than the call.
 #[inline(never)]
@@ -696,11 +700,19 @@ fn message_digest(body: &dyn WireWrite) -> u64 {
 }
 
 /// The digest of no bytes (`message_digest`).
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
 const DIGEST_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// `digest` gone on over `bytes` (`message_digest`).
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
 fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(digest, |digest, byte| {
         (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -713,7 +725,7 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
 /// neither reads the bytes back nor rolls them back, as a fragment's window is
 /// (`crate::frame_encode::write_fragment`).
 #[cfg(all(
-    feature = "alloc",
+    feature = "tx-kept-chain",
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
     wz_data_send
@@ -725,7 +737,7 @@ struct MessageDigest {
 }
 
 #[cfg(all(
-    feature = "alloc",
+    feature = "tx-kept-chain",
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
     wz_data_send
@@ -1042,7 +1054,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                     wz_data_send
                 ))]
                 stop: None,
-                #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+                #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
                 kept: None,
                 #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
                 messages: 0,
@@ -1135,7 +1147,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
 
     /// Whether the place keeps a chain for `sender` (`KeptChain`): nothing else is written on
     /// it until that sender comes back.
-    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         self.state.kept.is_some_and(|kept| kept.sender == sender)
     }
@@ -1143,7 +1155,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// How many fragments of the chain the place keeps for `sender` left before the one that
     /// found no room (`KeptChain`), `None` where it keeps none for that sender: what extends a
     /// droppable message's wait, fragment by fragment (`PushDeadline::drop_wait_us`).
-    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         self.state
             .kept
@@ -1297,7 +1309,7 @@ impl PlaceState {
         {
             self.stop = None;
         }
-        #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         {
             self.kept = None;
         }
@@ -1649,7 +1661,7 @@ impl PlaceState {
             priority: self.limits.conduit_of(message.priority),
             reliable: message.reliable,
         };
-        #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+        #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body) {
             return answer;
         }
@@ -2115,7 +2127,7 @@ impl PlaceState {
     /// the stage lock the chain's pusher holds: no such wait is made under the place, so the
     /// chain gives way, and its sender, finding nothing kept, sends its message whole again, which
     /// loses nothing upstream's wait would not. `None` where no chain is kept.
-    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn resume_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
@@ -2217,7 +2229,7 @@ impl PlaceState {
                     // upstream's queue waiting for each fragment's batch until it
                     // (`io/zenoh-transport/src/common/pipeline.rs` @
                     // `// Wait for an available batch until deadline`).
-                    #[cfg(feature = "alloc")]
+                    #[cfg(feature = "tx-kept-chain")]
                     Reserved::NoRoom(_) if deadline.keeps_chain() => {
                         plan.back_to(&span);
                         self.kept = Some(KeptChain {
@@ -3341,7 +3353,7 @@ mod tests {
 
     /// A blocking chain of the sender named 7 whose second fragment finds no room, on a place
     /// with a 24-byte batch: kept, the first fragment alone left. What `LONG` is pushed by.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn keep_a_chain(place: &mut Place, socket: &Socket, conf: &TxQueueConf) {
         socket
             .rooms
@@ -3368,11 +3380,11 @@ mod tests {
     }
 
     /// The message the kept-chain tests push: a chain of several 24-byte fragments.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
 
     /// `bytes` pushed alone within `deadline`.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn push_by(
         place: &mut Place,
         socket: &Socket,
@@ -3391,7 +3403,7 @@ mod tests {
     /// is the same chain of a sender that names none, cut there and left to its caller. Turned
     /// red by a chain cut while its sender may come back, a kept chain another sender writes
     /// behind, or a return that begins the chain again or skips a number.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_kept_chain_goes_on_when_its_sender_comes_back() {
         let conf = waits(0);
@@ -3488,7 +3500,11 @@ mod tests {
     /// message's expiry, with the stop fragment at the number of the fragment that found none;
     /// the place is free behind it. Turned red by a spent return that keeps the chain again, or
     /// a cut that leaves the chain kept.
-    #[cfg(all(feature = "transport-fragmentation", feature = "tx-fragment-credit"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "tx-fragment-credit"
+    ))]
     #[test]
     fn a_kept_chain_whose_sender_spent_its_wait_is_cut_at_its_expiry() {
         use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
@@ -3540,7 +3556,7 @@ mod tests {
     /// back then finds nothing kept and sends its message as a chain of its own. Turned red by
     /// a kept chain that holds the place past every other sender's wait, or one a sender of
     /// another name goes on with.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_kept_chain_is_cut_by_a_blocking_sender_that_waited_it_out() {
         let conf = waits(0);
@@ -3604,7 +3620,7 @@ mod tests {
     /// and sends its message whole again. The CONTROL is the same message by a sender that holds
     /// no room, answered congested. Turned red by a reserved send answered congested behind a kept
     /// chain (`resume_chain`'s `reserved`).
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_kept_chain_gives_way_to_a_sender_that_holds_its_room() {
         let conf = waits(0);
@@ -3678,7 +3694,7 @@ mod tests {
     /// CONTROL is the same chain of a droppable sender that names none, cut at once. Red if
     /// `PushDeadline::keeps_chain` cuts a droppable chain its sender comes back for, if
     /// `FragmentPlan::yielded` miscounts, or if a spent droppable return reads as an expiry.
-    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_droppable_chain_is_kept_for_its_sender_until_its_wait_is_spent() {
         let conf = waits(0);
@@ -3801,7 +3817,7 @@ mod tests {
 
     /// A place that loses its batch lets go of the chain it kept, so the next sender is not
     /// answered congested behind it. Turned red by `lose_batch` that leaves the chain kept.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_place_that_loses_its_batch_lets_go_of_a_kept_chain() {
         let conf = waits(0);
@@ -3826,7 +3842,7 @@ mod tests {
     /// bytes, here one byte changed, digest otherwise, and a body that refuses its message
     /// digests as zero. Turned red by a lending build's digest that drops the bytes of one way of
     /// writing them, or one taken over the bytes' count alone.
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_message_is_digested_by_the_bytes_it_writes() {
         use super::{digest_on, message_digest, DIGEST_START};
@@ -3852,7 +3868,7 @@ mod tests {
     /// fragment where the build carries one, and the message leaves as a chain of its own, begun
     /// at the number after the cut, as many fragments as it makes alone. Turned red by a return
     /// told by its length alone, or not told at all (`KeptChain::digest` in `resume_chain`).
-    #[cfg(feature = "transport-fragmentation")]
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_kept_chains_sender_back_with_another_message_sends_it_as_its_own_chain() {
         const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";

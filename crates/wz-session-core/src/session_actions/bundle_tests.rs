@@ -10405,7 +10405,11 @@ mod room_ask {
     /// Turned red by a chain cut while its sender may still come back
     /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
     /// return that begins the chain again.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_blocking_chain_of_a_named_sender_is_kept_until_it_comes_back() {
         let blocking = crate::sample::QosLevel::from_parts(
@@ -10491,7 +10495,11 @@ mod room_ask {
     /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
     /// dispatch that reads the message's own droppability past the session's word, which makes
     /// the blocking return a drop that closes nothing.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
         let droppable = crate::sample::QosLevel::from_parts(
@@ -10567,7 +10575,11 @@ mod room_ask {
     /// The same put once there is room is a chain from its first fragment, at the first number.
     /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
     /// chain that left a fragment, or one that took a number it did not send.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
         for congestion in [
@@ -10617,7 +10629,11 @@ mod room_ask {
     /// for another's wait reads, so the chain it is kept is not held behind a send that waits on
     /// that chain. Turned red by an answer read off another sender's chain, or one that outlives
     /// the chain.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_kept_chain_is_told_for_its_sender_alone_and_until_it_leaves() {
         let blocking = crate::sample::QosLevel::from_parts(

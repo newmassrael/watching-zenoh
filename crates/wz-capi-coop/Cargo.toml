@@ -215,8 +215,10 @@ std = [
 # pico's single-threaded arm, every call runs on the thread that steps the session: the latches
 # count with no read-modify-write, an undeclaration waits for nothing, no read task starts, and a
 # program that calls one session from two threads at once orders those calls itself, as it does
-# on zenoh-pico's single-threaded arm.
-threads = []
+# on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
+# so it names itself and has a chain its link found no room for kept for it
+# (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
+threads = ["wz-session-core/tx-kept-chain"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
@@ -438,6 +440,7 @@ key-matching-listener = ["wz-session-core/key-matching-listener"]
 listen = [
     "wz-runtime-coop/listen",
     "wz-session-core/peer-row-pools",
+    "wz-session-core/tx-kept-chain",
 ]
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
@@ -807,7 +810,13 @@ face-send-places = []
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
 # transport object, which every C ABI over this engine shares.
-app-transport = ["wz-runtime-coop/app-link", "wz-session-core/app-link"]
+# The program's sends come back for the chains their link had no room for
+# (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
+app-transport = [
+    "wz-runtime-coop/app-link",
+    "wz-session-core/app-link",
+    "wz-session-core/tx-kept-chain",
+]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins
@@ -822,6 +831,7 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
+    "wz-session-core/tx-kept-chain",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of

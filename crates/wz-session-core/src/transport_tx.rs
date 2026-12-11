@@ -3511,7 +3511,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     // Asked only by the session's actions (`SessionLinkActions::keeps_chain_for`), which a build
     // has under its storage profile with unicast sessions.
     #[cfg(all(
-        feature = "alloc",
+        feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]
@@ -3534,7 +3534,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
     /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].
     #[cfg(all(
-        feature = "alloc",
+        feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]
