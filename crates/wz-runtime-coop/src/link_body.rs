@@ -18,7 +18,7 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
-#[cfg(feature = "room-promises")]
+#[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
@@ -380,7 +380,7 @@ impl<
     // permit drops; a datagram socket takes each datagram whole at its send, a driver with no
     // queue, whose promise is the trivial one. Each of the three is forwarded, or the trait's
     // defaults answer the body with the trivial promise.
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     #[inline(never)]
     fn try_reserve_room(&self, priority: Priority) -> Option<RoomPermit> {
         match self {
@@ -392,7 +392,7 @@ impl<
         }
     }
 
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     #[inline(never)]
     fn try_reserve_room_for(&self, class: Reliability, priority: Priority) -> Option<RoomPermit> {
         match self {
@@ -402,7 +402,7 @@ impl<
         }
     }
 
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     #[inline(never)]
     fn try_reserve_rooms_for(
         &self,

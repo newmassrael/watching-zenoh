@@ -244,7 +244,9 @@ link-pipeline = ["alloc", "session-unicast", "wz-session-core/link-pipeline"]
 # every sender that asks the link for room is answered past the frames promised, and the promise's
 # own frames, lent without asking, take them. What a publish that reaches all of its faces or none
 # asks of each face before it sends to any. Without it a stream link grants the trivial promise of
-# a driver with no queue, and no byte of the count is in the build.
+# a driver with no queue, and no byte of the count is in the build. The heap form's alone (`alloc`
+# without `session-slot`, the cfg `wz_room_promises` of build.rs): its permit shares the link's
+# count by reference, which the slot form, linking no heap, grants trivially.
 room-promises = ["alloc", "session-unicast"]
 
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,

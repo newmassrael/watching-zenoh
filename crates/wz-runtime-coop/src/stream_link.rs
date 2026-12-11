@@ -63,7 +63,7 @@ use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::records::TxLane;
-#[cfg(feature = "room-promises")]
+#[cfg(wz_room_promises)]
 use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
@@ -1872,7 +1872,7 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     use crate::atomic::{Arc, AtomicUsize};
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
@@ -1909,18 +1909,18 @@ mod tx_half {
         /// How many frames of room the link promised and the promises' permits hold
         /// ([`TxHold::promise`]): counted up under a hold, and down by a permit's drop, which may
         /// be on any thread and holds nothing of the link, and so is shared by count with it.
-        #[cfg(feature = "room-promises")]
+        #[cfg(wz_room_promises)]
         promised: Arc<AtomicUsize>,
     }
 
     /// The room a link promised for `frames` frames, given back as it drops.
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     struct Promised {
         count: Arc<AtomicUsize>,
         frames: usize,
     }
 
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     impl Drop for Promised {
         fn drop(&mut self) {
             self.count.fetch_sub(self.frames, Ordering::Release);
@@ -1943,7 +1943,7 @@ mod tx_half {
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
-                #[cfg(feature = "room-promises")]
+                #[cfg(wz_room_promises)]
                 promised: Arc::new(AtomicUsize::new(0)),
             }
         }
@@ -2039,13 +2039,13 @@ mod tx_half {
         }
 
         /// How many frames of room the link's promises hold now ([`TxHalf::promised`]).
-        #[cfg(feature = "room-promises")]
+        #[cfg(wz_room_promises)]
         pub(super) fn promised(&self) -> usize {
             self.half.promised.load(Ordering::Acquire)
         }
 
         /// Promise the room of `frames` frames, counted under this hold, until the permit drops.
-        #[cfg(feature = "room-promises")]
+        #[cfg(wz_room_promises)]
         pub(super) fn promise(&self, frames: usize) -> wz_session_core::link::RoomPermit {
             self.half.promised.fetch_add(frames, Ordering::Acquire);
             wz_session_core::link::RoomPermit::held(Promised {
@@ -3038,7 +3038,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // what the stream takes now. The frames the session holds lent count as they lie, since a
     // promise is room on the ring and not a turn of the session's. Where nothing is promised, and
     // on a link that has ended, the question is the ring's alone.
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     fn room_past_promises(&self, tx: &TxHold<'_, C>, lane: TxLane) -> bool {
         let promised = tx.promised();
         if promised == 0 {
@@ -3068,7 +3068,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
-        #[cfg(feature = "room-promises")]
+        #[cfg(wz_room_promises)]
         if !self.room_past_promises(&tx, lane) {
             return (RoomAnswer::at_once(LinkRoom::Congested), None);
         }
@@ -3192,7 +3192,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // handed over. A link that has ended promises room, as it answers room, so the send that
     // follows reports the end; a frame carried apart is promised its carriage's room as it stands,
     // its datagrams written as they are sent.
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn try_reserve_rooms_for(
         &self,
@@ -6985,7 +6985,7 @@ mod tests {
     /// lent without asking, takes the room promised, and the permit's drop gives the room back. The
     /// CONTROL is the same question before the promise, answered room. Turned red by a promise that
     /// holds nothing (`Self::room_past_promises` not asked), or one granted past the ring's room.
-    #[cfg(feature = "room-promises")]
+    #[cfg(wz_room_promises)]
     #[test]
     fn a_promise_of_room_holds_it_from_every_sender_that_asks() {
         let link = link();

@@ -356,7 +356,7 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
 /// a datagram link the trivial room of a socket that takes each datagram whole at its send: a
 /// promise past the stream's ring is refused. Turned red by a body that leaves the promise to the
 /// trait's defaults, the trivial permit for either link.
-#[cfg(feature = "room-promises")]
+#[cfg(wz_room_promises)]
 #[test]
 fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivial_room() {
     let (class, priority) = (Reliability::Reliable, Priority::DEFAULT);
