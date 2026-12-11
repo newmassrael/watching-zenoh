@@ -1582,12 +1582,13 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         });
     }
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
-    /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
-    /// whose token it may bind: an alive token answering a pending liveliness get is that get's,
-    /// its key written into `key` (`TokenLent::Token`), and any other token bound or unbound is
-    /// news for the liveliness subscribers, written into `news` (`TokenLent::News`). Nothing for a
-    /// declaration of another kind, a token whose interest a pending get names, and a face the
-    /// face table no longer holds.
+    /// the face's peer under one lookup of the face, which marks no write of the face's tables
+    /// (`MatchingRead::written`): every Declare is read here first and most carry no token, so the
+    /// record's own dispatch marks what it moved (`Self::dispatch_declare_record`). An alive token
+    /// answering a pending liveliness get is that get's, its key written into `key`
+    /// (`TokenLent::Token`), and any other token bound or unbound is news for the liveliness
+    /// subscribers, written into `news` (`TokenLent::News`). Nothing for a declaration of another
+    /// kind, a token whose interest a pending get names, and a face the face table no longer holds.
     #[cfg(feature = "liveliness")]
     pub(super) fn lend_token(
         &mut self,
@@ -1601,10 +1602,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.delivery.counts,
-            self.matching,
             &mut *self.faces,
             face,
-            true,
         );
         let app = &*self.app;
         let Some(face) = looked else {
@@ -1995,19 +1994,16 @@ pub(super) fn in_place_fallbacks(
     sum
 }
 
-/// The set of face `face` in `faces`, looked up to be handed out: counted as a write of the face's
-/// peer tables where the caller may change what its peer declared (`written`), and, for the tests,
-/// as a lookup either way (`counts`).
+/// The set of face `face` in `faces`, looked up to be handed out, which the tests count
+/// (`counts`). It marks no write of the face's peer tables (`MatchingRead::written`): a caller
+/// that moves what the write filters read of them marks it where it does (`ControlParts`).
+// The lifetime tells the tests' form, which lends `counts` too, whose lend is answered.
+#[cfg_attr(not(all(test, feature = "std")), allow(clippy::needless_lifetimes))]
 fn face_set<'f>(
     #[cfg(all(test, feature = "std"))] counts: &mut DispatchCounts,
-    matching: &MatchingRead,
     faces: &'f mut dyn FaceSets,
     face: HeldFace,
-    written: bool,
 ) -> Option<&'f mut FaceRow> {
-    if written {
-        matching.wrote();
-    }
     #[cfg(all(test, feature = "std"))]
     {
         counts.face_lookups += 1;
@@ -2210,16 +2206,13 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             app,
             #[cfg(all(test, feature = "std"))]
             delivery,
-            matching,
             ..
         } = &mut *self.state;
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
-            matching,
             faces,
             face,
-            false,
         )?;
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
@@ -2264,16 +2257,13 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             app,
             #[cfg(all(test, feature = "std"))]
             delivery,
-            matching,
             ..
         } = &mut *self.state;
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
-            matching,
             faces,
             face,
-            false,
         )?;
         let link = super::link_sets::face_link(set);
         let burst = sink.begin_burst();
@@ -2368,10 +2358,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         ) {
             Some(set) => {
                 let side = set.peer.subscribers_mut();
@@ -2405,10 +2393,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         );
         let app = &*self.state.app;
         let Some(face) = looked else {
@@ -2437,10 +2423,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         rows.next_in(&looked.peer)
     }
@@ -2462,10 +2446,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = looked
@@ -2495,10 +2477,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         wz_router_core::interceptor::keyexpr::resolve_governed_keyexpr_in(
@@ -2518,10 +2498,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let peer = &mut set.peer;
         peer.subscribers_mut()
@@ -2551,10 +2529,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         ) {
             Some(set) => {
                 let own =
@@ -2582,10 +2558,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set
@@ -2614,10 +2588,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
         // key gate, the row and the face's leg are read by the one admission.
@@ -2756,10 +2728,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         // As `Self::pin_request`: one lend of the peer's tables, read and written apart.
@@ -2799,10 +2769,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         );
         let Some(set) = looked else {
             return;
@@ -2851,10 +2819,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
-            &self.state.matching,
             &mut self.state.faces,
             face,
-            false,
         )?;
         let get = self
             .state
