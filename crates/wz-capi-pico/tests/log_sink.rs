@@ -291,6 +291,7 @@ fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
 /// record, or a record left in the ring past the open.
 #[cfg(feature = "peer")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     use wz_capi_pico::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
@@ -344,6 +345,7 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
     feature = "config-drive"
 ))]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};

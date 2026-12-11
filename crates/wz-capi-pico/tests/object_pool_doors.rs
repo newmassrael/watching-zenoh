@@ -22,6 +22,7 @@
     feature = "peer",
     feature = "config-limits",
     feature = "app-transport",
+    feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive"
@@ -295,7 +296,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         );
         let blocks = bytes - slots_only;
         assert!(
-            blocks >= 4 * 32 && blocks % 64 == 0,
+            blocks >= 4 * 32 && blocks.is_multiple_of(64),
             "four blocks of at least 32 bytes, each a multiple of 16: {blocks}"
         );
         // Bytes of payload are no count of blocks, and are refused rather than read as one.

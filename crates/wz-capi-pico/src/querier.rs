@@ -842,9 +842,11 @@ mod tests {
 #[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
+    use crate::session::z_querier_keyexpr;
+    #[cfg(feature = "link-tcp")]
     use crate::session::{
-        engine_held, listening_on_loopback, session_handle, z_close, z_querier_keyexpr,
-        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+        z_session_loan, z_session_loan_mut, z_session_move,
     };
 
     /// What `z_querier_keyexpr` lends is the key the querier's filter's row keeps, in the row's own
@@ -857,6 +859,7 @@ mod handle_tests {
     /// anywhere but the row's words or names no declaration, a lend that reads past a close
     /// (`QuerierHandle::loaned_keyexpr`), or a release that keeps its count (`release_querier`).
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_queriers_lent_key_lies_in_its_filters_row_and_its_block_holds_its_one_count() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.

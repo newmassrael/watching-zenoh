@@ -13,6 +13,7 @@
 //! defined here expands in its caller, where `test` may hold.
 
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -42,6 +43,14 @@ impl Tok<'_> {
     }
 }
 
+/// `Needs`: what a `cfg` asks of a package's features: sets of them, one of which must be on
+/// whole. One empty set asks nothing.
+pub type Needs = Vec<Vec<String>>;
+
+fn no_needs() -> Needs {
+    vec![vec![]]
+}
+
 /// What one source holds for a build that is not its package's test build.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RustScan {
@@ -65,6 +74,10 @@ pub struct RustScan {
     pub private: bool,
     /// whether every module the text loads is found where its name says ([`plain_mods`])
     pub plain_mods: bool,
+    /// what the `#![cfg]` of the text asks of its package's features ([`module_cfgs`])
+    pub own_cfg: Needs,
+    /// (name, what its `#[cfg]` asks) of each `mod name;`, in order
+    pub mod_cfgs: Vec<(String, Needs)>,
 }
 
 /// After the opening quote at `pos`: the end of the string (after its closing quote), or none
@@ -637,6 +650,134 @@ pub fn plain_mods(text: &str) -> bool {
     true
 }
 
+/// `_NEEDS_MOST`: a `cfg` that comes to more sets of features than this is read as asking nothing.
+const NEEDS_MOST: usize = 64;
+
+/// `_all_needs`: what every one of `parts` asks together.
+fn all_needs(parts: &[Needs]) -> Needs {
+    let mut out: BTreeSet<Vec<String>> = BTreeSet::from([vec![]]);
+    for part in parts {
+        let mut next = BTreeSet::new();
+        for a in &out {
+            for b in part {
+                let both: BTreeSet<&String> = a.iter().chain(b).collect();
+                next.insert(both.into_iter().cloned().collect());
+            }
+        }
+        out = next;
+        if out.len() > NEEDS_MOST {
+            return no_needs();
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// `_cfg_needs`: what a `cfg` predicate asks of the features: `feature = ".."`, and `all` and
+/// `any` of what this reads. Any other predicate (`not`, `test`, a target's) asks nothing, since
+/// it holds in some build whatever the features.
+fn cfg_needs(pred: &[Tok]) -> Needs {
+    if pred.len() == 2 && pred[0].is(Kind::Ident, "feature") && pred[1].kind == Kind::Str {
+        return vec![vec![pred[1].value.to_string()]];
+    }
+    let last = pred.len().saturating_sub(1);
+    if pred.len() < 3
+        || pred[0].kind != Kind::Ident
+        || !matches!(pred[0].value, "all" | "any")
+        || !pred[1].is(Kind::Punct, "(")
+        || matching(pred, 1) != Some(last)
+    {
+        return no_needs();
+    }
+    let mut parts: Vec<Needs> = vec![];
+    let mut depth = 0i32;
+    let mut start = 2;
+    for (j, t) in pred.iter().enumerate().skip(2) {
+        if j == last || (depth == 0 && t.is(Kind::Punct, ",")) {
+            if j > start {
+                parts.push(cfg_needs(&pred[start..j]));
+            }
+            start = j + 1;
+        } else if t.opens() {
+            depth += 1;
+        } else if t.closes() {
+            depth -= 1;
+        }
+    }
+    if pred[0].value == "all" {
+        return all_needs(&parts);
+    }
+    let any: BTreeSet<Vec<String>> = parts.into_iter().flatten().collect();
+    any.into_iter().collect()
+}
+
+/// `_module_cfgs`: (what the `#![cfg]`s at the top of a Rust text ask of its package's features,
+/// the name of each `mod name;` and what the `#[cfg]`s on it ask). A `mod` inside a bracket (an
+/// inline module's, a macro's) asks nothing here, and neither does one with a `#[path]`, whose
+/// file its name does not say.
+fn module_cfgs(text: &str) -> (Needs, Vec<(String, Needs)>) {
+    let toks = tokens(text, true);
+    let is = |at: usize, kind: Kind, value: &str| toks.get(at).is_some_and(|t| t.is(kind, value));
+    let mut own: Vec<Needs> = vec![];
+    let mut mods: Vec<(String, Needs)> = vec![];
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        if t.opens() {
+            depth += 1;
+        } else if t.closes() {
+            depth -= 1;
+        } else if t.is(Kind::Punct, "#") {
+            let mut asked: Vec<Needs> = vec![];
+            let mut placed = false;
+            let mut j = i;
+            while is(j, Kind::Punct, "#") {
+                let inner = is(j + 1, Kind::Punct, "!");
+                let at = if inner { j + 2 } else { j + 1 };
+                if !is(at, Kind::Punct, "[") {
+                    break;
+                }
+                let Some(close) = matching(&toks, at) else {
+                    break;
+                };
+                if is(at + 1, Kind::Ident, "cfg")
+                    && at + 2 < close
+                    && is(at + 2, Kind::Punct, "(")
+                    && matching(&toks, at + 2) == Some(close - 1)
+                {
+                    let needs = cfg_needs(&toks[at + 3..close - 1]);
+                    if !inner {
+                        asked.push(needs);
+                    } else if depth == 0 {
+                        own.push(needs);
+                    }
+                }
+                placed |= is(at + 1, Kind::Ident, "path");
+                j = close + 1;
+            }
+            let end = (j..toks.len().min(j + 12)).find(|&k| is(k, Kind::Punct, ";"));
+            if let Some((end, name)) = end.and_then(|e| Some((e, mod_decl(&toks[j..=e])?))) {
+                let needs = if depth == 0 && !placed {
+                    all_needs(&asked)
+                } else {
+                    no_needs()
+                };
+                mods.push((name, needs));
+                j = end + 1;
+            }
+            i = j.max(i + 1);
+            continue;
+        } else if t.is(Kind::Ident, "mod")
+            && toks.get(i + 1).is_some_and(|w| w.kind == Kind::Ident)
+            && is(i + 2, Kind::Punct, ";")
+        {
+            mods.push((toks[i + 1].value.to_string(), no_needs()));
+        }
+        i += 1;
+    }
+    (all_needs(&own), mods)
+}
+
 /// The text without its test-only items; none when it has none.
 pub fn without_test_items(text: &str) -> Option<String> {
     scan_parts(text).0
@@ -648,6 +789,7 @@ pub fn rust_scan(text: &str) -> RustScan {
     scan.free = kept.map(|k| crate::digest::hex(&Sha256::digest(k.as_bytes())));
     scan.private = private_module(text);
     scan.plain_mods = plain_mods(text);
+    (scan.own_cfg, scan.mod_cfgs) = module_cfgs(text);
     scan
 }
 

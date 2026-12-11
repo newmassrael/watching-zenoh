@@ -208,6 +208,12 @@ impl InterfaceRuns {
     fn allocated_bytes(&self) -> usize {
         wz_session_core::heap_account::vec_deque_bytes(&self.runs)
     }
+
+    /// How many stretches are held.
+    #[cfg(test)]
+    pub(crate) fn stretches(&self) -> usize {
+        self.runs.len()
+    }
 }
 
 /// Both directions of a flow, `A` then `B`.

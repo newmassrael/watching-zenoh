@@ -2106,20 +2106,30 @@ fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&st
 
 #[cfg(test)]
 mod open_persistence_tests {
+    use super::{open_flag, open_persistence, open_timeout, ConfigState, OpenPersistence, WhatAmI};
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+    // The locators' tests read `tcp/` locators, which only a build with the link takes.
+    #[cfg(feature = "link-tcp")]
     use super::{
-        dialled_endpoints, judged_endpoints, open_config, open_flag, open_persistence,
-        open_timeout, opened_group, ConfigState, OpenPersistence, WhatAmI, ZResult,
+        dialled_endpoints, judged_endpoints, open_config, opened_group, ZResult,
         Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     };
+    #[cfg(feature = "link-tcp")]
     use crate::endpoint::checked_endpoint;
-    use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_TRANSPORT_OPEN_FAILED};
+    #[cfg(feature = "link-tcp")]
+    use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
 
+    #[cfg(feature = "link-tcp")]
     const GOOD: &str = "tcp/127.0.0.1:7447";
+    #[cfg(feature = "link-tcp")]
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
+    #[cfg(feature = "link-tcp")]
     const UNKNOWN: &str = "vsock/2:7447";
     /// A config pair pico's reading refuses.
+    #[cfg(feature = "link-tcp")]
     const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
+    #[cfg(feature = "link-tcp")]
     const GROUP: &str = "udp/224.0.0.224:7447#iface=lo";
 
     /// An open told to go on past every locator it cannot open.
@@ -2130,6 +2140,7 @@ mod open_persistence_tests {
         connect_exit_on_failure: false,
     };
     /// An open told to fail on each.
+    #[cfg(any(feature = "link-tcp", feature = "device-requires"))]
     const EXITING: OpenPersistence = OpenPersistence {
         listen_exit_on_failure: true,
         connect_exit_on_failure: true,
@@ -2181,10 +2192,12 @@ mod open_persistence_tests {
         cfg
     }
 
+    #[cfg(feature = "link-tcp")]
     fn code(endpoint: &str) -> ZResult {
         checked_endpoint(endpoint).expect_err("the reading refuses it")
     }
 
+    #[cfg(feature = "link-tcp")]
     fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
         let cfg = config(entries);
         let open = open_config(&cfg).expect("a mode pico takes");
@@ -2302,6 +2315,7 @@ mod open_persistence_tests {
     /// The connect locators an open dials are those the reading takes, in the order pico tries
     /// them. Turned red by a filter that keeps a refused one or reorders them.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_dialled_locators_pass_over_those_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2320,6 +2334,7 @@ mod open_persistence_tests {
     /// with the code of the last. Turned red by an open that refuses the first it cannot read, or
     /// answers another's code.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_connect_locator_is_passed_over_and_the_last_is_answered_when_none_is_left() {
         let mixed = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2344,6 +2359,7 @@ mod open_persistence_tests {
     /// on the first it tries where it listens on nothing, and on the last where it listens.
     /// Turned red by a peer that goes on past it, or answers the other end's code.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
         let connects = [
             (Z_CONFIG_CONNECT_KEY, GOOD),
@@ -2376,6 +2392,7 @@ mod open_persistence_tests {
     /// no transport where it has none. Turned red by a listener refused or passed over the other
     /// way round.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
         let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
         assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
@@ -2388,6 +2405,7 @@ mod open_persistence_tests {
     /// a connect locator the reading refuses, or past a listen locator it refuses, and none beside
     /// a unicast listener. Turned red by a group read of a refused locator's place.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_group_is_read_past_the_locators_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GROUP),
@@ -2417,6 +2435,7 @@ mod open_persistence_tests {
     /// Turned red by a reading that counts the listen key's own value alone.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_second_listen_locator_is_refused() {
         // A key pico's open does not read, in the listen key's bucket.
         const MATE: u8 = 0x62;
@@ -2605,9 +2624,9 @@ mod open_config_tests {
 #[cfg(test)]
 mod read_open_tests {
     use super::{read_open, OpenRefused};
-    use crate::config::{
-        ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
-    };
+    #[cfg(feature = "link-tcp")]
+    use crate::config::Z_CONFIG_SESSION_ZID_KEY;
+    use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
     use crate::config_limits::Stated;
     use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_MODE};
 
@@ -2626,6 +2645,7 @@ mod read_open_tests {
     /// reading that keeps `scouts` from another config's locators, or reads it before the mode.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_reading_says_whether_the_open_scouts() {
         let scouts = |entries: &[(u8, &str)]| {
             let mut cfg = ConfigState::default();
@@ -2647,6 +2667,7 @@ mod read_open_tests {
     /// order: a mode pico has no role for before an id its reader cannot take, and that id before
     /// anything read after it. Turned red by a reading that judges the id before the mode.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_first_step_that_refuses_a_config_refuses_it() {
         let dial = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let zid = (Z_CONFIG_SESSION_ZID_KEY, "not-a-uuid");
@@ -3678,8 +3699,8 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 >;
 
 /// The regions of the build's shapes over the links of `S`: after each one's tables, the places
-/// its engine keeps beside them and the places of this ABI's handle and objects
-/// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
+/// its engine keeps beside them (`crate::session_places::engine_places`) and this ABI's places, so
+/// an open by one lays out no row. A build whose config
 /// states no limit opens every session by them; one whose config may lays every session out from
 /// its config at the open (`preset_plan`), and its tests hold that walk to them.
 #[cfg(any(wz_preset_regions, test))]
@@ -3688,7 +3709,7 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     Engine::open_regions_over::<S, PRESET_SHAPES>(
         limits,
         preset_layouts(&limits),
-        crate::object_slot::held_places(SessionPlace::LAYOUT),
+        crate::session_places::engine_places(),
     )
 }
 
@@ -3984,15 +4005,13 @@ const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::Pl
 }
 
 /// Where the rows of every open come from in a build whose config may state a limit: its config,
-/// laid out at the open, and after its rows this ABI's places, over whichever links the config
+/// laid out at the open, and after its rows the engine's places and this ABI's, over whichever links the config
 /// chose, whose cells the open reads off them. A config makes one plan, by one path, whatever it
 /// states: a limit stated lower lays out a smaller arena, and the preset's config the region the
 /// build would have laid out for it (`preset_region_tests`).
 #[cfg(not(wz_preset_regions))]
 const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
-    wz_capi_coop::arena::PlanFrom::config(
-        const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
-    )
+    wz_capi_coop::arena::PlanFrom::config()
 }
 
 #[cfg(test)]
@@ -4011,11 +4030,7 @@ mod preset_open_tests {
     /// which this ABI's places lie.
     #[cfg(not(wz_preset_regions))]
     fn walks_its_config(plan: PlanFrom<OpenBy>) -> bool {
-        matches!(
-            plan,
-            PlanFrom::Config(held)
-                if *held == crate::object_slot::held_places(super::SessionPlace::LAYOUT)
-        )
+        matches!(plan, PlanFrom::Config)
     }
 
     /// An open over the host's links reads the build's memory and plan: the host's fresh pages
@@ -4200,6 +4215,7 @@ mod preset_region_tests {
     /// in a build whose opens walk no plan, which refuse a session that selects another value.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listener_opens_under_each_held_publish_drop_the_build_allows() {
         use super::{z_session_drop, z_session_move};
         use wz_session_core::policy::HeldPublishDrop;
@@ -4373,6 +4389,7 @@ mod preset_region_tests {
     /// differs from the region's shape in a number the plan reads.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_listener_of_the_preset_reserves_the_arena_of_its_region() {
         use super::{
             engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
@@ -4412,7 +4429,7 @@ mod preset_region_tests {
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
     fn the_arena_one_pending_get_takes_measured() {
-        use super::{Engine, HostLinks, SessionPlace, PRESET_SHAPES};
+        use super::{Engine, HostLinks, PRESET_SHAPES};
         use wz_session_core::caps;
         use wz_session_core::limit_binding::LimitValue;
         use wz_session_core::limits::SESSION_LIMITS;
@@ -4435,7 +4452,7 @@ mod preset_region_tests {
             Engine::open_regions_over::<HostLinks, PRESET_SHAPES>(
                 limits,
                 preset_shapes(&limits, &opening_policy()),
-                crate::object_slot::held_places(SessionPlace::LAYOUT),
+                crate::session_places::engine_places(),
             )
         };
         let (at_build, one_fewer) = (regions(limits), regions(fewer));
@@ -4470,6 +4487,7 @@ mod preset_region_tests {
     #[cfg(feature = "peer")]
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
+    #[cfg(feature = "link-tcp")]
     fn the_arena_a_listening_session_opens_by_row_measured() {
         use super::{
             engine_ref, listener_shape, listening_on_loopback, session_handle, z_session_drop,
@@ -5011,9 +5029,9 @@ unsafe fn open_on_coop(
         Ok(drive) => drive,
         Err(refused) => return coop_open_refusal(&refused),
     };
-    // The open was asked for the handle's place, so it lent one; an engine that lent none is
-    // answered as an arena with no room for it, the session closed as the drive drops.
-    let Some(place) = drive.handle_place() else {
+    // The session keeps a place for its handle among this ABI's places; a session that lends
+    // none is answered as memory with no room for it, the session closed as the drive drops.
+    let Some(place) = drive.with_places((), crate::session_places::PicoPlaces::claim_handle) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
     let zid = drive.zid();
@@ -5051,15 +5069,13 @@ unsafe fn open_on_coop(
     let handle = handle.with_drive_thread(drive_thread);
     #[cfg(feature = "session-memory")]
     let handle = handle.with_memory(memory);
-    debug_assert!(place.bytes() >= SessionPlace::LAYOUT.size());
     let arena = engine_held(&handle).clone();
     *zs = z_owned_session_t {
-        // SAFETY: the arena lent the place for `SessionPlace::LAYOUT`, aligned as a span starts,
-        // to this handle alone, and it stands while the engine the tail beside it holds does; the
-        // tail is made there, beside the handle, and stays.
-        _val: SessionPlace::fill(place.as_ptr(), handle, |tail| {
-            SessionTail::write_at(tail, arena)
-        }) as *mut c_void,
+        // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span
+        // starts, once, to this handle alone, and it stands while the session's places do, so
+        // while the engine the tail beside it holds does; the tail is made there, and stays.
+        _val: SessionPlace::fill(place, handle, |tail| SessionTail::write_at(tail, arena))
+            as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
     // What `before` declares goes into the session before any link of it is opened; a refusal of
@@ -7162,6 +7178,7 @@ mod read_task_start_codes {
 /// program opens one: it opens with no peer, so a test of the cooperative engine needs no other
 /// node. Its owner lets go of it with `z_session_drop`.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 pub(crate) fn listening_on_loopback() -> z_owned_session_t {
     listening_on_loopback_with(|_| {})
 }
@@ -7169,6 +7186,7 @@ pub(crate) fn listening_on_loopback() -> z_owned_session_t {
 /// [`listening_on_loopback`] from a config `amend` wrote to before the open, as a program states
 /// what its session opens under, its limits among them.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 pub(crate) fn listening_on_loopback_with(
     amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
 ) -> z_owned_session_t {
@@ -7202,6 +7220,7 @@ pub(crate) fn listening_on_loopback_with(
     feature = "queryable",
     feature = "unstable-api"
 ))]
+#[cfg(feature = "link-tcp")]
 mod row_entity_id_tests {
     use super::*;
     use crate::abi::z_loaned_keyexpr_t;
@@ -7293,6 +7312,7 @@ mod row_entity_id_tests {
 }
 
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod session_place_tests {
     use super::*;
 

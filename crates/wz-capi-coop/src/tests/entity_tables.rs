@@ -351,7 +351,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
 #[test]
 fn a_listener_widens_no_row_of_the_one_table() {
     use wz_session_core::row_callback::Listener;
-    use wz_session_core::session_tables::{Presence, RowCallbacks, SubscriberCallback};
+    use wz_session_core::session_tables::{ListenerCallback, Presence, RowCallbacks};
     type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
     type Without = Listener<
         <Rows as RowCallbacks>::Subscriber,
@@ -360,7 +360,7 @@ fn a_listener_widens_no_row_of_the_one_table() {
         <Rows as RowCallbacks>::Queryable,
     >;
     assert_eq!(
-        core::mem::size_of::<SubscriberCallback<Rows>>(),
+        core::mem::size_of::<ListenerCallback<Rows>>(),
         core::mem::size_of::<Without>()
     );
 }

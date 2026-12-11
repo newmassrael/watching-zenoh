@@ -18,18 +18,24 @@
 // A closed session's publisher and querier, over a listening session.
 #![cfg(all(feature = "peer", feature = "query"))]
 
+#[cfg(feature = "link-tcp")]
 use std::ffi::{c_void, CString};
+#[cfg(feature = "link-tcp")]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "link-tcp")]
 use std::sync::{mpsc, Arc};
+#[cfg(feature = "link-tcp")]
 use std::thread::JoinHandle;
+#[cfg(feature = "link-tcp")]
 use std::time::Duration;
 
-#[cfg(not(feature = "multi-thread"))]
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
 use wz_capi_pico::session::{
     zp_read, zp_read_options_default, zp_read_options_t, zp_send_join,
     zp_send_join_options_default, zp_send_join_options_t, zp_send_keep_alive,
     zp_send_keep_alive_options_default, zp_send_keep_alive_options_t, zp_spin_once,
 };
+#[cfg(feature = "link-tcp")]
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_reply, z_closure_reply_move,
     z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_declare_querier,
@@ -38,16 +44,19 @@ use wz_capi_pico::{
     z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_querier_drop,
     z_querier_get, z_querier_loan, z_querier_move, z_session_drop, z_session_loan,
     z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_capi_pico::{zp_batch_flush, zp_batch_start, zp_batch_stop};
+#[cfg(feature = "link-tcp")]
 use wz_host_test_support::free_port;
 
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
+#[cfg(feature = "link-tcp")]
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
 
+#[cfg(feature = "link-tcp")]
 unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -73,11 +82,13 @@ unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
 /// `bool zp_spin_once(`), so a
 /// listener and a dialler on one thread never finish the dialler's handshake there either. Here
 /// the thread steps the listener with `zp_read` in that arm; the read task does in the other.
+#[cfg(feature = "link-tcp")]
 struct Listening {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(feature = "link-tcp")]
 impl Listening {
     fn on(port: u16) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -108,6 +119,7 @@ impl Listening {
     }
 }
 
+#[cfg(feature = "link-tcp")]
 impl Drop for Listening {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -121,19 +133,23 @@ impl Drop for Listening {
     }
 }
 
+#[cfg(feature = "link-tcp")]
 unsafe fn payload(text: &std::ffi::CStr) -> z_owned_bytes_t {
     let mut bytes: z_owned_bytes_t = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut bytes, text.as_ptr()), Z_OK);
     bytes
 }
 
+#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn ignore_reply(_reply: *mut z_loaned_reply_t, _ctx: *mut c_void) {}
 
+#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn count_drop(ctx: *mut c_void) {
     (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_closed_session_refuses_its_publisher_and_querier() {
     let _program = crate::programs::admit();
     unsafe {
@@ -238,6 +254,7 @@ fn a_closed_session_refuses_its_publisher_and_querier() {
 /// zenoh-pico's `_z_write` answers on the transport its close cleared, rather than success into a
 /// session that sends nothing. CONTROL: the same put before the close answers `Z_OK`.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
     let _program = crate::programs::admit();
     unsafe {
@@ -304,6 +321,7 @@ fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
 
 #[cfg(not(feature = "multi-thread"))]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_an_open_session() {
     let _program = crate::programs::admit();
     unsafe {
@@ -350,6 +368,7 @@ fn the_single_threaded_entry_points_answer_an_open_session() {
 
 #[cfg(not(feature = "multi-thread"))]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_single_threaded_entry_points_answer_a_closed_session() {
     let _program = crate::programs::admit();
     unsafe {

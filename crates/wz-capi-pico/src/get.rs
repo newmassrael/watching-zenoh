@@ -1983,7 +1983,7 @@ pub(crate) type IssueGet<'a> =
     dyn FnMut(&str, Option<TokenRef>, crate::session::Reply) -> Result<usize, Refusal> + 'a;
 
 // Its tests ask a session of the cooperative engine that listens.
-#[cfg(all(test, feature = "peer"))]
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -3357,6 +3357,7 @@ mod tests {
     /// twice or never.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_get_of_no_told_end_takes_no_place_and_hands_its_token_to_the_engine() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{

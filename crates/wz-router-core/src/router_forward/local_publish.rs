@@ -285,17 +285,16 @@ pub(super) fn defers(msg: &NetworkMessage) -> bool {
     let NetworkMessage::Push(push) = msg else {
         return false;
     };
-    if wz_session_core::declare_ext_qos::read_push_qos(push).congestion() == CongestionControl::Drop
-    {
-        return false;
-    }
+    // Whether the push is a Put whose payload is held in shared memory, false in a build without
+    // shm, so the function has one shape in every feature combination.
     #[cfg(feature = "transport-shm")]
-    if let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body {
-        if !wz_session_core::put_payload::shm_descriptors(put).is_empty() {
-            return false;
-        }
-    }
-    true
+    let in_shm = matches!(&push.body,
+        wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put)
+            if !wz_session_core::put_payload::shm_descriptors(put).is_empty());
+    #[cfg(not(feature = "transport-shm"))]
+    let in_shm = false;
+    wz_session_core::declare_ext_qos::read_push_qos(push).congestion() != CongestionControl::Drop
+        && !in_shm
 }
 
 /// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when

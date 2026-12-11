@@ -810,19 +810,20 @@ mod tests {
         VOLUME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The example volume's `.so`, built by the lane that runs these tests (it
-    /// is a workspace member and a `dev-dependency` of nothing, so Layer C1bv
-    /// builds it explicitly), or `None` with a LOUD note.
-    ///
-    /// A silent early return is a green test that proved nothing, so the absence
-    /// goes through [`crate::built_fixture::built_or_skip`]: a skip where nobody
-    /// owes the library, a FAILURE where Layer C1bv does (it sets
-    /// `WZ_EXAMPLE_CDYLIB_REQUIRE` beside the build). Open-debt item 776.
-    fn require_example() -> Option<PathBuf> {
-        crate::built_fixture::built_or_skip(
-            crate::built_fixture::cdylib("wz_volume_example"),
-            "run `cargo build -p wz-volume-example` (Layer C1bv does)",
-        )
+    /// The example volume's library, the test fixture of that name. Nothing links it, so what it is
+    /// built from is in no dep-info: its sources and its build script's are declared beside it.
+    fn example_volume() -> PathBuf {
+        wz_codegen_build::data_dir("crates/wz-volume-example");
+        wz_codegen_build::data_dir("crates/wz-cdylib-build");
+        wz_codegen_build::ensure_fixture("wz-volume-example")
+    }
+
+    /// The example plugin's library, declared as [`example_volume`]'s is.
+    fn example_plugin() -> PathBuf {
+        wz_codegen_build::data_dir("crates/wz-plugin-example");
+        wz_codegen_build::data_dir("crates/wz-plugin-abi");
+        wz_codegen_build::data_dir("crates/wz-cdylib-build");
+        wz_codegen_build::ensure_fixture("wz-plugin-example")
     }
 
     fn ts(time: u64) -> TimestampHint {
@@ -860,12 +861,7 @@ mod tests {
     /// plugin's own layout numbers).
     #[test]
     fn a_wz_plugin_so_is_not_accepted_as_a_volume() {
-        let Some(p) = crate::built_fixture::built_or_skip(
-            crate::built_fixture::cdylib("wz_plugin_example"),
-            "run `cargo build -p wz-plugin-example` (Layer C1bv builds it)",
-        ) else {
-            return;
-        };
+        let p = example_plugin();
         let err =
             DynamicVolume::load(&p).expect_err("a plugin .so must not load as a storage volume");
         assert!(
@@ -878,9 +874,7 @@ mod tests {
 
     #[test]
     fn the_real_example_loads_and_declares_itself() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let vol = DynamicVolume::load(&so).expect("the example volume loads");
         assert_eq!(vol.id(), "wzvol_example");
         assert!(!vol.version().is_empty());
@@ -889,9 +883,7 @@ mod tests {
 
     #[test]
     fn an_unconfigured_volume_is_volatile_and_hosts_nothing() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let vol = DynamicVolume::load(&so).expect("loads");
         // FORCE the unconfigured state rather than assume it: another leg may
@@ -922,9 +914,7 @@ mod tests {
 
     #[test]
     fn a_refusing_configure_is_an_error_that_names_the_volume() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let vol = DynamicVolume::load(&so).expect("loads");
         let err = vol
@@ -939,9 +929,7 @@ mod tests {
 
     #[test]
     fn the_configured_volume_round_trips_through_the_abi_and_is_durable() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let dir = tempfile::tempdir().expect("tempdir");
         let vol = DynamicVolume::load(&so).expect("loads");
@@ -1019,9 +1007,7 @@ mod tests {
 
     #[test]
     fn the_encoding_and_zid_round_trip_across_the_boundary() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let dir = tempfile::tempdir().expect("tempdir");
         let vol = DynamicVolume::load(&so).expect("loads");
@@ -1062,9 +1048,7 @@ mod tests {
 
     #[test]
     fn a_delete_crosses_the_abi_and_does_not_come_back() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let dir = tempfile::tempdir().expect("tempdir");
         let vol = DynamicVolume::load(&so).expect("loads");
@@ -1108,9 +1092,7 @@ mod tests {
     /// the fixture uid-independent — root can write into a read-only directory.
     #[test]
     fn a_put_the_volume_refuses_is_reported_and_not_served() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         let _guard = volume_guard();
         let dir = tempfile::tempdir().expect("tempdir");
         let vol = DynamicVolume::load(&so).expect("loads");
@@ -1145,9 +1127,7 @@ mod tests {
     /// than asking the mechanism under test to vouch for itself.
     #[test]
     fn the_volumes_own_counters_confirm_the_host_called_through_the_vtable() {
-        let Some(so) = require_example() else {
-            return;
-        };
+        let so = example_volume();
         // The counters are process-global, so the DELTA is only this leg's while
         // no other leg is putting. The lock is what makes the delta a measurement.
         let _guard = volume_guard();

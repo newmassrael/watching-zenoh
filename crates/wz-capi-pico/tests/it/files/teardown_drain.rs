@@ -20,6 +20,7 @@
 //! acceptor to rejoin: it is this crate too, and it rejoins no message past pico's
 //! `FRAG_MAX_SIZE` as its build states it, exactly as pico drops one.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread"))]
 
 use std::collections::HashMap;

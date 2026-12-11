@@ -49,6 +49,7 @@ use up_protocol::{
         PushBody, ResponseBody,
     },
 };
+use wz_session_core::ext_admit::ChainRules;
 use wz_session_core::network_message::admit_frame_payload_lending;
 use wz_session_core::parse_error::InboundParseError;
 
@@ -142,9 +143,9 @@ fn empty_put() -> Vec<u8> {
 }
 
 /// wz's answer on a frame of `bytes`: the number of records a participant may act on, or its
-/// refusal.
+/// refusal, by the build's chain rules, the ones a reader with no session judges by.
 fn wz_admits(bytes: &[u8]) -> Result<usize, InboundParseError> {
-    admit_frame_payload_lending(bytes).map(|messages| messages.len())
+    admit_frame_payload_lending(ChainRules::BUILD, bytes).map(|messages| messages.len())
 }
 
 /// `message` when upstream read it out of all of its bytes, else how many bytes it left in `reader`.

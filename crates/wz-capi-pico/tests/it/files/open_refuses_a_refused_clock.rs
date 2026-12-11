@@ -9,6 +9,7 @@
 //! succeeds, which is the control. Each open runs in a child process of this test binary,
 //! because the variable is the process's: set in this one, it would refuse the clock of every
 //! test running beside it.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     any(

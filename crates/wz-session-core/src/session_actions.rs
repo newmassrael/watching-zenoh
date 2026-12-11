@@ -10248,16 +10248,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the transport deleted on another link and not yet taken by this one. Read only, so a
     /// driver that services the session only when something is due can ask it at every input.
     pub fn out_of_band_owed(&self) -> bool {
-        if self.core.out_of_band.staged() {
-            return true;
-        }
+        self.core.out_of_band.staged() || self.transport_deletion_owed()
+    }
+
+    /// Whether the transport was deleted on another link and this one has not taken it yet; a
+    /// build without multilink has no other link. The mutex is taken only when nothing is staged.
+    fn transport_deletion_owed(&self) -> bool {
         #[cfg(feature = "transport-multilink")]
-        if self.transport_deleted()
-            && !R::with_mutex_mut(&self.link.transport_deletion_taken, |taken| *taken)
         {
-            return true;
+            self.transport_deleted()
+                && !R::with_mutex_mut(&self.link.transport_deletion_taken, |taken| *taken)
         }
-        false
+        #[cfg(not(feature = "transport-multilink"))]
+        {
+            false
+        }
     }
 
     /// R311kc — initiator-side InitAck params admission, the dispatcher

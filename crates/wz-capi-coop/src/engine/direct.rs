@@ -2086,6 +2086,9 @@ struct LegRefused {
     /// Refused for want of room by a writer that may not wait for it, and not by the link
     /// (`refused_for_room`): the face is not excluded for it.
     for_room: bool,
+    /// Refused by a link whose sends had ended, its writer gone: the face's replay is given up and
+    /// the link left to its receive (`Session::leg_refused`).
+    ended: bool,
 }
 
 /// What the session's reader gives up of a leg whose entries `left` of `entries` its link had
@@ -2111,6 +2114,7 @@ fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> 
             .any(|index| replayed & (1 << index) != 0 && fails_whole(index)),
         whole_refused: fails_whole(first),
         for_room: true,
+        ended: false,
     })
 }
 
@@ -2178,6 +2182,8 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 whole: fails_whole,
                 whole_refused: fails_whole,
                 for_room: false,
+                // A write that finds the link's writer gone closes its sends.
+                ended: !actions.sends_open(),
             });
         }
     }
@@ -12935,6 +12941,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &mut live.0;
+        // A link whose sends ended under the write is told nothing more, and is not ended here:
+        // its receive ends it once it has read what its peer sent before its end, which an end
+        // asked of it now would lose.
+        if refused.ended {
+            core.ended_at_write(at);
+            return;
+        }
         let excluded = !refused.whole_refused && !refused.for_room && core.excluded_at_write(at);
         let place = refused
             .row

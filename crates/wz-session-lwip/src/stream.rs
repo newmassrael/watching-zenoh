@@ -395,6 +395,7 @@ mod tests {
         tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved, tcp_write,
     };
     use wz_link_lwip::lwip_test_link;
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
     use wz_runtime_coop::erased_socket::OneStream;
     use wz_runtime_coop::session_drive::LinkProto;
 

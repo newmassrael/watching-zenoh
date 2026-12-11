@@ -708,3 +708,29 @@ No byte or instruction figure marked [estimate] has been measured. Whether every
 filter is fixed in D6.1's commit to the tests Miri runs. The Windows and kernel forms of
 `RawLock` take the hand-off the same way. Zephyr's kernel lock keeps its own hand-off (a
 `k_mutex`'s release gives it to its highest waiter); D6 changes how it is reached, not its body.
+
+## 13. What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build. Gone from the source, so in: `SessionTurns`,
+`InTurns`, `TURN_LOOK_MS` (D6.2's deletes), `ManyThreads`, `HostMutex`, `wz_value_locks` (D6.5a),
+`wz_round` (D6.5b), `OneThreadLock` (D6.6); the kernel's mutex is `RawMutex`'s third body
+(`KernelLock`, 4.1.1); the seat is a mark of the session's state under its lock, waited for on the
+condition paired with it (`crates/wz-capi-coop/src/engine/seat.rs`, D6.3).
+
+Left: D6.4, the side tables under the monitor. The session's planes each lie in a place of their own,
+reached by a handle apart from the session's lock (`PlacedRef`: the link rooms, the query plane, the
+face plane, the declaration watches; `engine.rs`), where 4.2 holds them under the session's one
+monitor. Which of them keeps a lock of its own is read at D6-L1's start, plane by plane.
+
+**Why the cells stand.** The platform cells (sessions 1,054 B and transport 699 against 158 and 0)
+and the driver's tasks cell (1,058 against 5) hold the lock and wait bodies of those places and the
+conversions of the waits' time units, which zenoh-pico does in one mutex and its clock in
+milliseconds. The units are step irb-R1's (`docs/size/readings/inlined-runtime-bytes.md` 6), which
+this lane holds too; the locks are D6.4's.
+
+| step | change | deletes | test, red when | estimate (api) |
+|---|---|---|---|---|
+| D6-L1 | D6.4: each plane's place read under the session's monitor, the plane's own lock gone where every reader of the plane holds the monitor | the planes' own locks and their take and release bodies | the planes' existing tests, unchanged; a test that a plane read beside a hold of the session takes no lock of its own (red when the plane's lock is kept: a counting lock reads a take) | 200 to 800 |
+
+Order: after irb-R1 (the waits' units), so the bodies D6-L1 reads are the ones R1 leaves; each
+plane is read for a reader outside the monitor before its lock goes, and kept where one is found.

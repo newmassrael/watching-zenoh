@@ -28,6 +28,7 @@
 //! ```text
 //! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "os-host",
     feature = "peer",

@@ -17,6 +17,7 @@
 
 // A peer's get asks the admin space of the session it dialled; the sessions are driven by the
 // program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",

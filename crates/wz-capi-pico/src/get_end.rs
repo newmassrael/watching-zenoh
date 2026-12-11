@@ -1381,6 +1381,7 @@ mod tests {
     /// end twice or never (`ToldReply`'s drop).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_told_get_is_told_what_its_engine_made_of_it_as_its_callback_goes() {
         use crate::object_slot::Kind;
         use crate::session::{
@@ -1511,6 +1512,7 @@ mod tests {
     /// drop. Turned red by a body that takes a place for a told get, or a session that lays one out.
     #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_told_query_and_a_told_snapshot_take_no_place() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{

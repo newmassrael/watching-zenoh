@@ -47,13 +47,14 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 13 follow: the identity and the home paths a commit would
+# Checks 5 to 14 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
 # a sibling, that the fleet's planner reads the plan the commit carries, that no
-# test leg counts its tests by hand, and that every generated file under out/**
-# still states the digest of the documents it is generated from.
+# test leg counts its tests by hand, that every generated file under out/**
+# still states the digest of the documents it is generated from, and that the
+# pico ABI crate's `pinning-lock` names every feature of the crate.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
@@ -569,13 +570,15 @@ fi
 # sibling without inserting its own directory first ran when called the one way
 # and failed with ModuleNotFoundError when called the other. The gate reads the
 # index (`':'`), so it grades what this commit carries, in about 3 s; a commit
-# that stages no module of scripts/lib pays nothing.
-staged_lib_py=$(_staged_matching '^scripts/lib/[^/]+\.py$') || exit 1
+# that stages no module of scripts/lib and no workflow pays nothing. A workflow is
+# read for its sparse checkouts: one that leaves out a module its scripts import
+# ends that job at its first line, on the runner only.
+staged_lib_py=$(_staged_matching '^(scripts/lib/[^/]+\.py|\.github/.+\.ya?ml)$') || exit 1
 if [[ -n "$staged_lib_py" ]]; then
     sibling_rc=0
     python3 -I scripts/lib/sibling_import_path_gate.py --check ':' || sibling_rc=$?
     if (( sibling_rc )); then
-        echo "  Put the line before the import and stage the module again." >&2
+        echo "  Do what each finding says and stage the file again." >&2
         exit 1
     fi
 fi
@@ -635,6 +638,26 @@ if [[ -n "$staged_codegen" ]]; then
     python3 -I scripts/lib/out_source_hash_gate.py --check ':' || source_hash_rc=$?
     if (( source_hash_rc )); then
         echo "  Regenerate out/** with the pinned SCE and stage what it writes." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 14: a pinning repository's lock reaches every feature (2026-12-11) ─
+# grades: index-content
+#
+# A repository that pins wz builds its own pico C library over wz-capi-pico, and
+# every one of those builds is refused while the crate's `pinning-lock` misses a
+# feature of the crate. No build of wz's own reads that list, so a commit that
+# adds a feature and not its line passes everything here: on 2026-12-10 one did,
+# and Layer C0, which reads the list after the landing, named it among two dozen
+# other red legs. The STAGED manifest is read (`':'`), in well under a second;
+# a commit that stages neither it nor the reader pays nothing.
+staged_pinning=$(_staged_matching '^(crates/wz-capi-pico/Cargo\.toml|scripts/lib/capi_library_build\.py)$') || exit 1
+if [[ -n "$staged_pinning" ]]; then
+    pinning_rc=0
+    python3 -I -B scripts/lib/capi_library_build.py --check ':' || pinning_rc=$?
+    if (( pinning_rc )); then
+        echo "  Hold pinning-lock in crates/wz-capi-pico/Cargo.toml to the features named above." >&2
         exit 1
     fi
 fi

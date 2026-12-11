@@ -491,6 +491,22 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE INSTRUCTION COUNTS ON ANY MACHINE (`bx --command pico-opcount`, `pico-compare.sh opcount`): the runs of
+# `pico-opprofile` read off a machine shared with other work, so that the lanes that wait on a count do not wait
+# for the measurement machine. callgrind counts instructions and not time, and valgrind gives the program a CPU
+# and a CPUID of its own, so a neighbour moves no count by being there; what it can move is the clock the runs
+# are paced by, and opcount runs a late trial again and takes no late run (THE COUNT ON ANY MACHINE in the
+# script). So it holds no machine alone, asks for no quiet and does not tolerate `measure`: it never takes the
+# measurement machine from a timed run. `needs` names the tools of its build and its counter. `artifacts` brings
+# back the run's record, per-op.tsv and report, which `scripts/host-bench/opcount_agree.py` reads two of: the
+# same tree on two machines (`--host` each), every cell within its tolerance, is the test that the count does not
+# depend on the machine (docs/pico-perf-matrix.md 3.1). The timed measurements, the parity and the latency, stay
+# held alone above.
+[commands.pico-opcount]
+run = "bash scripts/pico-compare.sh opcount"
+needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
+artifacts = ["target/pico-compare/opcount-last"]
+
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
@@ -685,6 +701,16 @@ capabilities = ["userns-netns"]
 # play's own, over the CAP_NET_RAW that userns-netns already gives.
 needs = ["bwrap"]
 
+# Layer FM, the pinned judge of every manifest under docs/formal: `bx --command formal-models`. The
+# judge gives TLC and Apalache the memory of the cgroup it runs in (`formal models --memory auto`),
+# so it sizes itself to what bx grants and states its need as a range, not as a learned peak: the
+# floor is this repository's peak of one task, which the build of the pinned sce-codegen the run
+# starts with needs (a grant of 2498MB ended it there), and the want is what the judge took on its
+# own on a 32GB machine: a heap of 10815MB and 5408MB off it.
+[commands.formal-models]
+run = "env WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
+memory = { floor_mb = 8192, want_mb = 16384 }
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
@@ -709,6 +735,8 @@ needs = ["bwrap"]
 # between actions bx cannot declare.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
+# The codegen oracle links libxml2 through pkg-config: a machine without them fails its build.
+packages = ["pkg-config", "libxml2-dev"]
 inputs = [
     ".cargo/**",
     ".gitmodules",
@@ -724,6 +752,22 @@ inputs = [
     "xtask/**",
 ]
 outputs = ["out/**"]
+
+# The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
+# revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
+# the judge refuses a module written at another revision. The inputs are the document and what it
+# includes, the pinned SCE the generator is built from and the scripts the run sources; the outputs
+# are the generated modules alone, the configurations beside them being written by hand.
+[actions.formal-transport-models]
+run = "bash scripts/formal/regen-transport-models.sh"
+inputs = [
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/**",
+    "sources/**",
+    "vendor/**",
+]
+outputs = ["docs/formal/transport/TransportChart*.tla"]
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision of each family they name (the pico
@@ -832,6 +876,26 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
+# THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
+# the register rendered, a function of deploy/size_register.toml alone, written whole on every
+# landing. A lane commits the register and never the view, so two lanes that change different rows
+# of the register do not meet in the view, and a conflict there is settled by deriving it again on
+# the merged tree (bx RFC 0024, 4.5a). The inputs are the register and the files the run reads: the
+# gate, the two modules it imports for the run and the memory table its hold reads; the gate's
+# selftest runs this command in a copy holding only them. No `when`: the register is always there,
+# and the kept result answers a candidate whose inputs main already derived.
+[actions.size-view]
+run = "python3 -I scripts/lib/size_register_gate.py --write-view"
+inputs = [
+    "deploy/size_register.toml",
+    "scripts/lib/size_register_gate.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["docs/size/README.md"]
+cache = true
+
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -889,6 +953,8 @@ local = "never"
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
 # `abi-file` writes, so the order has one direction. `regen-codegen` is not derived:
 # `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
+# `size-view` writes the size register's view whole; it reads nothing another derive writes and
+# nothing reads what it writes, so it has no order with them.
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
 # cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
@@ -927,7 +993,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets"]
+derive         = ["abi-file", "file-round", "test-sets", "size-view"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

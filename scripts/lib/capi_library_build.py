@@ -8,7 +8,13 @@ definitions (docs/design/capi-library-shipping.md section 5).
 
     capi_library_build.py --print --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
                           [--with-config NAME]... PRESET...
+    capi_library_build.py --check [:|REV:]
     capi_library_build.py --selftest
+
+`--check` holds the ABI crate's `pinning-lock` (`LOCK_AGGREGATE`) to the crate's own features, read
+off its manifest: the checkout's, the index's (`:`, the pre-commit hook) or a commit's (`REV:`, the
+pre-push hook's gate 1h on the commit for main). A feature the list misses refuses every library a
+pinning repository builds, and a build of wz's own never reads the list.
 
 `--print` prints the build: the cargo command on the first line, as one shell-quoted line, then one
 `NAME=value` line for each limit and policy the presets give (`WZ_LIMIT_*`, `WZ_POLICY_*`), which the
@@ -40,12 +46,14 @@ ABI crate's `pinning-lock` (`LOCK_AGGREGATE`), or a `pinning-lock` that misses a
 crate, since its lock would miss what that feature brings; a package of the library's graph whose
 version is not the one `crates/Cargo.lock` resolves, since the library is wz's only when its graph
 is; and a package wz patches (`[patch.crates-io]`) in the graph, which a dependency's patches do not
-reach. Exit 0 on success, 2 on a refusal.
+reach. Exit 0 on success, 1 on a finding of `--check`, 2 on a refusal.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -61,11 +69,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule and the library's graph)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
+from git_tree import Fixture, git  # noqa: E402  (a repository for the selftest)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
 #: The ABI crate a pinning repository's library is built over.
 ABI_CRATE = "wz-capi-pico"
+#: The manifest of that crate, whose features table `--check` reads.
+ABI_MANIFEST = f"crates/{ABI_CRATE}/Cargo.toml"
 #: The profile of the library, which `NOSTD_CONFIG` defines.
 PROFILE = "capi-nostd"
 NOSTD_CONFIG = CRATES / ".cargo" / "capi-nostd.toml"
@@ -146,6 +157,36 @@ def aggregate_findings(table: Mapping[str, list[str]]) -> list[str]:
     out += [f"{ABI_CRATE}'s {LOCK_AGGREGATE} names {', '.join(foreign)}, which is no other feature of the "
             "crate"] if foreign else []
     return out
+
+
+def manifest_findings(text: str) -> list[str]:
+    """`aggregate_findings` of the ABI crate's manifest `text`; a features table that cannot be read
+    is a finding."""
+    try:
+        table = nondefault_feature_legs_gate.manifest_features(text)
+    except ValueError as err:
+        return [f"{ABI_MANIFEST}: {err}"]
+    return aggregate_findings(table)
+
+
+def abi_manifest(root: pathlib.Path, spec: str | None) -> str:
+    """The text of `ABI_MANIFEST` under `root`: the checkout's, or, for a `spec` that ends in a colon,
+    what git holds there (`:` the index, `REV:` a commit)."""
+    if spec is None:
+        return (root / ABI_MANIFEST).read_text(encoding="utf-8")
+    if not spec.endswith(":"):
+        raise Refusal(f"--check {spec}: names neither the index (:) nor a commit (REV:)")
+    return run(["git", "show", f"{spec}{ABI_MANIFEST}"], root)
+
+
+def check(root: pathlib.Path, spec: str | None) -> int:
+    findings = manifest_findings(abi_manifest(root, spec))
+    for finding in findings:
+        print(f"  capi-library-build FAIL: {ABI_MANIFEST}: {finding}", file=sys.stderr)
+    if findings:
+        return 1
+    print(f"  capi-library-build OK: {ABI_CRATE}'s {LOCK_AGGREGATE} reaches every other feature of the crate")
+    return 0
 
 
 def lock_feature_findings(pkg: Mapping, key: str, abi_table: Mapping[str, list[str]]) -> list[str]:
@@ -495,10 +536,26 @@ def selftest() -> int:
                {**table, LOCK_AGGREGATE: ["a", "b", "default", LOCK_AGGREGATE]})[0]
            and "has no feature" in aggregate_findings({"a": []})[0]
            and len(lock_feature_findings(names_it, "abi", {**table, "c": []})) == 1)
-    abi_manifest = (CRATES / ABI_CRATE / "Cargo.toml").read_text("utf-8")
-    expect(f"{ABI_CRATE}'s own {LOCK_AGGREGATE} reaches every other feature of the crate "
-           f"({aggregate_findings(nondefault_feature_legs_gate.manifest_features(abi_manifest))})",
-           aggregate_findings(nondefault_feature_legs_gate.manifest_features(abi_manifest)) == [])
+    whole = f'[features]\ndefault = ["a"]\na = []\n{LOCK_AGGREGATE} = ["a"]\n'
+    grown = whole.replace("a = []\n", "a = []\nmodel = []\n", 1)
+    expect("a manifest is judged by its features table, and one no reader reads is a finding",
+           manifest_findings(whole) == [] and "misses model" in manifest_findings(grown)[0]
+           and ABI_MANIFEST in manifest_findings("[features]\na = 3\n")[0])
+    with Fixture() as repo:
+        first = repo.commit({ABI_MANIFEST: whole})
+        (repo.root / ABI_MANIFEST).write_text(grown, encoding="utf-8")
+        in_tree = [abi_manifest(repo.root, spec) == grown for spec in (None, ":", f"{first}:")]
+        git(repo.root, "add", "--", ABI_MANIFEST)
+        expect("the checkout, the index and a commit are each read on their own",
+               in_tree == [True, False, False] and abi_manifest(repo.root, ":") == grown
+               and abi_manifest(repo.root, f"{first}:") == whole)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+            codes = [check(repo.root, ":"), check(repo.root, f"{first}:")]
+        expect("the check ends 1 and names the feature where the list misses one, 0 where it does not",
+               codes == [1, 0] and "misses model" in said.getvalue())
+        expect("a place that is neither the index nor a commit, and a commit that does not exist, are refused",
+               refused(lambda: abi_manifest(repo.root, "HEAD"), "neither the index")
+               and refused(lambda: abi_manifest(repo.root, "nosuchrev:"), "git show"))
     expect("the command builds the crate's library by wz's profile and configurations, for the target",
            argv == ["cargo", "build", "--manifest-path", "/p/Cargo.toml", "-p", "pinned-lib", "--lib", "--locked",
                     "--profile", PROFILE, "--config", str(pathlib.Path("/w/a.toml")),
@@ -531,6 +588,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="The build of a pinning repository's pico C library (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--print", action="store_true")
+    mode.add_argument("--check", nargs="?", const="", metavar=":|REV:")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--manifest-path", type=pathlib.Path)
     ap.add_argument("--crate")
@@ -540,6 +598,12 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check is not None:
+        try:
+            return check(ROOT, args.check or None)
+        except (Refusal, OSError) as err:
+            print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
+            return 2
     if not (args.manifest_path and args.crate and args.target and args.presets):
         ap.error("--print takes --manifest-path, --crate, --target and one preset or more")
     try:

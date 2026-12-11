@@ -23,7 +23,9 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 | `seams.json` | The seams manifest (`sce-formal-seams.v1`): the Rust body of each seam, the limit it is built with, and the changes of it the proof must refuse. |
 
 Each is written from the work tree's root with the document's path relative to it, so no path of a
-machine enters a module.
+machine enters a module. The chart's modules of both variants are written together by
+`bx --action formal-transport-models` (`scripts/formal/regen-transport-models.sh`), with the
+sce-codegen of the pinned SCE, in the commit that moves the pin.
 
 ## The bounds, and why each is small enough
 

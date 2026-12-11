@@ -431,13 +431,11 @@ mod tests {
                                 continue;
                             };
                             own.fold(&rows.returned);
-                            for at in 0..ROWS {
+                            for (at, slot) in rows.slots.iter().enumerate() {
                                 if own.holds(at) {
                                     continue;
                                 }
-                                let slot = rows.slots[at]
-                                    .try_lock()
-                                    .expect("a row read as not lent is free");
+                                let slot = slot.try_lock().expect("a row read as not lent is free");
                                 own.lend(at);
                                 mine.lend(at);
                                 claimed.push((at, slot));

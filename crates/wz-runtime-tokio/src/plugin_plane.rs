@@ -421,17 +421,8 @@ impl PluginsSink for PluginsSinks<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::example_plugin;
     use wz_session_core::json5::parse;
-
-    /// The example plugin's library, built by Layer C1bp before these run. Its
-    /// absence is a skip where nobody owes it and a failure under that lane's
-    /// `WZ_EXAMPLE_CDYLIB_REQUIRE` (open-debt item 776).
-    fn example_so() -> Option<PathBuf> {
-        crate::built_fixture::built_or_skip(
-            crate::built_fixture::cdylib("wz_plugin_example"),
-            "run `cargo build -p wz-plugin-example` (Layer C1bp does)",
-        )
-    }
 
     fn section(text: &str) -> PluginsConfig {
         PluginsConfig::from_section(&parse(text).expect("json5")).expect("a section")
@@ -449,9 +440,7 @@ mod tests {
     /// upstream never records and would leave running.
     #[test]
     fn the_section_starts_keeps_and_stops_a_library_plugin() {
-        let Some(so) = example_so() else {
-            return;
-        };
+        let so = example_plugin();
         let so = so.display().to_string();
         let mut plane = DynamicPluginPlane::default();
 
@@ -499,9 +488,7 @@ mod tests {
     /// to refuse. A malformed reserved member is refused before it can land.
     #[test]
     fn a_running_library_plugin_refuses_to_be_edited_in_place() {
-        let Some(so) = example_so() else {
-            return;
-        };
+        let so = example_plugin();
         let so = so.display().to_string();
         let mut plane = DynamicPluginPlane::default();
         let new = parse(r#"{ key: 1 }"#).unwrap();
@@ -573,9 +560,7 @@ mod tests {
     /// nothing; without the search the first apply would be that control.
     #[test]
     fn a_plugin_named_without_a_path_is_found_in_the_search_dirs() {
-        let Some(so) = example_so() else {
-            return;
-        };
+        let so = example_plugin();
         let dir = so
             .parent()
             .expect("a built library has a directory")

@@ -82,6 +82,8 @@ use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::sink::SampleRef;
 
+// The places an ABI keeps in a session's region and the rows they ask the session's plan for.
+mod abi_places;
 pub mod cancellation;
 pub mod decl_watch;
 mod declare_request;
@@ -112,6 +114,7 @@ pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
 pub mod test_groups;
+pub use abi_places::{AbiPlaces, KindRows, NoPlaces, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
@@ -127,7 +130,7 @@ pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use entity_place::{keeps_place, CacheChunks, EntityPlace, PlaceLender};
+pub use entity_place::CacheChunks;
 pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
@@ -580,7 +583,8 @@ impl MadeLiveliness for LivelinessSink {
     }
 }
 
-/// A callback set an engine of this port takes: each callback what the engine asks of it.
+/// What an ABI states to an engine of this port: each callback what the engine asks of it, and
+/// the places the ABI keeps of its own in each session's region.
 pub trait EngineCallbacks:
     wz_session_core::callbacks::AbiCallbacks<
         Sample: PortSample,
@@ -589,17 +593,9 @@ pub trait EngineCallbacks:
     > + Send
     + Sync
 {
-}
-
-impl<
-        A: wz_session_core::callbacks::AbiCallbacks<
-                Sample: PortSample,
-                Liveliness: PortLiveliness,
-                Reply: PortReply,
-            > + Send
-            + Sync,
-    > EngineCallbacks for A
-{
+    /// The tables of the ABI's own the session's region holds, laid out after the session's own
+    /// rows and reached through the session alone ([`AbiPlaces`]).
+    type Places: AbiPlaces;
 }
 
 /// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine
@@ -613,6 +609,12 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Queryable = QueryableSink;
     type Reply = ReplyCallback;
     type DeclWatch = DeclWatchSink;
+}
+
+// Every object of an ABI over the port's set is held where the ABI holds it, none in a session's
+// region.
+impl EngineCallbacks for PortCallbacks {
+    type Places = NoPlaces;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine

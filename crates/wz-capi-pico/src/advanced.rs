@@ -2998,6 +2998,7 @@ mod tests {
     /// or keeps its place past its undeclare.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_publisher_lies_in_a_place_of_its_session() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -3067,6 +3068,7 @@ mod tests {
     /// by one that reads none of it.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_adv_key_a_peer_aborts_on_is_refused_only_by_the_gate() {
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
@@ -3136,6 +3138,7 @@ mod tests {
     /// assertion; a queryable whose keep of the place is never let go of reds the second.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_cached_publishers_cache_is_data_of_its_place() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -3192,6 +3195,7 @@ mod tests {
     /// (`time_grammar` in `ze_declare_advanced_publisher`).
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_cached_publishers_cache_reads_time_by_its_sessions_policy() {
         use crate::session::{
             listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
@@ -3248,6 +3252,7 @@ mod tests {
     /// a count of the engine of its own, or an undeclare that leaves one held.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_publisher_holds_its_engine_through_its_place_alone() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -3341,6 +3346,7 @@ mod tests {
     /// takes one twice.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_sequenced_block_numbers_puts_and_deletes_from_one_counter() {
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
@@ -3398,6 +3404,7 @@ mod tests {
     /// mode's test in the job's run, or by a periodic beacon held back until the first sample.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
         use crate::session::{
             listening_on_loopback_with, z_session_drop, z_session_loan, z_session_move,
@@ -3514,6 +3521,7 @@ mod tests {
     /// release the bytes.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_publisher_over_lent_bytes_keeps_its_depth_there_and_gives_them_back_at_its_undeclare() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3602,6 +3610,7 @@ mod tests {
     /// the library's, or a release called for bytes never lent.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn lent_bytes_a_declaration_refuses_are_released_before_it_answers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3712,6 +3721,7 @@ mod tests {
     /// the clock on another holder of the session's time than its publishers read.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_history_clock_door_stamps_the_sessions_publishers() {
         use crate::history_storage::zext_session_set_history_clock;
         use crate::session::{
@@ -3807,6 +3817,7 @@ mod tests {
     /// its undeclare, or runs in the background with a closure the close does not wait for.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_lies_in_a_place_of_its_session() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -3943,6 +3954,7 @@ mod tests {
     /// or a table planned without a share for a subscriber.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_holds_a_share_of_its_sessions_table_until_its_undeclare() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
@@ -4025,6 +4037,7 @@ mod tests {
     /// that runs no job again.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_recovering_advanced_subscribers_place_goes_back_with_its_job() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -4116,6 +4129,7 @@ mod tests {
     /// by an entity whose name keeps the place, which the close then never gives back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_background_subscribers_place_goes_back_with_the_close() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -4205,6 +4219,7 @@ mod tests {
     /// A kept part that keeps a count of the engine beside the lender's reds the first assertion.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_reaches_its_engine_through_its_place() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -4266,6 +4281,7 @@ mod tests {
     /// (the test hangs).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_miss_listener_keeps_its_subscribers_place_until_it_goes() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -4358,6 +4374,7 @@ mod tests {
     /// closure the close does not let go of, or one taken on a closed session.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_background_publisher_detections_closure_lies_in_its_row_until_the_close() {
         use crate::session::{
             listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
@@ -4450,6 +4467,7 @@ mod tests {
     /// (`first_not_ended`).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_undeclared_after_its_sessions_close_answers_closed() {
         use crate::session::{
             listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
@@ -4761,6 +4779,7 @@ mod tests {
     /// the place's own span, or an undeclare that does not release the bytes.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_subscriber_over_lent_bytes_holds_back_there_and_gives_them_back_at_its_undeclare() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4862,6 +4881,7 @@ mod tests {
     /// library's, a release called for bytes never lent, or a closure not consumed.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
