@@ -13,7 +13,8 @@
 //!
 //! The store is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
-//! `MAX_PENDING_REPLIES` replies held one after another. A link that owes dispatches no Request
+//! `MAX_PENDING_REPLIES` replies held one after another, and none where no reply may be held. A
+//! link that owes dispatches no Request
 //! until it owes none, so the store holds what is left of one callback's replies, so one reply of any size the session allows is always held where
 //! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
 //! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
@@ -36,8 +37,18 @@ type HeldBytes = [u8; {
     // array and nothing else.
     let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
     let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-    payload + head
+    held_bytes(caps::MAX_PENDING_REPLIES, payload + head)
 }];
+
+/// The bytes the replies held share where `pending` replies may be held at once, each at most
+/// `one_reply` bytes: one reply's, none where none may be held.
+const fn held_bytes(pending: usize, one_reply: usize) -> usize {
+    if pending == 0 {
+        0
+    } else {
+        one_reply
+    }
+}
 
 /// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
 /// length among it.
@@ -418,7 +429,22 @@ mod tests {
     #[test]
     fn the_held_bytes_hold_one_reply_of_the_largest_the_session_sends() {
         let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-        assert_eq!(HELD_REPLY_BYTES, caps::MAX_REPLY_PAYLOAD_BYTES + head);
+        let one = caps::MAX_REPLY_PAYLOAD_BYTES + head;
+        assert_eq!(HELD_REPLY_BYTES, held_bytes(caps::MAX_PENDING_REPLIES, one));
+        assert_eq!(held_bytes(1, one), one, "CONTROL: one reply may be held");
+        assert_eq!(
+            held_bytes(3, one),
+            one,
+            "replies held share one reply's bytes"
+        );
+    }
+
+    /// A session whose limits hold no pending reply keeps no bytes for one: the store holds
+    /// nothing it could ever be handed. Turned red by bytes sized by the reply alone
+    /// (`held_bytes` ignoring `pending`).
+    #[test]
+    fn the_held_bytes_are_none_where_no_reply_may_be_held() {
+        assert_eq!(held_bytes(0, 288), 0);
     }
 
     /// A store made in a box, as the engine's place makes it.

@@ -3107,8 +3107,10 @@ mod handshake_records {
         );
     }
 
-    /// The OpenSyn's echoed cookie, which the admission checks. Its lease is taken by neither
-    /// build as it is read: only an admitted OpenSyn gives one.
+    /// The OpenSyn's echoed cookie, which the admission checks, kept by the accepting role alone:
+    /// a build without it has no place for one, and admits no OpenSyn. Its lease is taken by
+    /// neither build as it is read: only an admitted OpenSyn gives one. Turned red by a dial-only
+    /// build whose guard admits an OpenSyn (`cookie_valid` reading a cookie nobody kept).
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_peer_open_syn_cookie_is_kept_only_with_the_accepting_role() {
@@ -3119,8 +3121,15 @@ mod handshake_records {
         actions
             .handle_inbound(&open_syn)
             .expect("the OpenSyn decodes in either build");
-        let kept = actions.fact_inbound_opensyn_cookie(|slot| slot.is_some());
-        assert_eq!(kept, ACCEPTS, "the echoed cookie");
+        #[cfg(feature = "session-unicast-accept")]
+        assert!(
+            actions.fact_inbound_opensyn_cookie(|slot| slot.is_some()),
+            "the echoed cookie"
+        );
+        assert!(
+            !actions.cookie_valid(),
+            "an OpenSyn no InitAck of this session answered opens nothing"
+        );
         assert!(
             actions.fact_peer_open_lease_ms(|slot| slot.is_none()),
             "no lease is taken from an OpenSyn that was only read"

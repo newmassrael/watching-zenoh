@@ -583,6 +583,7 @@ const HANDSHAKE_LANE: Priority = Priority::Control;
 /// OpenSyn admitted after it: no nonce is minted there, and the slot says that an accept is
 /// pending, so the configured cookie admits one OpenSyn per InitAck and none after the
 /// establishment (the admission spends the slot as it spends a nonce).
+#[cfg(feature = "session-unicast-accept")]
 const FIXED_COOKIE_PENDING: u64 = 0;
 
 /// `SessionLinkActions::peer_sync_bits`: this node accepted the link.
@@ -1346,6 +1347,7 @@ pub struct HandshakeFacts {
     /// two slots model the same wire field on opposite sides of
     /// the handshake — one slot per role keeps the dispatch
     /// unambiguous.
+    #[cfg(feature = "session-unicast-accept")]
     pub inbound_opensyn_cookie: Option<SessionBytes<COOKIE_MAX>>,
     /// R311y578 — the NEGOTIATED protocol patch level for this session
     /// (zenoh `TransportConfigUnicast::patch`). Seeded at
@@ -1706,6 +1708,7 @@ fact_doors! {
     fact_inbound_peer_zid => handshake.inbound_peer_zid: Option<SessionZid>,
     fact_remote_peer_zid => handshake.remote_peer_zid: Option<SessionZid>,
     fact_peer_whatami => handshake.peer_whatami: Option<u8>,
+    #[cfg(feature = "session-unicast-accept")]
     fact_inbound_opensyn_cookie => handshake.inbound_opensyn_cookie: Option<SessionBytes<COOKIE_MAX>>,
     fact_cookie_nonce => cookie_nonce: Option<u64>,
     #[cfg(feature = "session-extauth")]
@@ -4205,6 +4208,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         peer_whatami: None::<u8>,
                         inbound_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_zid: None::<SessionZid>,
+                        #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         awaiting_open_ack: false,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
@@ -18152,7 +18156,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // hold of the facts.
             self.with_facts(|f| {
                 f.handshake.inbound_cookie = None;
-                f.handshake.inbound_opensyn_cookie = None;
+                #[cfg(feature = "session-unicast-accept")]
+                {
+                    f.handshake.inbound_opensyn_cookie = None;
+                }
                 // R2782 — a reopen awaits no OpenAck until its own OpenSyn is out;
                 // one left standing would admit a stray OpenAck into the new
                 // handshake.
@@ -19741,6 +19748,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// out and no OpenSyn has been admitted since), and the OpenSyn's cookie is exactly the
     /// configured one, an absent cookie reading as an empty one. Nothing is decoded: the
     /// acceptor holds the state the cookie would have carried.
+    #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
         let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
         if !pending {
@@ -19781,6 +19789,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// executed any dynamic check).
     pub fn cookie_valid(&self) -> bool {
         self.note_action(|t| t.cookie_valid_check = t.cookie_valid_check.saturating_add(1));
+        // A build without the accepting role keeps no echo, and no OpenSyn opens a session in it.
+        #[cfg(feature = "session-unicast-accept")]
         if self.fixed_cookie() {
             return self.fixed_cookie_echoed();
         }
@@ -19789,7 +19799,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// `cookie_valid` under `handshake-cookie = stateless`: the OpenSyn echoes the cookie this
     /// node minted for this handshake (`accept-cookie`).
-    #[cfg(feature = "accept-cookie")]
+    #[cfg(all(feature = "accept-cookie", feature = "session-unicast-accept"))]
     fn minted_cookie_echoed(&self) -> bool {
         // Defensive: any missing material rejects. A well-formed handshake
         // populates every slot before this guard runs. Each slot is read in
@@ -19835,8 +19845,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// A build without the stateless acceptor (`accept-cookie`) minted no cookie, so no echo is
-    /// one it minted; its accepts are all held (`Self::fixed_cookie`) and never ask this.
-    #[cfg(not(feature = "accept-cookie"))]
+    /// one it minted; its accepts are all held (`Self::fixed_cookie`) and never ask this. A build
+    /// without the accepting role holds no accept to ask it for.
+    #[cfg(not(all(feature = "accept-cookie", feature = "session-unicast-accept")))]
     fn minted_cookie_echoed(&self) -> bool {
         false
     }
