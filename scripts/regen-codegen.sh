@@ -40,5 +40,6 @@ echo "regen-codegen: regenerating out/** via xtask (codegen SSOT)"
 # build is not incremental and so is the one a compiler cache serves.
 cargo run --release --manifest-path xtask/Cargo.toml -- regen
 
-echo "regen-codegen: done. Changed under out/:"
-git status --porcelain -- out/ || true
+# No list of what changed: asking git for one reads the tree's ignore and attribute files, which
+# what is generated does not depend on, and a run under bx names its own changes.
+echo "regen-codegen: done"
