@@ -851,6 +851,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."leg_output.py"]
+mem_mb = 512
+where = "local"
+
+[tool."leg_output.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."logic_census_coverage_gate.py"]
 mem_mb = 512
 where = "local"
