@@ -336,7 +336,8 @@ publish-statements = []
 # `publish-statements`, which it takes: sent on the link of each node it names and on no other, and
 # to the session's own subscribers only where it names the session. Without it the options hold no
 # set, so no publish names one and an engine has none to refuse. Off by default, as upstream zenoh
-# restricts a write by its locality alone; named by the cooperative engine's `publish-targets`.
+# restricts a write by its locality alone; turned on through `wz-capi-port`'s `publish-targets`,
+# whose refusals of a set name it, so the two are on together wherever the port is built.
 publish-targets = ["publish-statements"]
 
 # `filter-room`: bytes a write filter's row keeps for the C ABI that declared its entity, asked for

@@ -1368,11 +1368,11 @@ publication-options = [
 # `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, one write to a set of nodes,
 # all of them or none, the session's own among them where the set names it. A build without it
 # refuses a set with `ZEXT_ERR_UNSUPPORTED`, by the sized-struct rule, and holds no code of it.
-# The set is a statement of the publish (`wz-session-core`'s `publish-targets`), which the
+# The set is a statement of the publish (`wz-capi-port`'s `publish-targets`), which the
 # cooperative engine judges and sends with its `publish-targets`, selected here.
 publication-targets = [
     "publication-options",
-    "wz-session-core/publish-targets",
+    "wz-capi-port/publish-targets",
     "wz-capi-coop?/publish-targets",
 ]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live

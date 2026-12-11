@@ -858,9 +858,11 @@ impl<'a> PublishOptions<'a> {
             Some(PublishStatement::AtomicTx)
         } else if self.target_peer.is_some() {
             Some(PublishStatement::TargetPeer)
-        } else if self.target_nodes().is_some() {
-            Some(PublishStatement::TargetNodes)
         } else {
+            #[cfg(feature = "publish-targets")]
+            if self.target_nodes.is_some() {
+                return Some(PublishStatement::TargetNodes);
+            }
             None
         }
     }
@@ -889,6 +891,7 @@ pub enum PublishStatement {
     TargetPeer,
     /// The nodes a publish is addressed to, all of them or none
     /// ([`PublishOptions::target_nodes()`]).
+    #[cfg(feature = "publish-targets")]
     TargetNodes,
 }
 

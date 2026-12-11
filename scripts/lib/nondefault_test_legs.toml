@@ -4157,6 +4157,11 @@
 "wz-capi-port:tests:::33190ba2" = "wz-capi-port|hook|tests::|"
 "wz-capi-port:tests:::33190ba2 column-sides" = ""
 
+# A publish addressed to a set of nodes (`publish-targets`): the refusals of a set an engine does
+# not address and of one it could not reach whole, named and read apart.
+"wz-capi-port:tests:::a443a241" = "wz-capi-port|hook|tests::|"
+"wz-capi-port:tests:::a443a241 publish-targets" = ""
+
 # A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
 # advanced subscriber's host and the Rust API make and a build without them never does: the
 # rest lent from what the key keeps, the anchor that outlives the key, and what the key keeps

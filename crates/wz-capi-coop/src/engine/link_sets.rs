@@ -262,9 +262,7 @@ pub(super) fn refused_of_publish(
             return Err(StatementNotHonoured::TargetPeer);
         }
         #[cfg(not(feature = "publish-targets"))]
-        if opts.target_nodes().is_some() {
-            return Err(StatementNotHonoured::TargetNodes);
-        }
+        StatementNotHonoured::of_nodes(opts)?;
         Ok(())
     }
     #[cfg(not(any(
