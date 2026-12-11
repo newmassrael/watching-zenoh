@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session is laid out as declared with its state first, and the lookup table holds 136 B less, so MCU session RAM falls.
+'''
+changes = '''
+- refactor(wz-capi-coop): Lay the session out as declared, state first.
+- refactor(wz-capi-coop): Look a node up in a transmit slot.
+- refactor(wz-capi-coop): Hold a look's begin and step out of line.
+- refactor(wz-capi-coop): Dial a found node through the one dial body.
+'''
+verification = '''
+- size-verdict 412db383c0 vs 4ad2d0d946: nostd -78, api -452, pdef -999 (Session layout alone was +7 api; with T5a the bundle shrinks every image). Worker ran coop drop/let_go/router/look/walk_lookup tests, pico preset_region, clippy in several forms; offset_of(state)==0 const assert.
+'''
+carry = '''
+- None.
+'''
