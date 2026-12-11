@@ -17519,13 +17519,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
     /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
     /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
-    /// ([`Self::end_link`] for this link alone). A link whose gate is closed already was told,
-    /// by this or by the machine's own close, or was lost: it is told nothing again.
+    /// ([`Self::end_link`] for this link alone). A link whose session says nothing at its end
+    /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
+    /// same. A link whose gate is closed already was told, by this or by the machine's own close,
+    /// or was lost: it is told nothing again.
+    // Out of line: two callers, each made again for every link set, share this one copy.
+    #[inline(never)]
     pub fn tell_link_end(&self, reason: CloseReason) {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
-        self.send_close_with_reason(reason);
+        // What is staged leaves ahead of the end whether a Close follows it or not, as the Close's
+        // own send drains it first (`Self::send_close_with_reason`).
+        #[cfg(feature = "transport-batching")]
+        self.flush_open_batch();
+        #[cfg(feature = "codec-close")]
+        if self.params.tx_queue.tells_its_end {
+            self.write_close_on_this_link(reason as u8);
+        }
+        #[cfg(not(feature = "codec-close"))]
+        let _ = reason;
         self.link.tx.transport_available.close();
     }
 

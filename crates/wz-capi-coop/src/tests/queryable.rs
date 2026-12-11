@@ -169,10 +169,7 @@ fn a_finals_qos_extension_follows_the_sessions_wire_dialect() {
         for (dialect, carries) in [(WireDialect::Zenoh, true), (WireDialect::Pico, false)] {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(crate::CoopConfig {
-                wire_dialect: dialect,
-                ..sim.config()
-            });
+            let engine = sim.open(sim.config().spoken_in(dialect));
             declare(&engine, "demo/fq/**", move |engine, query, row| {
                 reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
             });

@@ -354,8 +354,10 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
 
 /// A stream link promises through the body the room its ring holds, until the permit drops, and
 /// a datagram link the trivial room of a socket that takes each datagram whole at its send: a
-/// promise past the stream's ring is refused. Turned red by a body that leaves the promise to the
-/// trait's defaults, the trivial permit for either link.
+/// promise past the stream's ring is refused, and while the promise holds a frame lent with none
+/// is refused its room, which the promise's own frame is lent; a datagram link lends either as
+/// any. Turned red by a body that leaves the promise to the trait's defaults, the trivial permit
+/// for either link, or a promise's frame lent through the stream's plain lend.
 #[cfg(wz_room_promises)]
 #[test]
 fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivial_room() {
@@ -374,6 +376,13 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
         BoxedLinkDriver::try_reserve_room_for(&*link, class, priority).is_none(),
         "no frame past the two promised"
     );
+    assert!(
+        BoxedLinkDriver::tx_lend(&*link, 16, priority).is_none(),
+        "a frame with no promise is lent none of the room promised"
+    );
+    let lent = BoxedLinkDriver::tx_lend_promised(&*link, 16, priority)
+        .expect("the promise's frame is lent its room");
+    BoxedLinkDriver::tx_slot_abort(&*link, lent.grant.slot);
     drop(two);
     assert!(
         BoxedLinkDriver::try_reserve_room(&*link, priority).is_some_and(|room| room.is_held()),
@@ -388,6 +397,9 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
             .is_some_and(|room| !room.is_held()),
         "a datagram link promises the trivial room"
     );
+    let lent = BoxedLinkDriver::tx_lend_promised(&*link, 16, priority)
+        .expect("a datagram link lends a promise's frame as any");
+    BoxedLinkDriver::tx_slot_abort(&*link, lent.grant.slot);
     // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
     unsafe { place.assume_init_drop() };
 }

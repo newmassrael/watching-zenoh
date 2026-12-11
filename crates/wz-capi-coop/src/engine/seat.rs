@@ -77,6 +77,12 @@ impl SeatMark {
             task_reads: 0,
         }
     }
+
+    /// Whether a reader sits in the seat.
+    #[cfg(wz_told_at_once)]
+    pub(crate) const fn seated(&self) -> bool {
+        self.seated
+    }
 }
 
 /// The session's lock as the seat takes it: the lock whose state holds the seat's mark and, in a

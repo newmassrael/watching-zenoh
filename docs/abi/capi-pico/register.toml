@@ -1060,6 +1060,65 @@ now with ZEXT_TRANSFER_PUT_LATER; it is asked for again after the next poll, and
 puts one dropped for congestion again at its next drive.
 '''
 
+[[revision]]
+revision = 66
+major = 1
+records = ["link-cause-resync", "transfer-endpoint-answers", "transfer-endpoint-decides", "transfer-endpoint-judges"]
+summary = '''
+A link's cause can be ZEXT_LINK_CAUSE_RESYNC (6): the session ended the link to tell its peer its
+declarations again over the next link, a change of them having found no room on the link that its
+sender, the session's reader or a callback on it, could not wait for. A program reads a kind its
+header does not name as ZEXT_LINK_CAUSE_OTHER.
+
+A receiver's answer to an offer is one of a closed table of results: accepted, no_room, busy,
+unsupported, invalid_size and invalid_parameter, the words a transfer protocol's results name. The
+end of a receiver of a message sent says the one it answered in zext_transfer_endpoint_event_t's
+answer, a zext_transfer_answer_t (ZEXT_TRANSFER_ANSWER_*, NONE where it answered none the protocol
+names), a byte the struct held reserved. A refused receiver still ends ZEXT_TRANSFER_END_REFUSED;
+the answer is its cause.
+
+A program may judge each transfer offered that there is room for: zext_transfer_endpoint_options_t
+grows to 88 bytes with decides and decide_ms (0 the default, 500), an endpoint whose options set
+decides tells ZEXT_TRANSFER_EVENT_OFFERED with the place the transfer holds and asks set, and the
+program answers with zext_transfer_endpoint_admit, a zext_transfer_answer_t
+(ZEXT_TRANSFER_ANSWER_*) and the room for no_room. Nothing is answered until it does; past
+decide_ms the sender is told the receiver is busy. A transfer of a protocol with no offer is told
+with asks 0 and received.
+
+A program may judge each message received whole before its sender is told it is there:
+zext_transfer_endpoint_options_t grows to 96 bytes with judges and judge_ms (0 the default, 500),
+an endpoint whose options set judges tells ZEXT_TRANSFER_EVENT_RECEIVED with asks set, and the
+program answers with zext_transfer_endpoint_judge and a zext_transfer_abort_reason_t:
+ZEXT_TRANSFER_ABORT_REASON_NONE keeps the message, BROKEN, LEASE or GONE rejects it, it fails
+ZEXT_TRANSFER_FAILURE_REJECTED and its sender is told the protocol's value of that reason. Until it
+does the message is lent and not given back, and its end is not answered; past judge_ms it fails
+ZEXT_TRANSFER_FAILURE_LEASE and its sender is told the reason lease. zext.h gains the pointer types
+of zext_transfer_endpoint_admit and zext_transfer_endpoint_judge.
+'''
+
+[[revision]]
+revision = 67
+major = 1
+records = ["transfer-endpoint-continues", "transfer-endpoint-not-held"]
+summary = '''
+An endpoint keeps a quiet time unless its ids go on from a former one's:
+zext_transfer_endpoint_options_t grows to 104 bytes with continues and a reserved word (zero).
+With continues 0, the default, an endpoint puts nothing of the messages it sends, and takes
+nothing it hears for an answer to them, for three times lease_ms since it is first told the
+time; a message
+sent meanwhile waits, and zext_transfer_endpoint_get_next_due says to poll at once and then when the
+quiet time is over. With continues nonzero, first goes on from the ids a former endpoint of the
+node sent under and it sends at once. zext_transfer_endpoint_new_in also refuses with
+ZEXT_ERR_CONFIG_INVALID_VALUE an end_ms times ends past a lease_ms not 0, and a decide_ms or
+judge_ms the program judges by past it.
+
+The table of a transfer protocol's results gains not_held, the result a receiver answers the end of
+a transfer whose message it does not hold whole: ZEXT_TRANSFER_ANSWER_NOT_HELD (7). It replaces the
+first refusing result the description happened to list, so the answer no longer depends on the
+order of the words. A protocol that names no not_held says nothing of such an end. It is an answer
+to an end, never to an offer: zext_transfer_endpoint_admit refuses it with Z_EINVAL.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

@@ -31,11 +31,13 @@ fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
         for (dialect, whatami, told) in cases {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open(CoopConfig {
-                whatami,
-                wire_dialect: dialect,
-                ..sim.config()
-            });
+            let engine = sim.open(
+                CoopConfig {
+                    whatami,
+                    ..sim.config()
+                }
+                .spoken_in(dialect),
+            );
             assert!(
                 !router.ended(),
                 "CONTROL: the router's session runs while the session is open"

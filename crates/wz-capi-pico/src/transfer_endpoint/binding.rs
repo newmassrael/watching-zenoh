@@ -26,7 +26,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
-use wz_app_frame::transfer_endpoint::{Admission, Offer, Outcome};
+use wz_app_frame::transfer_endpoint::Outcome;
 use wz_app_frame::transfer_message::{Class, To};
 use wz_session_core::sentence;
 
@@ -305,15 +305,9 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
         }
         let payload = bytes_arg(data, len);
         channel.shared.with_state(|state, now_ms| {
-            let mut admit = |_: &Offer| Admission::Take;
             // A sample that is no message of the channel is not the endpoint's to answer.
-            let _ = state.endpoint.receive(
-                channel.at,
-                payload,
-                Some(node_of(&peer)),
-                now_ms,
-                &mut admit,
-            );
+            let from = Some(node_of(&peer));
+            let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
         });
     });
 }
@@ -695,6 +689,7 @@ mod tests {
         let options = zext_transfer_endpoint_options_t {
             me,
             piece_bytes: 10,
+            continues: 1,
             ..zext_transfer_endpoint_options_t::default()
         };
         let mut this: zext_owned_transfer_endpoint_t = core::mem::zeroed();

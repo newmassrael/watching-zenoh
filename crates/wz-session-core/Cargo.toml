@@ -340,6 +340,15 @@ publish-statements = []
 # whose refusals of a set name it, so the two are on together wherever the port is built.
 publish-targets = ["publish-statements"]
 
+# `room-promises`: a frame whose room its sender holds a promise of (a reserved send,
+# `BoxedLinkDriver::try_reserve_rooms_for`) is lent through the link's lend of promised room
+# (`BoxedLinkDriver::tx_lend_promised`), which a link that holds the promised room back gives it,
+# and every other lend, the session's KeepAlive and Close among them, is asked through
+# `BoxedLinkDriver::tx_lend`, which that link answers past the promises. A promised frame is lent,
+# never built apart and copied, so it implies the lend (`transport-tx-lend`). Without it a reserved
+# frame is lent as any is, and no item of the split is in the build.
+room-promises = ["transport-tx-lend"]
+
 # `filter-room`: bytes a write filter's row keeps for the C ABI that declared its entity, asked for
 # as the program states what it needs kept (`SessionTables::keep_filter_room`): what a live
 # publisher is changed to send with; and the matching listeners reserved for that entity

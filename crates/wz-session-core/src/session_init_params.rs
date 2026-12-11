@@ -682,6 +682,16 @@ pub struct TxQueueConf {
     /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`). The
     /// profile's, not a key of a zenoh configuration.
     pub finals_block: bool,
+    /// Whether an end of a link asked from outside the session machine
+    /// (`SessionLinkActions::tell_link_end`) tells its peer with a Close (`true`, zenoh's), or
+    /// says nothing and leaves the peer to read the end of the stream behind everything the link
+    /// held (`false`), as zenoh-pico's close writes nothing on its transport
+    /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
+    /// What the link holds is written before its stream ends either way, and the machine's own
+    /// closes (a lease's expiry among them) are not this setting's. The wire dialect's, not a key
+    /// of a zenoh configuration: the queue of a session that speaks a dialect is built in it
+    /// ([`Self::spoken_in`]).
+    pub tells_its_end: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -796,6 +806,7 @@ impl TxQueueConf {
             fragment_credit: true,
             replies_with_final: true,
             finals_block: false,
+            tells_its_end: true,
         }
     }
 
@@ -830,6 +841,17 @@ impl TxQueueConf {
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
+        Self::pico_of_snapshot_in(policy, limits, crate::wire_dialect::WireDialect::Zenoh)
+    }
+
+    /// [`Self::pico_of_snapshot`] of a session that speaks `dialect` ([`Self::spoken_in`]),
+    /// built whole in one literal: an engine of one dialect builds its queue so, and the tell is
+    /// written where the queue is made rather than into a copy of it after.
+    pub const fn pico_of_snapshot_in(
+        policy: &SessionPolicy,
+        limits: &SessionLimits,
+        dialect: crate::wire_dialect::WireDialect,
+    ) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
             wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
@@ -848,6 +870,19 @@ impl TxQueueConf {
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
+            tells_its_end: dialect.tells_peers_of_a_close(),
+        }
+    }
+
+    /// This queue as a session that speaks `dialect` runs it: a link's end tells its peer with a
+    /// Close where the dialect's close does
+    /// ([`WireDialect::tells_peers_of_a_close`](crate::wire_dialect::WireDialect::tells_peers_of_a_close)).
+    /// The queue is not the dialect, so an engine whose dialect is zenoh's may run pico's queue,
+    /// and its session's builder says the dialect where it builds the queue.
+    pub const fn spoken_in(self, dialect: crate::wire_dialect::WireDialect) -> Self {
+        Self {
+            tells_its_end: dialect.tells_peers_of_a_close(),
+            ..self
         }
     }
 
@@ -1482,6 +1517,42 @@ mod no_progress_tests {
             assert!(
                 TxQueueConf::of_snapshot(&policy, &limits).fragment_credit,
                 "zenoh's queue under {value:?}"
+            );
+        }
+    }
+
+    /// Every queue tells the peer of a link's end with a Close until it is built in a dialect that
+    /// says nothing (`TxQueueConf::spoken_in`), and nothing else of the queue moves with the
+    /// dialect: the queue is not the dialect, and an engine whose dialect is zenoh's may run pico's
+    /// queue. Turned red by a queue whose constructor decides the tell, or by `spoken_in` reading
+    /// anything but the dialect or moving another field.
+    #[test]
+    fn every_queue_tells_the_peer_of_a_links_end_until_its_dialect_says_otherwise() {
+        use crate::wire_dialect::WireDialect;
+        assert!(TxQueueConf::upstream().tells_its_end);
+        assert!(zenoh_queue().tells_its_end);
+        assert!(pico_queue().tells_its_end);
+        assert_eq!(
+            TxQueueConf::pico_of_snapshot_in(
+                &SessionPolicy::defaults(),
+                &SessionLimits::BUILD,
+                WireDialect::Pico
+            ),
+            TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
+                .spoken_in(WireDialect::Pico),
+            "a queue built in a dialect is the queue spoken in it"
+        );
+        for queue in [TxQueueConf::upstream(), pico_queue()] {
+            assert_eq!(queue.spoken_in(WireDialect::Zenoh), queue, "zenoh's tells");
+            let untold = queue.spoken_in(WireDialect::Pico);
+            assert!(!untold.tells_its_end, "pico's says nothing");
+            assert_eq!(
+                TxQueueConf {
+                    tells_its_end: true,
+                    ..untold
+                },
+                queue,
+                "and nothing else moves"
             );
         }
     }

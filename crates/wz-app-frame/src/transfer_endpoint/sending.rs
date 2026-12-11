@@ -10,7 +10,7 @@ use wz_session_core::transfer_procedure::{
 
 use super::receiving::Reply;
 use super::{End, Endpoint, Event, Node, Outcome, Owed, Receiver, SendRefused, Written};
-use crate::transfer_message::{self, Class, IdCount, Message, PieceSize, Role, To};
+use crate::transfer_message::{self, Class, IdCount, Message, OfferResult, PieceSize, Role, To};
 
 /// A message being sent.
 pub struct MessageSlot<'w> {
@@ -53,6 +53,8 @@ pub struct ReceiverSlot {
     result: Option<u64>,
     /// Whether the program was told of its end.
     told: bool,
+    /// The result of its answer to the offer, when the protocol names it.
+    answer: Option<OfferResult>,
     /// Since when none of its puts was taken by the session, while one is not.
     held: Option<u64>,
     /// Whether its last put was not taken, so nothing is put to it until the next poll.
@@ -194,6 +196,7 @@ impl<'w> Endpoint<'_, 'w> {
                 piece: None,
                 result: None,
                 told: false,
+                answer: None,
                 held: None,
                 waits: false,
             });
@@ -784,7 +787,8 @@ impl<'w> Endpoint<'_, 'w> {
     /// A receiver answers an offer.
     pub(super) fn answered(&mut self, message: &Message<'_, '_>, from: Option<Node>, now_ms: u64) {
         let result = message.role(Role::Result);
-        let accepted = result.is_some() && result == self.plan.accepted;
+        let answer = result.and_then(|value| self.plan.result_of(value));
+        let accepted = answer == Some(OfferResult::Accepted);
         let number = message.role(Role::Receiver);
         let sent = self.sent_as(message);
         let of = sent.and_then(|at| self.receiver_called(at, number));
@@ -811,11 +815,12 @@ impl<'w> Endpoint<'_, 'w> {
             }
         }
         receiver.result = result;
+        receiver.answer = answer;
         let at = receiver.message;
         let event = if accepted {
             receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
             PeerEvent::AnswerAccepted
-        } else if result == self.plan.busy && receiver.busy < self.options.busy_retries {
+        } else if answer == Some(OfferResult::Busy) && receiver.busy < self.options.busy_retries {
             receiver.busy += 1;
             PeerEvent::AnswerBusy
         } else {
@@ -854,6 +859,25 @@ impl<'w> Endpoint<'_, 'w> {
         });
     }
 
+    /// A receiver gives up a transfer this node does not send to it, or sends it no more: there
+    /// is nothing to give up, so it is answered as done.
+    pub(super) fn aborted_unknown(&mut self, message: &Message<'_, '_>, from: Option<Node>) {
+        let by = message
+            .role(Role::Receiver)
+            .or(message.role(Role::Initiator));
+        self.reply(Reply {
+            class: Class::AbortAnswer,
+            id: message.role(Role::Id).unwrap_or(0),
+            target: message.role(Role::Target).unwrap_or(0),
+            key: message.role(Role::Key).unwrap_or(0),
+            sender: self.options.me,
+            receiver: by.unwrap_or(0),
+            node: from,
+            result: self.plan.result(OfferResult::Accepted).unwrap_or(0),
+            ..Reply::NONE
+        });
+    }
+
     /// A receiver says whether it has the message.
     pub(super) fn ended(&mut self, message: &Message<'_, '_>) {
         let Some(at) = self.sent_as(message) else {
@@ -864,7 +888,9 @@ impl<'w> Endpoint<'_, 'w> {
         };
         let result = message.role(Role::Result);
         let event = match result {
-            Some(result) if Some(result) != self.plan.accepted => PeerEvent::PeerRefused,
+            Some(result) if self.plan.result_of(result) != Some(OfferResult::Accepted) => {
+                PeerEvent::PeerRefused
+            }
             _ => PeerEvent::EndConfirmed,
         };
         let Some(receiver) = &mut self.receivers[of] else {
@@ -910,7 +936,7 @@ impl<'w> Endpoint<'_, 'w> {
             sender: self.options.me,
             receiver: number,
             node: Some(node),
-            result: self.plan.accepted.unwrap_or(0),
+            result: self.plan.result(OfferResult::Accepted).unwrap_or(0),
             ..Reply::NONE
         });
         self.review(at);
@@ -935,6 +961,7 @@ impl<'w> Endpoint<'_, 'w> {
                 receiver: slot.number,
                 end,
                 result: slot.result,
+                answer: slot.answer,
             });
         }
         let at = (0..self.messages.len()).find(|at| {

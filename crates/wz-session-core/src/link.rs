@@ -881,7 +881,12 @@ impl RoomWait {
     /// (`links_wait`, [`SessionRuntime::LINKS_WAIT_FOR_ROOM`]), and none where they answer at
     /// once, the message's kind kept. A link that can wait is then never made to under the holds a
     /// send of such a runtime is made under, whose owner waits for the room with them let go of.
-    #[cfg(wz_data_send)]
+    // Compiled with the sends that ask it: a transport's, which a data send compiles.
+    #[cfg(all(
+        wz_data_send,
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     #[inline(always)]
     pub(crate) const fn for_links(self, links_wait: bool) -> Self {
         if links_wait {
@@ -1563,6 +1568,19 @@ pub trait BoxedLinkDriver {
     /// engine's drivers.
     fn tx_lend(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
         TxLent::of(self, self.tx_slot_acquire(want, priority)?)
+    }
+
+    /// [`Self::tx_lend`] of a frame whose room its sender holds a promise of
+    /// ([`Self::try_reserve_rooms_for`]), asked under that promise: a link whose promises hold
+    /// room back from its other lends lends it here, and answers [`Self::tx_lend`], which every
+    /// other frame of the session is lent by, its KeepAlive among them, past the room promised.
+    ///
+    /// The default is [`Self::tx_lend`]: a link whose promises are trivial has no room held back.
+    /// A driver that WRAPS another must forward this, or a promised frame behind the wrapper is
+    /// lent past its own promise and refused.
+    #[cfg(feature = "room-promises")]
+    fn tx_lend_promised(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
     }
 
     /// Send `len` bytes of a granted slot, starting `start` bytes in (the
@@ -3601,7 +3619,11 @@ mod tests {
     /// once, the message's kind kept either way: a droppable message is still asked as one.
     /// Turned red by links that answer at once asked to wait, by links that wait asked for less
     /// than the wait, or by a wait whose kind is lost.
-    #[cfg(wz_data_send)]
+    #[cfg(all(
+        wz_data_send,
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     #[test]
     fn a_wait_is_asked_whole_of_links_that_wait_and_as_none_of_the_others() {
         let drop = RoomWait::Drop { wait_us: 7 };

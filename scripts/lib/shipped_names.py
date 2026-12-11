@@ -54,8 +54,12 @@ checked file by file.
   word of a camel-case name; and the repository's name in any case and spelling. A text is read line
   by line, any other file (a library, an import library) in its maximal runs of the characters a
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
-  its imports and its strings alike. Only the package's own words are no finding: the names its
-  maker gives it (its libraries, its header, its crate) and the licence it ships.
+  its imports and its strings alike. The code sections of a PE image, of an ELF and of each member of
+  a static or an import library are not read, their instructions being no text (`outside_code`);
+  an overlay is, and a file whose code cannot be told apart from the rest (code over its headers or
+  another section, or holding a directory a name is read from) is read whole. Only the package's own
+  words are no finding: the names its maker gives it (its libraries, its header, its crate) and the
+  licence it ships.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
   Another project's text the package carries (zenoh-pico's headers) is not read.
@@ -76,6 +80,7 @@ import json
 import os
 import pathlib
 import re
+import struct
 import sys
 import tempfile
 from collections.abc import Iterable, Mapping
@@ -439,16 +444,178 @@ def is_text(data: bytes) -> bool:
     return True
 
 
+#: The characteristics of a PE or COFF section that say it holds the machine's instructions
+#: (`IMAGE_SCN_CNT_CODE`, `IMAGE_SCN_MEM_EXECUTE`).
+PE_CODE_FLAGS = 0x00000020 | 0x20000000
+#: The data directories of a PE image a name is read from: its exports, imports, resources, debug
+#: directory, import address table and late imports. A code section that holds one (a link that
+#: merged it there, `/MERGE`) is no code alone.
+PE_NAMED_DIRECTORIES = (0, 1, 2, 6, 12, 13)
+#: The machines of a COFF object a static or an import library holds: x86, x64, ARM64 and ARM.
+COFF_MACHINES = frozenset({0x014C, 0x8664, 0xAA64, 0x01C4})
+#: An ELF section that holds the machine's instructions (`SHF_EXECINSTR`), and one that stores no
+#: bytes in the file (`SHT_NOBITS`).
+ELF_EXECINSTR = 0x4
+ELF_NOBITS = 8
+
+Span = tuple[int, int]
+
+
+def _code_alone(code: list[Span], others: list[Span]) -> list[Span] | None:
+    """`code` when no span of it overlaps another code span or a span of `others` (the headers, the
+    section table, every other stored byte the file names); None, the file read whole, when one
+    does. An empty span overlaps nothing."""
+    every = code + others
+    for i, (start, end) in enumerate(code):
+        if any(j != i and start < other_end and other_start < end
+               for j, (other_start, other_end) in enumerate(every)):
+            return None
+    return code
+
+
+def pe_code_spans(data: bytes) -> list[Span] | None:
+    """Where the stored bytes of each code section (`PE_CODE_FLAGS`) of the PE image `data` lie in
+    the file, as (start, end): none for bytes that are no PE image (no `MZ` header pointing at the
+    PE signature); None, the image read whole, when its optional header or section table cannot be
+    read, or a code section lies past the file, over the headers or another section, or holds a
+    directory a name is read from (`PE_NAMED_DIRECTORIES`). What follows the last section (an
+    overlay, a signature) lies in no section and is read."""
+    def word(at: int, size: int = 4) -> int:
+        return int.from_bytes(data[at:at + size], "little")
+
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return []
+    pe = word(0x3C)
+    if data[pe:pe + 4] != b"PE\0\0":
+        return []
+    count, optional = word(pe + 6, 2), word(pe + 20, 2)
+    opt = pe + 24
+    table = opt + optional
+    magic = word(opt, 2)
+    if table + 40 * count > len(data) or optional < 64 or magic not in (0x10B, 0x20B):
+        return None
+    first = opt + (96 if magic == 0x10B else 112)
+    if first > table:
+        return None
+    present = min(word(first - 4), (table - first) // 8)
+    directories = [(word(first + 8 * i), word(first + 8 * i + 4)) for i in PE_NAMED_DIRECTORIES if i < present]
+    code: list[Span] = []
+    others: list[Span] = [(0, max(word(opt + 60), table + 40 * count))]
+    for i in range(count):
+        row = table + 40 * i
+        address, in_memory, stored, start = word(row + 12), word(row + 8), word(row + 16), word(row + 20)
+        if start + stored > len(data):
+            return None
+        if not word(row + 36) & PE_CODE_FLAGS:
+            others.append((start, start + stored))
+            continue
+        if any(size and address <= at < address + max(in_memory, stored) for at, size in directories):
+            return None
+        code.append((start, start + stored))
+    return _code_alone(code, others)
+
+
+def coff_object_code_spans(data: bytes) -> list[Span] | None:
+    """Where the stored bytes of each code section of the COFF object `data` (a member of a static
+    or an import library) lie in it: none for bytes that are no such object (no machine of
+    `COFF_MACHINES`: the short form an import library keeps a name in, a linker member); None, the
+    member read whole, when its section table runs past it, or a code section lies past it or over
+    its header, its section table, another section, a section's relocations or its symbol table."""
+    def word(at: int, size: int = 4) -> int:
+        return int.from_bytes(data[at:at + size], "little")
+
+    if len(data) < 20 or word(0, 2) not in COFF_MACHINES:
+        return []
+    count, symbols, optional = word(2, 2), word(8), word(16, 2)
+    table = 20 + optional
+    if table + 40 * count > len(data):
+        return None
+    code: list[Span] = []
+    others: list[Span] = [(0, table + 40 * count)] + ([(symbols, len(data))] if symbols else [])
+    for i in range(count):
+        row = table + 40 * i
+        stored, start, relocations, relocated = word(row + 16), word(row + 20), word(row + 24), word(row + 32, 2)
+        if start + stored > len(data):
+            return None
+        (code if word(row + 36) & PE_CODE_FLAGS else others).append((start, start + stored) if stored else (0, 0))
+        if relocated:
+            others.append((relocations, relocations + 10 * relocated))
+    return _code_alone(code, others)
+
+
+def elf_code_spans(data: bytes) -> list[Span] | None:
+    """Where the bytes of each code section (`ELF_EXECINSTR`) of the ELF `data` lie in it: none for
+    bytes that are no ELF; None, the file read whole, when its sections cannot be read
+    (`elf_facts.sections`), or a code section lies over its header, its program or section header
+    table, or another section's bytes."""
+    if data[:4] != b"\x7fELF":
+        return []
+    try:
+        sections = elf_facts.sections(data)
+    except elf_facts.ElfError:
+        return None
+    end = "<" if data[5] == 1 else ">"
+    if data[4] == 2:
+        phoff, shoff = struct.unpack_from(end + "QQ", data, 0x20)
+        header, phsize, phnum, shsize, shnum = struct.unpack_from(end + "HHHHH", data, 0x34)
+    else:
+        phoff, shoff = struct.unpack_from(end + "II", data, 0x1C)
+        header, phsize, phnum, shsize, shnum = struct.unpack_from(end + "HHHHH", data, 0x28)
+    code: list[Span] = []
+    others: list[Span] = [(0, header), (phoff, phoff + phsize * phnum), (shoff, shoff + shsize * shnum)]
+    for section in sections:
+        if section.kind == ELF_NOBITS or not section.size:
+            continue
+        span = (section.offset, section.offset + section.size)
+        if span[1] > len(data):
+            return None
+        (code if section.flags & ELF_EXECINSTR else others).append(span)
+    return _code_alone(code, others)
+
+
+def _blanked(data: bytes, spans: list[Span] | None, out: bytearray, at: int = 0) -> None:
+    for start, end in spans or ():
+        out[at + start:at + end] = bytes(end - start)
+
+
+def outside_code(data: bytes) -> bytes:
+    """`data` with the bytes of each code section made NUL, so no run crosses one: of a PE image
+    (`pe_code_spans`), of an ELF (`elf_code_spans`), and of each member of an archive (a static or
+    an import library), by that member's own section table (`coff_object_code_spans`,
+    `elf_code_spans`). The machine's instructions are no text, and a run of them that spells a name
+    (x86's `ja` and `cmp cl, [esp+0x24]` are `wz:L$$`) names nothing. Every other byte stays where
+    it was: the headers, the constants and strings, the import and export tables, the resources, the
+    debug directory, an overlay, an archive's own members and symbol tables. A file, or an archive's
+    member, whose code cannot be told apart from the rest is read whole (the readers' None), and so is
+    an archive whose member headers cannot be read."""
+    out = bytearray(data)
+    if data.startswith(b"!<arch>\n"):
+        at = 8
+        while at < len(data):
+            head = data[at:at + 60]
+            size = head[48:58].decode("ascii", "replace").strip()
+            if len(head) < 60 or head[58:60] != b"`\n" or not size.isdigit() or at + 60 + int(size) > len(data):
+                return data
+            member = data[at + 60:at + 60 + int(size)]
+            reader = elf_code_spans if member[:4] == b"\x7fELF" else coff_object_code_spans
+            _blanked(member, reader(member), out, at + 60)
+            at += 60 + int(size) + int(size) % 2
+        return bytes(out)
+    _blanked(data, pe_code_spans(data) if data[:2] == b"MZ" else elf_code_spans(data), out)
+    return bytes(out)
+
+
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
     """The core's names in the shipped file named `what` (its path in the package): in that name,
     and, when `content` (not for a file whose words are its maker's own, as the licence it ships),
-    in its bytes, a text line by line and any other file in its token runs (`token_runs`). The
-    package's own words `own` apart; past `SHOWN` counted."""
+    in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
+    image's less its code (`outside_code`). The package's own words `own` apart; past `SHOWN`
+    counted."""
     own = tuple(own)
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
-    units = data.decode("utf-8").splitlines() if is_text(data) else token_runs(data)
+    units = data.decode("utf-8").splitlines() if is_text(data) else token_runs(outside_code(data))
     found = [(name, unit) for unit in units for name in core_names(unit, own)]
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
@@ -952,6 +1119,105 @@ def selftest() -> int:
            [len(core_name_findings(binary + extra, "bin/p.dll", ("pinned_pico",)))
             for extra in (b"\x00wz_open\x00", b"\x00wz_capi_pico.dll\x00", b"\x00by watching-zenoh\x00",
                           "WzCore".encode("utf-16-le"))] == [1, 1, 1, 1])
+    def pe_image(sections: list[tuple[bytes, int, bytes, int | None]],
+                 directories: dict[int, tuple[int, int]] | None = None, overlay: bytes = b"",
+                 count: int | None = None) -> bytes:
+        """A PE32 image of the sections (name, characteristics, stored bytes, where the table says they
+        lie, after the table in order when None), the section at index i at the address 0x1000 * (i + 1),
+        its data directories `directories` (index: address, size) and `overlay` after the last
+        section; `count` states another number of sections than it has."""
+        optional = bytearray(96 + 16 * 8)
+        optional[0:2] = (0x10B).to_bytes(2, "little")
+        optional[92:96] = (16).to_bytes(4, "little")
+        for index, (address, size) in (directories or {}).items():
+            optional[96 + 8 * index:104 + 8 * index] = address.to_bytes(4, "little") + size.to_bytes(4, "little")
+        table = 0x40 + 24 + len(optional)
+        at = table + 40 * len(sections)
+        optional[60:64] = at.to_bytes(4, "little")
+        head = bytearray(b"MZ" + b"\0" * 0x3E)
+        head[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        stated = len(sections) if count is None else count
+        head += (b"PE\0\0" + (0x014C).to_bytes(2, "little") + stated.to_bytes(2, "little") + b"\0" * 12
+                 + len(optional).to_bytes(2, "little") + b"\0" * 2 + bytes(optional))
+        rows, body = b"", b""
+        for i, (name, flags, stored, start) in enumerate(sections):
+            where = at + len(body) if start is None else start
+            rows += (name.ljust(8, b"\0") + len(stored).to_bytes(4, "little") + (0x1000 * (i + 1)).to_bytes(4, "little")
+                     + len(stored).to_bytes(4, "little") + where.to_bytes(4, "little") + b"\0" * 12
+                     + flags.to_bytes(4, "little"))
+            body += stored
+        return bytes(head) + rows + body + overlay
+
+    def found(image: bytes) -> int:
+        return len(core_name_findings(image, "bin/p.dll"))
+
+    # x86's `ja +0x7a` and `cmp cl, [esp+0x24]`, whose bytes are `wz:L$$`.
+    spelled = b"\x90\x77\x7a\x3a\x4c\x24\x24\x90"
+    code, rdata = 0x60000020, 0x40000040
+    plain = pe_image([(b".text", code, spelled, None), (b".rdata", rdata, b"\0z_open\0", None)])
+    first = 0x40 + 24 + 224 + 80
+    expect("a run of a PE image's code that spells the core's name is no finding",
+           found(plain) == 0 and pe_code_spans(plain) == [(first, first + 8)]
+           and len(outside_code(plain)) == len(plain))
+    expect("the same bytes, and a name, in a PE image's constants are each a finding",
+           [found(pe_image([(b".text", code, b"\x90" * 8, None), (b".rdata", rdata, stored, None)]))
+            for stored in (spelled, b"\0wz_open\0")] == [1, 1])
+    expect("a name after a PE image's last section (an overlay) is a finding",
+           found(pe_image([(b".text", code, spelled, None)], overlay=b"\0wz_open\0")) == 1)
+    merged = pe_image([(b".text", code, spelled, None)], directories={1: (0x1000, 8)})
+    expect("a PE image whose code section holds its import directory is read whole, its code's run a finding",
+           pe_code_spans(merged) is None and found(merged) == 1
+           and pe_code_spans(pe_image([(b".text", code, spelled, None)], directories={1: (0x2000, 8)}))
+           == [(first - 40, first - 32)])
+    over = [pe_image([(b".text", code, spelled, 0x40)]),
+            pe_image([(b".text", code, spelled, None), (b".rdata", rdata, b"\0" * 8, first)]),
+            pe_image([(b".text", code, spelled, None)], count=40)]
+    expect("a PE image whose code lies over its headers or another section, or whose section table runs past "
+           "the file, is read whole",
+           [pe_code_spans(image) for image in over] == [None] * 3 and [found(image) for image in over] == [1] * 3)
+    expect("bytes that are no PE image are read whole",
+           pe_code_spans(binary) == [] and outside_code(binary) == binary)
+
+    def coff_object(sections: list[tuple[bytes, int, bytes]], symbols: int = 0) -> bytes:
+        """An x86 COFF object of the sections (name, characteristics, stored bytes), its symbol table
+        at `symbols` when not 0."""
+        at = 20 + 40 * len(sections)
+        rows, body = b"", b""
+        for name, flags, stored in sections:
+            rows += (name.ljust(8, b"\0") + b"\0" * 8 + len(stored).to_bytes(4, "little")
+                     + (at + len(body)).to_bytes(4, "little") + b"\0" * 12 + flags.to_bytes(4, "little"))
+            body += stored
+        return ((0x014C).to_bytes(2, "little") + len(sections).to_bytes(2, "little") + b"\0" * 4
+                + symbols.to_bytes(4, "little") + b"\0" * 8 + rows + body)
+
+    def archive(*members: bytes, size: bytes | None = None) -> bytes:
+        out = b"!<arch>\n"
+        for member in members:
+            stated = size if size is not None else str(len(member)).encode()
+            out += b"/0".ljust(16) + b"0".ljust(12) + b"0".ljust(6) * 2 + b"644".ljust(8) + stated.ljust(10) + b"`\n"
+            out += member + b"\n" * (len(member) % 2)
+        return out
+
+    member = coff_object([(b".text", code, spelled), (b".rdata", rdata, b"\0z_open\0")])
+    short = b"\0\0\xff\xff" + b"\0" * 16 + b"wz_open\0p.dll\0"
+    expect("a static library's object is read by its own section table, its code's run no finding",
+           found(archive(member, b"x")) == 0 and len(outside_code(archive(member, b"x"))) == len(archive(member, b"x")))
+    expect("a name in an object's constants, in an import library's short member and in a member the "
+           "library cannot tell apart is each a finding",
+           [found(archive(coff_object([(b".text", code, b"\x90" * 8), (b".rdata", rdata, b"\0wz_open\0")]))),
+            found(archive(short)), found(archive(member, size=b"x"))] == [1, 1, 1])
+    expect("an object whose code lies over its symbol table is read whole",
+           coff_object_code_spans(coff_object([(b".text", code, spelled)], symbols=60)) is None
+           and coff_object_code_spans(short) == [])
+    elf = bytearray(elf_facts.build_elf([(".text", 1, spelled, None), (".rodata", 1, b"\0z_open\0", None)]))
+    shoff = int.from_bytes(elf[0x28:0x30], "little")
+    elf[shoff + 64 + 8:shoff + 64 + 16] = (6).to_bytes(8, "little")
+    overlapped = bytearray(elf)
+    overlapped[shoff + 128 + 24:shoff + 128 + 32] = elf[shoff + 64 + 24:shoff + 64 + 32]
+    expect("an ELF's code section (SHF_EXECINSTR) is not read, its constants are, and one whose code lies "
+           "over another section is read whole",
+           found(bytes(elf)) == 0 and elf_code_spans(bytes(overlapped)) is None and found(bytes(overlapped)) == 1
+           and found(bytes(elf).replace(b"\0z_open\0", b"\0wz_ope\0")) == 1)
     expect("a file whose words are its maker's, as the licence it ships, is read for its name alone",
            core_name_findings(b"wz\n", "LICENSE", content=False) == []
            and len(core_name_findings(b"x\n", "wz-LICENSE", content=False)) == 1)

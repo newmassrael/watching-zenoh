@@ -42,7 +42,8 @@ typedef uint8_t zext_link_event_t;
 #define ZEXT_LINK_EVENT_CLOSED ((zext_link_event_t)1)
 #define ZEXT_LINK_EVENT_WRITABLE ((zext_link_event_t)2)
 
-/* Why a link went (zext_link_cause_t). */
+/* Why a link went (zext_link_cause_t). A later library may tell a kind this
+ * header does not name; a program reads such a kind as ZEXT_LINK_CAUSE_OTHER. */
 typedef uint8_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_UNSTATED ((zext_link_cause_kind_t)0) /* no cause told */
 #define ZEXT_LINK_CAUSE_REFUSED ((zext_link_cause_kind_t)1)  /* the far end
@@ -54,6 +55,9 @@ typedef uint8_t zext_link_cause_kind_t;
                                                           the network or host */
 #define ZEXT_LINK_CAUSE_CLOSED_BY_PEER ((zext_link_cause_kind_t)5) /* the peer
                                                           ended it in order */
+#define ZEXT_LINK_CAUSE_RESYNC ((zext_link_cause_kind_t)6) /* the session ended
+                    it to tell its peer its declarations again over the next
+                    link: a change of them found no room it could wait for */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 

@@ -89,6 +89,15 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
+    /// The link wrote all it held and its stream's sending half has ended; it reads and lets go of
+    /// what its peer still sends until the peer's end of the stream, and gives up at `due_us`. A
+    /// connection let go of with its peer's bytes unread is reset by its stack, which discards
+    /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13): read to its peer's
+    /// end, it closes as that end did. A wait for it is a wait for the link's input.
+    Reads {
+        /// When the link's close gives up on its peer's end.
+        due_us: u64,
+    },
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
     /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
     /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
@@ -272,7 +281,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
-    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). The turns of
+    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]), then reads
+    /// what its peer still sends until the peer's end within the same wait ([`CloseTurn::Reads`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
     /// whose stack its session's end lets go of.

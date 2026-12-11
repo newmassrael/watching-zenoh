@@ -116,7 +116,10 @@ with its reason), and with the control such a scenario is judged on rates, not o
 control and the library play it in alternate pairs, read by Wald's sequential test on failure rates
 (`sequential_rates`, `Runner.pairs`). The library failing it more often than the control FAILs; the
 control failing it as seldom as on a host that carries it FAILs until the row is dropped; the control
-failing it as often as on a host that does not is NOT-CARRIED; neither decided is NOT-MEASURED. Its
+failing it as often as on a host that does not is NOT-CARRIED; neither decided is NOT-MEASURED. A
+declared scenario whose control does not build is read from that build, which every pair would make
+again: NOT-CARRIED where the host's compiler is declared to refuse the program (`HOST_CANNOT_COMPILE`),
+else NOT-MEASURED with the reason, and played in neither case. Its
 first pair plays in its turn, its further pairs after every other scenario in the time the deadline
 leaves. `--no-control` skips the control, for a narrowed run by hand and for a push, which then does
 not play a declared scenario (NOT-CARRIED) rather than read the host's failure as the library's.
@@ -1521,9 +1524,42 @@ def _msvc_c_init(path: str) -> str:
     return (f"`vendor/zenoh-pico/{path}:{line}` (`{text}`) initializes a file-scope pointer from another, "
             f"which C does not take as a constant and MSVC's cl refuses (C2099), whatever header it is "
             f"compiled against")
+
+
+# The programs each host's compiler is known to refuse, by path under `vendor/zenoh-pico`: a declared
+# scenario whose control does not build for one of them is not carried, as declared, and not played
+# (`Runner.unbuilt_verdict`).
+HOST_CANNOT_COMPILE = {"windows": frozenset(MSVC_C_INIT_SITES)}
+# The lines zenoh-pico's multi-queryable test reads a reply's id by, at the pin, and their text: it
+# parses the payload as a string with sscanf, and the string z_bytes_to_string makes of a payload is its
+# bytes alone, allocated at their length with no NUL after them, so the parse reads on into the heap
+# past them. The selftest holds each line to the vendored tree.
+UNTERMINATED_PARSE_SITES = {
+    "tests/z_multi_queryable_test.c": (78, 'if (ptr != NULL && sscanf(ptr, "q=%d", &qid) == 1) {'),
+    "src/api/api.c": (265, "s->_val = _z_string_preallocate(len);"),
+    "src/collections/string.c": (124, "if (_z_slice_init(&s._slice, len) != _Z_RES_OK) {"),
+}
+
+
+def _site(sites: dict[str, tuple[int, str]], path: str) -> str:
+    return f"`vendor/zenoh-pico/{path}:{sites[path][0]}`"
+
+
+def _unterminated_parse() -> str:
+    parse, made, alloc = (_site(UNTERMINATED_PARSE_SITES, path) for path in
+                          ("tests/z_multi_queryable_test.c", "src/api/api.c", "src/collections/string.c"))
+    return (f"zenoh-pico's test reads each reply's id with sscanf over the payload as a string ({parse}), and "
+            f"z_bytes_to_string makes that string of the payload's bytes with no NUL after them ({made}, {alloc}), "
+            "so the parse reads on into the heap past them: with zenoh-pico in the library's place every reply "
+            "arrived and some parsed to no queryable's id, and the assert after them aborted (0xC0000409), on x64 "
+            "in Platform runs 48121151063, 48194602401, 48400900232 and 48493177749 and on x86 in 48493177749, "
+            "while on Linux it passed (Nightly run 48298372495)")
+
+
 HOST_CANNOT_CARRY = {
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
+    ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_channel"): _msvc_c_init("examples/unix/c11/z_queryable_channel.c"),
@@ -4179,7 +4215,8 @@ class Runner:
         test; under a line that is not a pass, the tails of what its processes printed. A script case
         that runs its programs under a host tool this host lacks measures nothing, on either library.
         A scenario judged on pairs (`pairs`) that its first pair does not decide is put on `opened`,
-        when one is given, for its caller to play on later, and has no verdict yet (None)."""
+        when one is given, for its caller to play on later, and has no verdict yet (None); a declared
+        one whose control does not build is read from that build first (`unbuilt_verdict`)."""
         reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
         tool = sc.tool if isinstance(sc, ScriptCase) else ()
         if tool and shutil.which(tool[0]) is None:
@@ -4207,6 +4244,9 @@ class Runner:
         if self.control and uncontrolled:
             self.line(sc, reference, f"NOT-MEASURED: {uncontrolled}")
         elif self.control and uncarried is not None:
+            unbuilt = self.unbuilt(sc, REFERENCE)
+            if unbuilt is not None:
+                return self.unbuilt_verdict(sc, uncarried, *unbuilt)
             paired = Paired(sc, uncarried)
             self.pair(paired)
             if opened is None or paired.decided():
@@ -4228,6 +4268,35 @@ class Runner:
         verdict = "NOT-MEASURED" if not measured else "FAIL"
         self.line(sc, subject, f"{verdict}: {why}")
         print(shown, flush=True)
+        return verdict
+
+    def unbuilt(self, sc: Scenario | ScriptCase, letter: str) -> tuple[str, Built] | None:
+        """The first program of the scenario, in the order a play builds them, that does not build
+        against the library `letter` names, with its build; None when each builds."""
+        paths = sc.programs if isinstance(sc, ScriptCase) else [proc.program for _, proc in order_of(sc)]
+        for path in paths:
+            built = self.build(path, letter)
+            if built.exe is None:
+                return path, built
+        return None
+
+    def unbuilt_verdict(self, sc: Scenario | ScriptCase, uncarried: str, path: str, built: Built) -> str:
+        """The verdict of a declared scenario whose control does not build `path`, with no play: a
+        build is the same on every play, so pairs would read it again and again, and the library's
+        play needs zenoh-pico's own build of each peer. A program the host's compiler is declared to
+        refuse (`HOST_CANNOT_COMPILE`) is NOT-CARRIED as declared; any other build that fails is
+        NOT-MEASURED with its reason, as it is not what the declaration gives."""
+        reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
+        self.line(sc, reference, f"FAIL: {built.why}")
+        if built.measured and path in HOST_CANNOT_COMPILE.get(self.host.name, frozenset()):
+            verdict, why = "NOT-CARRIED", (f"zenoh-pico's own {path} does not build on this host, as declared "
+                                          f"({uncarried}), so neither library plays it")
+        else:
+            verdict, why = "NOT-MEASURED", (f"the control cannot be built ({built.why}), and HOST_CANNOT_COMPILE "
+                                            f"does not name {path} for this host")
+        self.line(sc, subject, f"{verdict}: {why}")
+        if built.said:
+            print(built.said, flush=True)
         return verdict
 
     def pair(self, paired: Paired) -> None:
@@ -4524,6 +4593,14 @@ def selftest() -> int:
     expect("each scenario declared not carried for MSVC's C2099 cites the line in the vendored tree",
            all(any(f"vendor/zenoh-pico/{path}:{line}`" in why for path, (line, _) in MSVC_C_INIT_SITES.items())
                for why in HOST_CANNOT_CARRY.values() if "C2099" in why))
+    if (PICO / "CMakeLists.txt").is_file():
+        drifted = {path: (line, text) for path, (line, text) in UNTERMINATED_PARSE_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the multi-queryable test's parse is cited by reads its text in the vendored tree",
+               not drifted, drifted)
+    expect("the multi-queryable test is declared not carried on Windows alone, for the parse its own text makes",
+           HOST_CANNOT_CARRY.get(("windows", "tests/z_multi_queryable_test")) == _unterminated_parse()
+           and ("linux", "tests/z_multi_queryable_test") not in HOST_CANNOT_CARRY)
     import lane_decl  # the lanes' declaration, read for what the lane that runs these programs declares
     entries, _ = lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))
     lane = [e for e in entries if e.fn == "layer_zpu_pico_upstream_linux"]
@@ -4701,11 +4778,14 @@ def selftest() -> int:
         expect(f"{sc_id} is declared not carried by {host} of a scenario that host plays, with its control, "
                "and says why", host in HOSTS and found != [] and not any(needs_tls(sc) for sc in found)
                and len(why) > 40, (host, sc_id))
+        if "C2099" in why:
+            expect(f"{sc_id}, declared for MSVC's C2099, plays a program {host}'s compiler is declared to refuse",
+                   any(path in HOST_CANNOT_COMPILE.get(host, frozenset()) for path in programs_of(found)), sc_id)
 
     class Played(Runner):
         """A runner on a Windows host whose plays give the verdicts `results` names by the tag's first
         word: one verdict for every play, or a list the plays take in turn. A play of a word in
-        `unmeasured` measured nothing."""
+        `unmeasured` measured nothing. Every program builds."""
 
         def __init__(self, control: bool, results: dict[str, str | list[str]], until: float | None = None,
                      unmeasured: tuple[str, ...] = ()):
@@ -4713,6 +4793,9 @@ def selftest() -> int:
                              Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
                              pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
             self.results, self.played, self.lines, self.unmeasured = results, [], [], unmeasured
+
+        def build(self, path, letter):
+            return Built(pathlib.Path(path))
 
         def attempt(self, sc, letters, tag):
             word = tag.split("-")[0]
@@ -4793,6 +4876,44 @@ def selftest() -> int:
         order = Played(False, {"subject": ""}).by_need([sub, encoding, client, carried])
         expect("a run plays the longest reservation first, and the table's order among equal ones",
                order == [client, encoding, carried, sub], [sc.id for sc in order])
+
+        class Unbuilt(Runner):
+            """A runner on a Windows host with the control, where the program `refused` builds against
+            neither library and every other one builds; it counts the plays it is asked for."""
+
+            def __init__(self, refused: str):
+                super().__init__(types.SimpleNamespace(name="windows", width="x64"),
+                                 Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                                 pathlib.Path("zenohd"), pathlib.Path("."), True)
+                self.refused, self.attempts, self.lines = refused, 0, []
+
+            def build(self, path, letter):
+                if path == self.refused:
+                    return Built(None, f"{path} did not compile or link against {letter}", said="error C2099")
+                return Built(pathlib.Path(path))
+
+            def attempt(self, sc, letters, tag):
+                self.attempts += 1
+                return super().attempt(sc, letters, tag)
+
+            def line(self, sc, lib, verdict):
+                self.lines.append(verdict)
+
+        refusing = c11("z_queryable_attachment").path
+        getter = Unbuilt(refusing)
+        expect("a declared scenario whose zenoh-pico peer the host's compiler is declared to refuse is not "
+               "carried, read from that build before any play",
+               getter.scenario(by_id["c11/z_get_attachment"]) == "NOT-CARRIED" and getter.attempts == 0
+               and getter.lines[0].startswith("FAIL: ") and "as declared" in getter.lines[-1], getter.lines)
+        scripted = Unbuilt(refusing)
+        expect("a declared script case whose program the host's compiler refuses is not carried, with no pairs",
+               scripted.scenario(by_id["scripts/attachment/query_and_queryable"]) == "NOT-CARRIED"
+               and scripted.attempts == 0, (scripted.attempts, scripted.lines))
+        other = Unbuilt(test("z_test_peer_multicast").path)
+        expect("a declared scenario whose control does not build a program no host's compiler is declared to "
+               "refuse is not measured, and says so",
+               other.scenario(uncarried) == "NOT-MEASURED" and other.attempts == 0
+               and "HOST_CANNOT_COMPILE does not name" in other.lines[-1], other.lines)
     expect("a run passes when each scenario passed or is not carried as declared, and not with one not measured",
            run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
            and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)

@@ -575,13 +575,15 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
         for (dialect, whatami, asked) in cases {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_ip(CoopConfig {
-                whatami,
-                wire_dialect: dialect,
-                redial_ms: Some(50),
-                open_timeout_ms: 300,
-                ..sim.config()
-            });
+            let engine = sim.open_ip(
+                CoopConfig {
+                    whatami,
+                    redial_ms: Some(50),
+                    open_timeout_ms: 300,
+                    ..sim.config()
+                }
+                .spoken_in(dialect),
+            );
             let _subscriber = subscribe(&engine, "demo/**", false);
             let token = engine
                 .declare_entity_on_wire(
@@ -708,11 +710,13 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
         use wz_session_core::WhatAmI;
 
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(CoopConfig {
-            whatami: WhatAmI::Peer,
-            wire_dialect: WireDialect::Pico,
-            ..sim.config()
-        });
+        let engine = sim.open_ip(
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..sim.config()
+            }
+            .spoken_in(WireDialect::Pico),
+        );
         let (_, ready) = subscribe(&engine, "demo/liveliness/ready", false);
         let (_, alive) = subscribe(&engine, "demo/liveliness/alive", true);
         sim.reads_until(

@@ -8,7 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::transfer_protocol::TransferProtocol;
+use crate::transfer_protocol::{AbortReason, TransferProtocol};
 
 /// Control messages on a key, pieces to each receiver in their turn, and a count of 16 ids.
 const ASKED: &str = r#"{"name":"asked","transfer":{
@@ -37,7 +37,7 @@ const ASKED: &str = r#"{"name":"asked","transfer":{
             "piece":{"roles":{"id":"id","index":"at","last":"end"}}}}},
     "pieces":{"size":"first","order":"strict"},
     "id":{"lsb":0,"width":4},
-    "results":{"accepted":1,"busy":2,"no_room":3},
+    "results":{"accepted":1,"busy":2,"no_room":3,"not_held":9},
     "reasons":{"broken":7,"lease":8},
     "target":{"keys":"keys-a"},
     "total_max":1024}}"#;
@@ -143,10 +143,13 @@ fn endpoint(
     Endpoint::new(plan, options, storage).expect("an endpoint")
 }
 
+/// What the endpoints of a test are made with: each the first of its node, whose ids no former
+/// endpoint used.
 fn options(me: u64) -> Options {
     Options {
         me,
         piece_bytes: 10,
+        continues: true,
         ..Options::default()
     }
 }
@@ -175,6 +178,8 @@ struct Member {
     endpoint: Endpoint<'static, 'static>,
     /// What it says of the next offers; it takes the rest.
     admissions: Vec<Admission>,
+    /// What it says of the next messages it judges, `None` nothing; it keeps the rest.
+    verdicts: Vec<Option<Verdict>>,
     /// Whether it keeps what it receives until it is told to give it back.
     keeps: bool,
     events: Vec<Event>,
@@ -199,6 +204,7 @@ impl Net {
             number: endpoint.options.me,
             endpoint,
             admissions: Vec::new(),
+            verdicts: Vec::new(),
             keeps: false,
             events: Vec::new(),
             received: Vec::new(),
@@ -216,7 +222,14 @@ impl Net {
     fn of(text: &str, receivers: u64) -> Self {
         let plan = plan(text);
         let sender = endpoint(plan, options(1), 2, (0, 0));
-        let takes = |number| endpoint(plan, options(number), 0, (1, 200));
+        // Its receivers judge what is offered as `admissions` says, and what they receive whole as
+        // `verdicts` says.
+        let judges = |number| Options {
+            decides: true,
+            judges: true,
+            ..options(number)
+        };
+        let takes = |number| endpoint(plan, judges(number), 0, (1, 200));
         let rest = (2..2 + receivers).map(takes);
         Self::new(core::iter::once(sender).chain(rest).collect())
     }
@@ -280,15 +293,8 @@ impl Net {
             if n == at || to.is_some_and(|to| to != node(member.number)) {
                 continue;
             }
-            let admissions = &mut member.admissions;
-            let mut admit = |_: &Offer| match admissions.is_empty() {
-                true => Admission::Take,
-                false => admissions.remove(0),
-            };
             let from = Some(node(from));
-            let read = member
-                .endpoint
-                .receive(channel, &bytes, from, self.now, &mut admit);
+            let read = member.endpoint.receive(channel, &bytes, from, self.now);
             assert_eq!(read, Ok(()));
         }
         true
@@ -298,11 +304,34 @@ impl Net {
     fn listen(&mut self) {
         for member in &mut self.members {
             while let Some(event) = member.endpoint.next_event() {
-                if let Event::Received { place, .. } = event {
-                    let bytes = member.endpoint.whole(place).expect("a message");
-                    member.received.push(bytes.to_vec());
-                    if !member.keeps {
-                        assert!(member.endpoint.give_back(place, self.now));
+                if let Event::Offered {
+                    place, asks: true, ..
+                } = event
+                {
+                    let admission = match member.admissions.is_empty() {
+                        true => Admission::Take,
+                        false => member.admissions.remove(0),
+                    };
+                    assert!(member.endpoint.admit(place, admission, self.now));
+                    // Judged here: what a member keeps is what came of its transfers.
+                    continue;
+                }
+                if let Event::Received { place, asks, .. } = event {
+                    let verdict = match (asks, member.verdicts.is_empty()) {
+                        (true, false) => member.verdicts.remove(0),
+                        _ => Some(Verdict::Keep),
+                    };
+                    if let (true, Some(verdict)) = (asks, verdict) {
+                        let judged = member.endpoint.judge(place, verdict, self.now);
+                        assert_eq!(judged, Ok(()));
+                    }
+                    // What it rejects, or has not judged, is not what it received.
+                    if verdict == Some(Verdict::Keep) {
+                        let bytes = member.endpoint.whole(place).expect("a message");
+                        member.received.push(bytes.to_vec());
+                        if !member.keeps {
+                            assert!(member.endpoint.give_back(place, self.now));
+                        }
                     }
                 }
                 member.events.push(event);
@@ -432,7 +461,7 @@ fn one_piece_and_whole_pieces_are_messages_too() {
 #[test]
 fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
     let mut net = Net::of(ASKED, 1);
-    net.member(2).admissions = vec![Admission::Busy; 3];
+    net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy); 3];
     net.send(30, &[2]);
     net.run(50);
     assert_eq!(net.ids(Class::Offer), [1]);
@@ -441,7 +470,7 @@ fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 
     let mut net = Net::of(ASKED, 1);
-    net.member(2).admissions = vec![Admission::Busy; 4];
+    net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy); 4];
     net.send(30, &[2]);
     net.run(10_000);
     assert_eq!(
@@ -458,7 +487,7 @@ fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
 fn a_busy_receivers_time_is_kept_within_bounds() {
     for (asks, wanted) in [(0, 100), (250, 250), (60_000, 1000)] {
         let mut net = Net::of(ASKED, 1);
-        net.member(2).admissions = vec![Admission::Busy];
+        net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy)];
         net.member(2).endpoint.options.retry_min_ms = asks;
         net.send(30, &[2]);
         net.settle();
@@ -470,8 +499,8 @@ fn a_busy_receivers_time_is_kept_within_bounds() {
 #[test]
 fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     let mut net = Net::of(ASKED, 3);
-    net.member(3).admissions = vec![Admission::Busy];
-    net.member(4).admissions = vec![Admission::RefuseWith(9)];
+    net.member(3).admissions = vec![Admission::Refuse(Refusal::Busy)];
+    net.member(4).admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
     net.send(30, &[2, 3, 4]);
     net.settle();
     assert_eq!(net.now, 0, "it waits for the transfer, not for the time");
@@ -480,7 +509,7 @@ fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     assert_eq!(
         net.ends(),
         [
-            (4, End::Refused, Some(9)),
+            (4, End::Refused, Some(3)),
             (2, End::Released, Some(1)),
             (3, End::Released, Some(1))
         ]
@@ -550,8 +579,7 @@ fn a_late_accept_is_turned_away() {
     let sender = &mut net.members[0].endpoint;
     let mut late = [0; 64];
     let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut late).unwrap();
-    let mut never = |_: &Offer| Admission::Refuse;
-    let put = sender.receive(0, &late[..len], None, 3000, &mut never);
+    let put = sender.receive(0, &late[..len], None, 3000);
     assert_eq!(put, Ok(()));
     net.settle();
     assert_eq!(net.ids(Class::Abort), [1]);
@@ -572,7 +600,6 @@ fn an_answer_for_another_is_none() {
     net.lost = vec![(2, Class::Answer, 0, usize::MAX)];
     net.send(30, &[2]);
     net.settle();
-    let mut never = |_: &Offer| Admission::Refuse;
     let sender = &mut net.members[0].endpoint;
     for (id, by, to, says) in [
         (9, 1, 2, Some(Class::Abort)),
@@ -588,7 +615,7 @@ fn an_answer_for_another_is_none() {
         ];
         let mut bytes = [0; 64];
         let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut bytes).unwrap();
-        let read = sender.receive(0, &bytes[..len], Some(node(2)), 0, &mut never);
+        let read = sender.receive(0, &bytes[..len], Some(node(2)), 0);
         assert_eq!(read, Ok(()));
         let said = sender.pending(&mut [0; 64]).map(|put| put.class);
         assert_eq!(said, says, "{id} {by} {to}");
@@ -613,7 +640,9 @@ fn a_gap_ends_a_transfer_in_turn() {
     assert!(net.is_over());
 }
 
-/// Of a message whose pieces may come in any order, the end says whether one is missing.
+/// Of a message whose pieces may come in any order, the end says whether one is missing, by the
+/// result the protocol names `not_held`. Turned red by the end of a failed transfer answered with
+/// any other result, which a description's order of its results would choose.
 #[test]
 fn a_gap_is_told_at_the_end_when_pieces_come_in_any_order() {
     let mut net = Net::of(&ASKED.replace("strict", "any"), 1);
@@ -621,7 +650,16 @@ fn a_gap_is_told_at_the_end_when_pieces_come_in_any_order() {
     net.send(60, &[2]);
     net.settle();
     assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+
+    // A protocol that names no `not_held` says nothing of that end, whatever else it names.
+    let unnamed = edited(ASKED, &[(r#","not_held":9"#, ""), ("strict", "any")]);
+    let mut net = Net::of(unnamed, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.run(60_000);
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Unconfirmed, Some(1))]);
 }
 
 #[test]
@@ -656,6 +694,7 @@ fn a_sender_gives_a_message_up() {
         for at in 0..3 {
             net.step(at);
         }
+        net.listen();
     }
     let sender = &mut net.members[0].endpoint;
     assert!(!sender.cancel(message + 1, 9));
@@ -682,6 +721,7 @@ fn a_receiver_gives_a_message_up() {
         for at in 0..3 {
             net.step(at);
         }
+        net.listen();
     }
     let receiver = &mut net.member(2).endpoint;
     assert!(!receiver.cancel_received(2, Some(1), 4, 0));
@@ -704,6 +744,7 @@ fn a_receiver_no_link_reaches_is_gone() {
         for at in 0..3 {
             net.step(at);
         }
+        net.listen();
     }
     let sender = &mut net.members[0].endpoint;
     let mut out = [0; 64];
@@ -716,6 +757,419 @@ fn a_receiver_no_link_reaches_is_gone() {
         [(3, End::Gone, Some(1)), (2, End::Released, Some(1))]
     );
     assert_eq!(net.member(2).received, [whole(60)]);
+}
+
+/// A failed transfer is remembered while it lingers: its sender, whose first end was answered and
+/// lost, asks again after the program was told, and is answered `not_held` again rather than done.
+/// Turned red by `failure.told` freeing the place at once, which a stranger's answer then confirms.
+#[test]
+fn a_failed_transfer_is_not_there_however_late_its_end_is_asked() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1), (2, Class::EndAnswer, 0, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert!(net.ends().is_empty(), "its first answer was lost");
+    net.run(10_000);
+    assert_eq!(net.ids(Class::EndAnswer).len(), 2);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+}
+
+/// A sender that starts over under the id of a transfer that failed sends another message: its
+/// endpoint keeps its quiet time, by when the place that remembered the failure stopped lingering,
+/// and the message is taken as new, nothing of the first joined to it. Turned red by an endpoint
+/// made again offering at once, which the place answers nothing for as a late offer.
+#[test]
+fn a_transfer_started_over_after_a_failure_is_another() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+    net.lost.clear();
+    net.members[0].events.clear();
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(any), options, 2, (0, 0));
+    net.send(50, &[2]);
+    // The place stops lingering at 10 000, twice the lease after the failure; the quiet time
+    // is over at 15 000.
+    net.run(14_999);
+    assert_eq!(net.ids(Class::Offer), [1]);
+    net.run(1);
+    assert_eq!(net.ids(Class::Offer), [1, 1]);
+    assert_eq!(net.member(2).received, [whole(50)]);
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// A place that remembers a failed transfer is not given to another before it stops lingering, so
+/// the failure's late end is still answered: the other is told the receiver is busy for as long
+/// as its sender asks, and one sent once the place is free is taken. Turned red by `open` taking
+/// a place that remembers a message not held.
+#[test]
+fn a_place_that_remembers_a_failure_is_kept_until_it_stops_lingering() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.now, 0);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+    net.send(30, &[2]);
+    net.run(9_000);
+    assert!(
+        net.member(2).received.is_empty(),
+        "the place is still the first's"
+    );
+    assert_eq!(net.ends().len(), 2);
+    assert!(matches!(net.ends()[1], (2, End::Refused, _)), "busy");
+    // Twice the lease of 5000 after the failure the place is free.
+    net.run(2_000);
+    net.send(31, &[2]);
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(31)]);
+    assert_eq!(net.ends().last(), Some(&(2, End::Released, Some(1))));
+}
+
+/// A place that lingers counts its time again from each word of its transfer it hears: a sender
+/// that still asks still finds it. Turned red by `heard` not moving the time a place lingers.
+#[test]
+fn a_place_lingers_from_the_last_word_of_its_transfer_heard() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let lingers = |answers_lost: bool| {
+        let mut net = Net::of(any, 1);
+        net.lost = vec![(1, Class::Piece, 2, 1)];
+        if answers_lost {
+            net.lost.push((2, Class::EndAnswer, 0, 1));
+        }
+        net.send(60, &[2]);
+        net.run(1_500);
+        net.member(2).endpoint.next_due_ms()
+    };
+    // Failed at 0, when the end was first asked: twice the lease of 5000 from then.
+    assert_eq!(lingers(false), Some(10_000));
+    // Asked again at 1000, the first answer lost.
+    assert_eq!(lingers(true), Some(11_000));
+}
+
+/// A piece that comes after its transfer failed is late, whatever its place in the message: the
+/// transfer was offered again (an answer the sender did not hear in time), its end came before its
+/// pieces and found one missing, and the pieces then come whole. They are not joined: the sender
+/// was told the message is not there, and it is not. Turned red by `begin_again` taking a place
+/// that remembers a failure up again for a first piece.
+#[test]
+fn a_piece_after_its_transfer_failed_takes_nothing_up_again() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    for _ in 0..2 {
+        assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    }
+    let answered = answers(&plan, &mut receiver);
+    let taken =
+        |put: &(Class, Option<u64>, Option<u64>)| (put.0, put.1) == (Class::Answer, Some(1));
+    assert_eq!(answered.len(), 2, "taken, and offered again: {answered:?}");
+    assert!(answered.iter().all(taken), "{answered:?}");
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    while receiver.next_event().is_some() {}
+    for index in 0..3 {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        let piece = said(&plan, Class::Piece, &given, &whole(30)[at..at + 10]);
+        assert_eq!(receiver.receive(1, &piece, from, 0), Ok(()));
+    }
+    let received = |event: &Event| matches!(event, Event::Received { .. });
+    assert!(!core::iter::from_fn(|| receiver.next_event()).any(|e| received(&e)));
+    assert_eq!(receiver.whole(0), None);
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+}
+
+/// An offer of a transfer that failed, heard while its place remembers the failure, is late: its
+/// sender's endpoint keeps a quiet time before it uses the id again, by when the place has stopped
+/// lingering. It starts nothing and is not answered, and the pieces after it join nothing. Turned
+/// red by `offered_again` freeing a place that remembers a failure for an offer under its id.
+#[test]
+fn a_late_offer_of_a_failed_transfer_starts_nothing() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    while receiver.next_event().is_some() {}
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [],
+        "the late offer is not answered"
+    );
+    for index in 0..3 {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        let piece = said(&plan, Class::Piece, &given, &whole(30)[at..at + 10]);
+        assert_eq!(receiver.receive(1, &piece, from, 0), Ok(()));
+    }
+    assert!(
+        core::iter::from_fn(|| receiver.next_event()).all(|e| !matches!(e, Event::Received { .. }))
+    );
+    assert_eq!(receiver.whole(0), None);
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+}
+
+/// A place lingers from the last word of its transfer heard, however late it came to linger: a
+/// transfer failed when its lease ran out is remembered for twice the lease from its last piece,
+/// within the quiet time of a sender made again. Turned red by `drive_place` counting a lingering
+/// place's time from when it began to linger.
+#[test]
+fn a_transfer_failed_at_its_lease_lingers_from_its_last_word() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 1, 10), (1, Class::End, 0, 10)];
+    net.send(60, &[2]);
+    net.run(6_000);
+    assert_eq!(
+        net.failures(2).len(),
+        1,
+        "failed when its lease of 5000 ran out"
+    );
+    // Its last piece was heard at 0: twice the lease from then, not from the failure at 5000.
+    assert_eq!(net.member(2).endpoint.next_due_ms(), Some(10_000));
+}
+
+/// An end asked of a message a place holds, once its id was offered again, may be another
+/// message's that overtook its first piece: a sender made again under the id, its quiet time over
+/// while the program still holds the former one. It is not answered until a piece says which;
+/// the first piece of the other renames the place, and its end is then not there. Turned red by
+/// `asked_for_end` answering it as the message held.
+#[test]
+fn an_end_after_an_offer_again_of_a_message_held_waits_for_a_piece() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    let piece = |index: u64| {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(index), from, 0), Ok(()));
+    }
+    assert_eq!(receiver.whole(0), Some(whole(30)));
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 1), Ok(()));
+    let answered = answers(&plan, &mut receiver);
+    let taken = answered
+        .iter()
+        .map(|put| (put.0, put.1))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        taken,
+        [(Class::Answer, Some(1))],
+        "taken: the other's pieces may come"
+    );
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 2), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [],
+        "not the held message's end for sure"
+    );
+    assert_eq!(receiver.receive(1, &piece(0), from, 3), Ok(()));
+    assert_eq!(receiver.receive(0, &end, from, 4), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    assert_eq!(
+        receiver.whole(0),
+        Some(whole(30)),
+        "the held message is still the program's"
+    );
+
+    // CONTROL: with no offer again, the end of the message held is answered there.
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(index), from, 0), Ok(()));
+    }
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    assert_eq!(receiver.receive(0, &end, from, 2), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(1), None)]
+    );
+}
+
+/// A place that remembers a message there, given to another transfer, still knows an offer of
+/// that message for a lease after its last word heard: one sent before its first piece and late
+/// is passed over, rather than open the message again at another place and have its end answered
+/// not there. Turned red by `offered` opening a place for such an offer.
+#[test]
+fn an_offer_of_a_message_whose_place_was_given_away_is_late_for_a_lease() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (2, 200));
+    let from = Some(node(1));
+    let piece = |id: u64, index: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    let result = |receiver: &mut Endpoint<'static, 'static>| {
+        let answered = answers(&plan, receiver);
+        answered
+            .iter()
+            .map(|put| (put.0, put.1))
+            .collect::<Vec<_>>()
+    };
+    for (at, id) in [(0, 2), (1, 3)] {
+        assert_eq!(receiver.receive(0, &offered(&plan, id), from, 0), Ok(()));
+        for index in 0..3 {
+            assert_eq!(receiver.receive(1, &piece(id, index), from, 0), Ok(()));
+        }
+        assert!(receiver.give_back(at, 0));
+    }
+    assert_eq!(result(&mut receiver).len(), 2);
+    // Another transfer takes the first place that remembers a message there.
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 10), Ok(()));
+    assert_eq!(result(&mut receiver), [(Class::Answer, Some(1))]);
+    // An offer of the first message, sent before its first piece, comes now.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 20), Ok(()));
+    assert_eq!(result(&mut receiver), [], "late: passed over");
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 2),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 30), Ok(()));
+    assert_eq!(
+        result(&mut receiver),
+        [(Class::EndAnswer, Some(1))],
+        "done, as it was"
+    );
+
+    // CONTROL: a lease after its last word heard, an offer under the id is another message's.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 5_000), Ok(()));
+    assert_eq!(result(&mut receiver), [(Class::Answer, Some(1))]);
+}
+
+/// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
+/// end a receiver is asked, and an abort of either side; one for another node is answered by none.
+/// An end under the name of a message a place holds, whose pieces it did not keep, is not done
+/// (`a_message_under_an_id_used_before_is_another`).
+/// Turned red by `asked_for_end` answering such an end refused, or `aborted` saying nothing to
+/// a receiver that gives up a transfer its sender has let go of.
+#[test]
+fn a_transfer_no_side_holds_is_ended_as_done() {
+    let (plan, mut receiver) = judging(1);
+    let named = [(Role::Id, 9), (Role::Sender, 1), (Role::Receiver, 2)];
+    let moved = [named[0], named[1], named[2], (Role::Moved, 30)];
+    for (class, given) in [(Class::End, &moved[..]), (Class::Abort, &named[..])] {
+        let asked = said(&plan, class, given, &[]);
+        assert_eq!(receiver.receive(0, &asked, Some(node(1)), 0), Ok(()));
+    }
+    let done = [
+        (Class::EndAnswer, Some(1), None),
+        (Class::AbortAnswer, None, None),
+    ];
+    assert_eq!(answers(&plan, &mut receiver), done);
+    assert!(receiver.next_event().is_none());
+
+    let mut sender = endpoint(plan, options(1), 2, (0, 0));
+    let given_up = [named[0], named[1], named[2], (Role::Reason, 7)];
+    let abort = said(&plan, Class::Abort, &given_up, &[]);
+    assert_eq!(sender.receive(0, &abort, Some(node(2)), 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut sender),
+        [(Class::AbortAnswer, None, None)]
+    );
+    assert!(sender.next_event().is_none());
+
+    // CONTROL: of another sender, to another receiver, it is none of this node's.
+    let other = [(Role::Id, 9), (Role::Sender, 7), (Role::Receiver, 8)];
+    for class in [Class::End, Class::Abort] {
+        let asked = said(&plan, class, &other, &[]);
+        assert_eq!(sender.receive(0, &asked, Some(node(7)), 0), Ok(()));
+        assert_eq!(receiver.receive(0, &asked, Some(node(7)), 0), Ok(()));
+    }
+    assert_eq!(answers(&plan, &mut sender), []);
+    assert_eq!(answers(&plan, &mut receiver), []);
 }
 
 /// What was asked to be put and not settled is asked again.
@@ -743,11 +1197,11 @@ fn a_put_is_pending_until_it_is_settled() {
 
 #[test]
 fn a_message_there_is_no_room_for_is_refused_or_waits() {
-    // No place is as large.
-    let mut net = Net::of(ASKED, 1);
+    // No place is as large: it can never be taken.
+    let mut net = Net::of(every_result(ASKED), 1);
     net.send(201, &[2]);
     net.settle();
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(5))]);
 
     // The one place holds a message the program has not given back.
     let mut net = Net::of(ASKED, 1);
@@ -801,6 +1255,29 @@ fn a_message_under_an_id_used_before_is_another() {
     }
 }
 
+/// The place a sender's earlier message is kept in, renamed by the pieces of the message it sent
+/// after starting over, still says that later one is not there once the earlier one is given
+/// back, however late its end is asked. Turned red by `give_back` freeing a renamed place at once,
+/// so that a stranger's answer says the later message is there.
+#[test]
+fn a_message_under_an_id_used_before_is_not_there_after_the_first_is_given_back() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).keeps = true;
+    net.send(30, &[2]);
+    net.settle();
+    net.members[0].events.clear();
+    net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
+    net.lost = vec![(2, Class::EndAnswer, 0, 1)];
+    net.send(30, &[2]);
+    net.settle();
+    assert!(net.ends().is_empty(), "its first answer was lost");
+    let now = net.now;
+    assert!(net.member(2).endpoint.give_back(0, now));
+    net.run(10_000);
+    assert_eq!(net.member(2).received.len(), 1);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+}
+
 /// So is one a sender starts over in the middle of.
 #[test]
 fn a_message_started_over_is_not_joined_to_what_came_before() {
@@ -809,6 +1286,7 @@ fn a_message_started_over_is_not_joined_to_what_came_before() {
     while net.ids(Class::Piece).len() < 3 {
         net.step(0);
         net.step(1);
+        net.listen();
     }
     net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
     let other: &[u8] = vec![0xEE; 60].leak();
@@ -832,10 +1310,10 @@ fn an_offer_that_comes_late_changes_nothing() {
     while net.ids(Class::Piece).len() < 3 {
         net.step(0);
         net.step(1);
+        net.listen();
     }
-    let mut never = |_: &Offer| Admission::Refuse;
     let receiver = &mut net.member(2).endpoint;
-    let late = receiver.receive(0, &offer.expect("an offer"), None, 0, &mut never);
+    let late = receiver.receive(0, &offer.expect("an offer"), None, 0);
     assert_eq!(late, Ok(()));
     net.settle();
     assert_eq!(net.member(2).received, [whole(60)]);
@@ -917,16 +1395,15 @@ fn pieces_in_any_order_are_joined() {
         let chunk = whole(40).get(at as usize..at as usize + 10).unwrap();
         [&bytes[..len], chunk].concat()
     };
-    let mut admit = |_: &Offer| Admission::Take;
     for at in [20, 0, 30, 10, 10] {
-        assert_eq!(receiver.receive(0, &piece(at), None, 0, &mut admit), Ok(()));
+        assert_eq!(receiver.receive(0, &piece(at), None, 0), Ok(()));
     }
     assert_eq!(
         receiver.next_event(),
         None,
         "what came before the first piece is none of it"
     );
-    assert_eq!(receiver.receive(0, &piece(20), None, 0, &mut admit), Ok(()));
+    assert_eq!(receiver.receive(0, &piece(20), None, 0), Ok(()));
     let offer = Offer {
         id: 1,
         sender: Some(1),
@@ -934,7 +1411,11 @@ fn pieces_in_any_order_are_joined() {
         key: None,
         total: Some(40),
     };
-    let received = Event::Received { place: 0, offer };
+    let received = Event::Received {
+        place: 0,
+        offer,
+        asks: false,
+    };
     assert_eq!(receiver.next_event(), Some(received));
     assert_eq!(receiver.next_event(), None);
     assert_eq!(receiver.whole(0), Some(whole(40)));
@@ -954,13 +1435,9 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
         let given = [(Role::Id, id), (Role::Sender, 1), (Role::Total, total)];
         said(&plan, Class::Piece, &given, chunk)
     };
-    let mut admit = |_: &Offer| Admission::Take;
     for at in [0, 15, 30] {
         let chunk = &whole(40)[at..(at + 15).min(40)];
-        assert_eq!(
-            receiver.receive(0, &piece(1, 40, chunk), None, 0, &mut admit),
-            Ok(())
-        );
+        assert_eq!(receiver.receive(0, &piece(1, 40, chunk), None, 0), Ok(()));
     }
     let offer = |id| Offer {
         id,
@@ -969,7 +1446,12 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
         key: None,
         total: Some(40),
     };
-    let Some(Event::Received { place, offer: of }) = receiver.next_event() else {
+    let Some(Event::Received {
+        place,
+        offer: of,
+        asks: false,
+    }) = receiver.next_event()
+    else {
         panic!("a message received");
     };
     assert_eq!(of, offer(1));
@@ -978,10 +1460,7 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
 
     // 30 bytes, then 15 more of a message of 40: the last would pass its end.
     for chunk in [&whole(40)[..30], &whole(40)[..15]] {
-        assert_eq!(
-            receiver.receive(0, &piece(2, 40, chunk), None, 0, &mut admit),
-            Ok(())
-        );
+        assert_eq!(receiver.receive(0, &piece(2, 40, chunk), None, 0), Ok(()));
     }
     let failed = Event::Failed {
         offer: offer(2),
@@ -994,10 +1473,7 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
 
     // A message of exactly what arrived is whole with its last piece, however the pieces fall.
     for chunk in [&whole(20)[..1], &whole(20)[1..19], &whole(20)[19..]] {
-        assert_eq!(
-            receiver.receive(0, &piece(3, 20, chunk), None, 0, &mut admit),
-            Ok(())
-        );
+        assert_eq!(receiver.receive(0, &piece(3, 20, chunk), None, 0), Ok(()));
     }
     let Some(Event::Received { place, .. }) = receiver.next_event() else {
         panic!("a message received");
@@ -1205,12 +1681,12 @@ fn the_receiver_answers_how_long_a_piece_is_and_the_sender_cuts_it_so() {
 /// refused; one no longer is taken. Turned red by `piece_bytes_for` taking any offer.
 #[test]
 fn an_offer_of_longer_pieces_than_can_be_answered_is_refused() {
-    let text = asked_sized(2, false);
+    let text = every_result(asked_sized(2, false));
     let mut net = sized_net(text, 30, 10);
     net.send(60, &[2]);
     net.settle();
     assert!(net.member(2).received.is_empty());
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(5))]);
     let mut net = sized_net(text, 10, 30);
     net.send(60, &[2]);
     net.settle();
@@ -1254,7 +1730,6 @@ fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
     for (text, broken) in [(sized, true), (KEYED, false)] {
         let plan = plan(text);
         let mut receiver = endpoint(plan, options(2), 0, (1, 200));
-        let mut take = |_: &Offer| Admission::Take;
         let mut out = [0; 64];
         let offer = [
             (Role::Target, 5),
@@ -1263,13 +1738,13 @@ fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
             (Role::PieceBytes, 10),
         ];
         let len = transfer_message::write(&plan, Class::Offer, &offer, &mut out).expect("an offer");
-        let read = receiver.receive(0, &out[..len], Some(node(1)), 0, &mut take);
+        let read = receiver.receive(0, &out[..len], Some(node(1)), 0);
         assert_eq!(read, Ok(()));
         for (offset, chunk) in [(0, 10), (10, 6)] {
             let given = [(Role::Target, 5), (Role::Key, 0), (Role::Offset, offset)];
             let header = transfer_message::write(&plan, Class::Piece, &given, &mut out);
             let end = header.expect("a piece") + chunk;
-            let read = receiver.receive(1, &out[..end], Some(node(1)), 0, &mut take);
+            let read = receiver.receive(1, &out[..end], Some(node(1)), 0);
             assert_eq!(read, Ok(()));
         }
         let events = core::iter::from_fn(|| receiver.next_event());
@@ -1291,11 +1766,10 @@ fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
 #[test]
 fn a_payload_that_is_no_message_is_said_so() {
     let mut net = Net::of(ASKED, 1);
-    let mut never = |_: &Offer| Admission::Refuse;
     let receiver = &mut net.member(2).endpoint;
-    let none = receiver.receive(0, &[9; 16], None, 0, &mut never);
+    let none = receiver.receive(0, &[9; 16], None, 0);
     assert_eq!(none, Err(NoMessage::NoClass));
-    let none = receiver.receive(2, &[9; 16], None, 0, &mut never);
+    let none = receiver.receive(2, &[9; 16], None, 0);
     assert_eq!(none, Err(NoMessage::NoClass));
     assert_eq!(receiver.pending(&mut [0; 64]), None);
 }
@@ -1347,15 +1821,15 @@ fn said(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)], chunk: &[u
     [&out[..len], chunk].concat()
 }
 
-/// A message of another version of the protocol is none of this one's: an offer is refused, a
-/// piece ends its transfer, and what is said back is of this node's version.
+/// A message of another version of the protocol is none of this one's: an offer is passed over, a
+/// piece ends its transfer for the reason `broken`, and what is said back is of this node's
+/// version.
 #[test]
-fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
+fn a_message_of_another_version_is_passed_over_or_ends_its_transfer() {
     let plan = plan(VERSIONED);
-    assert_eq!((plan.version, plan.other_version), (Some(1), Some(9)));
-    assert_eq!(plan.gone, None);
+    assert_eq!(plan.version, Some(1));
+    assert_eq!(plan.reason(AbortReason::Gone), None);
     let mut receiver = endpoint(plan, options(2), 0, (1, 200));
-    let mut admit = |_: &Offer| Admission::Take;
     let from = Some(node(1));
     let offer = |version, id| {
         let given = [
@@ -1394,33 +1868,22 @@ fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
         ))
     };
 
-    assert_eq!(
-        receiver.receive(0, &offer(2, 1), from, 0, &mut admit),
-        Ok(())
-    );
+    assert_eq!(receiver.receive(0, &offer(2, 1), from, 0), Ok(()));
     assert_eq!(
         next(&mut receiver),
-        Some((Class::Answer, Some(1), Some(3), None))
+        None,
+        "an offer of another version is passed over"
     );
     assert_eq!(receiver.next_event(), None, "nothing was taken");
 
-    assert_eq!(
-        receiver.receive(0, &offer(1, 1), from, 0, &mut admit),
-        Ok(())
-    );
+    assert_eq!(receiver.receive(0, &offer(1, 1), from, 0), Ok(()));
     assert_eq!(
         next(&mut receiver),
         Some((Class::Answer, Some(1), Some(1), None))
     );
-    assert_eq!(
-        receiver.receive(1, &piece(1, 0), from, 0, &mut admit),
-        Ok(())
-    );
+    assert_eq!(receiver.receive(1, &piece(1, 0), from, 0), Ok(()));
     assert_eq!(receiver.next_event(), None);
-    assert_eq!(
-        receiver.receive(1, &piece(2, 1), from, 0, &mut admit),
-        Ok(())
-    );
+    assert_eq!(receiver.receive(1, &piece(2, 1), from, 0), Ok(()));
     let Some(Event::Failed {
         why,
         reason,
@@ -1434,7 +1897,7 @@ fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
     assert_eq!((offer.target, offer.key), (Some(5), Some(4)));
     assert_eq!(
         next(&mut receiver),
-        Some((Class::Abort, Some(1), None, Some(9)))
+        Some((Class::Abort, Some(1), None, Some(7)))
     );
     assert_eq!(next(&mut receiver), None);
 }
@@ -1545,4 +2008,725 @@ fn a_stall_of_no_time_is_refused() {
     };
     let made = Endpoint::new(plan(ASKED), options, storage).map(|_| ());
     assert_eq!(made, Err(NewRefused::StallMs));
+}
+
+/// `text` whose results name every word of the table: `unsupported` 4, `invalid_size` 5 and
+/// `invalid_parameter` 6 besides `accepted` 1, `busy` 2, `no_room` 3 and `not_held` 9.
+fn every_result(text: &str) -> &'static str {
+    edited(
+        text,
+        &[(
+            r#""results":{"accepted":1,"busy":2,"no_room":3,"not_held":9}"#,
+            r#""results":{"accepted":1,"busy":2,"no_room":3,"not_held":9,"unsupported":4,
+                "invalid_size":5,"invalid_parameter":6}"#,
+        )],
+    )
+}
+
+/// The result and the room a receiver of `text`'s protocol, made as `options` says with a place of
+/// `place_bytes`, answers an offer of `given` with where the program says `admission`; `None`
+/// when it answers nothing.
+fn answer_to(
+    text: &'static str,
+    options: Options,
+    place_bytes: usize,
+    given: &[(Role, u64)],
+    admission: Admission,
+) -> Option<(Option<u64>, Option<u64>)> {
+    let plan = plan(text);
+    let options = Options {
+        decides: true,
+        ..options
+    };
+    let mut receiver = endpoint(plan, options, 0, (1, place_bytes));
+    let offer = said(&plan, Class::Offer, given, &[]);
+    let read = receiver.receive(0, &offer, Some(node(1)), 0);
+    assert_eq!(read, Ok(()));
+    if let Some(Event::Offered { place, .. }) = receiver.next_event() {
+        assert!(receiver.admit(place, admission, 0));
+    }
+    let mut out = [0; 64];
+    let put = receiver.pending(&mut out)?;
+    let (channel, bytes) = (put.channel, put.bytes.to_vec());
+    let message = transfer_message::read(&plan, channel, &bytes).expect("a message");
+    assert_eq!(message.class, Class::Answer);
+    Some((message.role(Role::Result), message.role(Role::Room)))
+}
+
+/// An offer of `total` bytes from 1 to 2, of pieces of `piece_bytes` where that is some.
+fn offer_of(total: u64, piece_bytes: Option<u64>) -> Vec<(Role, u64)> {
+    let mut given = vec![
+        (Role::Id, 1),
+        (Role::Sender, 1),
+        (Role::Receiver, 2),
+        (Role::Target, 5),
+        (Role::Total, total),
+    ];
+    given.extend(piece_bytes.map(|bytes| (Role::PieceBytes, bytes)));
+    given
+}
+
+/// Each cause the program refuses an offer for is answered with its own result, `no_room` with
+/// the room the program says, and a result the protocol does not name is not said at all. Turned
+/// red by `offered` in `receiving.rs` answering one result for every cause.
+#[test]
+fn each_refusal_is_answered_with_the_result_of_its_cause() {
+    let every = every_result(ASKED);
+    let roomy = edited(
+        every,
+        &[(
+            r#""retry_ms":"ms"}}"#,
+            r#""retry_ms":"ms","room":"bytes"}}"#,
+        )],
+    );
+    let offer = offer_of(30, None);
+    let answer = |text, admission| answer_to(text, options(2), 200, &offer, admission);
+    for (refusal, result, room) in [
+        (Refusal::NoRoom { room: 77 }, 3, 77),
+        (Refusal::Busy, 2, 200),
+        (Refusal::Unsupported, 4, 200),
+        (Refusal::InvalidSize, 5, 200),
+        (Refusal::InvalidParameter, 6, 200),
+    ] {
+        let answered = answer(roomy, Admission::Refuse(refusal));
+        assert_eq!(answered, Some((Some(result), Some(room))), "{refusal:?}");
+        assert_eq!(plan(roomy).result_of(result), Some(refusal.result()));
+    }
+    let taken = answer(roomy, Admission::Take).map(|(result, _)| result);
+    assert_eq!(taken, Some(Some(1)));
+    let unnamed = answer(ASKED, Admission::Refuse(Refusal::Unsupported));
+    assert_eq!(unnamed, None, "the protocol names no `unsupported`");
+}
+
+/// What a receiver cannot take is refused for its cause before the program is asked: a message or
+/// pieces of no bytes break the protocol; one longer than a place, in more pieces than an index
+/// counts, or of longer pieces than the receiver takes where its answer cannot say a shorter size,
+/// can never be taken. Turned red by a cause changed in `open`, `counts` or `piece_bytes_for` in
+/// `receiving.rs`.
+#[test]
+fn what_cannot_be_taken_is_refused_for_its_cause() {
+    let every = every_result(ASKED);
+    let result = |text, options, place, given: &[(Role, u64)]| {
+        let answered = answer_to(text, options, place, given, Admission::Take);
+        answered.and_then(|(result, _)| result)
+    };
+    assert_eq!(result(every, options(2), 200, &offer_of(0, None)), Some(6));
+    assert_eq!(
+        result(every, options(2), 200, &offer_of(201, None)),
+        Some(5)
+    );
+    assert_eq!(
+        result(every, options(2), 200, &offer_of(200, None)),
+        Some(1)
+    );
+    // Pieces of 2 bytes whose index counts to 255 at most: 512 bytes.
+    let counted = edited(
+        every,
+        &[
+            (r#""size":"first""#, r#""size":2"#),
+            (r#"{"name":"at","bytes":2}"#, r#"{"name":"at","bytes":1}"#),
+        ],
+    );
+    let any_size = Options {
+        piece_bytes: 0,
+        ..options(2)
+    };
+    assert_eq!(
+        result(counted, any_size, 1000, &offer_of(512, None)),
+        Some(1)
+    );
+    assert_eq!(
+        result(counted, any_size, 1000, &offer_of(513, None)),
+        Some(5)
+    );
+    // Offers that propose a size of a piece, answered or not.
+    let answered = every_result(asked_sized(2, true));
+    let unanswered = every_result(asked_sized(2, false));
+    let sized = |bytes| offer_of(30, Some(bytes));
+    assert_eq!(result(answered, options(2), 200, &sized(0)), Some(6));
+    assert_eq!(
+        result(answered, options(2), 200, &sized(30)),
+        Some(1),
+        "cut to 10"
+    );
+    assert_eq!(result(unanswered, options(2), 200, &sized(30)), Some(5));
+    assert_eq!(result(unanswered, options(2), 200, &sized(10)), Some(1));
+}
+
+/// A receiver's end says the result of its answer: the cause of a refusal, `accepted` for one that
+/// took the message, nothing for one that answered none. Turned red by `answered` in
+/// `sending.rs` keeping no result word.
+#[test]
+fn a_receivers_end_says_the_result_of_its_answer() {
+    let every = every_result(ASKED);
+    let mut net = Net::of(every, 3);
+    net.member(3).admissions = vec![Admission::Refuse(Refusal::Unsupported)];
+    net.lost = vec![(4, Class::Answer, 0, usize::MAX)];
+    net.send(30, &[2, 3, 4]);
+    net.run(10_000);
+    let answers = net.members[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ReceiverEnded {
+                receiver,
+                end,
+                answer,
+                ..
+            } => Some((*receiver, *end, *answer)),
+            _ => None,
+        });
+    let mut answers: Vec<_> = answers.collect();
+    answers.sort_by_key(|(receiver, _, _)| *receiver);
+    assert_eq!(
+        answers,
+        [
+            (2, End::Released, Some(OfferResult::Accepted)),
+            (3, End::Refused, Some(OfferResult::Unsupported)),
+            (4, End::Unanswered, None),
+        ]
+    );
+}
+
+/// A receiver of ASKED's protocol, known by 2, whose program judges what is offered, with `places`
+/// places of 200 bytes.
+fn judging(places: usize) -> (TransferPlan<'static>, Endpoint<'static, 'static>) {
+    let plan = plan(ASKED);
+    let options = Options {
+        decides: true,
+        ..options(2)
+    };
+    (plan, endpoint(plan, options, 0, (places, 200)))
+}
+
+/// An offer of ASKED's protocol of the transfer `id` of 30 bytes, from 1 to 2.
+fn offered(plan: &TransferPlan<'_>, id: u64) -> Vec<u8> {
+    let given = [
+        (Role::Id, id),
+        (Role::Sender, 1),
+        (Role::Receiver, 2),
+        (Role::Target, 5),
+        (Role::Total, 30),
+    ];
+    said(plan, Class::Offer, &given, &[])
+}
+
+/// What `endpoint` puts now: the class of each, its result and the time it says to ask again in.
+fn answers(
+    plan: &TransferPlan<'_>,
+    endpoint: &mut Endpoint<'_, '_>,
+) -> Vec<(Class, Option<u64>, Option<u64>)> {
+    let mut out = [0; 1400];
+    let mut put = Vec::new();
+    while let Some(sample) = endpoint.pending(&mut out) {
+        let (channel, bytes) = (sample.channel, sample.bytes.to_vec());
+        endpoint.settle(Outcome::Sent, 0);
+        let message = transfer_message::read(plan, channel, &bytes).expect("a message");
+        let role = |role| message.role(role);
+        put.push((message.class, role(Role::Result), role(Role::RetryMs)));
+    }
+    put
+}
+
+/// A transfer offered where the program judges holds its place and is answered only once the
+/// program says: the same offer again is not answered, another finds no place and is answered
+/// busy, and what the program said is said once. Turned red by `open` in `receiving.rs` taking
+/// what it should ask of the program, or by `admit` taking a word twice.
+#[test]
+fn a_transfer_offered_waits_for_the_programs_word() {
+    let (plan, mut receiver) = judging(1);
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(answers(&plan, &mut receiver), [], "nothing until it says");
+    let Some(Event::Offered {
+        place,
+        offer,
+        asks: true,
+    }) = receiver.next_event()
+    else {
+        panic!("an offer to judge");
+    };
+    assert_eq!(
+        (offer.id, offer.sender, offer.total),
+        (1, Some(1), Some(30))
+    );
+    assert_eq!(receiver.next_event(), None, "told once");
+
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 100), Ok(()));
+    assert_eq!(answers(&plan, &mut receiver), [], "the same offer again");
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 100), Ok(()));
+    let busy = (Class::Answer, Some(2), Some(100));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [busy],
+        "no place for another"
+    );
+
+    assert!(
+        !receiver.admit(place + 1, Admission::Take, 200),
+        "no such place"
+    );
+    assert!(receiver.admit(place, Admission::Take, 200));
+    let said = answers(&plan, &mut receiver);
+    let said: Vec<_> = said
+        .iter()
+        .map(|(class, result, _)| (*class, *result))
+        .collect();
+    assert_eq!(said, [(Class::Answer, Some(1))]);
+    assert!(!receiver.admit(place, Admission::Take, 200), "it has said");
+    assert_eq!(receiver.next_due_ms(), Some(5200), "the transfer's lease");
+}
+
+/// A transfer the program does not judge in its time is answered busy, with the time to ask again
+/// in, and its place is free: the offer made again is judged anew. Turned red by `place_due` in
+/// `receiving.rs` leaving a place to a transfer no one judges.
+#[test]
+fn a_transfer_not_judged_in_time_is_answered_busy() {
+    let (plan, mut receiver) = judging(1);
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 1000), Ok(()));
+    let Some(Event::Offered { place, .. }) = receiver.next_event() else {
+        panic!("an offer to judge");
+    };
+    assert_eq!(receiver.next_due_ms(), Some(1500));
+    receiver.poll(1499);
+    assert_eq!(answers(&plan, &mut receiver), []);
+    receiver.poll(1500);
+    let busy = (Class::Answer, Some(2), Some(100));
+    assert_eq!(answers(&plan, &mut receiver), [busy]);
+    assert!(
+        !receiver.admit(place, Admission::Take, 1500),
+        "its time is over"
+    );
+    assert_eq!(receiver.next_due_ms(), None);
+
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 1600), Ok(()));
+    let again = receiver.next_event();
+    assert!(matches!(again, Some(Event::Offered { asks: true, .. })));
+    assert_eq!(receiver.next_due_ms(), Some(2100));
+}
+
+/// A transfer the program refuses is answered for its cause and its place is free for the next.
+/// Turned red by `admit` leaving the place held after a refusal.
+#[test]
+fn a_transfer_the_program_refuses_frees_its_place() {
+    let (plan, mut receiver) = judging(1);
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    let Some(Event::Offered { place, .. }) = receiver.next_event() else {
+        panic!("an offer to judge");
+    };
+    let refusal = Admission::Refuse(Refusal::NoRoom { room: 0 });
+    assert!(receiver.admit(place, refusal, 0));
+    let said = answers(&plan, &mut receiver);
+    let said: Vec<_> = said
+        .iter()
+        .map(|(class, result, _)| (*class, *result))
+        .collect();
+    assert_eq!(said, [(Class::Answer, Some(3))]);
+    assert!(!receiver.admit(place, Admission::Take, 0));
+    assert_eq!(receiver.next_due_ms(), None);
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 0), Ok(()));
+    let next = receiver.next_event();
+    assert!(matches!(next, Some(Event::Offered { asks: true, offer, .. }) if offer.id == 2));
+}
+
+/// A transfer whose sender gives it up, or no link reaches any more, while the program judges it
+/// is over and its place free: the program's word on it is turned away. Turned red by
+/// `senders_gone` in `receiving.rs` passing over a place the program judges.
+#[test]
+fn a_transfer_given_up_while_the_program_judges_frees_its_place() {
+    let (plan, mut receiver) = judging(1);
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    let given = [(Role::Id, 1), (Role::Sender, 1), (Role::Receiver, 2)];
+    let abort = said(&plan, Class::Abort, &given, &[]);
+    assert_eq!(receiver.receive(0, &abort, from, 10), Ok(()));
+    let said = answers(&plan, &mut receiver);
+    assert_eq!(said.first().map(|put| put.0), Some(Class::AbortAnswer));
+    assert!(!receiver.admit(0, Admission::Take, 10));
+    assert_eq!(receiver.next_event(), None, "nothing is left to judge");
+
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 20), Ok(()));
+    assert!(receiver.node_gone(node(1), 30));
+    assert!(!receiver.admit(0, Admission::Take, 30));
+    assert!(!receiver.node_gone(node(1), 40), "nothing is left with it");
+}
+
+/// Where the program judges what is offered it has some time to, and where it does not the time is
+/// not read. Turned red by `Endpoint::new` taking a time of none.
+#[test]
+fn a_time_to_judge_of_none_is_refused() {
+    let plan = plan(ASKED);
+    let made = |decides, decide_ms| {
+        let options = Options {
+            decides,
+            decide_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    assert_eq!(made(true, 0), Some(NewRefused::DecideMs));
+    assert_eq!(made(true, 1), None);
+    assert_eq!(made(false, 0), None);
+}
+
+/// A sender that would ask the end of a transfer for longer than its lease is not made: a receiver
+/// remembers a transfer for twice the lease, the one half for the asking. Turned red by
+/// `Endpoint::new` taking an `end_ms` times `ends` past `lease_ms`.
+#[test]
+fn a_sender_that_asks_past_the_lease_is_refused() {
+    let plan = plan(ASKED);
+    let made = |end_ms, ends, lease_ms| {
+        let options = Options {
+            end_ms,
+            ends,
+            lease_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    assert_eq!(made(1000, 3, 2999), Some(NewRefused::EndsPastLease));
+    assert_eq!(made(1000, 3, 3000), None);
+    assert_eq!(made(1000, 3, 0), None, "a lease of none bounds nothing");
+    assert_eq!(made(u64::MAX, 2, 1), Some(NewRefused::EndsPastLease));
+}
+
+/// A receiver whose program is given longer than the lease to judge is not made: a word it holds
+/// back for the program could outlast a sender's quiet time. Turned red by `Endpoint::new`
+/// taking a `decide_ms` or a `judge_ms` past `lease_ms` where the program judges.
+#[test]
+fn a_time_to_judge_past_the_lease_is_refused() {
+    let plan = plan(ASKED);
+    let made = |decides, judges, judge_ms, lease_ms| {
+        let options = Options {
+            decides,
+            decide_ms: judge_ms,
+            judges,
+            judge_ms,
+            lease_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    let past = Some(NewRefused::JudgingPastLease);
+    assert_eq!(made(true, false, 5001, 5000), past);
+    assert_eq!(made(false, true, 5001, 5000), past);
+    assert_eq!(made(true, true, 5000, 5000), None);
+    assert_eq!(made(false, false, 5001, 5000), None, "nothing is judged");
+    assert_eq!(
+        made(true, true, 5001, 0),
+        None,
+        "a lease of none bounds nothing"
+    );
+}
+
+/// An endpoint made with ids that do not go on from a former one's puts nothing of what it sends
+/// for three times the lease since it is first told the time, and then sends. Turned red by
+/// `owed` putting a message in the quiet time.
+#[test]
+fn a_sender_made_again_keeps_its_quiet_time() {
+    let mut net = Net::of(ASKED, 1);
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(ASKED), options, 2, (0, 0));
+    net.send(30, &[2]);
+    net.settle();
+    assert!(
+        net.ids(Class::Offer).is_empty(),
+        "it was never told the time"
+    );
+    assert_eq!(
+        net.members[0].endpoint.next_due_ms(),
+        Some(0),
+        "so it asks at once"
+    );
+    net.run(14_999);
+    assert!(net.ids(Class::Offer).is_empty());
+    assert_eq!(net.members[0].endpoint.next_due_ms(), Some(15_000));
+    net.run(1);
+    assert_eq!(net.ids(Class::Offer), [1]);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// What an endpoint hears in its quiet time is not taken for an answer to what it sends: here the
+/// answer to its former endpoint's offer under the same id, which would have sent its pieces to a
+/// place opened for another. Turned red by `receive` taking an answer in the quiet time.
+#[test]
+fn a_word_on_a_former_endpoint_s_transfer_is_not_taken_in_the_quiet_time() {
+    let mut net = Net::of(ASKED, 1);
+    net.send(30, &[2]);
+    assert!(net.step(0), "the former endpoint's offer");
+    // Its receiver judges what is offered: it answers once told to take it.
+    net.listen();
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(ASKED), options, 2, (0, 0));
+    net.send(30, &[2]);
+    assert!(net.step(1), "the answer to the former endpoint's offer");
+    net.settle();
+    assert!(net.ids(Class::Piece).is_empty(), "the answer was not taken");
+    assert!(net.member(2).received.is_empty());
+    net.run(16_000);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// A transfer of a protocol with no offer opens with its first piece: where the program judges
+/// what is offered it is told of it, with nothing to answer, and it is received. Turned red by
+/// `open` holding such a transfer for a word that can never be answered.
+#[test]
+fn a_transfer_with_no_offer_is_told_as_it_opens() {
+    let plan = plan(TOLD);
+    let piece = |at: u64| {
+        let given = [
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Offset, at),
+            (Role::Total, 20),
+        ];
+        said(
+            &plan,
+            Class::Piece,
+            &given,
+            &whole(20)[at as usize..at as usize + 10],
+        )
+    };
+    for decides in [true, false] {
+        let options = Options {
+            decides,
+            ..options(2)
+        };
+        let mut receiver = endpoint(plan, options, 0, (1, 200));
+        assert_eq!(receiver.receive(0, &piece(0), None, 0), Ok(()));
+        let told = receiver.next_event();
+        let offered = matches!(
+            told,
+            Some(Event::Offered {
+                asks: false,
+                place: 0,
+                ..
+            })
+        );
+        assert_eq!(offered, decides, "{told:?}");
+        assert!(
+            !receiver.admit(0, Admission::Take, 0),
+            "there is nothing to say"
+        );
+        assert_eq!(receiver.receive(0, &piece(10), None, 0), Ok(()));
+        let received = receiver.next_event();
+        assert!(matches!(received, Some(Event::Received { place: 0, .. })));
+        assert_eq!(receiver.whole(0), Some(whole(20)));
+    }
+}
+
+/// Every duty the machine of a place asks for, in every state it reaches and for every event,
+/// means something in the state it leaves the place in, by the host's table for that duty. Turned
+/// red by a transition of `transfer_receiving.scxml` asking for a duty where its table in
+/// `receiving.rs` says nothing.
+#[test]
+fn every_duty_of_a_place_means_something_where_it_is_asked() {
+    use wz_session_core::transfer_procedure::{
+        Receiving, ReceivingEvent as Re, ReceivingState as St,
+    };
+    let events = [
+        Re::OfferTaken,
+        Re::OfferAsked,
+        Re::OfferRefused,
+        Re::DecisionOver,
+        Re::OfferRepeated,
+        Re::PieceTaken,
+        Re::MessageWhole,
+        Re::MessageAsked,
+        Re::MessageJudged,
+        Re::MessageRejected,
+        Re::JudgeOver,
+        Re::PieceWrong,
+        Re::EndAsked,
+        Re::SenderAborted,
+        Re::LeaseOver,
+        Re::ReceiverCancelled,
+        Re::MessageReturned,
+        Re::LingerOver,
+        Re::FailureTold,
+    ];
+    let means = |duty: u8, state: St| match duty {
+        Receiving::ANSWER_OFFER => receiving::offer_word_of(state).is_some(),
+        Receiving::COUNT_TIME => receiving::clock_of(state).is_some(),
+        Receiving::TELL_PROGRAM => receiving::told_of(state).is_some(),
+        Receiving::ANSWER_END => receiving::end_word_of(state).is_some(),
+        Receiving::ANSWER_ABORT | Receiving::SEND_ABORT => true,
+        _ => false,
+    };
+    // The shortest way to each state reached, from a free place.
+    let mut ways: Vec<Vec<Re>> = vec![Vec::new()];
+    let mut reached = vec![St::Free];
+    let mut next = 0;
+    while let Some(way) = ways.get(next).cloned() {
+        next += 1;
+        for event in events {
+            let (mut place, _) = Receiving::new();
+            for step in &way {
+                place.drive(*step);
+            }
+            let asked = place.drive(event);
+            let state = place.state();
+            for duty in (0..8).map(|bit| 1u8 << bit).filter(|duty| asked.has(*duty)) {
+                let after = (&way, event);
+                assert!(
+                    means(duty, state),
+                    "{duty:#04x} in {state:?} after {after:?}"
+                );
+            }
+            if !reached.contains(&state) {
+                reached.push(state);
+                ways.push(way.iter().copied().chain([event]).collect());
+            }
+        }
+    }
+    // A state with children is never the one the machine is in: it stands as its first child.
+    assert_eq!(reached.len(), 9, "every state is reached: {reached:?}");
+    let parents = [St::Held, St::Judging, St::Lingering];
+    assert!(parents.iter().all(|parent| !reached.contains(parent)));
+    let first = [
+        (St::Held, St::Kept),
+        (St::Judging, St::Quiet),
+        (St::Lingering, St::Returned),
+    ];
+    for (parent, child) in first {
+        assert_eq!(receiving::holding_of(parent), receiving::holding_of(child));
+        assert_eq!(receiving::clock_of(parent), receiving::clock_of(child));
+        assert_eq!(receiving::told_of(parent), receiving::told_of(child));
+        assert_eq!(
+            receiving::offer_word_of(parent),
+            receiving::offer_word_of(child)
+        );
+        assert_eq!(
+            receiving::end_word_of(parent),
+            receiving::end_word_of(child)
+        );
+    }
+}
+
+/// A message a receiver judges is kept, and its sender told it is there, or given up and its
+/// sender told the reason the program gave. Turned red by `judge` answering a rejection as a
+/// message kept, or the end of a message judged answered before the program says.
+#[test]
+fn a_message_the_program_judges_is_kept_or_given_up_as_it_says() {
+    let mut net = Net::of(ASKED, 2);
+    net.member(3).verdicts = vec![Some(Verdict::Reject(AbortReason::Broken))];
+    net.send(60, &[2, 3]);
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert!(net.member(3).received.is_empty());
+    assert_eq!(net.failures(2), []);
+    assert_eq!(net.failures(3), [(Failure::Rejected, None)]);
+    let mut ends = net.ends();
+    ends.sort_by_key(|(receiver, ..)| *receiver);
+    assert_eq!(
+        ends,
+        [(2, End::Released, Some(1)), (3, End::Aborted, Some(7))]
+    );
+}
+
+/// A message the program says nothing of in its time is given up as a silent one is: its sender,
+/// whose end was not answered while the program judged, is told the reason `lease`. Turned red by
+/// a message held for a word that never comes, or its time stopped when its sender asks its end.
+#[test]
+fn a_message_not_judged_in_time_is_given_up_for_its_lease() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).verdicts = vec![None];
+    net.send(60, &[2]);
+    net.settle();
+    assert!(net.member(2).received.is_empty());
+    assert_eq!(net.ends(), [], "not there while the program judges");
+    net.run(10_000);
+    assert_eq!(net.failures(2), [(Failure::Lease, None)]);
+    assert_eq!(net.ends(), [(2, End::Aborted, Some(8))]);
+}
+
+/// The program says once of a message it judges, and only with a reason the protocol names; the
+/// message is lent while it judges and is not given back before. Turned red by `judge` taking a
+/// reason with no value, or a second word.
+#[test]
+fn the_program_says_once_of_a_message_it_judges() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).verdicts = vec![None];
+    net.send(30, &[2]);
+    net.settle();
+    let asked = |event: &Event| match event {
+        Event::Received {
+            place, asks: true, ..
+        } => Some(*place),
+        _ => None,
+    };
+    let place = net.member(2).events.iter().find_map(asked).expect("asked");
+    let now = net.now;
+    let receiver = &mut net.member(2).endpoint;
+    assert_eq!(receiver.whole(place).map(<[u8]>::len), Some(30));
+    assert!(!receiver.give_back(place, now), "not before it is judged");
+    let keep = Verdict::Keep;
+    assert_eq!(
+        receiver.judge(place + 1, keep, now),
+        Err(Unjudged::NotJudging)
+    );
+    let gone = Verdict::Reject(AbortReason::Gone);
+    assert_eq!(receiver.judge(place, gone, now), Err(Unjudged::Unnamed));
+    assert_eq!(receiver.judge(place, keep, now), Ok(()));
+    assert_eq!(receiver.judge(place, keep, now), Err(Unjudged::NotJudging));
+    assert!(receiver.give_back(place, now));
+    net.settle();
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+    assert_eq!(
+        net.member(2).events.iter().filter_map(asked).count(),
+        1,
+        "told once"
+    );
+}
+
+/// Judging what is received with no time to do it is refused; with none judged the time is not
+/// read. Turned red by `Endpoint::new` taking a `judge_ms` of 0.
+#[test]
+fn a_time_to_judge_a_message_of_none_is_refused() {
+    let plan = plan(ASKED);
+    let made = |judges, judge_ms| {
+        let options = Options {
+            judges,
+            judge_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    assert_eq!(made(true, 0), Some(NewRefused::JudgeMs));
+    assert_eq!(made(true, 1), None);
+    assert_eq!(made(false, 0), None);
 }

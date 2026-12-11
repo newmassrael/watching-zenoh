@@ -11709,21 +11709,23 @@ layer_c1pw_pico_windows_release_check() {
 # ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
 #
 # A Windows package refuses a DLL that carries a name of the core, a path of its build or an
-# internal name among its strings, or that imports Visual Studio's C runtime; the strings are the
-# compiled program's (a module name a log record carries, say), which no check of the source text
-# sees. The DLL is linked by the toolchain's own linker with no library of Visual Studio
-# (crates/.cargo/capi-nostd.toml), so this host links it too: `--dll-check-release` links each
-# profile a release ships for x64, its debug and its release build, as the packager links them,
-# and reads each DLL and import library as the packager reads them. Mbed TLS and its C side, which
-# no C compiler of this host builds for Windows, are stood in for, so what is read is the DLL less
-# their objects; the Windows package job reads the whole.
+# internal name among its strings, or that imports Visual Studio's C runtime or a name an API set
+# of the C runtime does not export; the strings are the compiled program's (a module name a log
+# record carries, say), which no check of the source text sees, and an x86 import's name is not the
+# one the loader is told, which no check of the source sees either. The DLL is linked by the
+# toolchain's own linker with no library of Visual Studio (crates/.cargo/capi-nostd.toml), so this
+# host links it too: `--dll-check-release` links each profile a release ships for x64 and for x86,
+# its debug and its release build, as the packager links them, and reads each DLL and import
+# library as the packager reads them. Mbed TLS and its C side, which no C compiler of this host
+# builds for Windows, are stood in for, so what is read is the DLL less their objects; the Windows
+# package job reads the whole.
 layer_c1pd_pico_windows_release_dll() {
     bash scripts/provision-kconfiglib.sh || return 1
     python3 scripts/lib/pico_windows_package.py --dll-check-release || {
         echo "  C1pd FAIL: a release profile's DLL holds what a package's DLL must not, or did not link" >&2
         return 1
     }
-    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 Windows, its debug and release builds, each read as the packager reads it"
+    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 and x86 Windows, its debug and release builds, each read as the packager reads it"
 }
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
@@ -13782,9 +13784,9 @@ layer_z8_upstream_suite() {
 # stock zenohd, zenoh-pico in the library's place first as the control
 # (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; release-proof row
 # L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
-# itself fails them there (HOST_CANNOT_CARRY: the perf pair, the multicast peer test, the examples
-# MSVC's cl cannot compile), so the Windows night reads the host and not the library, and this
-# host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# itself fails them there (each declared, with why, in HOST_CANNOT_CARRY of
+# scripts/lib/pico_upstream_programs.py), so the Windows night reads the host and not the library,
+# and this host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
 # the script that owns its pin, and ends its last play before the deadline
 # (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
 # play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
