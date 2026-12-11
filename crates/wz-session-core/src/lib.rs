@@ -1470,6 +1470,10 @@ pub mod atomic64;
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
+// The one word a put's lane is kept against, and the only ways to write a table a lane reads.
+// Unconditional, no_std and no_alloc, as the 64-bit word it is made of is.
+pub mod lane_epoch;
+
 // The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
 // from their documents, each proved by `sce-codegen formal seams`
 // (docs/formal/transport/seams.json). No runtime path calls them yet. Unconditional, no_std and
