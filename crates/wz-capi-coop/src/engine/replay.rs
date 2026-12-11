@@ -1033,9 +1033,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of it now would lose. It refuses the declaration the operation fails whole with the
         // rest, whichever change it refused first.
         if sends_ended {
-            out.whole_refused = whole.is_some_and(|row| {
-                tables.links_of(row).admits(link) && !tables.told_to(row).has(at)
-            });
+            out.whole_refused =
+                whole.is_some_and(|row| tables.tells(row, link) && !tables.told_to(row).has(at));
             face.up.replay.discard();
             tables.owes_nothing(at);
             return out;
@@ -1368,6 +1367,10 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
                 // A listener is told to no peer: its place holds nothing to send.
                 ListenerKind::Matching => return None,
             };
+            // One that takes the session's own traffic alone is told to no peer.
+            if !row.origin().allows_remote() {
+                return None;
+            }
             (kind, row.id(), row.key(), row.complete(), row.origin())
         }
         // A write filter is told as the Interest it holds, with its ask of the groups where its

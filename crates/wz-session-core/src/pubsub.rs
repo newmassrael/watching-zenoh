@@ -816,8 +816,8 @@ fn any_matches<L: LocalSubscribers + ?Sized>(
     pattern: Option<&str>,
     face: FaceLink,
 ) -> bool {
-    subs.any_subscription(face, &mut |_, sub_pattern, _| {
-        subscription_matches_interest(sub_pattern, pattern)
+    subs.any_subscription(face, &mut |_, sub_pattern, origin| {
+        origin.allows_remote() && subscription_matches_interest(sub_pattern, pattern)
     })
 }
 
@@ -4891,8 +4891,8 @@ impl<P: Storage> InterestSide<P> {
         answers: &dyn DeclareReplySink,
     ) -> usize {
         let mut replies = 0usize;
-        subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, _| {
-            if subscription_matches_interest(sub_pattern, pattern) {
+        subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, origin| {
+            if origin.allows_remote() && subscription_matches_interest(sub_pattern, pattern) {
                 let _ = answers.send_declare_subscriber_reply(
                     subscription_id,
                     sub_pattern,
@@ -5170,8 +5170,9 @@ impl<P: Storage> SubscriberPeer<P> {
             let (interest_id, aggregate, watermark) =
                 (row.interest_id, row.aggregate, row.watermark);
             let mut told = false;
-            subs.for_each_subscription(face, &mut |subscription_id, pattern, _| {
+            subs.for_each_subscription(face, &mut |subscription_id, pattern, origin| {
                 if subscription_id < watermark
+                    || !origin.allows_remote()
                     || !subscription_matches_interest(pattern, Some(&*row.keyexpr))
                 {
                     return;

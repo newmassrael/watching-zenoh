@@ -377,13 +377,19 @@ fn of_subscribers(current: bool, future: bool, aggregate: bool) -> InterestAsk {
 /// A subscriber the listener declares on `key`, named whole, which hears nothing: its row.
 #[cfg(feature = "interest-answer")]
 fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
+    subscribe_from(listener, key, Locality::Any)
+}
+
+/// [`subscribe`], taking what `origin` admits.
+#[cfg(feature = "interest-answer")]
+fn subscribe_from(listener: &HandedSession, key: &str, origin: Locality) -> EntityRow {
     listener
         .declare_entity_on_wire(
             key,
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
+                origin,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
         )
@@ -465,6 +471,38 @@ fn a_links_current_interest_is_answered_in_its_arm_with_its_final() {
             [whole("live/a"), whole("live/b")],
             "each subscriber its key meets, stamped with its id, before its Final"
         );
+    });
+}
+
+/// A subscriber that takes the session's own traffic alone answers no Interest, plain or
+/// AGGREGATE: each ends with its `DeclareFinal` alone. The CONTROL is the same Interest once a
+/// subscriber that hears a peer stands on the key, answered by it alone. Turned red by an answer
+/// that reads no origin (`declared_value`, `any_matches`).
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_subscriber_of_the_sessions_own_traffic_answers_no_interest() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) =
+            a_client_dials_the_listener(&sim, answering(), |listener| {
+                subscribe_from(listener, "live/own", Locality::SessionLocal);
+            });
+        let ask = |id: u64, aggregate: bool| {
+            client.send(Command::Ask(
+                id,
+                of_subscribers(true, false, aggregate),
+                "live/*",
+            ));
+            sim.turns_until("the DeclareFinal of the Interest", || {
+                client.seen(|s| s.interest_finals.contains(&id))
+            });
+            told_keys(&client, Some(id))
+        };
+        assert!(ask(5, false).is_empty(), "it answers no plain Interest");
+        assert!(ask(6, true).is_empty(), "nor an AGGREGATE one");
+        subscribe(&listener, "live/any");
+        assert_eq!(ask(7, false), [whole("live/any")], "CONTROL");
+        assert_eq!(ask(8, true), [whole("live/*")], "CONTROL");
     });
 }
 

@@ -34,11 +34,6 @@ use crate::caps;
 ))]
 use crate::declare_form::DeclaredKind;
 use crate::get_legs::{clear_bit, first_bit_from, owed_bit, set_bit};
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 use crate::locality::Locality;
 #[cfg(any(
     feature = "declare-subscriber",
@@ -972,6 +967,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a face whose link is `link` is told the declaration `row` names: its links admit the
+    /// face, and an entity's takes what a peer sends.
+    pub fn tells(&self, row: DeclaredRow, link: FaceLink) -> bool {
+        self.links_of(row).admits(link)
+            && self
+                .entity_row(row)
+                .is_none_or(|found| found.origin.allows_remote())
+    }
+
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
     /// the retractions before the declarations, so an id is retracted before a declaration takes
     /// another; the retractions in the order the rows went, so an entity's goes before that of the
@@ -1012,7 +1016,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return Some((owed, Some(X::keyexpr(row.id(), row.key()))));
         }
         if let Some((handle, row)) = self.entity_rows().find(|(handle, row)| {
-            told_entity(row.callback().kind(), untold_entity(row))
+            told_entity(row.callback().kind(), row.origin, untold_entity(row))
                 && row.links.admits(link)
                 && !told(ToldTable::Entities, handle.erase())
         }) {
@@ -1363,10 +1367,12 @@ fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     }
 }
 
-/// Whether an entity of `kind` is told to the peers: a matching listener never, and a subscriber
-/// under an aggregate (`untold`) as the aggregate's row alone.
-fn told_entity(kind: ListenerKind, untold: bool) -> bool {
-    !matches!(kind, ListenerKind::Matching) && !untold
+/// Whether an entity of `kind` taking what `origin` admits is told to the peers: a matching
+/// listener never, a subscriber under an aggregate (`untold`) as the aggregate's row alone, and
+/// one that takes the session's own traffic alone never, as upstream declares no such entity
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_locality_allows_remote(allowed_origin)) {`).
+fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
+    !matches!(kind, ListenerKind::Matching) && !untold && origin.allows_remote()
 }
 
 /// Whether the entity `row` is told as an aggregate's row and not as itself.
