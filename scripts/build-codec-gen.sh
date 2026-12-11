@@ -22,8 +22,8 @@
 # an sce-codegen entry. A vendor/sce with changes of its own is built for this checkout only.
 #
 # THE PROFILE: the release profile changed for a generator, from this side: sixteen codegen units,
-# no LTO, opt-level 2, in a profile of its own so the xtask's other builds keep theirs. The settings
-# are text of this file, so a change to them names another entry.
+# no LTO, opt-level 2, in a target directory of its own so the xtask's other builds keep theirs. The
+# settings are text of this file, so a change to them names another entry.
 
 set -euo pipefail
 
@@ -54,10 +54,9 @@ RECIPE=(
     "$ROOT/xtask/src/forge.rs"
     "$ROOT/xtask/src/bin/codec_gen.rs"
 )
-PROFILE="codec-gen"
-TARGET="$(wz_artifact_dir "$ROOT/xtask")/target"
-# Cargo's output directory for the profile, which also holds the stamp of a build kept here.
-LOCAL="$TARGET/$PROFILE"
+TARGET="$(wz_artifact_dir "$ROOT/xtask")/target/codec-gen"
+# Cargo's output directory, which also holds the stamp of a build kept here.
+LOCAL="$TARGET/release"
 STAMP=".codec-gen.key"
 
 say() {
@@ -146,10 +145,9 @@ if [[ -n "$ENTRY" ]]; then
 fi
 
 say "building codec-gen (key $KEY)"
-RUSTUP_TOOLCHAIN="$CHANNEL" cargo build --locked --manifest-path xtask/Cargo.toml --bin codec-gen \
-    --target-dir "$TARGET" --profile "$PROFILE" \
-    --config "profile.$PROFILE.inherits=\"release\"" --config "profile.$PROFILE.codegen-units=16" \
-    --config "profile.$PROFILE.lto=false" --config "profile.$PROFILE.opt-level=2" 9>&- >&2
+RUSTUP_TOOLCHAIN="$CHANNEL" cargo build --locked --release --manifest-path xtask/Cargo.toml \
+    --bin codec-gen --target-dir "$TARGET" --config profile.release.codegen-units=16 \
+    --config profile.release.lto=false --config profile.release.opt-level=2 9>&- >&2
 if [[ ! -x "$LOCAL/codec-gen" ]]; then
     say "cargo succeeded and left no program at $LOCAL/codec-gen"
     exit 1
