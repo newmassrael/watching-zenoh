@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tool gates judge growth, hold by own time, and rerun only what changed.
+'''
+changes = '''
+- fix(tools): Judge a stopped tool by its growth, not the clock.
+- fix(verify): Hold a run to its own time, not the machine's.
+- feat(verify): Rerun only the selftests whose inputs moved.
+- fix(verify): Let a run of many parts say it got further.
+- feat(verify): Say what reading the selftests' keys took.
+- build(verify): Optimize what a test build reads the tree with.
+- fix(verify): Read the machine's receipts through the tracer.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
