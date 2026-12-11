@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The reds no lane owned are repaired, and the digest passes the planner the module table its lanes declare.
+'''
+changes = '''
+- test(wz-verify): Print a failed gate's findings, not its list.
+- fix(size): Refuse a register kind written as one table by name.
+- fix(verdict-leg): Leave the probe's bare arm no signal handler.
+- fix(tools): Keep a machine's memory out of two selftests' words.
+- feat(wz-verify): Show which expectation a failed selftest named.
+- test(wz-verify): Move what a selftest reads, not a line it does not.
+- fix(mcu-speed): Refuse a profile whose NET line is short of a count.
+- fix(zephyr): Name the patch queue's committer ahead of the machine's.
+- fix(mcu-speed): Order the owners of an equal difference by name.
+- fix(lane-digest): Hand a plan the module table its caller gives.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
