@@ -302,6 +302,7 @@ pub struct SocketOps {
     ))]
     peer_common_name: PeerCommonName,
     writes_now: bool,
+    close_with_unread_resets: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
@@ -449,6 +450,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ))]
             peer_common_name: stream_peer_common_name::<S>,
             writes_now: S::WRITES_NOW,
+            close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
             local: no_local,
@@ -536,6 +538,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ))]
             peer_common_name: no_common_name,
             writes_now: false,
+            close_with_unread_resets: false,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: no_wait,
             local: datagram_local::<S>,
@@ -629,6 +632,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         peer_common_name: no_common_name,
         // A line's write takes what it has room for and returns (`SerialDevice::write`).
         writes_now: true,
+        // A line has no connection to reset: what was written stays on it whatever is unread.
+        close_with_unread_resets: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
         local: no_local,
@@ -1045,6 +1050,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// Whether a write returns without waiting for the stream (`StreamSocket::WRITES_NOW`).
     pub fn writes_now(&self) -> bool {
         self.table().writes_now
+    }
+
+    /// Whether the stream's stack resets its connection when it is let go of over unread input
+    /// (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`): a constant where the place names the stream's
+    /// type, so a link's read of its peer at its close folds away over a stream that resets
+    /// nothing.
+    pub fn close_with_unread_resets(&self) -> bool {
+        self.table().close_with_unread_resets
     }
 
     /// What another thread waits on for room on the stream.

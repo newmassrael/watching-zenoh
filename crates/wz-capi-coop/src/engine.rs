@@ -764,7 +764,9 @@ pub struct CoopConfig<E = Vec<String>> {
     pub reply_keys: ReplyKeyDialect,
     /// The wire the session writes where zenoh and zenoh-pico write the same act apart (a
     /// query's Final, among them): the dialect of the API the session is opened through, which
-    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`].
+    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`]. The session's
+    /// queue is built in it ([`TxQueueConf::spoken_in`], [`CoopConfig::spoken_in`]), so a link's
+    /// end tells its peer with a Close where the dialect's close does.
     pub wire_dialect: WireDialect,
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
@@ -994,6 +996,16 @@ pub(crate) fn dialled_for(
 }
 
 impl CoopConfig {
+    /// This config as a session that speaks `dialect` is opened with: its wire and its queue's
+    /// tell at a link's end both the dialect's ([`TxQueueConf::spoken_in`]).
+    pub fn spoken_in(self, dialect: WireDialect) -> Self {
+        Self {
+            wire_dialect: dialect,
+            tx_queue: self.tx_queue.spoken_in(dialect),
+            ..self
+        }
+    }
+
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
         let Self {
@@ -13469,10 +13481,11 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// End every face's link, whatever it is doing, telling an established peer so where the
-    /// session's dialect does ([`WireDialect::tells_peers_of_a_close`]), and draining every
-    /// told link's close side by side on the session's clock and its stack's waits. The dial
-    /// role's face stays, with no link and no redial; the others go.
+    /// End every face's link, whatever it is doing: each writes what it holds before its stream
+    /// ends, its close drained side by side with the others' on the session's clock and its
+    /// stack's waits, and an established peer is told with a Close where the session's dialect
+    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
+    /// open). The dial role's face stays, with no link and no redial; the others go.
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13556,8 +13569,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         }
         // The ports go with the links, not with the engine: an entity the program keeps past the
         // close holds the engine, and a port held for it would refuse the next bind of its address.
-        // Whether an established peer is told with a Close is the dialect's.
-        let tells_peers = self.engine.config.wire_dialect.tells_peers_of_a_close();
         let engine = &mut self.engine;
         let clock = &engine.clock;
         let drain = CloseDrain {
@@ -13568,7 +13579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         engine
             .transport
             .links
-            .end_faces(&mut self.faces, tells_peers, drain, |face| {
+            .end_faces(&mut self.faces, drain, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
@@ -14589,6 +14600,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
+        // A link's end tells its peer with a Close where the session's dialect does: its builder
+        // built the queue in the dialect (`TxQueueConf::spoken_in`).
+        debug_assert_eq!(
+            config.tx_queue.tells_its_end,
+            config.wire_dialect.tells_peers_of_a_close(),
+            "the session's queue is built in its wire dialect"
+        );
         // What goes to the transport and the judge apart from the config the engine keeps.
         #[cfg(any(
             feature = "auth-usrpwd",
