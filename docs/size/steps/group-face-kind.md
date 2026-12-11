@@ -425,6 +425,27 @@ arriving is taken out by nothing but the Final it owes (`crates/wz-session-core/
 table. The arm now leaves the Final as a refused Request's is (`keep_final`), and a group's
 records hold no sink: `RecordActions::sink` is a link's alone.
 
+GK2b, a group's send part leaves its row due itself, as a link's parts do. The part
+(`GroupTx`) is given, as it is placed in the row's send place (`Session::group_look`), what a
+link's parts are lent: the row's pump entry, the rows' bound and the session's reader's wake
+(`direct::RowWake`). Every holder of the place ends a send through the part with
+`GroupTx::left`, which arms the row and rings the wake where the driver holds a frame its socket
+refused, as a link's holder tells what its writes left (`FaceSite::tell_written`); a JOIN owed
+does the same (`GroupTx::join_now`). The arm writes two words a wait reads with no lock and
+rings the wake a link's parts ring: it takes no lock of the session and calls nothing of the
+program's, so it runs under the place and, in the one-lock form, the session's lock. With that,
+an operation that writes no plan tells a group by a try of the row's place it reaches from the
+group (`GroupFace::tell_now`), and the session's table of the groups' places (`GroupPlaces`,
+`lend_group`, the hold's `groups` field) and `Session::{group_sent, mark_group_due}` go. The
+stop's reader (`driver_loop::Unread`) is handed a step that carries no reading
+(`StepReader::READS`), and `keep_final`'s unreached arm is one cold body
+(`leave_unheld_final`). `LinkRx::leave_group` stays a wrapper of the row's `let_go`: the link's
+let-go holds no key of the place, so the group's arm of it would add a branch to every link's.
+Pinned in three forms (one thread, the send lock, the one lock) and with plans:
+`tests::group_congested::a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once`,
+`tests::group::cut::a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once`,
+red in each form with `left` emptied.
+
 A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
 behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).
 
