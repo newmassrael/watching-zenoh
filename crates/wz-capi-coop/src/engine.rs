@@ -5468,6 +5468,7 @@ impl LinkLeg<'_> {
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         #[cfg(feature = "transport-shm")]
         if let Some(offered) = self
+            .put
             .shm
             .and_then(|buffer| self.offer_shm(actions, buffer, ask))
         {
