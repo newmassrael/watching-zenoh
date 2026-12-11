@@ -16,6 +16,10 @@
 //! sent and received and the area a sample is written into are allocated once, when the endpoint
 //! is made, and the messages received lie in storage the program lends. The time is the program's,
 //! handed to each door that moves one in milliseconds of a clock it chooses.
+//!
+//! An endpoint may instead be bound to a session (`binding`, in a build with the doors it is made
+//! of), which then carries its samples and keeps its time; the doors that hand it either are
+//! refused on it.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -42,6 +46,13 @@ use crate::result::{
 };
 use crate::sized::{Out, SizedOut};
 use crate::zid::z_id_t;
+
+#[cfg(all(
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+mod binding;
 
 /// What a message of a transfer is (`zext_transfer_put_t`'s kind).
 pub type zext_transfer_class_t = u8;
@@ -577,7 +588,14 @@ impl Held {
 }
 
 struct State {
-    /// Declared first, so it is dropped before what it borrows.
+    /// The session the endpoint is bound to; undone before the endpoint is let go.
+    #[cfg(all(
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    bound: Option<binding::Bound>,
+    /// Declared before what it borrows, so it is dropped first.
     endpoint: Endpoint<'static, 'static>,
     /// The area a sample is written into, as long as the longest the endpoint puts.
     sample: Vec<u8>,
@@ -587,6 +605,49 @@ struct State {
     /// The receivers the shape holds.
     receivers: usize,
     held: Held,
+}
+
+/// Whether the endpoint is bound to a session, whose samples, puts and time are then its own.
+fn bound(state: &State) -> bool {
+    #[cfg(all(
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    {
+        state.bound.is_some()
+    }
+    #[cfg(not(all(
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// The time a door handed `now_ms` acts at: the binding's clock's for an endpoint bound to a
+/// session, which keeps its own time.
+fn now_of(state: &State, now_ms: u64) -> u64 {
+    #[cfg(all(
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    {
+        state.bound.as_ref().map_or(now_ms, binding::Bound::now_ms)
+    }
+    #[cfg(not(all(
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )))]
+    {
+        let _ = state;
+        now_ms
+    }
 }
 
 /// The handle word of a loaned endpoint.
@@ -798,6 +859,12 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
             }
         };
         let state = State {
+            #[cfg(all(
+                feature = "publication-options",
+                feature = "link-peer",
+                feature = "connectivity"
+            ))]
+            bound: None,
             sample: vec![0; endpoint.sample_bytes()],
             endpoint,
             to: Vec::with_capacity(shape.receivers),
@@ -850,7 +917,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_find_channel(
 /// for is taken; one it has none for is answered busy.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null payload with a length;
-/// `Z_EINVAL` for a channel the protocol does not have; `ZEXT_ERR_PAYLOAD_WIRE` for a payload that
+/// `Z_EINVAL` for a channel the protocol does not have, or an endpoint bound to a session; `ZEXT_ERR_PAYLOAD_WIRE` for a payload that
 /// is no message of the channel, nothing moved; `Z_OK` otherwise, a message for another node among
 /// them.
 ///
@@ -875,7 +942,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_receive(
         }
         let from = (!from.is_null()).then(|| node_of(&*from));
         let mut state = locked(state);
-        if channel >= state.held.protocol().channels().len() {
+        if bound(&state) || channel >= state.held.protocol().channels().len() {
             return Z_EINVAL;
         }
         let mut admit = |_: &Offer| Admission::Take;
@@ -1033,8 +1100,9 @@ unsafe fn send_message(
 /// (`ZEXT_TRANSFER_END_GONE`); a message being received from it fails
 /// (`ZEXT_TRANSFER_FAILURE_GONE`), and its sender is told so where a link reaches it again.
 ///
-/// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null `node`;
-/// `ZEXT_ERR_NOT_FOUND` when no transfer was with it; `Z_OK` otherwise.
+/// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null `node`; `Z_EINVAL` for an
+/// endpoint bound to a session, whose session tells it; `ZEXT_ERR_NOT_FOUND` when no transfer was
+/// with it; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `node` is null or a zenoh id.
@@ -1052,7 +1120,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_node_gone(
             return Z_ERR_NULL;
         }
         let node = node_of(&*node);
-        match locked(state).endpoint.node_gone(node, now_ms) {
+        let mut state = locked(state);
+        if bound(&state) {
+            return Z_EINVAL;
+        }
+        match state.endpoint.node_gone(node, now_ms) {
             true => Z_OK,
             false => ZEXT_ERR_NOT_FOUND,
         }
@@ -1085,7 +1157,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_cancel(
 }
 
 /// Give up, at `now_ms`, the message being received in the transfer `id` of the sender known by
-/// `*sender` (null: a transfer that names no sender), telling the sender `reason`.
+/// `*sender` (null: a transfer that names no sender), telling the sender `reason`. An endpoint
+/// bound to a session acts at its binding's time, `now_ms` unread.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `ZEXT_ERR_NOT_FOUND` for no such
 /// message being received; `Z_OK` otherwise.
@@ -1105,10 +1178,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_cancel_received(
             return Z_ERR_NULL;
         };
         let sender = (!sender.is_null()).then(|| *sender);
-        if locked(state)
-            .endpoint
-            .cancel_received(id, sender, reason, now_ms)
-        {
+        let mut state = locked(state);
+        let now_ms = now_of(&state, now_ms);
+        if state.endpoint.cancel_received(id, sender, reason, now_ms) {
             Z_OK
         } else {
             ZEXT_ERR_NOT_FOUND
@@ -1119,7 +1191,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_cancel_received(
 /// Let what waited for `now_ms` happen: an answer or a word on the end no longer awaited, a busy
 /// receiver asked again, a silent transfer received given up, a place freed.
 ///
-/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone and `Z_OK` otherwise.
+/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for an endpoint bound to
+/// a session, which `zext_transfer_endpoint_drive` drives; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint.
@@ -1132,7 +1205,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_poll(
         let Some(state) = behind::<State>(word(this_)) else {
             return Z_ERR_NULL;
         };
-        locked(state).endpoint.poll(now_ms);
+        let mut state = locked(state);
+        if bound(&state) {
+            return Z_EINVAL;
+        }
+        state.endpoint.poll(now_ms);
         Z_OK
     })
 }
@@ -1173,7 +1250,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_get_next_due(
 ///
 /// Returns `Z_OK` with the sample; `ZEXT_ERR_NOT_FOUND` when there is none to put, `out` holding no
 /// sample; `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then.
+/// `struct_size` short of the struct, nothing written then, and for an endpoint bound to a session,
+/// whose session takes its samples, `out` holding no sample.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.
@@ -1192,6 +1270,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_put(
             return Z_ERR_NULL;
         };
         let mut state = locked(state);
+        if bound(&state) {
+            return Z_EINVAL;
+        }
         let State {
             endpoint, sample, ..
         } = &mut *state;
@@ -1208,8 +1289,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_put(
 /// Say, at `now_ms`, what came of the sample `zext_transfer_endpoint_next_put` last wrote:
 /// `ZEXT_TRANSFER_PUT_SENT` or `ZEXT_TRANSFER_PUT_UNREACHABLE`. Nothing when no sample is owed.
 ///
-/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for an outcome this library
-/// does not know, nothing moved; `Z_OK` otherwise.
+/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for an endpoint bound
+/// to a session, and for an outcome this library does not know, nothing moved; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint.
@@ -1228,7 +1309,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
             ZEXT_TRANSFER_PUT_UNREACHABLE => Outcome::Unreachable,
             _ => return Z_EINVAL,
         };
-        locked(state).endpoint.settle(outcome, now_ms);
+        let mut state = locked(state);
+        if bound(&state) {
+            return Z_EINVAL;
+        }
+        state.endpoint.settle(outcome, now_ms);
         Z_OK
     })
 }
@@ -1314,7 +1399,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
 }
 
 /// Give back, at `now_ms`, the message received whole in `place`: its bytes are the endpoint's
-/// again.
+/// again. An endpoint bound to a session acts at its binding's time, `now_ms` unread.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `ZEXT_ERR_NOT_FOUND` for a place
 /// that holds no message received whole; `Z_OK` otherwise.
@@ -1334,7 +1419,9 @@ pub unsafe extern "C" fn zext_transfer_endpoint_give_back(
         let Ok(place) = usize::try_from(place) else {
             return ZEXT_ERR_NOT_FOUND;
         };
-        if locked(state).endpoint.give_back(place, now_ms) {
+        let mut state = locked(state);
+        let now_ms = now_of(&state, now_ms);
+        if state.endpoint.give_back(place, now_ms) {
             Z_OK
         } else {
             ZEXT_ERR_NOT_FOUND
@@ -1365,7 +1452,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_move(
 }
 
 /// Release an endpoint and leave the gravestone: the storage and every message sent are the
-/// program's again once this returns. A second drop, and a drop of the gravestone, do nothing.
+/// program's again once this returns, and an endpoint bound to a session is unbound first. A
+/// second drop, and a drop of the gravestone, do nothing.
 ///
 /// # Safety
 /// `this_` is null or a moved endpoint.
@@ -1373,6 +1461,14 @@ pub unsafe extern "C" fn zext_transfer_endpoint_move(
 pub unsafe extern "C" fn zext_transfer_endpoint_drop(this_: *mut zext_moved_transfer_endpoint_t) {
     let _ = guarded(|| {
         if !this_.is_null() {
+            #[cfg(all(
+                feature = "publication-options",
+                feature = "link-peer",
+                feature = "connectivity"
+            ))]
+            if let Some(state) = behind::<State>(core::ptr::addr_of!((*this_)._this.handle)) {
+                binding::unbind(state);
+            }
             release::<State>(core::ptr::addr_of_mut!((*this_)._this.handle));
         }
         Z_OK
@@ -1416,7 +1512,7 @@ mod tests {
     };
 
     /// Control messages on one key and pieces on another, each piece put to its receiver.
-    const PROTOCOL: &str = concat!(
+    pub(super) const PROTOCOL: &str = concat!(
         r#"{"name":"asked","transfer":{"layouts":{"#,
         r#""control":{"record":[{"name":"op","bytes":1},{"name":"id","bytes":2},"#,
         r#"{"name":"by","bytes":2},{"name":"for","bytes":2},{"name":"about","bytes":2},"#,
@@ -1443,13 +1539,13 @@ mod tests {
     );
 
     /// The number the message every test sends is announced by.
-    const TARGET: u64 = 5;
+    pub(super) const TARGET: u64 = 5;
 
     /// The protocol's result of a transfer refused for want of room.
     const NO_ROOM: u64 = 3;
 
     /// The longest message the receiving end takes.
-    const PLACE_BYTES: usize = 200;
+    pub(super) const PLACE_BYTES: usize = 200;
 
     fn protocol() -> *const c_char {
         PROTOCOL.as_ptr().cast()
@@ -1464,12 +1560,12 @@ mod tests {
     }
 
     /// A message of `len` bytes, no two of which 251 apart or less are alike.
-    fn message(len: usize) -> Vec<u8> {
+    pub(super) fn message(len: usize) -> Vec<u8> {
         (0..len).map(|n| (n % 251) as u8).collect()
     }
 
     /// The text of a refusal, the slot dropped.
-    unsafe fn take_text(slot: &mut z_owned_string_t) -> String {
+    pub(super) unsafe fn take_text(slot: &mut z_owned_string_t) -> String {
         if !z_internal_string_check(slot) {
             return String::new();
         }

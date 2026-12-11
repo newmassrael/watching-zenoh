@@ -282,6 +282,21 @@ pub(crate) unsafe fn hold_into(
     Z_OK
 }
 
+/// A hold of the time base `time_base` lends; `None` for a null loan or the gravestone.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub(crate) unsafe fn held(time_base: *const zext_loaned_time_base_t) -> Option<TimeBaseHold> {
+    hold_of(time_base).cloned()
+}
+
 /// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
 /// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
 /// 32 bits reads, derived here so that every reader of one time base judges one time.
