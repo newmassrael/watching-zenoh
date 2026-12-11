@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Tests that record the arena rows an open and a listener make resident, open the record peer at the build limits, and size a first-use fragmented put under reassembly; the arena test module declares the clock and threads it reaches.
+'''
+changes = '''
+- test(wz-capi-coop): Record the arena rows an open makes resident.
+- test(wz-capi-coop): Record the arena rows a listener writes in use.
+- test(wz-capi-coop): Open the arena record's peer at the build's limits.
+- test(wz-capi-coop): Size the first-use fragmented put under reassembly.
+- test(wz-capi-coop): Declare the clock and threads arena_host reaches.
+'''
+verification = '''
+- size vs 171b9e96bb (agent run): nostd -44, api -58, pdef -58; red first (keep-alive took a promised record, sn 2 lost); send_place 16, link_place 9, stream_link 63, link_body 9, session_room 1, capi-coop all-or-none atomic 11 (both value-lock forms) passed; clippy -D session-core, runtime-coop, capi-coop in the promise forms; capi_abi_baseline, prose_feature, facade_forward PASS
+'''
+carry = '''
+- None.
+'''
