@@ -94,6 +94,12 @@ impl LaneEpoch {
         }
     }
 
+    /// A write no reader sees under way, ended: one generation on, the count left as it is.
+    #[inline]
+    fn moved(&self) {
+        self.word.fetch_add(STEP, Ordering::Release);
+    }
+
     /// The handle a session's tables tell their subscribers' rows through
     /// ([`crate::session_tables::SessionTables::publish_rows_to`]), each telling moving this word
     /// around what `rows` is told.
@@ -144,12 +150,24 @@ impl<P> LaneTold<P> {
         self.epoch.map(|epoch| unsafe { epoch.as_ref() })
     }
 
-    /// Tell `rows` with the word moved around the telling.
-    fn telling(&mut self, tell: impl FnOnce(&mut P)) {
+    /// Tell `rows` with the word moved around the telling where a reader reads the rows told
+    /// while the tables are held (`hands_rows`, the handle's [`RowsPublished::HANDS_ROWS`]), and
+    /// once after it where none does: a write no reader reads the rows of has no state under way
+    /// for one to see, and a lane read before the telling still stands on what the lock's holder
+    /// has not let go of.
+    #[inline]
+    fn telling(&mut self, hands_rows: bool, tell: impl FnOnce(&mut P)) {
         // SAFETY: as `Self::word`; read off the address, so the telling below borrows `rows`.
         let epoch = self.epoch.map(|epoch| unsafe { &*epoch.as_ptr() });
-        let _writing = epoch.map(LaneEpoch::writing);
-        tell(&mut self.rows);
+        if hands_rows {
+            let _writing = epoch.map(LaneEpoch::writing);
+            tell(&mut self.rows);
+        } else {
+            tell(&mut self.rows);
+            if let Some(epoch) = epoch {
+                epoch.moved();
+            }
+        }
     }
 }
 
@@ -160,15 +178,21 @@ unsafe impl<Row, P: RowsPublished<Row>> RowsPublished<Row> for LaneTold<P> {
     const HANDS_ROWS: bool = P::HANDS_ROWS;
 
     fn written(&mut self, place: usize, row: NonNull<Row>) {
-        self.telling(|rows| rows.written(place, row));
+        self.telling(<P as RowsPublished<Row>>::HANDS_ROWS, |rows| {
+            rows.written(place, row)
+        });
     }
 
     fn withdrawn(&mut self, place: usize) {
-        self.telling(|rows| rows.withdrawn(place));
+        self.telling(<P as RowsPublished<Row>>::HANDS_ROWS, |rows| {
+            rows.withdrawn(place)
+        });
     }
 
     fn gated(&mut self, open: bool) {
-        self.telling(|rows| rows.gated(open));
+        self.telling(<P as RowsPublished<Row>>::HANDS_ROWS, |rows| {
+            rows.gated(open)
+        });
     }
 }
 
@@ -247,7 +271,7 @@ impl<T> DerefMut for Written<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaneEpoch, LaneTold, Watched};
+    use super::{LaneEpoch, LaneTold, Watched, STEP};
     use crate::session_tables::{RowsPublished, Unpublished};
 
     /// A thread that holds nothing reads the word while another holds the tables that tell through
@@ -314,6 +338,61 @@ mod tests {
             at = told.now();
             assert!(epoch.stands(at));
         }
+    }
+
+    /// A handle whose rows a reader reads while the tables are held moves the word around the
+    /// telling, so a lane read while the row is told does not stand; one whose rows no reader
+    /// reads moves it once after, a generation on. Turned red by a telling that moves the word
+    /// after the rows are told for a handle a reader reads the rows of (`LaneTold::telling`).
+    #[test]
+    fn a_reader_of_the_rows_finds_a_write_under_way_while_one_is_told() {
+        /// The word, read while a row is told.
+        #[derive(Default)]
+        struct Reads {
+            word: Option<core::ptr::NonNull<LaneEpoch>>,
+            seen: Option<u64>,
+        }
+        // SAFETY: `Default` reads nothing, and a telling reads the word alone, which the test
+        // keeps on its frame past the handle.
+        unsafe impl RowsPublished<u8> for Reads {
+            const TOLD: bool = true;
+
+            fn written(&mut self, _: usize, _: core::ptr::NonNull<u8>) {
+                // SAFETY: the word outlives the handle, both on the test's frame.
+                self.seen = self.word.map(|word| unsafe { word.as_ref() }.now());
+            }
+
+            fn withdrawn(&mut self, _: usize) {}
+
+            fn gated(&mut self, _: bool) {}
+        }
+        let epoch = LaneEpoch::new();
+        let mut row = 0_u8;
+        let at = epoch.now();
+        let reads = Reads {
+            word: Some(core::ptr::NonNull::from(&epoch)),
+            seen: None,
+        };
+        // SAFETY: the word outlives the handle, both on this frame.
+        let mut told = unsafe { epoch.told(reads) };
+        RowsPublished::<u8>::written(&mut told, 0, core::ptr::NonNull::from(&mut row));
+        let during = told.rows.seen.expect("the row was told");
+        assert!(!epoch.stands(during), "a write was under way");
+        assert_eq!(
+            epoch.now(),
+            at + STEP,
+            "one generation on, no write under way"
+        );
+
+        // SAFETY: as above.
+        let mut counted = unsafe { epoch.told(Unpublished) };
+        let at = counted.now();
+        RowsPublished::<u8>::gated(&mut counted, true);
+        assert_eq!(
+            epoch.now(),
+            at + STEP,
+            "one generation on, no write under way"
+        );
     }
 
     #[test]
