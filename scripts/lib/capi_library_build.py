@@ -7,7 +7,8 @@ repository that pins wz makes over `wz-capi-pico` under its own name, resolved f
 definitions (docs/design/capi-library-shipping.md section 5).
 
     capi_library_build.py --print --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
-                          [--release-form [--without NAME]...] [--with-config NAME]... PRESET...
+                          [--release-form [--without NAME]... [--run-text LIST]] [--with-config NAME]...
+                          PRESET...
     capi_library_build.py --form-of LIBRARY [--without NAME]...
     capi_library_build.py --check [:|REV:]
     capi_library_build.py --selftest
@@ -34,7 +35,8 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
   names is found from the directory cargo runs the linker in, the pinning repository's;
 * `--release-form` names every configuration of the form wz releases the library in (`RELEASE_FORM`),
   as `--with-config` would, but those `--without` leaves out; on a target other than a GNU/Linux one
-  the form adds none;
+  the form adds none. `--run-text` lays the library's code out by the repository's own list
+  (`run_text.py make`, from its programs' runs) in the place of wz's, at the library's link alone;
 * the features are spelled through the crate's own dependency key on `wz-capi-pico`, read from
   `cargo metadata`;
 * the build script and the library root are the crate's own, one call and three items
@@ -63,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -79,6 +82,7 @@ from dataclasses import dataclass
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule and the library's graph)
 import elf_facts  # noqa: E402  (what a linked library holds)
+import run_text  # noqa: E402  (the list a library's code is laid out by)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
 
@@ -375,6 +379,79 @@ def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str,
     return tuple(link), cflags
 
 
+def kept_by_content(text: str, out_dir: pathlib.Path, suffix: str) -> pathlib.Path:
+    """`text` in a file of `out_dir` named by its content, so a link whose arguments name it is made again
+    when the content moves, and only then."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"run-text-{hashlib.sha256(text.encode()).hexdigest()[:16]}{suffix}"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+def run_text_lines(run_text_list: pathlib.Path) -> tuple[str, list[str]]:
+    """The list `run_text_list` (`run_text.py`), its text and its lines; refused when it is none, or
+    lists no function."""
+    try:
+        text = run_text_list.read_text(encoding="utf-8")
+        lines = run_text.run_text_parts(text)[1]
+    except (OSError, UnicodeDecodeError, run_text.Refused) as err:
+        raise Refusal(f"{run_text_list} is no list of a run's code: {err}") from err
+    if not lines:
+        raise Refusal(f"{run_text_list} lists no function")
+    return text, lines
+
+
+def first_link_args(link_map: pathlib.Path) -> tuple[str, ...]:
+    """What the first link of a Windows library is given beside its own arguments, so the second can
+    lay its code out (`ordered_link_args`): its map, the names left mangled."""
+    return ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
+
+
+def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathlib.Path,
+                      out_dir: pathlib.Path) -> tuple[str, ...]:
+    """What the second link of a Windows library is given to lay out together the functions
+    `run_text_list` lists: lld-link's order file, its names those the map of the first link
+    (`first_link_args`) holds. A map that holds none of them is refused: the list is another
+    library's, or the map's form is not the one read here."""
+    _, lines = run_text_lines(run_text_list)
+    try:
+        listing = link_map.read_text(encoding="utf-8", errors="replace")
+    except OSError as err:
+        raise Refusal(f"the first link wrote no map at {link_map}: {err.strerror}") from err
+    names = run_text.order_names(lines, run_text.link_names(listing, underscored=target.startswith("i686-")))
+    if not names:
+        raise Refusal(f"{link_map} names no function {run_text_list} lists")
+    order = kept_by_content("".join(f"{name}\n" for name in names), out_dir, ".order")
+    return "-C", f"link-arg=/ORDER:@{order}"
+
+
+def release_command(manifest: pathlib.Path, crate: str, target: str, feature_args: list[str],
+                    out_dir: pathlib.Path, *, without: Iterable[str] = (),
+                    run_text_list: pathlib.Path | None = None, configs: Iterable[pathlib.Path | str] = (),
+                    **options) -> list[str]:
+    """The cargo command of the library's release build (`cargo_command`, whose `options` it takes) in
+    the release form but the configurations `without` names, `configs` named after them.
+    `run_text_list` lays the library's code out by a list of its own in the place of wz's
+    (`RUN_TEXT`); it reaches the library's link alone, so another list compiles no dependency again.
+    On a target whose form has no such list it is refused: a Windows link takes one from a map
+    (`ordered_link_args`)."""
+    left_out = set(without)
+    if run_text_list is None:
+        return cargo_command(manifest, crate, target,
+                             [*release_configs(target, out_dir, left_out), *configs], feature_args, **options)
+    if RUN_TEXT not in form_items(target, left_out):
+        raise Refusal(f"the release form lays no code out by a list on {target}" if RUN_TEXT not in left_out
+                      else f"a list is given, and {RUN_TEXT} is left out of the form")
+    text, _ = run_text_lines(run_text_list)
+    script = kept_by_content(text, out_dir, ".ld").resolve()
+    laid_out = ("-C", f"link-arg=-Wl,-T,{script.as_posix()}")
+    if options.pop("tool", "rustc") != "rustc":
+        raise Refusal("a list of its own reaches the library's link by `cargo rustc` alone")
+    return cargo_command(manifest, crate, target,
+                         [*release_configs(target, out_dir, left_out | {RUN_TEXT}), *configs], feature_args,
+                         tool="rustc", rustc_args=(*laid_out, *options.pop("rustc_args", ())), **options)
+
+
 def form_facts(data: bytes) -> dict:
     """What the release form made of the linked library `data`: the oldest glibc that loads it
     (`elf_facts.glibc_floor`), whether its relative relocations are packed, whether it holds unwind
@@ -529,9 +606,12 @@ def extra_configs(extra: list[str], out_dir: pathlib.Path) -> list[pathlib.Path]
 
 
 def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
-            extra: list[str], env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+            extra: list[str], env: Mapping[str, str] | None = None, *, release_form: bool = False,
+            without: Iterable[str] = (), run_text_list: pathlib.Path | None = None) -> tuple[list[str], list[str]]:
     """The cargo command and the `NAME=value` environment lines of the library `crate` of the
-    workspace of `manifest` built for `target` from `presets` (module doc)."""
+    workspace of `manifest` built for `target` from `presets` (module doc): in the release form less
+    `without`, its code laid out by `run_text_list` when one is given (`release_form`), or with the
+    profile's configuration alone; `extra`'s configurations beside."""
     env = os.environ if env is None else env
     lib = library_crate(manifest, crate, target)
     try:
@@ -542,10 +622,13 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
     graph_refusal(lib, target, feature_args)
     out_dir = pathlib.Path(lib.metadata["target_directory"]) / RENDERED_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
-    configs: list[pathlib.Path | str] = [NOSTD_CONFIG, *extra_configs(extra, out_dir)]
     ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
-    configs.append(ship_config)
-    return cargo_command(manifest, crate, target, configs, feature_args), env_lines
+    form = form_items(target, without) if release_form else ()
+    beside = [*extra_configs([name for name in extra if name not in form], out_dir), ship_config]
+    if release_form:
+        return release_command(manifest, crate, target, feature_args, out_dir, without=without,
+                               run_text_list=run_text_list, configs=beside), env_lines
+    return cargo_command(manifest, crate, target, [NOSTD_CONFIG, *beside], feature_args), env_lines
 
 
 def selftest() -> int:
@@ -648,6 +731,54 @@ def selftest() -> int:
            and PACKED_RELOCS_LINK not in reference_form(linux, [PACKED_RELOCS])[0]
            and reference_form(linux, [RUN_TEXT]) == reference_form(linux)
            and reference_form(windows) == ((), ()))
+    with tempfile.TemporaryDirectory() as tmp:
+        where = pathlib.Path(tmp).resolve()
+        own_list = where / "own.ld"
+        own_list.write_text("/* own */\n" + run_text.run_text_body(
+            [run_text.section_patterns("z_put"), run_text.section_patterns("_RNvCs1a_3foo3bar")]), encoding="utf-8")
+        (where / "none.ld").write_text(run_text.run_text_body([]), encoding="utf-8")
+        asked = (where / "Cargo.toml", "pinned-lib", linux, ["--features", "abi/peer"], where / "form")
+        form_only = release_command(*asked, target_dir=where / "t")
+        by_own = release_command(*asked, run_text_list=own_list, configs=["k=1"], target_dir=where / "t",
+                                 rustc_args=("-C", "x"))
+        laid_out = [a for a in by_own if a.startswith("link-arg=-Wl,-T,")]
+        expect("the release build without a list of its own is the form's",
+               form_only == cargo_command(*asked[:3], release_configs(linux, where / "form"), asked[3],
+                                          target_dir=where / "t"))
+        expect("one with a list names it to the library's own link, in the place of wz's, before its other "
+               "arguments, the list kept by its content",
+               by_own == cargo_command(*asked[:3], [*release_configs(linux, where / "form", [RUN_TEXT]), "k=1"],
+                                       asked[3], tool="rustc", target_dir=where / "t",
+                                       rustc_args=("-C", laid_out[0], "-C", "x"))
+               and pathlib.Path(laid_out[0].split(",")[-1]).read_text("utf-8") == own_list.read_text("utf-8"))
+        moved = release_command(*asked, run_text_list=own_list, target_dir=where / "t")
+        own_list.write_text(own_list.read_text("utf-8").replace("/* own */", "/* moved */"), encoding="utf-8")
+        expect("another list is another link", moved != release_command(*asked, run_text_list=own_list,
+                                                                        target_dir=where / "t"))
+        expect("a list that is none or lists nothing, one the form leaves out, one for Windows and one by "
+               "`cargo build` are refused",
+               refused(lambda: release_command(*asked, run_text_list=where / "no.ld"), "is no list")
+               and refused(lambda: release_command(*asked, run_text_list=NOSTD_CONFIG), "is no list")
+               and refused(lambda: release_command(*asked, run_text_list=where / "none.ld"), "lists no function")
+               and refused(lambda: release_command(*asked, run_text_list=own_list, without=[RUN_TEXT]), "left out")
+               and refused(lambda: release_command(*asked[:2], windows, *asked[3:], run_text_list=own_list),
+                           "lays no code out")
+               and refused(lambda: release_command(*asked, run_text_list=own_list, tool="build"), "cargo rustc"))
+        link_map = where / "first.map"
+        link_map.write_text(" Address Size Align Out In Symbol\n 00001000 00000010 16 _RNvCs9z_3foo3bar\n"
+                            " 00001010 00000010 16 z_other\n 00001020 00000010 16 _z_put\n", encoding="utf-8")
+        ordered = {t: ordered_link_args(t, own_list, link_map, where / "form")
+                   for t in (windows, "i686-pc-windows-msvc")}
+        names = {t: pathlib.Path(args[1].split("@", 1)[1]).read_text("utf-8") for t, args in ordered.items()}
+        expect("a Windows library's second link is ordered by the first's own names, a 32-bit one's without the "
+               "underscore its link writes",
+               first_link_args(link_map) == ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
+               and all(args[0] == "-C" and args[1].startswith("link-arg=/ORDER:@") for args in ordered.values())
+               and names == {windows: "_RNvCs9z_3foo3bar\n", "i686-pc-windows-msvc": "z_put\n"})
+        link_map.write_text("z_other\n", encoding="utf-8")
+        expect("a map that names no function of the list, and no map, are refused",
+               refused(lambda: ordered_link_args(windows, own_list, link_map, where), "names no function")
+               and refused(lambda: ordered_link_args(windows, own_list, where / "no.map", where), "wrote no map"))
 
     def linked(*sections: str, tags: tuple[str, ...] = ("GLIBC_2.17",)) -> bytes:
         names = b"\0libc.so.6\0"
@@ -771,6 +902,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--with-config", action="append", default=[], metavar="NAME")
     ap.add_argument("--release-form", action="store_true")
     ap.add_argument("--without", action="append", default=[], metavar="NAME")
+    ap.add_argument("--run-text", type=pathlib.Path, metavar="LIST")
     ap.add_argument("presets", nargs="*", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.selftest:
@@ -789,13 +921,13 @@ def main(argv: list[str]) -> int:
             return 2
     if not (args.manifest_path and args.crate and args.target and args.presets):
         ap.error("--print takes --manifest-path, --crate, --target and one preset or more")
-    if args.without and not args.release_form:
-        ap.error("--without leaves a configuration out of --release-form, which is not given")
+    if (args.without or args.run_text) and not args.release_form:
+        ap.error("--without and --run-text change --release-form, which is not given")
     try:
-        form = list(form_items(args.target, args.without)) if args.release_form else []
-        extra = [*form, *(name for name in args.with_config if name not in form)]
         cmd, env_lines = resolve(args.manifest_path.resolve(), args.crate, args.target,
-                                 [p.resolve() for p in args.presets], extra)
+                                 [p.resolve() for p in args.presets], args.with_config,
+                                 release_form=args.release_form, without=args.without,
+                                 run_text_list=args.run_text.resolve() if args.run_text else None)
     except (Refusal, build_normalization.NormalizationError, OSError) as err:
         print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
         return 2

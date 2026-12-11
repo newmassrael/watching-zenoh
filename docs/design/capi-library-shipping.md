@@ -514,6 +514,11 @@ so what a pinning repository ships and what the gate measures are one form. A bu
 `capi-nostd.toml` alone has the profile and not the form: a pinning repository's library built so,
 read 2026-12-11, held 236K of unwind tables and 63K of unpacked relocations. The reference such a
 library is measured against is built alike (`reference_form`: linker arguments and C flags).
+A library whose features are not those of wz's own list runs other code, so its repository lays it out
+by its own list: link it in the form without one (`--without capi-run-text`), run the repository's
+programs on it under `run_text.py trace`, write the list with `run_text.py make`, and link it again by
+`--run-text LIST` (`release_command(..., run_text_list=LIST)`), which compiles no dependency again. The
+Windows package takes the same list (`pico_windows_package.py --run-text LIST`).
 `--form-of LIBRARY` reads the linked file back: the oldest glibc that loads it, and a finding for
 each configuration that did not reach it, since a linker that drops one ends 0.
 

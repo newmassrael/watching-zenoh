@@ -7,11 +7,12 @@ width of Windows: x64 and x86.
 
     pico_windows_package.py --build OUT --profile ID [--arch x64|x86] [--form single|split]
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
-                            [--ext-header NAME] [--ext-library NAME]
+                            [--ext-header NAME] [--ext-library NAME] [--run-text LIST]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
+                            [--run-text LIST]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
     pico_windows_package.py --dll-check-release
@@ -61,7 +62,8 @@ so a Windows compile error of a release package is found on the change that make
 build a package ships, composed as `--build` composes the link (`dll_check_commands`), and
 holds the DLL and its import library to what `--build` refuses a package's for
 (`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
-internal name, and a name of the core in its strings. The native libraries a Linux host cannot
+internal name, and a name of the core in its strings, and the link's map to naming functions the
+list lays out, which `--build` orders its second link by. The native libraries a Linux host cannot
 compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
 left unresolved, so what is read is the DLL less their objects, which the Windows package job
 reads. Layer C1pd runs it. One verdict line each; exit 1 when any failed.
@@ -128,6 +130,14 @@ The core's build is given it (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the DLL's vers
 states it as its file and product version and the file name as its `OriginalFilename`, which the
 package holds to the name it ships; the manifest states it as `product_version`, beside the ABI
 major and revision of `core`, which a release is held to.
+
+`--run-text LIST` names the list the one library's code is laid out by (`run_text.py`,
+docs/size/win-budget/rss.md section 5.4): the functions a traced run executed, together ahead of the
+rest, so a process holds the pages of the code it runs and few others. It is wz's own when none is
+named (`RUN_TEXT_LIST`); a repository whose library has other features names the one its own programs'
+run made. The library is linked twice in any event (`named_link`): the first link writes the map its
+names are read from, the second is ordered by them. A list that names no function of the library is
+refused. The split form's two DLLs keep the linker's order.
 
 `--form` names the form of the library, both when it names none: `single`, the one DLL
 `wz_capi_pico.dll` the default build makes, the core and the doors of the additional features in it;
@@ -360,12 +370,16 @@ import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the cei
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
+import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
+# The list a package's code is laid out by when `--run-text` names none: wz's own, which its Linux
+# library is linked by.
+RUN_TEXT_LIST = run_text.RUN_TEXT_SCRIPT
 # The widths a package is made for: the name the package and `--arch` give it -> (the Rust target
 # its DLL is built for, the argument of `vcvarsall.bat` that sets up MSVC's compiler of the same
 # width). A program of one width links the package of that width only.
@@ -3228,6 +3242,37 @@ def with_selection(options: list[str]) -> tuple[list[str], tuple[str, ...]]:
     return rest, added or ()
 
 
+def run_text_selection(options: list[str]) -> tuple[list[str], pathlib.Path]:
+    """`--build`'s options without `--run-text LIST` (at most once), and the list it names, wz's own
+    when it is not given. A file that is no such list is refused."""
+    rest: list[str] = []
+    named: pathlib.Path | None = None
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word != "--run-text":
+            rest.append(word)
+            continue
+        if named is not None or not words:
+            raise Refusal("`--run-text` is given once, with the list it names (--run-text LIST)")
+        named = pathlib.Path(words.pop(0)).resolve()
+    named = named or RUN_TEXT_LIST
+    try:
+        capi_library_build.run_text_lines(named)
+    except capi_library_build.Refusal as err:
+        raise Refusal(str(err)) from err
+    return rest, named
+
+
+def ordered_link(target: str, run_text_list: pathlib.Path, link_map: pathlib.Path,
+                 scratch: pathlib.Path) -> tuple[str, ...]:
+    """`capi_library_build.ordered_link_args`, its refusal this module's."""
+    try:
+        return capi_library_build.ordered_link_args(target, run_text_list, link_map, scratch)
+    except capi_library_build.Refusal as err:
+        raise Refusal(str(err)) from err
+
+
 def build_selection(options: list[str], made: tuple[str, ...] = tuple(FORMS)) -> tuple[list[str], list[str]]:
     """The widths and forms `--build`'s options name (`--arch A`, `--form F`, each at most once):
     every width and every form of `made` (the forms the build is made in) for an option not given.
@@ -3841,15 +3886,17 @@ DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
 
 
 def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
-                       ship_config: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+                       ship_config: pathlib.Path,
+                       link_map: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
     """The links `--dll-check-release` runs of a profile's one library for `target`: each build of
     `NOSTD_BUILDS`, composed as `build` composes that library's link
     (`capi_library_build.cargo_command`: the profile, the configuration and the ship rule's
     `ship_config`, the profile's feature list and its environment `env` with the debug
     information of `DEBUG_INFO_ENV`, `LINK_ARGS`), in a target
     directory of its own, with the native libraries of `UNBUILT_LINKS` stood in for
-    (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`. Each link is (which build, the command, its
-    environment over the caller's)."""
+    (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`, and its map written to `link_map` as a package's
+    first link writes it. Each link is (which build, the command, its environment over the
+    caller's)."""
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config,
                                          *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     out = []
@@ -3859,7 +3906,8 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
         out.append((where, capi_library_build.cargo_command(
             CRATES / "Cargo.toml", LIB_CRATE, target, list(configs), library_args(features), profile=profile,
             tool="rustc", target_dir=target_root / DLL_CHECK_DIR, message_format="json-render-diagnostics",
-            rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)), build_env))
+            rustc_args=(*LINK_ARGS, *capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS)),
+            build_env))
     return out
 
 
@@ -3910,9 +3958,15 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
         for name in profiles:
             plan = resolve_build(decl, "--profile", name)
             features = library_features(plan["features"], table)
-            for where, cmd, env in dll_check_commands(features, plan["env"], target, target_root, ship_config):
+            link_map = target_root / DLL_CHECK_DIR / f"{name}-{arch}.map"
+            for where, cmd, env in dll_check_commands(features, plan["env"], target, target_root, ship_config,
+                                                      link_map):
                 report = run(cmd, CRATES, {**os.environ, **env})
                 found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
+                try:
+                    ordered_link(target, RUN_TEXT_LIST, link_map, link_map.parent)
+                except Refusal as err:
+                    found.append(str(err))
                 for finding in found:
                     print(f"  pico-dll-check: {finding}", file=sys.stderr)
                 failed += bool(found)
@@ -3922,10 +3976,10 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
-          licensing: Licensing) -> pathlib.Path:
+          licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
-    written to `out`; its zip."""
+    the one library's code laid out by `run_text_list`, written to `out`; its zip."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -4097,9 +4151,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                     naming.manifest, naming.crate, target, list(configs), lib_args, profile=profile,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
                     rustc_args=tuple(LINK_ARGS) + extra), workspace, env)
-            # Linked once as cargo names it, and again under the name it ships as (`named_link`).
-            linked = named_link(single(()), single, naming.library, naming.library, named,
-                                nostd_dir / "named-link" / where)
+            # Linked once as cargo names it, its map written, and again under the name it ships as
+            # (`named_link`), its code laid out by the names of that map.
+            scratch = nostd_dir / "named-link" / where
+            scratch.mkdir(parents=True, exist_ok=True)
+            link_map = scratch / "first-link.map"
+            link_map.unlink(missing_ok=True)
+            first = single(capi_library_build.first_link_args(link_map))
+            laid_out = ordered_link(target, run_text_list, link_map, scratch)
+            linked = named_link(first, lambda extra, laid_out=laid_out, single=single: single(extra + laid_out),
+                                naming.library, naming.library, named, scratch)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
@@ -6456,6 +6517,25 @@ def selftest() -> int:
            with_selection(["--arch", "x64", "--with", "udp-listen"]) == (["--arch", "x64"], ("udp-listen",))
            and with_selection(["--form", "single"]) == (["--form", "single"], ())
            and with_selection(["--with", "a,b"]) == ([], ("a", "b")))
+    expect("--run-text names the list a package's code is laid out by, wz's own when it is not given",
+           run_text_selection(["--arch", "x64"]) == (["--arch", "x64"], RUN_TEXT_LIST)
+           and run_text_selection(["--run-text", str(RUN_TEXT_LIST), "--form", "single"])
+           == (["--form", "single"], RUN_TEXT_LIST.resolve()))
+    for options, why in ((["--run-text"], "given once"),
+                         (["--run-text", str(RUN_TEXT_LIST), "--run-text", str(RUN_TEXT_LIST)], "given once"),
+                         (["--run-text", str(CRATES / "Cargo.toml")], "is no list"),
+                         (["--run-text", "/nonexistent/list.ld"], "is no list")):
+        try:
+            run_text_selection(options)
+            expect(f"{options} is refused", False)
+        except Refusal as err:
+            expect(f"{options} is refused, saying why ({err})", why in str(err))
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
+            expect("a first link that wrote no map refuses the package", False)
+        except Refusal as err:
+            expect(f"a first link that wrote no map refuses the package ({err})", "wrote no map" in str(err))
     for options in (["--with"], ["--with", "a", "--with", "b"], ["--with", "a,,b"], ["--with", "a,a"]):
         try:
             with_selection(options)
@@ -6698,7 +6778,7 @@ def selftest() -> int:
                len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
     ship = pathlib.Path("/t/ship.toml")
     links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
-                               pathlib.Path("/t"), ship)
+                               pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"))
     expect("the DLL check links the one library once for each build",
            [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
     linked_cmd = {where: (cmd, env) for where, cmd, env in links}
@@ -6710,7 +6790,8 @@ def selftest() -> int:
                 *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
                library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
-               rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)))
+               rustc_args=(*LINK_ARGS, "-C", f"link-arg=/lldmap:{pathlib.Path('/t/x.map')}", "-C",
+                           "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
     expect("the DLL check's link carries the profile's environment and the package's debug information",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV})
     expect("the DLL check links every release profile for x64",
@@ -8108,6 +8189,7 @@ def main(argv: list[str]) -> int:
         if len(argv) >= 5 and argv[1] == "--build" and argv[3] in BUILD_OPTIONS:
             options, added = with_selection(argv[5:])
             options, naming = naming_selection(options)
+            options, run_text_list = run_text_selection(options)
             options, licensing = licensing_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
@@ -8116,7 +8198,8 @@ def main(argv: list[str]) -> int:
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
-                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
+                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
+                          run_text_list=run_text_list)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])
