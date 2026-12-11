@@ -921,7 +921,7 @@ families = ["read-turn", "peers"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 800]
-measured = ["pico-client-coop-nostd=-48", "pico-default=-340", "pico-api-coop-nostd=-235"]
+measured = ["pico-client-coop-nostd=-48", "pico-api-coop-nostd=-235"]
 after = ["S1R-3"]
 deletes = ["LinkSupervisor::dial_answered_between_steps", "Session::face_pass", "FacePass"]
 
@@ -936,7 +936,7 @@ families = ["read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 900]
-measured = ["pico-client-coop-nostd=-399", "pico-default=-722", "pico-api-coop-nostd=-961"]
+measured = ["pico-client-coop-nostd=-399", "pico-api-coop-nostd=-961"]
 after = ["S1R-4"]
 deletes = ["Timing::idle_wait_after", "Session::kept_turn"]
 
@@ -956,16 +956,17 @@ deletes = ["SessionState::port_refused_at", "LinkSupervisor::port_pace", "LinkSu
 
 [[step]]
 id = "S1R-7"
-title = "the faces dialled beside the dial role's are rows of one walk"
+title = "one body of a face dialled beside, its start told by the look"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "8.9"
-status = "not-started"
+section = "8.14"
+status = "branch"
+branch = "s1beside-1212"
 families = ["peers"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [600, 1200]
-after = ["S1R-3"]
-deletes = ["dial_added", "dial_besides", "besides_pending", "note_besides_up", "besides_short", "besides_due"]
+estimate = [50, 200]
+after = ["S1R-9"]
+deletes = ["AddedFaces::dial_added", "AddedFaces::dial_named", "AddedFaces::besides_due"]
 
 [[step]]
 id = "S1R-8"
@@ -982,16 +983,17 @@ deletes = ["end_faces", "keep_dial_only", "close_turn", "let_go_of_rows", "read_
 
 [[step]]
 id = "S1R-9"
-title = "a link's dues one word per row, read by the life"
+title = "one writer of a link's due, the timers' step"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "8.9"
-status = "not-started"
+section = "8.13"
+status = "branch"
+branch = "s1dues-1212"
 families = ["lease"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 600]
 after = ["S1R-3"]
-deletes = ["check_link_deadlines", "fire_due", "next_due_ms", "wake_budget_ms"]
+deletes = ["TransportTimers::next_due_ms", "read_link_due", "UnicastTransport::due_ms", "LinkSession::wake_budget_ms"]
 
 [[step]]
 id = "S2-0"

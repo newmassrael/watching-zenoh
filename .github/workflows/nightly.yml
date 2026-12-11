@@ -2758,9 +2758,10 @@ jobs:
   #
   # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
   # 22 minutes (docs/formal/app-transport 490 s, docs/formal/conn-events 556 s, the rest under 300
-  # s), which a four-core runner takes several times over. The lane judges one run a call and each
-  # job takes one of every 3 of them, from the heaviest down (`layer_fm_formal_models` in
-  # scripts/run-ci.sh). PREDICTION, for the first run to judge: each shard under 45 of its 60
+  # s), which a four-core runner takes several times over. The lane judges one unit, one run, a call;
+  # each job plans the units with the judge it built (`formal models --plan`,
+  # scripts/lib/formal_units.py) and takes one of every 3 of them, from the heaviest down
+  # (`layer_fm_formal_models` in scripts/run-ci.sh). PREDICTION, for the first run to judge: each shard under 45 of its 60
   # minutes with the cold build of sce-codegen; the margin step prints each.
   #
   # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_FM_SHARDS-1]

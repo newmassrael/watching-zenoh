@@ -12,9 +12,9 @@ of the tree (class D), of the tree and a machine (E) or a statistic (S), and whi
 reads besides the packages it builds. This module is the one reader of that file; `lanes_gate.py`
 holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's key.
 
-## Schema `wz-lanes/6` (stable; a change of shape is a new schema word)
+## Schema `wz-lanes/7` (stable; a change of shape is a new schema word)
 
-    schema = "wz-lanes/6"
+    schema = "wz-lanes/7"
 
     [[lane]]
     id       = "C1"                       the dispatch id of `run_layer <id> <fn>`, once per file
@@ -69,15 +69,14 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           lane that sizes itself to what it is granted. Both keys,
                                           each a count from 1 to MAX_PARALLELISM / MAX_MEM_GB.
                                           Absent, bx's defaults and what it learned
-    shards   = 3                          optional: the lane runs as this many units, each one
-                                          shard of it (`shard-K-of-N`, the part
-                                          `runci_plan.py --shard-parts` lists for its entry in
-                                          `PARTED_LANES`), 2 to MAX_SHARDS
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`,
 `wz-lanes/4` added `cadence`, `wz-lanes/5` the cadence "change" and `cadence_reason`,
-`wz-lanes/6` `resources` and `shards`.
+`wz-lanes/6` `resources` and `shards`, and `wz-lanes/7` took `shards` back: how many
+units a lane runs as is what its lister prints (`runci_plan.PARTED_LANES`), which can follow
+what the lane judges, and a count fixed here could not. A `wz-lanes/6` file's `shards` is held
+to its own rule and read as nothing.
 
 A tree keeps the declaration it was written in, and a reader comparing an older tree reads it:
 a file of an older word of SCHEMAS is read by that word's rules (its keys, its cadences, and a
@@ -90,7 +89,7 @@ know is read by the newest rules. The legs a tree from before the row tables nam
 
     DECL_PATH, SCHEMA, SCHEMAS, CLASSES, NONDET, TIERS, CADENCES, DEFAULT_SAMPLE, MAX_SAMPLE_RUNS
     LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier, sample, sample_reason,
-             cadence, cadence_reason, resources, shards)
+             cadence, cadence_reason, resources)
     sample_rule(entry) -> (runs, passes)         an S lane's sample, DEFAULT_SAMPLE when it
                                                  declares none; None for a D or E lane
     parse(text) -> (list[LaneDecl], list[str])   the entries that read, and one finding per
@@ -98,7 +97,7 @@ know is read by the newest rules. The legs a tree from before the row tables nam
     ids(text) -> list[str]                       every entry's id, read or not
     canonical(entry) -> dict                     the entry as a lane's key holds it (no tier,
                                                  no sample, no cadence nor its reason, no
-                                                 resources, no shards)
+                                                 resources)
     leg_packages(text) -> list[str]              the package of every leg of a table of legs
 
   python3 scripts/lib/lane_decl.py --selftest
@@ -126,6 +125,11 @@ _ADDED = {
     "wz-lanes/4": ("cadence",),
     "wz-lanes/5": ("cadence_reason",),
     "wz-lanes/6": ("resources", "shards"),
+    "wz-lanes/7": (),
+}
+#: The keys a schema word took back from the words before it.
+_REMOVED = {
+    "wz-lanes/7": ("shards",),
 }
 SCHEMAS = tuple(_ADDED)
 SCHEMA = SCHEMAS[-1]
@@ -146,7 +150,7 @@ MAX_SAMPLE_RUNS = 60
 #: The most processes and GiB one unit may ask: a whole machine of the fleet's largest.
 MAX_PARALLELISM = 64
 MAX_MEM_GB = 128
-#: The most shards a lane may be cut into.
+#: The most shards a `wz-lanes/6` lane could be cut into.
 MAX_SHARDS = 32
 _ID = re.compile(r"^[A-Za-z0-9]+$")
 _FN = re.compile(r"^layer_[a-z0-9_]+$")
@@ -170,8 +174,6 @@ class LaneDecl(NamedTuple):
     cadence_reason: str = ""
     #: (parallelism, mem_gb) as the entry declares them; None when it declares none.
     resources: tuple[int, int] | None = None
-    #: The count of shards the entry declares; None when it declares none.
-    shards: int | None = None
 
 
 def _strings(value: object) -> bool:
@@ -218,13 +220,13 @@ def _resources(value: object) -> tuple[tuple[int, int] | None, list[str]]:
     return (parallelism, mem_gb), []
 
 
-def _shards(value: object) -> tuple[int | None, list[str]]:
-    """An entry's `shards`, and what breaks it: one shard is the lane run whole."""
+def _shards(value: object) -> list[str]:
+    """What breaks a `wz-lanes/6` entry's `shards`: one shard is the lane run whole."""
     if value is None:
-        return None, []
+        return []
     if not isinstance(value, int) or isinstance(value, bool) or not 2 <= value <= MAX_SHARDS:
-        return None, [f"`shards` must be a count from 2 to {MAX_SHARDS}, got {value!r}"]
-    return value, []
+        return [f"`shards` must be a count from 2 to {MAX_SHARDS}, got {value!r}"]
+    return []
 
 
 def sample_rule(entry: LaneDecl) -> tuple[int, int] | None:
@@ -239,7 +241,8 @@ def _rules(schema: object) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
     """The keys, the cadences and whether a nightly lane must say why, of the schema word
     `schema`; the newest word's for a word this reader does not know."""
     at = SCHEMAS.index(schema) if schema in SCHEMAS else len(SCHEMAS) - 1
-    keys = tuple(k for word in SCHEMAS[:at + 1] for k in _ADDED[word])
+    taken = {k for word in SCHEMAS[:at + 1] for k in _REMOVED.get(word, ())}
+    keys = tuple(k for word in SCHEMAS[:at + 1] for k in _ADDED[word] if k not in taken)
     newest = at == len(SCHEMAS) - 1
     return keys, CADENCES if newest else _CADENCES_4, newest
 
@@ -340,8 +343,8 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
         bad.extend(sample_bad)
         resources, resources_bad = _resources(entry.get("resources"))
         bad.extend(resources_bad)
-        shards, shards_bad = _shards(entry.get("shards"))
-        bad.extend(shards_bad)
+        if "shards" in keys:
+            bad.extend(_shards(entry.get("shards")))
         if lane in seen:
             findings.append(f"DUPLICATE {DECL_PATH}: lane {lane} is declared by entries {seen[lane]} and {n}")
             continue
@@ -351,7 +354,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
             continue
         out.append(LaneDecl(entry["id"], entry["fn"], cls, reason, tuple(nondet), tuple(decl),
                             tuple(packages), legs, tier, sample, sample_reason, cadence, cadence_reason,
-                            resources, shards))
+                            resources))
     return out, findings
 
 
@@ -374,8 +377,7 @@ def canonical(entry: LaneDecl) -> dict:
     keeps its key and the receipts filed under it. The sample says how many runs make an S lane's
     verdict; an S lane's receipts are never reused (RFC 0001 section 5.5), so the key holds
     nothing a change of it could make stale. The resources say where a unit runs and how wide,
-    which its unit holds (`runci_plan.unit`); the shards are the parts the lane is planned as,
-    each a unit of its own name."""
+    which its unit holds (`runci_plan.unit`)."""
     return {
         "id": entry.id,
         "fn": entry.fn,
@@ -430,10 +432,10 @@ def selftest() -> int:
         cases += 1
 
     good = (
-        'schema = "wz-lanes/6"\n\n'
+        'schema = "wz-lanes/7"\n\n'
         '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\ntier = "presubmit"\npackages = ["crates:*"]\n\n'
         '[[lane]]\nid = "E"\nfn = "layer_e_y"\nclass = "E"\nreason = "zenohd of the machine"\n'
-        'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\nresources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n\n'
+        'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\nresources = { parallelism = 8, mem_gb = 8 }\n\n'
         '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\ntier = "postsubmit"\nreason = "multicast"\nnondet = ["interfaces"]\n'
         'sample = { runs = 5, passes = 5 }\ncadence = "nightly"\ncadence_reason = "one run is 5 h (run 1)"\n'
     )
@@ -457,7 +459,7 @@ def selftest() -> int:
         (good.replace('decl = ["deploy/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
         (good.replace('fn = "layer_c1_x"\n', 'fn = "layer_c1_x"\nowner = "me"\n'), "FIELD", "unknown keys are refused"),
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
-        (good.replace('"wz-lanes/6"', '"wz-lanes/4"'), "FIELD", "the schema word"),
+        (good.replace('"wz-lanes/7"', '"wz-lanes/4"'), "FIELD", "the schema word"),
         (good.replace("mem_gb = 8 }", "mem_gb = 8, disk_gb = 1 }"), "FIELD", "a resources key bx is not asked by"),
         (good.replace("parallelism = 8, ", ""), "FIELD", "resources without parallelism"),
         (good.replace("parallelism = 8", "parallelism = 0"), "FIELD", "no process at all"),
@@ -466,10 +468,7 @@ def selftest() -> int:
          "processes above MAX_PARALLELISM"),
         (good.replace("resources = { parallelism = 8, mem_gb = 8 }", "resources = 8"), "FIELD",
          "resources that are no table"),
-        (good.replace("shards = 3", "shards = 1"), "FIELD", "one shard, which is the lane whole"),
-        (good.replace("shards = 3", f"shards = {MAX_SHARDS + 1}"), "FIELD", "shards above MAX_SHARDS"),
-        (good.replace("shards = 3", 'shards = "3"'), "FIELD", "shards that are no count"),
-        (good.replace("shards = 3", "shards = true"), "FIELD", "shards that are a boolean"),
+        (good.replace("mem_gb = 8 }\n", "mem_gb = 8 }\nshards = 3\n"), "FIELD", "shards, which wz-lanes/7 took back"),
         (good.replace('cadence_reason = "one run is 5 h (run 1)"\n', ''), "FIELD", "a nightly lane says why"),
         (good.replace('cadence = "nightly"', 'cadence = "change"'), "FIELD", "a reason on a lane a change run judges"),
         (good.replace('cadence_reason = "one run is 5 h (run 1)"', 'cadence_reason = 5'), "FIELD",
@@ -516,13 +515,12 @@ def selftest() -> int:
     expect("a nightly lane's reason is read, and is not part of the key",
            entries[2].cadence_reason.startswith("one run is")
            and canonical(entries[2]) == canonical(entries[2]._replace(cadence_reason="")), entries[2])
-    # Red if the declared resources or shards are dropped, or an entry that declares none is
-    # given any: an absent one leaves bx its defaults and the lane whole.
-    expect("declared resources and shards are read, absent ones are None",
-           [(e.resources, e.shards) for e in entries] == [(None, None), ((8, 8), 3), (None, None)], entries)
-    # Red if `canonical` puts either in the key: the unit holds the resources, the part's name the shards.
-    expect("the resources and the shards are not part of the key",
-           canonical(entries[1]) == canonical(entries[1]._replace(resources=None, shards=None)))
+    # Red if the declared resources are dropped, or an entry that declares none is given any: an
+    # absent one leaves bx its defaults.
+    expect("declared resources are read, absent ones are None",
+           [e.resources for e in entries] == [None, (8, 8), None], entries)
+    # Red if `canonical` puts them in the key: the unit holds the resources.
+    expect("the resources are not part of the key", canonical(entries[1]) == canonical(entries[1]._replace(resources=None)))
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
     legs = row_table.legs_text(["wz-b|lane|f|", "wz-a|hook|f1,f2|filt"])
     expect("a table's legs are read in key order", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))
@@ -536,15 +534,28 @@ def selftest() -> int:
     # A tree keeps the declaration it was written in; a reader that compares it reads each
     # entry by the rules of the schema word the file states. Red if an older word is read by the
     # newest rules, which leave out every nightly lane of a wz-lanes/4 tree for want of a reason.
-    old4 = (good.replace('"wz-lanes/6"', '"wz-lanes/4"').replace('cadence_reason = "one run is 5 h (run 1)"\n', '')
-            .replace("resources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n", ""))
+    old4 = (good.replace('"wz-lanes/7"', '"wz-lanes/4"').replace('cadence_reason = "one run is 5 h (run 1)"\n', '')
+            .replace("resources = { parallelism = 8, mem_gb = 8 }\n", ""))
     past, found = parse(old4)
     expect("a wz-lanes/4 declaration reads by its own rules",
            [e.id for e in past] == ["C1", "E", "M"] and past[2].cadence == "nightly"
-           and found == ["FIELD scripts/lib/lanes.toml: schema is 'wz-lanes/4', want 'wz-lanes/6'"], found)
+           and found == ["FIELD scripts/lib/lanes.toml: schema is 'wz-lanes/4', want 'wz-lanes/7'"], found)
     # Red if a wz-lanes/5 tree is read by the newest rules: its lanes would be given keys it
     # never declared, or an entry naming them would read.
-    old5 = good.replace('"wz-lanes/6"', '"wz-lanes/5"')
+    old6 = good.replace('"wz-lanes/7"', '"wz-lanes/6"').replace("mem_gb = 8 }\n", "mem_gb = 8 }\nshards = 3\n")
+    # Red if a wz-lanes/6 tree's shards are refused, or read as anything a reader acts on: the
+    # key took them back, and a tree before that still plans and keys as the newest reads it.
+    got, found = parse(old6)
+    expect("a wz-lanes/6 declaration reads its shards as nothing",
+           [e.id for e in got] == ["C1", "E", "M"] and len(found) == 1 and not hasattr(got[1], "shards")
+           and [canonical(e) for e in got] == [canonical(e) for e in entries], found)
+    # Red if a wz-lanes/6 file's shards are not held to the rule they were written under.
+    for value, what in (("1", "one shard, which is the lane whole"), (str(MAX_SHARDS + 1), "shards above MAX_SHARDS"),
+                        ('"3"', "shards that are no count"), ("true", "shards that are a boolean")):
+        got, found = parse(old6.replace("shards = 3", f"shards = {value}"))
+        expect(f"refused by wz-lanes/6: {what}", "E" not in [e.id for e in got]
+               and any(f.startswith("FIELD scripts/lib/lanes.toml: lane E: `shards`") for f in found), found)
+    old5 = old6.replace('"wz-lanes/6"', '"wz-lanes/5"')
     got, found = parse(old5)
     expect("a wz-lanes/5 declaration refuses the resources and shards it did not know",
            [e.id for e in got] == ["C1", "M"] and any(f.startswith("FIELD scripts/lib/lanes.toml: lane E: unknown key(s) "
@@ -570,9 +581,9 @@ def selftest() -> int:
     got, found = parse(first)
     expect("a wz-lanes/1 declaration reads by its own rules",
            [(e.id, e.tier, e.cadence) for e in got] == [("C1", "", "push"), ("M", "", "push")] and len(found) == 1, found)
-    got, found = parse(good.replace('"wz-lanes/6"', '"wz-lanes/9"'))
+    got, found = parse(good.replace('"wz-lanes/7"', '"wz-lanes/9"'))
     expect("a word this reader does not know is read by the newest rules, and refused",
-           [e.id for e in got] == ["C1", "E", "M"] and found[0].endswith("want 'wz-lanes/6'"), found)
+           [e.id for e in got] == ["C1", "E", "M"] and found[0].endswith("want 'wz-lanes/7'"), found)
     # The legs a tree from before the row tables names are a shell `LEGS=( ... )` table. Red if
     # that table is no longer read, which leaves its lane without the packages its legs build.
     shell = 'x\nLEGS=(\n    # a comment\n    "wz-a|hook|f1,\\\n        f2|filt"\n    "wz-b|lane||"\n)\n'

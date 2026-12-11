@@ -6503,29 +6503,29 @@ layer_c1mc_model_checked_sessions() {
 # Java it runs on, held to its pin, and fetched only when the pinned one is not in place), so a
 # missing tool is one that could not be had, never a reason to skip.
 #
-# ONE RUN A CALL. The judge prints its report when it has judged every run it took, so a call that
-# takes many says nothing of what each cost, and one that is cancelled names no run it was in. The
-# lane asks for the parts of a plan of 120 (`--shard j/120`), one call each, and prints each call's
-# time: the judge's plan gives one run to each part, heaviest first, while there are no more runs
-# than parts, so the first part with none is past the last run. Every call checks the declaration
-# whole, which starts no tool.
+# ONE UNIT A CALL. A unit is one run the judge makes of a model (scripts/lib/formal_units.py): its
+# plan (`formal models --manifest M --plan`) names each unit, its weight and the files it reads,
+# and the lane runs each unit by its own call (`--unit`), printing what each cost. The judge prints
+# its report when it has judged every run it took, so a call that took many said nothing of what
+# each cost, and one that was cancelled named no run it was in.
+#
+# A unit of the fleet is one part, `WZ_FM_PART=<part>`, the name formal_units.py gives the unit
+# (`<manifest>.<module>.<unit>`), or `api-trace`, the trace checker. The plan lists the parts from
+# the product of the action `formal-units` of bx.toml (runci_plan.py, PRODUCT_PARTED), made once
+# for each SCE commit and tree of docs/formal; the lane finds its part in its own tree's plan, which
+# is the same judge's of the same files, and a part that plan does not hold is a FAIL. Each unit is
+# granted the cores and memory the lane's entry of scripts/lib/lanes.toml says (`resources`).
 #
 # Hosted, once a night (nightly.yml, `formal-models`). `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
-# (0 <= K < N), as each job of the matrix sets, takes the parts in rounds of N, the K-th of each
-# round counted forward in even rounds and back in odd ones, so the N jobs take every run once and
-# each takes one of every N from the heaviest down. A unit of the fleet names the same shard as its
-# part, `WZ_FM_PART=shard-K-of-N`, one of the shards the lane's entry of scripts/lib/lanes.toml
-# declares (`runci_plan.py --shard-parts FM`), and is granted the cores and memory that entry's
-# `resources` say.
+# (0 <= K < N), as each job of the matrix sets, takes the units in rounds of N from the heaviest
+# down, the K-th of each round counted forward in even rounds and back in odd ones, so the N jobs
+# take every unit once; the first job runs the trace checker too. Run whole, the lane is one job.
 #
 # THE WORKERS AND THE OUTPUT. TLC is given as many workers as the run has cores (`jobs.py --cores`:
 # `WZ_JOBS`, else the CPU mask, the cgroup's quota and bx's grant), not the judge's `auto`, which
 # reads no grant bx makes by weight. The judge prints a line as each run of TLC starts and each line
-# in which TLC says how far its search has gone; the lane passes them on as they come, so a long
-# search is never a silent one, and keeps a copy to read the count of runs of each call from. The judge weighs every run that ends in a
-# violation as one, though some search the whole graph to find theirs, and deals those by the order
-# of their names; a plan of N parts put docs/formal/conn-events' together in one job, which ran out
-# of its 60 minutes (runs 48069693628 and 48298372495).
+# in which TLC says how far its search has gone, and the lane leaves its output as it is, so a long
+# search is never a silent one.
 layer_fm_formal_models() {
     sce_codegen_ensure "Layer FM"
     case $? in
@@ -6535,33 +6535,39 @@ layer_fm_formal_models() {
     esac
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
-    local bin manifest name fm_parts=120 fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}"
-    local fm_unit_part="${WZ_FM_PART:-}" fm_workers
+    local bin fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}" fm_unit_part="${WZ_FM_PART:-}"
+    local fm_workers fm_units fm_part fm_manifest fm_unit fm_trace=0
+    local -a fm_args=() fm_lines=()
     if [[ -n "$fm_unit_part" ]]; then
         if [[ -n "${WZ_FM_SHARD:-}${WZ_FM_SHARDS:-}" ]]; then
-            echo "Layer FM FAIL: WZ_FM_PART ($fm_unit_part) and WZ_FM_SHARD/WZ_FM_SHARDS both name the" \
-                "shard to run" >&2
+            echo "Layer FM FAIL: WZ_FM_PART ($fm_unit_part) and WZ_FM_SHARD/WZ_FM_SHARDS both name what" \
+                "to run" >&2
             return 1
         fi
-        if [[ ! "$fm_unit_part" =~ ^shard-(0|[1-9][0-9]*)-of-([1-9][0-9]*)$ ]]; then
-            echo "Layer FM FAIL: WZ_FM_PART=$fm_unit_part is no part of the lane, which is shard-K-of-N" >&2
+        fm_args=(--part "$fm_unit_part")
+        [[ "$fm_unit_part" != api-trace ]] || fm_trace=1
+    else
+        if ! [[ "$fm_shards" =~ ^[1-9][0-9]*$ && "$fm_shard" =~ ^[0-9]+$ ]] || (( fm_shard >= fm_shards )); then
+            echo "Layer FM FAIL: shard $fm_shard of $fm_shards (WZ_FM_SHARD of WZ_FM_SHARDS) is no shard" >&2
             return 1
         fi
-        fm_shard="${BASH_REMATCH[1]}"
-        fm_shards="${BASH_REMATCH[2]}"
-    fi
-    if ! [[ "$fm_shards" =~ ^[1-9][0-9]*$ && "$fm_shard" =~ ^[0-9]+$ ]] ||
-        (( fm_shard >= fm_shards || fm_parts % fm_shards != 0 )); then
-        echo "Layer FM FAIL: shard $fm_shard of $fm_shards (WZ_FM_PART, or WZ_FM_SHARD of WZ_FM_SHARDS) is" \
-            "no shard of a count that divides the $fm_parts parts of each manifest's plan" >&2
-        return 1
+        fm_args=(--shard "$fm_shard" --shards "$fm_shards")
+        [[ "$fm_shard" != 0 ]] || fm_trace=1
     fi
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     if ! fm_workers="$(python3 scripts/lib/jobs.py --cores)"; then
         echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
         return 1
     fi
-    echo "Layer FM: shard $fm_shard of $fm_shards, TLC given $fm_workers worker(s)"
+    # The units this run takes, as the pinned judge plans this tree: `<part> TAB <manifest> TAB <unit>`.
+    if ! fm_units="$(python3 scripts/lib/formal_units.py units --bin "$bin" "${fm_args[@]}")"; then
+        echo "Layer FM FAIL: the judge's plan of this tree could not be read (formal_units.py units," \
+            "above)" >&2
+        return 1
+    fi
+    [[ -z "$fm_units" ]] || mapfile -t fm_lines <<<"$fm_units"
+    echo "Layer FM: ${fm_unit_part:-shard $fm_shard of $fm_shards}, ${#fm_lines[@]} unit(s), TLC given" \
+        "$fm_workers worker(s)"
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
     # with the TLC the judge installed (formal_tools.py reads the same place). Exit 2 is "a tool is
     # missing", read as 15 is below.
@@ -6576,45 +6582,18 @@ layer_fm_formal_models() {
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
-    # One manifest's models through the pinned tools, a call for each of this shard's parts; 15 is a
-    # pinned tool missing, and a failure that names no part is the declaration's, which every other
-    # part checks alike.
-    _fm_models() {
-        local manifest="$1" fm_round fm_part fm_out fm_runs fm_started rc fm_failed=0
-        local -a fm_status
-        fm_out="$(_runci_lane_mktemp)" || return 1
-        for ((fm_round = 0; fm_round < fm_parts / fm_shards; fm_round++)); do
-            if (( fm_round % 2 == 0 )); then
-                fm_part=$(( fm_round * fm_shards + fm_shard + 1 ))
-            else
-                fm_part=$(( (fm_round + 1) * fm_shards - fm_shard ))
-            fi
-            fm_started=$SECONDS
-            "$bin" formal models --manifest "$manifest" --shard "$fm_part/$fm_parts" --workers "$fm_workers" \
-                2>&1 | tee "$fm_out"
-            fm_status=("${PIPESTATUS[@]}")
-            rc="${fm_status[0]}"
-            if [[ "${fm_status[1]}" != 0 ]]; then
-                echo "Layer FM FAIL: $manifest part $fm_part of $fm_parts: its output could not be kept" \
-                    "in $fm_out (tee exit ${fm_status[1]})" >&2
-                return 1
-            fi
-            fm_runs="$(sed -n "s|^shard $fm_part of $fm_parts, \([0-9]*\) run(s)\$|\1|p" "$fm_out")"
-            if [[ "$rc" == 0 && "$fm_runs" == 0 ]]; then
-                break
-            fi
-            echo "Layer FM: $manifest part $fm_part of $fm_parts, ${fm_runs:-?} run(s), $(( SECONDS - fm_started ))s"
-            case $rc in
-                0) ;;
-                15) echo "Layer FM FAIL: $manifest: a pinned formal tool is missing although the lane" \
-                        "installed them (the install legs say why)" >&2
-                    return 1 ;;
-                *) echo "Layer FM FAIL: $manifest part $fm_part of $fm_parts (exit $rc)" >&2
-                    fm_failed=1
-                    [[ -n "$fm_runs" ]] || return 1 ;;
-            esac
-        done
-        return "$fm_failed"
+    # One unit through the pinned tools; 15 is a pinned tool missing.
+    _fm_unit() {
+        local manifest="$1" unit="$2" fm_started=$SECONDS rc=0
+        "$bin" formal models --manifest "$manifest" --unit "$unit" --workers "$fm_workers" || rc=$?
+        echo "Layer FM: $manifest $unit, $(( SECONDS - fm_started ))s"
+        case $rc in
+            0) ;;
+            15) echo "Layer FM FAIL: $manifest $unit: a pinned formal tool is missing although the lane" \
+                    "installed them (the install legs say why)" >&2
+                return 1 ;;
+            *) echo "Layer FM FAIL: $manifest $unit (exit $rc)" >&2; return 1 ;;
+        esac
     }
     _runci_legs_open FM || return 1
     # The pinned tools are fetched first, each held to its pin by the installer, which fetches
@@ -6623,15 +6602,13 @@ layer_fm_formal_models() {
     # red.
     _runci_leg install.tlc -- "$bin" formal install --tool tlc
     _runci_leg install.apalache -- "$bin" formal install --tool apalache
-    # Once: on the first part, or when the lane is not sharded.
-    if [[ "$fm_shard" == "0" ]]; then
+    if [[ "$fm_trace" == 1 ]]; then
         _runci_leg api-trace -- _fm_api_trace
     fi
-    for manifest in docs/formal/models.json docs/formal/*/models.json; do
-        name="${manifest#docs/formal/}"
-        name="${name%models.json}"
-        name="${name%/}"
-        _runci_leg "models.${name:-root}" -- _fm_models "$manifest"
+    for fm_part in "${fm_lines[@]}"; do
+        IFS=$'\t' read -r fm_part fm_manifest fm_unit <<<"$fm_part"
+        # A leg's name is lowercase; formal_units.py refuses two parts that differ only in case.
+        _runci_leg "unit.${fm_part,,}" -- _fm_unit "$fm_manifest" "$fm_unit"
     done
     _runci_legs_close
 }

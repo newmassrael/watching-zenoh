@@ -361,7 +361,7 @@ _RUNCI = (
     "run_layer B layer_b_y || overall=1\n"
 )
 _DECL = (
-    'schema = "wz-lanes/6"\n\n'
+    'schema = "wz-lanes/7"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
     '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.toml"\n'
 )
@@ -435,7 +435,7 @@ def selftest() -> int:
 def _selftest_cadence() -> int:
     """The CADENCE rule over workflow fixtures; the number of cases."""
     decl = (
-        'schema = "wz-lanes/6"\n\n'
+        'schema = "wz-lanes/7"\n\n'
         '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ntier = "postsubmit"\n\n'
         '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "D"\ntier = "postsubmit"\ncadence = "nightly"\n'
         'cadence_reason = "one run is 5 h"\n\n'

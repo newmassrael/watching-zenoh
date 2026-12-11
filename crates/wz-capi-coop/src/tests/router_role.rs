@@ -3993,7 +3993,7 @@ mod node_shared_key_ids {
 
     /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
     /// after its open, as its scouting and its gossip attach one to a node they find
-    /// (`Session::attach_face`, `AddedFaces::dial_named`): L listens under `shared` with the
+    /// (`Session::attach_face`, `AddedFaces::dial_face`): L listens under `shared` with the
     /// dictionary, and the node holds the dictionary when `held`.
     fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
         let sim = Sim::new(seed);

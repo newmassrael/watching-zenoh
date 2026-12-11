@@ -11,7 +11,7 @@ use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
 /// Every schema word of the declaration, oldest first, and the keys each one added.
-const ADDED: [(&str, &[&str]); 6] = [
+const ADDED: [(&str, &[&str]); 7] = [
     (
         "wz-lanes/1",
         &[
@@ -23,7 +23,11 @@ const ADDED: [(&str, &[&str]); 6] = [
     ("wz-lanes/4", &["cadence"]),
     ("wz-lanes/5", &["cadence_reason"]),
     ("wz-lanes/6", &["resources", "shards"]),
+    ("wz-lanes/7", &[]),
 ];
+/// The keys a schema word took back from the words before it: how many units a lane runs as is
+/// what its lister prints (`runci_plan.PARTED_LANES`), never a count of the declaration.
+const REMOVED: [(&str, &[&str]); 1] = [("wz-lanes/7", &["shards"])];
 pub const SCHEMA: &str = ADDED[ADDED.len() - 1].0;
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
@@ -46,7 +50,7 @@ pub const MAX_SAMPLE_RUNS: i64 = 60;
 /// The most processes and GiB one unit may ask: a whole machine of the fleet's largest.
 pub const MAX_PARALLELISM: i64 = 64;
 pub const MAX_MEM_GB: i64 = 128;
-/// The most shards a lane may be cut into.
+/// The most shards a `wz-lanes/6` lane could be cut into.
 pub const MAX_SHARDS: i64 = 32;
 
 /// `lane_decl._rules`: the keys, the cadences and whether a nightly lane must say why, of the
@@ -56,9 +60,16 @@ fn rules(schema: Option<&str>) -> (Vec<&'static str>, &'static [&'static str], b
         .iter()
         .position(|(word, _)| Some(*word) == schema)
         .unwrap_or(ADDED.len() - 1);
-    let keys = ADDED[..=at]
+    let words = &ADDED[..=at];
+    let taken: Vec<&str> = REMOVED
+        .iter()
+        .filter(|(word, _)| words.iter().any(|(w, _)| w == word))
+        .flat_map(|(_, k)| k.iter().copied())
+        .collect();
+    let keys = words
         .iter()
         .flat_map(|(_, k)| k.iter().copied())
+        .filter(|k| !taken.contains(k))
         .collect();
     let newest = at == ADDED.len() - 1;
     let cadences: &'static [&'static str] = if newest { &CADENCES } else { &CADENCES_4 };
@@ -87,8 +98,6 @@ pub struct LaneDecl {
     pub cadence_reason: String,
     /// (parallelism, mem_gb) as the entry declares them; None when it declares none.
     pub resources: Option<(i64, i64)>,
-    /// The count of shards the entry declares; None when it declares none.
-    pub shards: Option<i64>,
 }
 
 /// `lane_decl.sample_rule`: the sample an S lane is judged by, what it declares or
@@ -678,14 +687,14 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
                 pair
             }
         };
-        let shards = match get("shards") {
-            None => None,
-            Some(J::Int(n)) if (2..=MAX_SHARDS).contains(n) => Some(*n),
-            Some(_) => {
-                bad = true;
-                None
+        // A `wz-lanes/6` file's shards are held to their rule and read as nothing.
+        if keys.contains(&"shards") {
+            match get("shards") {
+                None => {}
+                Some(J::Int(n)) if (2..=MAX_SHARDS).contains(n) => {}
+                Some(_) => bad = true,
             }
-        };
+        }
         if seen.contains(&lane) {
             findings.push(format!("DUPLICATE {DECL_PATH}: lane {lane}"));
             continue;
@@ -710,7 +719,6 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             cadence,
             cadence_reason,
             resources,
-            shards,
         });
     }
     (out, findings)
@@ -718,7 +726,7 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
 
 /// `lane_decl.canonical`: the entry as a lane's key holds it. The tier and the cadence are left
 /// out: they say when a lane runs, not what it judges. So is the sample: an S lane's receipts are never reused.
-/// So are the resources, which the lane's unit holds, and the shards, each a unit of its own name.
+/// So are the resources, which the lane's unit holds.
 pub fn canonical(entry: &LaneDecl) -> J {
     J::Dict(vec![
         ("id".into(), J::s(&entry.id)),
@@ -768,10 +776,10 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/6\"\n\n",
+        "schema = \"wz-lanes/7\"\n\n",
         "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
-        "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\nresources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n\n",
+        "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\nresources = { parallelism = 8, mem_gb = 8 }\n\n",
         "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
         "sample = { runs = 5, passes = 5 }\ncadence = \"nightly\"\ncadence_reason = \"one run is 5 h (run 1)\"\n",
     );
@@ -824,7 +832,7 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/4\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/7\"", "\"wz-lanes/4\""), "FIELD"),
             (
                 GOOD.replace("mem_gb = 8 }", "mem_gb = 8, disk_gb = 1 }"),
                 "FIELD",
@@ -849,13 +857,10 @@ mod tests {
                 ),
                 "FIELD",
             ),
-            (GOOD.replace("shards = 3", "shards = 1"), "FIELD"),
             (
-                GOOD.replace("shards = 3", &format!("shards = {}", MAX_SHARDS + 1)),
+                GOOD.replace("mem_gb = 8 }\n", "mem_gb = 8 }\nshards = 3\n"),
                 "FIELD",
             ),
-            (GOOD.replace("shards = 3", "shards = \"3\""), "FIELD"),
-            (GOOD.replace("shards = 3", "shards = true"), "FIELD"),
             (
                 GOOD.replace("cadence_reason = \"one run is 5 h (run 1)\"\n", ""),
                 "FIELD",
@@ -968,17 +973,12 @@ mod tests {
         let mut unexplained = entries[2].clone();
         unexplained.cadence_reason = String::new();
         assert_eq!(canonical(&entries[2]), canonical(&unexplained));
-        // Red if the declared resources or shards are dropped, or an entry that declares none
-        // is given any.
-        let sized: Vec<_> = entries.iter().map(|e| (e.resources, e.shards)).collect();
-        assert_eq!(
-            sized,
-            vec![(None, None), (Some((8, 8)), Some(3)), (None, None)]
-        );
-        // Red if `canonical` puts either in the key.
+        // Red if the declared resources are dropped, or an entry that declares none is given any.
+        let sized: Vec<_> = entries.iter().map(|e| e.resources).collect();
+        assert_eq!(sized, vec![None, Some((8, 8)), None]);
+        // Red if `canonical` puts them in the key.
         let mut whole = entries[1].clone();
         whole.resources = None;
-        whole.shards = None;
         assert_eq!(canonical(&entries[1]), canonical(&whole));
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
@@ -997,16 +997,13 @@ mod tests {
     #[test]
     fn lane_decl_reads_an_older_word_by_its_own_rules() {
         let old4 = GOOD
-            .replace("\"wz-lanes/6\"", "\"wz-lanes/4\"")
+            .replace("\"wz-lanes/7\"", "\"wz-lanes/4\"")
             .replace("cadence_reason = \"one run is 5 h (run 1)\"\n", "")
-            .replace(
-                "resources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n",
-                "",
-            );
+            .replace("resources = { parallelism = 8, mem_gb = 8 }\n", "");
         let (past, found) = parse(&old4);
         assert_eq!(
             found,
-            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/6"]
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/7"]
         );
         assert_eq!(ids(&old4), vec!["C1", "E", "M"]);
         assert_eq!(past[2].cadence, "nightly");
@@ -1045,15 +1042,28 @@ mod tests {
         assert_eq!(read, vec![("C1", "", "push"), ("M", "", "push")]);
         assert_eq!(found.len(), 1);
         // A word this reader does not know is read by the newest rules, and refused.
-        let (got, found) = parse(&GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/9\""));
+        let (got, found) = parse(&GOOD.replace("\"wz-lanes/7\"", "\"wz-lanes/9\""));
         assert_eq!(got.len(), 3);
         assert_eq!(
             found,
-            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/6"]
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/7"]
         );
+        // Red if a wz-lanes/6 tree's shards are refused or read as anything: the word after it
+        // took them back, and a tree before that keys as the newest reads it.
+        let old6 = GOOD
+            .replace("\"wz-lanes/7\"", "\"wz-lanes/6\"")
+            .replace("mem_gb = 8 }\n", "mem_gb = 8 }\nshards = 3\n");
+        let (got, found) = parse(&old6);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(keys(&got), keys(&entries));
+        // Red if a wz-lanes/6 file's shards are not held to the rule they were written under.
+        for value in ["1", "33", "\"3\"", "true"] {
+            let broken = old6.replace("shards = 3", &format!("shards = {value}"));
+            assert_eq!(ids(&broken), vec!["C1", "M"], "{value}");
+        }
         // Red if a wz-lanes/5 tree is read by the newest rules: its lane E would be given keys
         // that word never had.
-        let old5 = GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/5\"");
+        let old5 = old6.replace("\"wz-lanes/6\"", "\"wz-lanes/5\"");
         let (_, found) = parse(&old5);
         assert_eq!(ids(&old5), vec!["C1", "M"]);
         assert!(

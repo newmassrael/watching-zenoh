@@ -153,7 +153,8 @@ RUNNER = "scripts/lib/shape_runner.py"
 #: could not be read (`shape_runner.UNAUDITED`).
 UNMEASURED_STATUSES = (NO_TARGET, UNAUDITED)
 #: Functions of the dispatch script whose output is a fact of the machine a unit runs on, not of
-#: the text. A plan is refused while the script no longer defines one of them.
+#: the text. A plan is refused while neither the script nor a file it sources defines one of them
+#: (`machine_function_problems`).
 MACHINE_FUNCTIONS = {"rust_host_triple": HOST}
 #: The cargo subcommands that compile the tree's code, and those that read it and build nothing.
 BUILDS = frozenset({"build", "check", "clippy", "test", "bench", "run", "doc", "rustc"})
@@ -3808,6 +3809,25 @@ class Queries:
         return out
 
 
+def machine_function_problems(text: str, tree: Tree) -> list[str]:
+    """Why a plan of the dispatch script `text` is refused for `MACHINE_FUNCTIONS`: each one the
+    shell its lanes run in does not define. That shell holds the script's own functions and those
+    of the files its code outside the functions sources, read as `read_lanes` reads that code, so a
+    function stated once in a library the script shares with another program counts."""
+    import lane_digest
+
+    defs = lane_digest.parse_shell(text)
+    shell = Evaluator(defs.funcs, tree)
+    try:
+        shell.run(read_shell(defs.top))
+    except (ShellSyntax, _Return):
+        # What the code outside the functions does not read sources nothing this reader sees; a
+        # function it would have defined is said missing.
+        pass
+    return [f"{RUNCI} defines no function {name}, nor does a file it sources (MACHINE_FUNCTIONS)"
+            for name in MACHINE_FUNCTIONS if not shell.defined(name)]
+
+
 def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     """The plan of the tree at HEAD, of the lanes `only` names or of every lane (runs git, cargo
     metadata, the planners the lanes use and the programs whose output a lane captures)."""
@@ -3827,8 +3847,7 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     text = tree.text(RUNCI)
     if text is None:
         raise RuntimeError(f"{RUNCI} is not in HEAD")
-    problems = [f"{RUNCI} defines no function {name} (MACHINE_FUNCTIONS)"
-                for name in MACHINE_FUNCTIONS if not re.search(rf"(?m)^{name}\(\) \{{", text)]
+    problems = machine_function_problems(text, tree)
     rule = tree.text(TEST_TARGET) or ""
     if "wz_test_args()" not in rule or '"$dir/$name.rs"' not in rule or '/files/"$name".rs' not in rule:
         problems.append(f"{TEST_TARGET} no longer states the two places test_target() reads")
@@ -4355,6 +4374,25 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("a lane the table does not run was read")
+    # The host's triple is a function of a library the dispatch script sources, as the pico C
+    # library's builds state it once for the lanes and the fixtures' recipe.
+    host_lib = "scripts/lib/builds.sh"
+    host_def = 'rust_host_triple() {\n    rustc -vV | sed -n "s/^host: //p"\n}\n'
+    sourcing = f"#!/usr/bin/env bash\nsource {host_lib}\nlayer_h() {{\n    :\n}}\nrun_layer H layer_h || overall=1\n"
+    got = machine_function_problems(sourcing, DictTree({RUNCI: sourcing, host_lib: host_def}))
+    # Red if only the dispatch script's own text is read for the definition, which refuses every
+    # plan of a tree that states the function once in the library it sources.
+    expect("a machine function a sourced library defines is defined", got == [], got)
+    got = machine_function_problems(sourcing, DictTree({RUNCI: sourcing, host_lib: "other() {\n    :\n}\n"}))
+    # Red if a plan is made while neither the script nor what it sources defines the function, so
+    # the plan's host stands for a call that fails where the lane runs.
+    expect("a machine function nothing defines refuses the plan",
+           len(got) == 1 and "rust_host_triple" in got[0], got)
+    unsourced = sourcing.replace(f"source {host_lib}\n", "")
+    got = machine_function_problems(unsourced, DictTree({RUNCI: unsourced, host_lib: host_def}))
+    # Red if a library the script does not source counts: its functions are not the lanes' shell's.
+    expect("a library the script does not source defines nothing for it",
+           len(got) == 1 and "rust_host_triple" in got[0], got)
     ev = Evaluator({}, tree)
     ev.frames[0].vars["w"] = ["abi/a,abi/b"]
     word = r'"${w//abi\//}"'

@@ -131,7 +131,10 @@ not measure twice is not run again for six hours unless `--again` asks (`UNMEASU
 `--lane ID` (once for each lane) asks of those lanes of the commit in place of the DLL's, whatever
 hosted run judges them there (a nightly lane's units are judged and read as any other's): the same
 units, receipts and fleet, so a consumer that judges a lane of wz needs no judge of its own. A name
-the commit's lane declaration does not hold is refused (`named_lanes`).
+the commit's lane declaration does not hold is refused (`named_lanes`). A lane parted by what its
+parts read is judged by its parts' receipts, each keyed by what that part reads: Layer FM's parts
+are the units of its models (`formal_units.py`), and a unit no commit moved is judged by the
+receipt another commit left (`lane_digest.py`).
 
 `--follow` is a pinning service's one command: it fetches main, judges its tip and the pinned
 commit, and prints what `--pick` of the two prints. Once the pinned commit is judged, a call runs
@@ -1780,7 +1783,7 @@ def selftest() -> int:
     with git_tree.Fixture() as fx:
         bare = fx.commit({"a.txt": "a\n"})
         at = fx.commit({
-            "scripts/lib/lanes.toml": 'schema = "wz-lanes/6"\n[[lane]]\nid = "FM"\n[[lane]]\nid = "C1"\n'
+            "scripts/lib/lanes.toml": 'schema = "wz-lanes/7"\n[[lane]]\nid = "FM"\n[[lane]]\nid = "C1"\n'
                                       '[[lane]]\nid = "Q"\n',
             ".github/workflows/ci.yml": json.dumps({"jobs": {"clippy": {"steps": [step("Layer C1", "C1")]},
                                                              "q": {"steps": [step("Layer Q", "Q")]}}}),
@@ -1793,7 +1796,7 @@ def selftest() -> int:
                and {s[0] for s in named_["units"]["FM"]} == {"formal models (0)", "formal models (1)",
                                                              "formal models (2)"}
                and named_["units"]["C1"] == [["clippy", "Layer C1", False]], named_)
-        line = verdict_line(at, at, named_, [unit("FM", "pass", name="FM:shard-0-of-3"),
+        line = verdict_line(at, at, named_, [unit("FM", "pass", name="FM:root.WzApi.WzApi_samples.cfg"),
                                              unit("Q", "fail")])
         expect("a named nightly lane is judged by its receipts, and a lane not named counts nothing",
                line["lanes"] == ["FM", "C1"] and not line["reds"]
