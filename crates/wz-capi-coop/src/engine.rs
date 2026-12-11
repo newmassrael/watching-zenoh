@@ -4463,18 +4463,6 @@ impl BehindWaiters {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
-        self.drops_behind(rooms, held_drop, at)
-    }
-
-    /// [`Self::drops`] of a send that may be dropped, on a face a blocking send waits on.
-    // Out of line: a face is seldom waited on, and a walk judges its faces at more than one place.
-    #[inline(never)]
-    fn drops_behind<W: LinkWaits>(
-        &mut self,
-        rooms: &LinkRooms<W>,
-        held_drop: HeldDrop,
-        at: usize,
-    ) -> bool {
         let holder = Holder::Sending(mark_of_place(at));
         let dropped = match rooms.for_held(held_drop, holder, self.left_us, Some(at)) {
             Room::Held(_) => {
@@ -15700,8 +15688,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(wz_drops_whole)]
-        let drops_whole = core.engine.policy.held_publish_drop()
-            == wz_session_core::policy::HeldPublishDrop::EveryFace;
+        let drops_whole = EVERY_FACE_ALLOWED
+            && core.engine.policy.held_publish_drop()
+                == wz_session_core::policy::HeldPublishDrop::EveryFace;
         #[cfg(feature = "local-subscriber")]
         let local_subscribers = core.engine.policy.local_subscriber();
         #[cfg(feature = "local-queryable")]
