@@ -2145,6 +2145,7 @@ mod held_by_threads_tests {
 
         use super::*;
         use wz_host_sync::model::{check, scope};
+        #[cfg(not(feature = "session-slot"))]
         use wz_host_sync::Parker;
         use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
