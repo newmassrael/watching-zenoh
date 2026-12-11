@@ -72,6 +72,15 @@ repetitions of every workload, and the count is adopted only when, for each held
 P's six repetitions of every cell lie within 5% (the largest at most 1.05 times the smallest). A figure
 that misses it stays read and not held, its rows unfilled, until the cause is placed.
 
+The two runs of the control (2026-12-11) kept every such figure: arm P's six repetitions lie within 1.2%
+in every cell (the widest 1.011, the multi-threaded hold cell's samples) and within 0.6% in every cell a
+row holds, so the count is adopted and every row of the table is the second run's reading. Arm W's
+round trip at 1,024 bytes, which the threads' count spread over 17% between repetitions, lies within
+0.2%. The stack rows the same run rewrote are filed under the thread that costs them most: in the
+single-threaded arm the main thread through the open, 1,100 to 1,250 bytes over zenoh-pico's, and in
+the multi-threaded arm the read task, 1,900 to 2,350 bytes over zenoh-pico's, beside a main thread
+1,300 to 1,700 bytes over.
+
 **A round trip is held by its instructions.** A round trip's time runs from the ping's put to the pong seen,
 and between the two the guest is idle while the host's network, router and probe answer, so its clock follows
 the host's real time there. On a host shared with other work that time is the host's scheduling: two runs
