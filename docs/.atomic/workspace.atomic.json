@@ -11305,6 +11305,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5363": {
+      "decision_summary": "The z_perf pair plays its peer arm on both arms; its client arm is recorded as not judged, because stock zenohd 1.10.2 stalls under drop congestion control.",
+      "changes_bullets": [
+        "fix(pico-compare): Play the perf pair in its peer arm on both arms.",
+        "fix(pico-compare): Record the perf pair's client arm as not judged."
+      ],
+      "verification_bullets": [
+        "The control already ran: stock zenoh-pico z_perf through stock zenohd 1.10.2 stalled 4/4 in the client arm; peer arm ended 6/6. selftest 223/223, --list rc 0 prints both not-judged rows, upstream_citation_anchor_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
