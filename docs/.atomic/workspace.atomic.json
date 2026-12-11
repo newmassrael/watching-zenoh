@@ -9469,6 +9469,31 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5259": {
+      "decision_summary": "The link pipeline takes its buffers and queue length from the caller, and a leading frame is written without a copy there too.",
+      "changes_bullets": [
+        "docs(design): Supply a link's batches by a policy of the engine.",
+        "feat(session-core): Tell an established link the receive pool to keep.",
+        "feat(runtime-coop): Lend a link's batches in its pipeline's lanes.",
+        "feat(capi-coop): Let a build take its links' buffers from the pipeline.",
+        "test(capi-c): Read a link's batches and receive pool off the heap.",
+        "feat(capi-c): Give the zenoh-c preset its links' pipeline buffers.",
+        "docs(design): State the link supply as the code chose it.",
+        "chore(gates): Hold the link-pipeline features to their legs and rows.",
+        "fix(capi-coop): Count no link rows in a plan whose links use the heap.",
+        "test(capi-coop): Read slot rows only where the links are lent.",
+        "test(wz-capi-coop): Read a link's supply in the simulated world."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
