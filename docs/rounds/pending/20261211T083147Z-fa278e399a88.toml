@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Layer C1h names its package at its cargo calls, so the lane digest reads it.
+'''
+changes = '''
+- fix(ci): Spell Layer C1h's package at its cargo calls.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
