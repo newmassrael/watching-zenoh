@@ -921,7 +921,7 @@ families = ["read-turn", "peers"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 800]
-measured = ["pico-client-coop-nostd=-48", "pico-default=-340", "pico-api-coop-nostd=-235"]
+measured = ["pico-client-coop-nostd=-48", "pico-api-coop-nostd=-235"]
 after = ["S1R-3"]
 deletes = ["LinkSupervisor::dial_answered_between_steps", "Session::face_pass", "FacePass"]
 
@@ -936,7 +936,7 @@ families = ["read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [300, 900]
-measured = ["pico-client-coop-nostd=-399", "pico-default=-722", "pico-api-coop-nostd=-961"]
+measured = ["pico-client-coop-nostd=-399", "pico-api-coop-nostd=-961"]
 after = ["S1R-4"]
 deletes = ["Timing::idle_wait_after", "Session::kept_turn"]
 
