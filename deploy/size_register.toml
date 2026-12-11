@@ -947,8 +947,8 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sizes"
@@ -995,13 +995,27 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "sizes"
 measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
+
+[[step]]
+id = "S3-5"
+title = "a put is one walk of its links: decided once, each face sent by one body"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "3"
+status = "branch"
+branch = "put-walk-l3"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "put-walk"
+# The bytes section 2.2 of the design names over its targets: nostd 11,498 to 4,100, api 25,769
+# and pdef 25,646 to 7,000.
+estimate = [7398, 18769]
 
 [[step]]
 id = "S3-1d"
@@ -2062,6 +2076,10 @@ about = "S2 and S3: one writer of the declarations, one walk of a put"
 [[document]]
 path = "docs/size/steps/s3-1-one-put-record.md"
 about = "S3-1 at the level of code: one record of a put"
+
+[[document]]
+path = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+about = "S3-5: a put as one walk of its links, against zenoh-pico's line by line"
 
 [[document]]
 path = "docs/size/steps/session-row.md"

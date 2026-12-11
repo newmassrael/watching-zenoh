@@ -242,5 +242,8 @@ Written first, on main, and run there before any code moves:
 | `PlaceState::push_within`, `chain_from`, `TxRoute::write`, `RingLend::lend` | S3-2 (`sizes-1211`); ltx-S5, ltx-R1 to ltx-R5 (`sized-ring*-1211`) |
 | `put_on_links`, `send_prepared`, `legs_after_take` | the put's lent key-wire load (`coop-key-wire-alike`, unlanded, measured first) |
 
-The walk (section 3.2, L3) meets none of them and is built first, on main; `send_put` (L2) is built
-on S3-1c and S3-2 once they land, or takes them in, as the coordinator decides.
+The walk (section 3.2, L3) meets none of them and is built first, on main. `send_put` (L2) takes
+S3-1c and S3-2 in, which the register folds into this step, and reads the link-tx-ring lane's
+commits one at a time: one that still holds under `send_put` is taken by cherry-pick, one the new
+body replaces is closed by its Change-Id (`Supersedes:`). No step that rewrites a function this
+change deletes is waited for.
