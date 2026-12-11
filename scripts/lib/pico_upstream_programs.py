@@ -1530,9 +1530,36 @@ def _msvc_c_init(path: str) -> str:
 # scenario whose control does not build for one of them is not carried, as declared, and not played
 # (`Runner.unbuilt_verdict`).
 HOST_CANNOT_COMPILE = {"windows": frozenset(MSVC_C_INIT_SITES)}
+# The lines zenoh-pico's multi-queryable test reads a reply's id by, at the pin, and their text: it
+# parses the payload as a string with sscanf, and the string z_bytes_to_string makes of a payload is its
+# bytes alone, allocated at their length with no NUL after them, so the parse reads on into the heap
+# past them. The selftest holds each line to the vendored tree.
+UNTERMINATED_PARSE_SITES = {
+    "tests/z_multi_queryable_test.c": (78, 'if (ptr != NULL && sscanf(ptr, "q=%d", &qid) == 1) {'),
+    "src/api/api.c": (265, "s->_val = _z_string_preallocate(len);"),
+    "src/collections/string.c": (124, "if (_z_slice_init(&s._slice, len) != _Z_RES_OK) {"),
+}
+
+
+def _site(sites: dict[str, tuple[int, str]], path: str) -> str:
+    return f"`vendor/zenoh-pico/{path}:{sites[path][0]}`"
+
+
+def _unterminated_parse() -> str:
+    parse, made, alloc = (_site(UNTERMINATED_PARSE_SITES, path) for path in
+                          ("tests/z_multi_queryable_test.c", "src/api/api.c", "src/collections/string.c"))
+    return (f"zenoh-pico's test reads each reply's id with sscanf over the payload as a string ({parse}), and "
+            f"z_bytes_to_string makes that string of the payload's bytes with no NUL after them ({made}, {alloc}), "
+            "so the parse reads on into the heap past them: with zenoh-pico in the library's place every reply "
+            "arrived and some parsed to no queryable's id, and the assert after them aborted (0xC0000409), on x64 "
+            "in Platform runs 48121151063, 48194602401, 48400900232 and 48493177749 and on x86 in 48493177749, "
+            "while on Linux it passed (Nightly run 48298372495)")
+
+
 HOST_CANNOT_CARRY = {
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
+    ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
     ("windows", "c11/z_queryable_channel"): _msvc_c_init("examples/unix/c11/z_queryable_channel.c"),
@@ -4566,6 +4593,14 @@ def selftest() -> int:
     expect("each scenario declared not carried for MSVC's C2099 cites the line in the vendored tree",
            all(any(f"vendor/zenoh-pico/{path}:{line}`" in why for path, (line, _) in MSVC_C_INIT_SITES.items())
                for why in HOST_CANNOT_CARRY.values() if "C2099" in why))
+    if (PICO / "CMakeLists.txt").is_file():
+        drifted = {path: (line, text) for path, (line, text) in UNTERMINATED_PARSE_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the multi-queryable test's parse is cited by reads its text in the vendored tree",
+               not drifted, drifted)
+    expect("the multi-queryable test is declared not carried on Windows alone, for the parse its own text makes",
+           HOST_CANNOT_CARRY.get(("windows", "tests/z_multi_queryable_test")) == _unterminated_parse()
+           and ("linux", "tests/z_multi_queryable_test") not in HOST_CANNOT_CARRY)
     import lane_decl  # the lanes' declaration, read for what the lane that runs these programs declares
     entries, _ = lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))
     lane = [e for e in entries if e.fn == "layer_zpu_pico_upstream_linux"]
