@@ -67,6 +67,10 @@ pub(super) struct SendWait {
     /// Whether a face's link took the message on any pass.
     #[cfg(not(wz_dial_alone))]
     took: core::cell::Cell<bool>,
+    /// Whether the session's queue profile tells a drop behind another sender on one face even
+    /// where another face's link took the message ([`Self::telling`]).
+    #[cfg(not(wz_dial_alone))]
+    tells_held: bool,
 }
 
 #[cfg(not(wz_one_link))]
@@ -79,6 +83,22 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(not(wz_dial_alone))]
             took: core::cell::Cell::new(false),
+            #[cfg(not(wz_dial_alone))]
+            tells_held: false,
+        }
+    }
+
+    /// The wait of a put under the session's queue profile `held_drop`: zenoh-pico's
+    /// (`HeldDrop::DropAtOnce`) tells its caller of a drop on a face another sender holds whatever
+    /// the other faces took, as zenoh-pico's put fails on its one transmit lock held
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`);
+    /// zenoh's answers a put another face took as sent ([`Self::answer`]).
+    #[cfg(not(wz_dial_alone))]
+    pub(super) const fn telling(self, held_drop: HeldDrop) -> Self {
+        Self {
+            tells_held: matches!(held_drop, HeldDrop::DropAtOnce),
+            ..self
         }
     }
 
@@ -132,14 +152,14 @@ impl SendWait {
 
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
-    /// (`FanoutError::HeldConduit`) is answered as sent where another face's link took the
-    /// message, and told only where none did, as zenoh-pico's put fails only where it wrote the
-    /// message to no peer. A caller told of a drop sends again, which would hand the faces that
-    /// took the message a second copy.
+    /// (`FanoutError::HeldConduit`) is told under zenoh-pico's profile ([`Self::telling`]),
+    /// and under zenoh's answered as sent where another face's link took the message, told only
+    /// where none did: a caller told of a drop sends again, which would hand the faces that took
+    /// the message a second copy.
     #[cfg(not(wz_dial_alone))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
         match outcome {
-            Err(FanoutError::HeldConduit) if self.took.get() => Ok(0),
+            Err(FanoutError::HeldConduit) if self.took.get() && !self.tells_held => Ok(0),
             outcome => outcome,
         }
     }
@@ -859,6 +879,42 @@ mod tests {
             "only a told drop is answered as sent"
         );
         assert_eq!(wait.answer(Ok(0)), Ok(0));
+    }
+
+    /// Under zenoh-pico's queue profile a drop told on a face is told whatever another face's link
+    /// took, and under zenoh's answered as sent once one took it; no other answer is moved, and a
+    /// wait no profile was named for answers as zenoh's. Turned red by an answer that reads a
+    /// face's take before the profile (`SendWait::answer`), or a profile read the other way round
+    /// (`SendWait::telling`).
+    #[cfg(not(wz_dial_alone))]
+    #[test]
+    fn under_the_pico_profile_a_drop_told_on_a_face_is_told_though_another_face_took_it() {
+        use wz_capi_port::FanoutError;
+        use wz_session_core::session_init_params::HeldDrop;
+
+        for (held_drop, told) in [(HeldDrop::DropAtOnce, true), (HeldDrop::WaitForRoom, false)] {
+            let wait = SendWait::of(true).telling(held_drop);
+            wait.answered(LegFate::Took, None, || None);
+            let expected = if told {
+                Err(FanoutError::HeldConduit)
+            } else {
+                Ok(0)
+            };
+            assert_eq!(
+                wait.answer(Err(FanoutError::HeldConduit)),
+                expected,
+                "{held_drop:?}"
+            );
+            assert_eq!(
+                wait.answer(Err(FanoutError::Expired)),
+                Err(FanoutError::Expired),
+                "{held_drop:?}: another failure"
+            );
+            assert_eq!(wait.answer(Ok(0)), Ok(0), "{held_drop:?}: sent");
+        }
+        let unnamed = SendWait::of(true);
+        unnamed.answered(LegFate::Took, None, || None);
+        assert_eq!(unnamed.answer(Err(FanoutError::HeldConduit)), Ok(0));
     }
 
     /// A put whose groups are all it reaches is told of a drop on one group only while no group
