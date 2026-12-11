@@ -551,6 +551,20 @@
 "wz-capi-c:session::coop_engine::tests::quic:::63e46b89 peer" = ""
 "wz-capi-c:session::coop_engine::tests::quic:::63e46b89 transport_quic" = ""
 
+# Who a reply names as its replier on the cooperative engine: the answering session and its
+# queryable, for each kind of reply and for one made through a kept query
+# (`tests::reply_replier::`, 1), the two sessions in the simulated world behind the ABI
+# (`sim_world`).
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69" = "wz-capi-c|hook|session::coop_engine::tests::reply_replier::|"
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 -default" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 peer" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 query" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 queryable" = ""
+"wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 session-step" = ""
+
 # Its `serial/` links on that engine (`transport_serial`): a listener on a pseudo-terminal and
 # one refused on what is no terminal. The filter is their module.
 "wz-capi-c:session::coop_engine::tests::serial:::203f4b11" = "wz-capi-c|hook|session::coop_engine::tests::serial::|"
