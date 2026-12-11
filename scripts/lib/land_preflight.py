@@ -83,9 +83,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -173,6 +174,32 @@ TIP_GATES = (
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
 )
+
+
+class Stages:
+    """What each part of a check took, in the order they ended, by a clock its caller gives."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self.clock = clock
+        self.began = clock()
+        self.took: list[tuple[str, float]] = []
+
+    @contextlib.contextmanager
+    def of(self, name: str) -> Iterator[None]:
+        at = self.clock()
+        try:
+            yield
+        finally:
+            self.took.append((name, self.clock() - at))
+
+    def line(self) -> str:
+        parts = ", ".join(f"{name} {secs:.1f}" for name, secs in self.took)
+        return f"land preflight: took {self.clock() - self.began:.1f} s ({parts})"
+
+
+def still() -> float:
+    """The clock of a check nobody times."""
+    return 0.0
 
 
 @dataclass(frozen=True)
@@ -363,12 +390,13 @@ def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
 
 def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
               land: LandMerges | None = None, new_round: bool = False,
-              ledger_only: bool = False) -> Report:
+              ledger_only: bool = False, stages: Stages | None = None) -> Report:
     """What the integrator's merge and gate 0m will say of `head` landed onto `base` after the open
     items `queue` (in the queue's order; None where the queue was not read), with the merge drivers
     `land` (the checkout's bx.toml's where it is None), and what of it is the item's own, a round to
     be written on it (`new_round`) or the ledger alone landed (`ledger_only`). GitError where git
     fails."""
+    stages = Stages(still) if stages is None else stages
     asked = base
     base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
     head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
@@ -385,11 +413,9 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
     if land is None:
         land = checkout_land_merges(root)
 
-    def unclocked() -> float:
-        return 0.0
-
-    report.merges = [judge(root, m, unclocked, land) for m in merges(root, f"{base}..{head}")]
-    with scratch_objects(root):
+    with stages.of("gate 0m"):
+        report.merges = [judge(root, m, still, land) for m in merges(root, f"{base}..{head}")]
+    with scratch_objects(root), stages.of("merge"):
         merged, conflicted = _merge(root, land, base, head)
         report.main = [Conflict(p, None, _commits_on(root, p, base, head)) for p in sorted(conflicted)]
         if report.main:
@@ -519,7 +545,8 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
 
 
 def tip_gates(root: Path, base: str, head: str,
-              gates: tuple[TipGate, ...] = TIP_GATES) -> tuple[list[tuple[TipGate, str]], list[str]]:
+              gates: tuple[TipGate, ...] = TIP_GATES,
+              stages: Stages | None = None) -> tuple[list[tuple[TipGate, str]], list[str]]:
     """The gates of the hook that refuse `head`, each with the end of what it printed, and a note
     for each that did not judge it. They run together; a status reads as the hook reads it
     (scripts/lib/push-verdict.sh). What the item adds to main starts at their merge base: from
@@ -546,7 +573,8 @@ def tip_gates(root: Path, base: str, head: str,
             except OSError as err:
                 notes.append(f"gate {gate.name} was not run: {err}")
     for gate, run in started:
-        said, _ = run.communicate()
+        with (Stages(still) if stages is None else stages).of(gate.name):
+            said, _ = run.communicate()
         if run.returncode == 0:
             continue
         shown = said.strip().splitlines()[-GATE_LINES_SHOWN:]
@@ -587,31 +615,37 @@ def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
-              reader: str | None = None) -> int:
+              reader: str | None = None, clock: Callable[[], float] = still) -> int:
+    stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None
     if bx is None:
         notes.append("the queue was not read: no bx on PATH or at ~/.local/bin/bx")
     else:
-        queue, why = read_queue(root, bx)
+        with stages.of("queue"):
+            queue, why = read_queue(root, bx)
         if queue is None:
             notes.append(f"the queue was not read: {why}")
     try:
         if queue:
-            fetch_items(root, queue)
-        report = preflight(root, base, head, queue, None, new_round, ledger_only)
+            with stages.of("fetch"):
+                fetch_items(root, queue)
+        report = preflight(root, base, head, queue, None, new_round, ledger_only, stages)
         if new_round:
             report.rounds = uncarried_rounds(root, head, queue)
         if report.declares is not None:
-            report.unread, unjudged = declaration_refusal(report.declares, reader)
+            with stages.of("bx.toml"):
+                report.unread, unjudged = declaration_refusal(report.declares, reader)
             notes += [unjudged] if unjudged else []
         if not (report.refused() or report.nothing or ledger_only):
-            report.gates, unjudged = tip_gates(root, base, head, gates)
+            with stages.of("gates"):
+                report.gates, unjudged = tip_gates(root, base, head, gates, stages)
             notes += unjudged
     except GitError as err:
         print(f"land preflight: {err}", file=sys.stderr)
         return EXIT_USAGE
     report.notes += notes
+    print(stages.line())
     stream = sys.stderr if report.refused() else sys.stdout
     for line in report.lines():
         print(line, file=stream)
@@ -1078,7 +1112,8 @@ def main(argv: list[str]) -> int:
             else:
                 break
         if not rest:
-            return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"))
+            return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
+                             clock=time.monotonic)
     print("usage: land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
