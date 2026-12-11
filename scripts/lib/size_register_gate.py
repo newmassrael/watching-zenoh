@@ -758,7 +758,7 @@ def selftest() -> int:
             'design = "docs/size/steps/s1.md"\nstatus = "withdrawn"\nreason = "its reading refused it"\n'
             'families = ["declare"]\ncases = ["peer"]\nowner = "size"\n\n[[document]]', 1)
         reg, _ = parse(withdrawn)
-        found_now, _ = check(withdrawn, root, git, render_view(reg), None)
+        found_now, _ = check(withdrawn, root, git)
         expect("a withdrawn step with its reason passes", found_now == [], found_now)
         expect("the view gives a withdrawn step's reason",
                "withdrawn: its reading refused it" in render_view(reg), render_view(reg))
