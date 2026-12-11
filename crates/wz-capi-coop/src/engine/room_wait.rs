@@ -64,6 +64,9 @@ pub(super) struct SendWait {
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
     left: core::cell::Cell<bool>,
+    /// Whether a face's link took the message on any pass.
+    #[cfg(not(wz_dial_alone))]
+    took: core::cell::Cell<bool>,
 }
 
 #[cfg(not(wz_one_link))]
@@ -74,6 +77,8 @@ impl SendWait {
             droppable,
             sent: core::cell::Cell::new(0),
             left: core::cell::Cell::new(false),
+            #[cfg(not(wz_dial_alone))]
+            took: core::cell::Cell::new(false),
         }
     }
 
@@ -108,10 +113,46 @@ impl SendWait {
         after: impl FnOnce() -> Option<usize>,
     ) {
         match fate {
-            LegFate::Took => self.left.set(true),
+            LegFate::Took => {
+                self.left.set(true);
+                #[cfg(not(wz_dial_alone))]
+                self.took.set(true);
+            }
             LegFate::NoRoom => self.kept(before, after()),
             LegFate::TookNothing => {}
         }
+    }
+
+    /// A frame a face's link holds open in the program's batch window took the message, with
+    /// nothing asked of the link.
+    #[cfg(wz_face_places)]
+    pub(super) fn joined(&self) {
+        self.took.set(true);
+    }
+
+    /// What the message's send answers its caller once its passes are done, `outcome` being what
+    /// they came to: a drop on a face behind another sender that the queue profile tells
+    /// (`FanoutError::HeldConduit`) is answered as sent where another face's link took the
+    /// message, and told only where none did, as zenoh-pico's put fails only where it wrote the
+    /// message to no peer. A caller told of a drop sends again, which would hand the faces that
+    /// took the message a second copy.
+    #[cfg(not(wz_dial_alone))]
+    pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        match outcome {
+            Err(FanoutError::HeldConduit) if self.took.get() => Ok(0),
+            outcome => outcome,
+        }
+    }
+
+    /// What the message's legs on the groups beside its faces came to (`GroupsSent`), as the
+    /// faces' passes read it: a group that took the message is as a face's link that took it, so
+    /// a drop told on a face, or on another group, is answered as sent (`Self::answer`).
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+    pub(super) fn beside(&self, groups: GroupsSent) -> Result<usize, FanoutError> {
+        if groups.took {
+            self.took.set(true);
+        }
+        groups.outcome
     }
 
     /// Whether something of the message left since the last reading, which this one ends.
@@ -131,6 +172,51 @@ impl SendWait {
                 ..*conf
             };
             PushDeadline::new(false, &within_lease)
+        }
+    }
+}
+
+/// What a put's legs on the groups' rows came to: the failure of the last group that failed, else
+/// `Ok(0)`, and whether a group took the put, its link open and the send answered without a
+/// failure. A group's own queue drops for want of room as it judges and answers as one that took
+/// the put, as a face's link does.
+#[cfg(feature = "group")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GroupsSent {
+    outcome: Result<usize, FanoutError>,
+    took: bool,
+}
+
+#[cfg(feature = "group")]
+impl GroupsSent {
+    /// No group sent the put, and none failed: a put that reached no group.
+    pub(super) const NONE: Self = Self {
+        outcome: Ok(0),
+        took: false,
+    };
+
+    /// One group's row's send of the put: what it came to, and whether the group took it.
+    pub(super) const fn row(outcome: Result<usize, FanoutError>, took: bool) -> Self {
+        Self { outcome, took }
+    }
+
+    /// A further group's row's send `row`: its failure, where it failed, replaces the one before.
+    /// Only a put that may reach more than one group adds rows.
+    #[cfg(any(feature = "multicast-beside-unicast", wz_send_lock))]
+    pub(super) fn and_row(&mut self, row: Self) {
+        if row.outcome.is_err() {
+            self.outcome = row.outcome;
+        }
+        self.took |= row.took;
+    }
+
+    /// What the put answers its caller where its groups are all it reaches: a drop told on one
+    /// group (`FanoutError::HeldConduit`) is answered as sent where another group took the put,
+    /// as a put on faces is (`SendWait::answer`).
+    pub(super) fn answer(self) -> Result<usize, FanoutError> {
+        match self.outcome {
+            Err(FanoutError::HeldConduit) if self.took => Ok(0),
+            outcome => outcome,
         }
     }
 }
@@ -774,5 +860,100 @@ mod tests {
         droppable.kept(None, Some(1));
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 300, "no chain went past the furthest");
+    }
+    /// A drop told on a face (`FanoutError::HeldConduit`) is told while no face's link took the
+    /// message, one with no room or one that took nothing among them, and answered as sent once a
+    /// face's link took it; no other answer is moved. Turned red by an answer that tells every
+    /// drop, or by one that reads a face with no room as one that took the message.
+    #[cfg(not(wz_dial_alone))]
+    #[test]
+    fn a_drop_told_on_a_face_is_answered_sent_once_another_face_took_the_message() {
+        use wz_capi_port::FanoutError;
+
+        let wait = SendWait::of(true);
+        wait.answered(LegFate::NoRoom, None, || None);
+        wait.answered(LegFate::TookNothing, None, || None);
+        assert_eq!(
+            wait.answer(Err(FanoutError::HeldConduit)),
+            Err(FanoutError::HeldConduit),
+            "no face took it"
+        );
+        wait.answered(LegFate::Took, None, || None);
+        assert_eq!(wait.answer(Err(FanoutError::HeldConduit)), Ok(0));
+        assert_eq!(
+            wait.answer(Err(FanoutError::Expired)),
+            Err(FanoutError::Expired),
+            "only a told drop is answered as sent"
+        );
+        assert_eq!(wait.answer(Ok(0)), Ok(0));
+    }
+
+    /// A put whose groups are all it reaches is told of a drop on one group only while no group
+    /// took it, whichever row came first, and keeps any other failure. Turned red by rows whose
+    /// took is lost as they are added (`GroupsSent::and_row`), or by an answer that tells every
+    /// drop.
+    #[cfg(all(
+        feature = "group",
+        any(feature = "multicast-beside-unicast", wz_send_lock)
+    ))]
+    #[test]
+    fn a_drop_told_on_a_group_is_answered_sent_once_another_group_took_the_put() {
+        use super::GroupsSent;
+        use wz_capi_port::FanoutError;
+
+        let held = GroupsSent::row(Err(FanoutError::HeldConduit), false);
+        let took = GroupsSent::row(Ok(0), true);
+        assert_eq!(GroupsSent::NONE.answer(), Ok(0), "no group");
+        assert_eq!(
+            held.answer(),
+            Err(FanoutError::HeldConduit),
+            "the one group dropped it"
+        );
+        for rows in [[held, took], [took, held]] {
+            let mut sent = GroupsSent::NONE;
+            for row in rows {
+                sent.and_row(row);
+            }
+            assert_eq!(sent.answer(), Ok(0), "{rows:?}: another group took it");
+        }
+        let mut expired = took;
+        expired.and_row(GroupsSent::row(Err(FanoutError::Expired), false));
+        assert_eq!(
+            expired.answer(),
+            Err(FanoutError::Expired),
+            "only a told drop is answered as sent"
+        );
+    }
+
+    /// A group beside the faces that took the put answers a drop told on a face as sent, and its
+    /// own told drop is answered as sent once a face took the put; a group that took nothing moves
+    /// nothing. Turned red by a group's took the faces' wait never reads (`SendWait::beside`).
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_group_beside_the_faces_that_took_the_put_answers_a_faces_drop_as_sent() {
+        use super::GroupsSent;
+        use wz_capi_port::FanoutError;
+
+        let wait = SendWait::of(true);
+        let groups = wait.beside(GroupsSent::row(Err(FanoutError::HeldConduit), false));
+        assert_eq!(
+            wait.answer(groups.and(Ok(0))),
+            Err(FanoutError::HeldConduit),
+            "CONTROL: neither a group nor a face took it"
+        );
+        wait.answered(LegFate::Took, None, || None);
+        assert_eq!(
+            wait.answer(groups.and(Ok(0))),
+            Ok(0),
+            "a face took what the group dropped"
+        );
+
+        let wait = SendWait::of(true);
+        let groups = wait.beside(GroupsSent::row(Ok(0), true));
+        assert_eq!(
+            wait.answer(groups.and(Err(FanoutError::HeldConduit))),
+            Ok(0),
+            "a group took what every face dropped"
+        );
     }
 }

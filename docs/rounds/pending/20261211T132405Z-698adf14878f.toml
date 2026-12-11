@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A droppable put answers sent when any face or group took it; a told drop on one face (held conduit) is that face alone and does not end the admission retry of the others. Blocking and reliable puts keep ending on a failed face.
+'''
+changes = '''
+- fix(capi-coop): Tell a held drop only where no face took the put.
+- test(capi-coop): Answer a put dropped behind a wait on one of four faces.
+- fix(capi-coop): Answer a put kept for a held session's faces as sent.
+- fix(capi-coop): Count a group that took a put as a face that took it.
+- test(capi-coop): Answer a retried put dropped on a held face alone.
+- fix(capi-coop): Tell a retried put's wait of each face that took it.
+- test(capi-coop): Retry a face with no room past a drop on another.
+- fix(capi-coop): Keep a retry going past a face's told drop.
+'''
+verification = '''
+- size vs 8748d04050: nostd 0, api -223, pdef -305; named Sim tests (four dialer faces, held face, retried droppable, three-face retry) pass; clippy -D in default, listen, send-lock, one-lock, group, admission-retry forms; prose_feature, facade_forward, capi_abi_baseline PASS; 16 static gates rc 0
+'''
+carry = '''
+- None.
+'''

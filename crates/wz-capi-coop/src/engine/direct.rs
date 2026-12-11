@@ -118,6 +118,8 @@ use wz_session_core::bounded::Static;
 
 #[cfg(wz_leaders)]
 use super::leader_seat::{LentSet, NONE_LENT};
+#[cfg(feature = "group")]
+use super::room_wait::GroupsSent;
 
 mod row_site;
 
@@ -13259,7 +13261,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
     /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
     /// stack, so two publishes never read each other's. What the last leg that failed came to,
-    /// else `Ok(0)`.
+    /// a drop told on a face (`FanoutError::HeldConduit`) only where no other leg failed, else
+    /// `Ok(0)`.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     pub(super) fn offer_face_legs(
         &self,
@@ -13295,8 +13298,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     no_room.insert(at);
                 }
             }
+            // A face's failure outweighs a drop told on another face, which is that face's alone.
             if let Some(Err(error)) = sent {
-                outcome = Err(error);
+                if error != FanoutError::HeldConduit || outcome.is_ok() {
+                    outcome = Err(error);
+                }
             }
         }
         outcome
@@ -13387,8 +13393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A droppable put's place is tried, and one another holder has is answered on that row alone
     /// (`Self::behind_held_place`). A row whose place holds no send part yet is passed over, and
     /// so is one outside `reached`, the groups the put's reach takes it to as the take that decided
-    /// it read them (`Groups::groups_reached`, `None` for every group). What the last group that
-    /// failed came to, else `Ok(0)`.
+    /// it read them (`Groups::groups_reached`, `None` for every group). What the groups came to.
     #[cfg(all(
         wz_face_places,
         feature = "group",
@@ -13400,17 +13405,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
-    ) -> Result<usize, FanoutError> {
-        let mut outcome = Ok(0);
+    ) -> GroupsSent {
+        let mut sent = GroupsSent::NONE;
         for (at, row) in self.direct.group_rows() {
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            if let Some(Err(error)) = self.group_leg(row, at, put, droppable) {
-                outcome = Err(error);
+            if let Some(row) = self.group_leg(row, at, put, droppable) {
+                sent.and_row(row);
             }
         }
-        outcome
+        sent
     }
 
     /// The group's leg of a publish `put` where the session's transport is its one group
@@ -13418,7 +13423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`super::GROUP_PLACE`), read with no walk of the rows and no look at a row's kind, and `put`
     /// sent through the send part its place holds, as a face's leg is, the session's lock not
     /// taken (`Self::group_leg`). Nothing is sent where the row's place holds no send part yet, nor
-    /// where `reached` leaves the group out. What the group's send came to, else `Ok(0)`.
+    /// where `reached` leaves the group out. What the group's send came to.
     #[cfg(all(
         wz_face_places,
         feature = "group",
@@ -13430,15 +13435,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         droppable: bool,
         reached: Option<super::filter_scope::GroupPlaces>,
-    ) -> Result<usize, FanoutError> {
+    ) -> GroupsSent {
         let at = super::GROUP_PLACE;
         if reached.is_some_and(|reached| !reached.contains(at)) {
-            return Ok(0);
+            return GroupsSent::NONE;
         }
         let Some(row) = self.direct.get(at) else {
-            return Ok(0);
+            return GroupsSent::NONE;
         };
-        self.group_leg(row, at, put, droppable).unwrap_or(Ok(0))
+        self.group_leg(row, at, put, droppable)
+            .unwrap_or(GroupsSent::NONE)
     }
 
     /// `put` on the group whose row `row` lies at place `at`, under a hold of the row's send
@@ -13457,7 +13463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         put: GroupPut<'_>,
         droppable: bool,
-    ) -> Option<Result<usize, FanoutError>> {
+    ) -> Option<GroupsSent> {
         // A place another thread holds is held only where there are other threads.
         if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             loop {
@@ -13474,7 +13480,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 match self.behind_held_place(at) {
                     Behind::TryAgain => wz_host_sync::spin_loop(),
                     Behind::WaitForSession => break,
-                    Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
+                    Behind::Dropped { told, .. } => {
+                        return Some(GroupsSent::row(self.dropped_on_face(told), false))
+                    }
                 }
             }
         }
@@ -13491,7 +13499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group whose session ended is sent nothing (`GroupTx::publish`). Marked at the row's place
     /// while it is sent. A session that closed sends nothing. The row `row` is then left due
     /// where the send left a frame held (`Self::group_sent`), so each hold of the place makes one
-    /// call.
+    /// call. The group took the put where its link was open and the send did not fail.
     #[cfg(all(any(wz_face_places, wz_send_lock), feature = "group"))]
     fn group_leg_held(
         &self,
@@ -13499,14 +13507,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         group: &GroupTxOf<L, C>,
         at: usize,
         put: GroupPut<'_>,
-    ) -> Result<usize, FanoutError> {
+    ) -> GroupsSent {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
         let sent = if self.closed.load(Ordering::Acquire) {
-            Ok(0)
+            GroupsSent::NONE
         } else {
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-            group.publish(put)
+            let live = group.is_live();
+            let sent = group.publish(put);
+            GroupsSent::row(sent, live && sent.is_ok())
         };
         self.group_sent(row, group);
         sent
@@ -13518,14 +13528,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send place waited for, which no other holder has under that lock, and the put sent through
     /// the group's send part (`Self::group_leg_held`), as zenoh-pico writes its multicast
     /// transport under its transmit lock alone. A row whose place holds no group's send part is
-    /// passed over. What the last group that failed came to, else `Ok(0)`.
+    /// passed over. What the groups came to.
     #[cfg(all(wz_send_lock, feature = "group"))]
     pub(super) fn put_on_group_rows_after_take(
         &self,
         put: GroupPut<'_>,
         reached: Option<super::filter_scope::GroupPlaces>,
-    ) -> Result<usize, FanoutError> {
-        let mut outcome = Ok(0);
+    ) -> GroupsSent {
+        let mut sent = GroupsSent::NONE;
         #[cfg(feature = "multicast-beside-unicast")]
         let rows = self.direct.group_rows();
         #[cfg(not(feature = "multicast-beside-unicast"))]
@@ -13546,11 +13556,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(group) = send.tx().and_then(|tx| tx.group()) else {
                 continue;
             };
-            if let Err(error) = self.group_leg_held(row, group, at, put) {
-                outcome = Err(error);
-            }
+            sent.and_row(self.group_leg_held(row, group, at, put));
         }
-        outcome
+        sent
     }
 
     /// `put` on each group's row where the faces share one send place, the session's lock,
@@ -13558,8 +13566,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is (`super::send_through`), and the publish marked at the row's place. On the one thread
     /// of the form no other holder has a row's place while this one holds the session. Nothing is
     /// sent to a group whose session ended, nor to one `reach` does not take the put to
-    /// (`Groups::groups_reached`), nor to one a kept publish's `skip` passes over. What the last
-    /// group that failed came to, else `Ok(0)`.
+    /// (`Groups::groups_reached`), nor to one a kept publish's `skip` passes over. What the
+    /// groups came to.
     #[cfg(all(
         wz_one_send_place,
         feature = "group",
@@ -13571,21 +13579,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
-    ) -> Result<usize, FanoutError> {
-        let mut outcome = Ok(0);
+    ) -> GroupsSent {
+        let mut sent = GroupsSent::NONE;
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
-            if let sent @ Err(_) = self.group_row_held(core, row, at, put, reached, skip) {
-                outcome = sent;
-            }
+            sent.and_row(self.group_row_held(core, row, at, put, reached, skip));
         }
-        outcome
+        sent
     }
 
     /// `put` on the group where the faces share one send place and the session's transport is
     /// its one group, whose lock the caller holds (`core`): the row at the group's place, fixed at
     /// the open (`super::GROUP_PLACE`), read with no walk of the rows (`Self::group_row_held`).
-    /// What the group's send came to, else `Ok(0)`.
+    /// What the group's send came to.
     #[cfg(all(
         wz_one_send_place,
         not(wz_send_lock),
@@ -13598,10 +13604,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reach: Reach<'_>,
         skip: Option<&DroppedOn>,
-    ) -> Result<usize, FanoutError> {
+    ) -> GroupsSent {
         let at = super::GROUP_PLACE;
         let Some(row) = self.direct.get(at) else {
-            return Ok(0);
+            return GroupsSent::NONE;
         };
         self.group_row_held(core, row, at, put, core.groups_reached(reach), skip)
     }
@@ -13611,7 +13617,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`super::send_through`), and the publish marked at the row's place. Nothing is sent to a
     /// group whose session ended, nor to one `reached` leaves out (`Groups::groups_reached`), nor to
     /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
-    /// the send came to, else `Ok(0)`.
+    /// the send came to; the group took the put where its link was open and the send did not
+    /// fail.
     #[cfg(all(
         wz_one_send_place,
         feature = "group",
@@ -13625,15 +13632,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: GroupPut<'_>,
         reached: Option<super::filter_scope::GroupPlaces>,
         skip: Option<&DroppedOn>,
-    ) -> Result<usize, FanoutError> {
+    ) -> GroupsSent {
         if group_at(&core.faces, &core.engine.groups, at).is_none_or(|joined| joined.has_ended())
             || reached.is_some_and(|reached| !reached.contains(at))
         {
-            return Ok(0);
+            return GroupsSent::NONE;
         }
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         if skip.is_some_and(|dropped| self.rooms.skips(dropped, at)) {
-            return Ok(0);
+            return GroupsSent::NONE;
         }
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let _ = skip;
@@ -13644,13 +13651,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let group = unsafe { parts.parts_mut() }.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
+            let live = group.is_live();
             let sent = group.publish(put);
             self.group_sent(row, group);
-            Some(sent)
+            Some(GroupsSent::row(sent, live && sent.is_ok()))
         });
         match lent {
-            Lend::Lent(Some(sent @ Err(_))) => sent,
-            _ => Ok(0),
+            Lend::Lent(Some(sent)) => sent,
+            _ => GroupsSent::NONE,
         }
     }
 

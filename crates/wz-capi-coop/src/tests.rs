@@ -6984,6 +6984,8 @@ mod shared_key_ids;
 ))]
 mod scout_autoconnect;
 mod sim;
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+pub(crate) use sim::beside_a_retry_pause;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
