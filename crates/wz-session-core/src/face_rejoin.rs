@@ -186,12 +186,15 @@ impl<C> RejoinPair<C> {
 
     /// Read `frag` into its channel's buffer, its chain buffer claimed of `staging` at its
     /// message's first fragment ([`FaceRejoin::fragment`]).
+    // One body for a link's face and a group's member where a build has both: the delivery is
+    // called through `dyn`, once a message, so the two callers' closures do not make two bodies.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     fn fragment<const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         staging: &mut S,
         frag: FaceFragment<'_>,
         max_bytes: usize,
-        deliver: impl FnOnce(ChainBytes<'_>),
+        deliver: &mut dyn FnMut(ChainBytes<'_>),
     ) -> Rejoined
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
@@ -321,8 +324,13 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
+        let mut deliver = Some(deliver);
         self.peer
-            .fragment(&mut self.staging, frag, max_bytes, deliver)
+            .fragment(&mut self.staging, frag, max_bytes, &mut |bytes| {
+                if let Some(deliver) = deliver.take() {
+                    deliver(bytes);
+                }
+            })
     }
 }
 
@@ -464,7 +472,12 @@ impl<
             grown,
             ..
         } = self;
-        for row in members.iter_mut().chain(grown.rows_mut().iter_mut()) {
+        // The fixed rows read as data (`rows_of_mut`): over the constant the compiler lays out a
+        // call for each channel of each row.
+        for row in crate::bounded::rows_of_mut(members)
+            .iter_mut()
+            .chain(grown.rows_mut().iter_mut())
+        {
             row.clear(staging);
         }
         grown.shed();
@@ -489,8 +502,13 @@ impl<
         if let Some(past) = member.checked_sub(MEMBERS) {
             grow_to(grown, past);
         }
+        let mut deliver = Some(deliver);
         match member_row(members, grown, member) {
-            Some(row) => row.fragment(staging, frag, *max_bytes, deliver),
+            Some(row) => row.fragment(staging, frag, *max_bytes, &mut |bytes| {
+                if let Some(deliver) = deliver.take() {
+                    deliver(bytes);
+                }
+            }),
             None => Rejoined::of(Rejoin::Dropped, None),
         }
     }
@@ -1037,6 +1055,29 @@ mod tests {
         members.let_go_every();
         assert_eq!(cells.in_use(), 0, "every member's given back");
         assert!(!members.holds(1, true));
+    }
+
+    /// Every fixed row's buffers go back at once, the last row's too, whatever channel holds them.
+    /// Turned red by a walk of the rows in `let_go_every` that stops before the last fixed row or
+    /// skips a channel.
+    #[test]
+    fn every_fixed_rows_buffers_go_back_with_let_go_every() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 4));
+        let _ = read_member(&mut members, 0, frag(true, true, b"ab"));
+        let _ = read_member(&mut members, 1, frag(false, true, b"cd"));
+        let _ = read_member(&mut members, 2, frag(true, true, b"ef"));
+        let _ = read_member(&mut members, 2, frag(false, true, b"gh"));
+        assert_eq!(cells.in_use(), 4, "CONTROL: every buffer held");
+        members.let_go_every();
+        assert_eq!(cells.in_use(), 0, "every row's buffers went back");
+        assert!((0..3).all(|row| !members.holds(row, true) && !members.holds(row, false)));
+        assert_eq!(
+            read_member(&mut members, 2, frag(true, false, b"i")),
+            (HANDED, Some(b"i".to_vec())),
+            "the last row's next message is its own"
+        );
     }
 
     /// A member at a row past the fixed ones, admitted by a table that grows, rejoins its message in
