@@ -640,20 +640,22 @@ every function on COFF) in that order ahead of the rest; a name no function has 
 error. A Rust name there has the path of the Linux one and another hash (cargo's metadata of a build differs by
 target), so the file is made from the committed list's lines and the Windows build's own names, two links:
 
-1. Link the DLL once with its map, names left mangled: `-C link-arg=/lldmap:<dir>/wz.map
-   -C link-arg=/demangle:no` beside the release build's own flags.
-2. `python3 -I scripts/host-bench/perf_matrix.py run-text-order crates/wz-capi-pico/link/run-text.ld
-   <dir>/wz.map <dir>/run-order.txt`: each name of the map whose patterns are a line of the list, in the list's
-   order (`order_names`, the last word of each line of the map taken as a name).
-3. Link again with `-C link-arg=/ORDER:@<dir>/run-order.txt`.
+1. The first link writes its map, names left mangled (`/lldmap:`, `/demangle:no`:
+   `capi_library_build.first_link_args`).
+2. Each name of the map whose patterns are a line of the list, in the list's order (`run_text.order_names`,
+   the last word of each line of the map taken as a name), is written to an order file named by its content
+   (`capi_library_build.ordered_link_args`). A 32-bit x86 map writes each name behind one underscore, which
+   lld-link puts back itself, so it is taken off. A map that holds no name of the list is refused.
+3. The second link is given `/ORDER:@<that file>`.
 
-The order file is not committed: it is the Windows build's own names, made from the committed list at each
-build, as the Linux link reads the committed script. The Linux twin of the like-for-like DLL
-(`pico-api-coop-nostd`) links by the list already, as a part of the release form, so the two links are what
-lays that DLL out as its twin is read. Nothing of this is wired into the Windows package yet
-(`pico_windows_package.py`, which would run the two links), and none of it was run on Windows: the map's form
-under `/demangle:no` is the one assumption of step 2, and whether the DLL's working set falls with the layout is
-read on Windows, not carried over from the Linux reading.
+`pico_windows_package.py --build` runs the two: the one library is linked twice in any event, again under
+the name it ships as (`named_link`), so the layout costs no link. `--run-text LIST` names the list, wz's
+committed one when it is not given; a repository whose library has other features names its own. The order
+file is not committed: it is the build's own names. `--dll-check-release` reads the map of the DLL it links
+on Linux the same way, so a map that no longer reads is found there. The split form's two DLLs keep the
+linker's order. Nothing of this has been run on Windows: whether the DLL's working set falls with the layout
+is read there, not carried over from the Linux reading, and a function of the system layer that Windows alone
+compiles is on no list a Linux run made.
 
 ## 6. Measurement cells
 

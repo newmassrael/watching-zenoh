@@ -139,7 +139,9 @@ the pico library exists to carry the choice: `release.yml` attaches the Windows 
 (`pico_windows_package.py`, PE, where the choice does not arise), and the Linux entry of the
 target-build contract (`wz_package.py`, platform `linux-x86_64-glibc`) builds with plain
 `--release`, the compatible form. A Linux package that ships the packed form names it as such
-beside the compatible one, and its manifest's glibc floor reads 2.36 for it: `elf_facts.glibc_floor`
+beside the compatible one (`capi_library_build.py --release-form --without capi-packed-relocs`
+builds the compatible one, and `--form-of LIBRARY` prints the floor of the library it reads), and
+its manifest's glibc floor reads 2.36 for it: `elf_facts.glibc_floor`
 counts `GLIBC_ABI_DT_RELR` as glibc 2.36 (`fix(scripts): Read a DT_RELR version need as glibc
 2.36`). Windows (PE) and the MCU images (static) have no such relocations.
 
@@ -235,10 +237,21 @@ none of it:
    description there and terminates. Discarding the standard crates' tables changes nothing for
    it, and an unwind out of an `extern "C"` Rust function is not one the library supports.
 3. A backtrace (glibc's `backtrace`, a profiler's DWARF unwinding, a debugger walking frames
-   without debug information): the no_std form links no backtrace code. An external tool loses the
-   frames of `core` and `alloc` as it already loses the library's own; the release profiles carry
-   no debug information, so a debugger falls back to its heuristics there. That is the cost, and
-   the reason the choice is a named file and not the form.
+   without debug information): the no_std form links no backtrace code, so a panic's report is the
+   same with the tables and without: its file and line on standard error, then the abort. What is
+   lost is an external tool's walk: gdb, a core file or `perf` with DWARF call graphs stops at, or
+   guesses past, the library's innermost frame, as the library keeps no frame pointers. That is the
+   cost, and the reason the choice is a configuration of its own: to read such a stack, link the
+   same source again without it (`capi_library_build.py --release-form --without
+   capi-discard-unwind-tables`) and run that library.
+
+   The discard takes more than the 32.8K above in a build that asks for debug information, as every
+   package's does: a Linux library of 2026-12-11 built so holds 236K of tables, 4,269 entries for
+   4,691 functions, and keeps them when its debug information is taken off, since they are
+   allocated. Why is inferred and not measured: under fat LTO the library is one module, and the
+   code generator writes every function's frame description into `.eh_frame` once one function
+   needs it there, which the prebuilt `core`'s do; with no debug information those alone are
+   written.
 4. C code: the library compiles none (its build script builds no C), and the C runtime's
    `crtbeginS.o` registers no frame tables on this target (`nm`: no `__register_frame_info`;
    `crtendS.o` adds only the four-byte terminator `__FRAME_END__`, which nothing references).

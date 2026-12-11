@@ -236,7 +236,10 @@ of `smaps_client` and `smaps_server` reads the figure of 6.4.
 ## 7. The layout made from the build it lays out
 
 Status: design, 2026-12-08, on `origin/main` `cbfe28f219`. Nothing was built or run for this
-section; every byte figure is one of section 6's.
+section; every byte figure is one of section 6's. Landed of it, 2026-12-11: the plan is a module a
+build outside the matrix calls (`scripts/lib/run_text.py`), a library is linked by a list of its own
+at its link alone (`capi_library_build.release_command`, `--run-text`), and the Windows package orders
+its second link (L4-3). Left: the matrix's arm W still reads the committed list (L4-2).
 
 ### 7.1 Why a committed list does not hold
 
