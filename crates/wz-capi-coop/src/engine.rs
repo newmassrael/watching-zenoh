@@ -21241,10 +21241,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut after = DroppedOn::none(0);
         // The request is written after the take, not through the take's legs.
         #[cfg(wz_send_lock)]
-        let own = None;
+        let send_through = None;
         #[cfg(not(wz_send_lock))]
-        let own: Option<&dyn SendTo<C, SinkOf<L>>> = Some(&send);
-        let decided = self.planned_with(own, |core, legs| {
+        let send_through: Option<&dyn SendTo<C, SinkOf<L>>> = Some(&send);
+        let decided = self.planned_with(send_through, |core, legs| {
             #[cfg(wz_send_lock)]
             let _ = legs;
             // The tables' row of the get is what bounds the gets of its kind pending
