@@ -168,6 +168,50 @@ fn tell_all(tables: &mut Tables, at: usize) -> std::vec::Vec<Owed> {
     told
 }
 
+/// The walk of the rows that stand gives each from the place asked, in the order a face is told
+/// them, and moves past it; a row is told at the place just before the one the walk moves to. The
+/// CONTROL is the whole walk. Turned red by a place of a row the walk does not give there
+/// (`told_place`), by a walk that does not move past what it gave, or by one that gives a row it
+/// was not to (`wanted`).
+#[test]
+fn the_rows_that_stand_are_walked_by_their_places() {
+    let mut tables: Tables = of_build();
+    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    let sub = subscribe(&mut tables, "demo/k/a");
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/k/b", false)
+        .expect("a filter");
+    let rows = [
+        DeclaredRow::of(key.handle),
+        sub_row(&sub),
+        DeclaredRow::of(filter.handle),
+    ];
+    let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
+        tables
+            .next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table))
+            .map(|(row, _)| row)
+    };
+    let mut from = 0;
+    let mut walked = std::vec::Vec::new();
+    while let Some(row) = next(&mut from, &|_| true) {
+        let place = Tables::told_place(row).expect("a told row's place");
+        assert_eq!(from, place + 1, "the walk moved past {row:?}");
+        let mut again = place;
+        assert_eq!(next(&mut again, &|_| true), Some(row), "the row at {place}");
+        walked.push(row);
+        assert!(walked.len() < 64, "a walk that does not end");
+    }
+    assert_eq!(walked, rows, "CONTROL");
+    assert_eq!(
+        next(&mut 0, &|table| table == ToldTable::Filters),
+        Some(rows[2]),
+        "a row not wanted is passed over"
+    );
+    let past = Tables::told_place(rows[0]).expect("a place") + 1;
+    let mut past = past;
+    assert_eq!(next(&mut past, &|_| true), Some(rows[1]), "from a place on");
+}
+
 /// A face is owed every standing declaration in the replay's order, the key expressions first,
 /// then the entities, then the write filters' Interests, each once; a face told everything is
 /// owed nothing while another face is still owed all of it. The CONTROL is the first declaration

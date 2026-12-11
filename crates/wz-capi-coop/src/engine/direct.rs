@@ -4835,6 +4835,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// tables keep what each face was told: written by the take that leaves it so
     /// (`Session::note_owing`), read with no lock by the read of the face, which writes them once
     /// its link has room, and by a send made after a take, which writes them first.
+    #[cfg(not(wz_told_at_once))]
     told_owed: AtomicBool,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
@@ -5362,6 +5363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).owes).write(owed::OwesMark::new());
+            #[cfg(not(wz_told_at_once))]
             addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
@@ -10620,6 +10622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
+    #[cfg(not(wz_told_at_once))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -11031,6 +11034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = false;
         // A face owed changes of the declarations its link had no room for is written them before
         // its input is read, so nothing it answers overtakes what they declare.
+        #[cfg(not(wz_told_at_once))]
         if self.told_owes(face.row) {
             #[cfg(wz_plans)]
             let _ = self.write_told_of(face.row, false, None);
@@ -11198,6 +11202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A face still owed changes of the declarations is waited on for its room as well, and one
         // owed the rest of an Interest's answer for its room alone.
+        #[cfg(not(wz_told_at_once))]
         let owes = owes || self.told_owes(face.row);
         #[cfg(feature = "interest-answer")]
         let (owes, stopped) = (owes || answer_owed, stopped || answer_owed);
@@ -11251,6 +11256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
     /// for (`DirectFace::told_owed`), read with no lock.
+    #[cfg(not(wz_told_at_once))]
     pub(super) fn told_owes(&self, at: usize) -> bool {
         self.direct
             .get(at)
@@ -11260,6 +11266,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Note on each face whether it is owed changes of the declarations still, after a take that
     /// wrote what its link had room for (`Replays::owing_faces`): a face found owing anew has its
     /// read due, which writes what it owes once its link has room. The faces left owing.
+    #[cfg(not(wz_told_at_once))]
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
         let noted = core.engine.noted_owing;
@@ -11365,32 +11372,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Write each face of `owing` what it is owed of the declarations before the legs of the plan
-    /// in `slot` (`Self::finish_plan`): every face whose place is free first, then each whose place
-    /// another send held, waited for, so no face is written behind another face's held place.
+    /// Write each face whose place is free what the plan in `slot` left it owed of the
+    /// declarations, under the take the plan was decided in (`Self::finish_plan`), as
+    /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
+    /// another thread may wait for the session's lock inside one. The faces whose place another
+    /// send holds, which are written once the take is let go of.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_told_before_legs(&self, owing: &super::ToldFaces, slot: &PlanSlot<'_>) {
-        let mut held = super::ToldFaces::NONE;
-        for at in (0..self.direct.len()).filter(|&at| owing.has(at)) {
-            match self.write_told_of(at, false, Some(slot)) {
+    fn write_told_decided(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        slot: &PlanSlot<'_>,
+    ) -> super::ToldFaces {
+        let mut waits = super::ToldFaces::NONE;
+        let owing = core.owing_faces();
+        if owing.is_empty() {
+            return waits;
+        }
+        let now_ms = core.now_us() / 1000;
+        let whole = slot.plan().whole();
+        for at in owing.places() {
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
+            let write = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+                if self.passes_over(at, None, || false) {
+                    return;
+                }
+                let reach = super::replay::Reach::Lent(actions);
+                if core.tell_owed(at, now_ms, &reach, whole).whole_refused {
+                    slot.note_refused_whole();
+                }
+            });
+            match face.try_lend_actions(move |actions| write.get()(actions)) {
                 Lend::Held => {
-                    held.set(at);
+                    waits.set(at);
                 }
                 Lend::Empty => self.wrote_off_link(),
                 Lend::Lent(()) => {}
             }
         }
-        for at in (0..self.direct.len()).filter(|&at| held.has(at)) {
-            if matches!(self.write_told_of(at, true, Some(slot)), Lend::Empty) {
-                self.wrote_off_link();
-            }
-        }
+        waits
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
     /// room once (`Self::tell_faces_owed`): what the read of a face left owing writes.
-    #[cfg(not(wz_plans))]
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn write_told(&self) {
         let _ = self.live_on_link(|core, tx| {
@@ -12477,6 +12504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = self.turn_replay(core, at, now_us, &mut Legs::now(tx, None));
             // A turn that ended the replay may leave the face owed what was made meanwhile, which
             // the face's read writes once its link has room.
+            #[cfg(not(wz_told_at_once))]
             let _ = self.note_owing(core);
             turn
         })
@@ -12627,12 +12655,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let Planning { slot, mut held, .. } = planning;
         // What the decision left the faces owed of the declarations is written before its legs,
-        // so no message of the plan overtakes a declaration it may name: the free faces first, so
-        // none waits behind a face whose place another send holds.
-        let owing = self.note_owing(&mut held.0 .0);
+        // so no message of the plan overtakes a declaration it may name: the free faces first,
+        // under the decision's own take, so none waits behind a face whose place another send
+        // holds.
+        let core = &mut held.0 .0;
+        let waits = self.write_told_decided(core, &slot);
+        let _ = self.note_owing(core);
         drop(held);
-        if !owing.is_empty() {
-            self.write_told_before_legs(&owing, &slot);
+        for at in waits.places() {
+            if matches!(self.write_told_of(at, true, Some(&slot)), Lend::Empty) {
+                self.wrote_off_link();
+            }
         }
         self.write_plan(&slot, own);
         slot.refused_whole()

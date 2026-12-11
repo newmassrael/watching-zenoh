@@ -6600,6 +6600,9 @@ mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;
+// What a session of one face and one thread tells its peer, which keeps nothing of it.
+#[cfg(wz_told_at_once)]
+mod told_at_once;
 // The mark the session's lock makes against a wait on a face is kept only in a debug build on
 // `std`'s thread-locals, which the module's tests read.
 #[cfg(all(feature = "std", debug_assertions))]
