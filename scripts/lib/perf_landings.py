@@ -418,7 +418,7 @@ def read_perf_pair(platform: str) -> PairReader:
         record = doc.get("record") if isinstance(doc, dict) else None
         if not isinstance(record, dict) or doc.get("schema") != pm.SCHEMA or not isinstance(doc.get("cells"), list):
             raise Unread(f"{found[0]} is not a result of schema {pm.SCHEMA}")
-        if record.get("text_trace"):
+        if pm.traced_record(record):
             raise Unread("the run's probes ran under a tracer, so its figures are the tracer's")
         if record.get("platform", pm.DEFAULT_PLATFORM) != platform:
             raise Unread(f"the run is of the platform {record.get('platform')}, and the board's is {platform}")
@@ -1973,7 +1973,8 @@ def selftest() -> int:
             cost = 2.0 if arm == "W" else 1.0
             return {"arm": arm, "transport": "tcp", "batching": False, "workload": "thr", "size": 8, "rep": rep,
                     "status": "measured",
-                    "figures": {"msgs_per_s": rate, "cpu_ns_per_msg": 100.0 * cost, "rss_kib": 1000 * cost}}
+                    "figures": {"msgs_per_s": rate, "cpu_ns_per_msg": 100.0 * cost,
+                                "cpu_ns_per_msg_sub": 50.0 * cost, "rss_kib": 1000 * cost}}
 
         pair_quiet = {"seconds": pm.QUIET_S, "cpus": "4,5", "busy_share_max": 0.001, "irq_share_max": 0.0,
                       "limit": pm.FOREIGN_LIMITS["linux"], "quiet": True}
@@ -2244,4 +2245,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))
