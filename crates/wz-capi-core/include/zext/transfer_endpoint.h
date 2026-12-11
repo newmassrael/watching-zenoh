@@ -254,6 +254,23 @@ typedef struct zext_transfer_endpoint_event_t {
   uint64_t key; /* the key of the instance of the message received */
 } zext_transfer_endpoint_event_t;
 
+/* How an endpoint is bound to its session (zext_transfer_endpoint_bind): 16
+ * bytes on every target, with no padding. Since revision
+ * @abi-revision(transfer-endpoint-binding). */
+typedef struct zext_transfer_binding_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  const zext_loaned_time_base_t *time_base; /* the clock of the endpoint's
+                                              times, held while it is bound;
+                                              NULL: the host's monotonic
+                                              clock from the bind */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the pointer takes 8 bytes on every target */
+#endif
+} zext_transfer_binding_options_t;
+
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
 /* The bytes of storage an endpoint of shape takes: places times
  * place_bytes. Z_OK; ZEXT_ERR_NULL for a NULL shape or out; Z_EINVAL for a
@@ -302,7 +319,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
- * the protocol does not have; ZEXT_ERR_PAYLOAD_WIRE for a payload that is no
+ * the protocol does not have, or an endpoint bound to a session;
+ * ZEXT_ERR_PAYLOAD_WIRE for a payload that is no
  * message of the channel, nothing moved. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_receive(
     const zext_loaned_transfer_endpoint_t *this_, size_t channel,
@@ -347,7 +365,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel(
 
 /* Give up, at now_ms, the message being received in the transfer id of the
  * sender known by *sender (NULL: a transfer that names no sender), telling
- * the sender reason. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint;
+ * the sender reason. An endpoint bound to a session acts at its binding's
+ * time, now_ms unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint;
  * ZEXT_ERR_NOT_FOUND for no such message being received. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel_received(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t id,
@@ -357,14 +376,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel_received(
  * with it is over at once. A message being sent ends for each receiver there
  * (ZEXT_TRANSFER_END_GONE); one being received from it fails
  * (ZEXT_TRANSFER_FAILURE_GONE). Z_OK; ZEXT_ERR_NULL for a NULL or dropped
- * endpoint or a NULL node; ZEXT_ERR_NOT_FOUND when no transfer was with it.
+ * endpoint or a NULL node; Z_EINVAL for an endpoint bound to a session,
+ * whose session tells it; ZEXT_ERR_NOT_FOUND when no transfer was with it.
  * Since revision @abi-revision(transfer-endpoint-keys). */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_node_gone(
     const zext_loaned_transfer_endpoint_t *this_, const z_id_t *node,
     uint64_t now_ms);
 
 /* Let what waited for now_ms happen. Z_OK; ZEXT_ERR_NULL for a NULL or
- * dropped endpoint. */
+ * dropped endpoint; Z_EINVAL for an endpoint bound to a session, which
+ * zext_transfer_endpoint_drive drives. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_poll(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t now_ms);
 
@@ -380,14 +401,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_get_next_due(
  * meanwhile makes it needless. Z_OK; ZEXT_ERR_NOT_FOUND when there is none,
  * out holding no sample; ZEXT_ERR_NULL for a NULL or dropped endpoint or a
  * NULL out; Z_EINVAL for a struct_size short of the struct, nothing written
- * then. */
+ * then, and for an endpoint bound to a session, whose session takes its
+ * samples, out holding no sample. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_put(
     const zext_loaned_transfer_endpoint_t *this_, zext_transfer_put_t *out);
 
 /* Say, at now_ms, what came of the sample zext_transfer_endpoint_next_put
  * last wrote; nothing when none is owed. Z_OK; ZEXT_ERR_NULL for a NULL or
- * dropped endpoint; Z_EINVAL for an outcome this library does not know,
- * nothing moved. */
+ * dropped endpoint; Z_EINVAL for an endpoint bound to a session, and for an
+ * outcome this library does not know, nothing moved. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_settle(
     const zext_loaned_transfer_endpoint_t *this_,
     zext_transfer_put_outcome_t outcome, uint64_t now_ms);
@@ -401,7 +423,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_event(
     zext_transfer_endpoint_event_t *out);
 
 /* Give back, at now_ms, the message received whole in place: its bytes are
- * the endpoint's again. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint;
+ * the endpoint's again. An endpoint bound to a session acts at its
+ * binding's time, now_ms unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint;
  * ZEXT_ERR_NOT_FOUND for a place that holds no message received whole. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_give_back(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
@@ -412,7 +435,7 @@ zext_transfer_endpoint_loan(const zext_owned_transfer_endpoint_t *this_);
 ZEXT_API zext_moved_transfer_endpoint_t *ZEXT_CALL
 zext_transfer_endpoint_move(zext_owned_transfer_endpoint_t *this_);
 /* The storage and every message sent are the program's again once it
- * returns. */
+ * returns; an endpoint bound to a session is unbound first. */
 ZEXT_API void ZEXT_CALL
 zext_transfer_endpoint_drop(zext_moved_transfer_endpoint_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -420,6 +443,56 @@ zext_internal_transfer_endpoint_null(zext_owned_transfer_endpoint_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_transfer_endpoint_check(
     const zext_owned_transfer_endpoint_t *this_);
 #endif /* ZEXT_FEATURE_TRANSFER_ENDPOINT */
+
+/* An endpoint bound to a session, which carries its samples and keeps its
+ * time: since revision @abi-revision(transfer-endpoint-binding).
+ * Requires: transfer-endpoint, publication-options, link-peer,
+ * Z_FEATURE_CONNECTIVITY. */
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1 && \
+    defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+    ZEXT_FEATURE_PUBLICATION_OPTIONS == 1 && \
+    defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1 && \
+    defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
+/* The host's monotonic clock. */
+ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
+    zext_transfer_binding_options_t *this_);
+
+/* Bind the endpoint to session: it receives every sample of its channels'
+ * keys, keys[n] the key of the channel at n of the protocol's list (count of
+ * them, one for each channel), from the node at the far end of the link it
+ * came over, a sample the session made itself left alone; a transport of
+ * the session closed ends every transfer with its node; and
+ * zext_transfer_endpoint_drive puts what it owes, to one node through
+ * zext_put's destination where the protocol says so. Its times are kept by
+ * the clock options names (NULL: the defaults); the functions that hand it
+ * samples, puts or a time to act on are refused on it from now on. The
+ * binding lasts until the endpoint is dropped. session outlives the
+ * endpoint. refusal may be NULL.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint, a NULL session or keys
+ * with a count, a NULL key, or a dropped time base; Z_EINVAL for an endpoint
+ * bound already, a count that is not the protocol's number of channels, a
+ * key that is not UTF-8 or that no put names (empty, or with a wildcard), or
+ * a struct_size short of the options, refusal saying why;
+ * ZEXT_ERR_UNSUPPORTED for a reserved byte of the options set, a session
+ * whose engine names no link's node, and a time base in a build without the
+ * time base; ZEXT_ERR_POLICY_OFF for a protocol that puts to one node on a
+ * session whose targeted-publication is off; the code of a declaration the
+ * session refused. Nothing is declared on an error. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
+    const zext_loaned_transfer_endpoint_t *this_,
+    const z_loaned_session_t *session, const char *const *keys, size_t count,
+    const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
+
+/* Drive a bound endpoint at its clock's now: what waited for it happens, and
+ * every sample it owes is put. next_ms (may be NULL) receives how many
+ * milliseconds may pass before it is driven again, UINT64_MAX while nothing
+ * waits. Drive it after the session's step, after a send or a cancel, and
+ * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped
+ * endpoint; Z_EINVAL for an endpoint bound to no session. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_drive(
+    const zext_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);
+#endif /* transfer-endpoint binding */
 
 /* ================================================ pointer types of the functions */
 
@@ -470,6 +543,14 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_next_event_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_give_back_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t place,
     uint64_t now_ms);
+typedef void (ZEXT_CALL *zext_pfn_transfer_binding_options_default_t)(
+    zext_transfer_binding_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_bind_t)(
+    const zext_loaned_transfer_endpoint_t *this_,
+    const z_loaned_session_t *session, const char *const *keys, size_t count,
+    const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_drive_t)(
+    const zext_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);
 typedef const zext_loaned_transfer_endpoint_t *(
     ZEXT_CALL *zext_pfn_transfer_endpoint_loan_t)(
     const zext_owned_transfer_endpoint_t *this_);

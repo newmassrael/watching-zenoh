@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A transfer endpoint binds to a session and drives its puts and receipts through it.
+'''
+changes = '''
+- feat(capi-pico): Bind a transfer endpoint to its session.
+- fix(capi-pico): Read a binding's keys and sample without indexing.
+- docs(capi-core): Name the binding's functions, claim its options door.
+'''
+verification = '''
+- release_proof_ledger_gate --check and capi_manual --check pass; the worker ran the transfer endpoint tests (15) and clippy.
+'''
+carry = '''
+- None.
+'''

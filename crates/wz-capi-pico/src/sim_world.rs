@@ -275,6 +275,23 @@ impl World {
         );
     }
 
+    /// The world's time base, lent for as long as the world stands: the clock a door that keeps
+    /// its own times reads, as the sessions do.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn time_base(&self) -> *const crate::time_base::zext_loaned_time_base_t {
+        let time_base = self.time_base.load(Ordering::SeqCst);
+        assert!(!time_base.is_null(), "the world has not ended");
+        // SAFETY: the program's reference to the world's time base, which stands until the end.
+        unsafe { zext_time_base_loan(time_base) }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("an unpoisoned lock")
     }
