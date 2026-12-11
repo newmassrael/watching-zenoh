@@ -1551,13 +1551,7 @@ def crate_of_path(path: str, repo: Path) -> tuple[str, str]:
     m = re.search(r"registry/src/[^/]+/([^/]+)/(.*)$", path)
     if m:
         return m.group(1), m.group(2)
-    m = re.match(r"^crates/([^/]+)/", p)
-    if m:
-        return m.group(1), p
-    m = re.match(r"^out/([^/]+)/", p)
-    if m:
-        return m.group(1), p
-    m = re.match(r"^deploy/([^/]+)/", p)
+    m = re.match(r"^(?:crates|out|deploy)/([^/]+)/", p)
     if m:
         return m.group(1), p
     m = re.match(r"^vendor/sce/backends/rust/([^/]+)/", p)
