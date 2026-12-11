@@ -14959,6 +14959,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
         let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
+        // The dial role's place, which the open fills below where nothing may refuse, made here
+        // where the table makes its places at their first face.
+        #[cfg(wz_on_use)]
+        held.dial_place()?;
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
         #[cfg(any(feature = "listen", feature = "group"))]

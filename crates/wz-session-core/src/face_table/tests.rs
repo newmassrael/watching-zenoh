@@ -425,6 +425,28 @@ fn an_allocated_place_is_made_at_its_first_take_alone() {
     assert_eq!(table.get(2).map(|place| place.row.tag), Some(6));
 }
 
+/// A place made ahead of its take is the place the take fills, and the take then asks the heap for
+/// nothing; a full heap refuses it with nothing made, and a place past the places is refused.
+/// Turned red by a `make_place` that answers made without the store's place, one that answers a
+/// place past the table's, or a take that makes its place again.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_place_made_ahead_is_filled_by_its_take_with_no_memory() {
+    let dropped = Rc::new(Cell::new(0));
+    let mut table = FaceTable::<Place, _, 3>::over(Allocated::<Place, 3>::counted(3));
+    let refused = crate::test_heap::refused(|| table.make_place(0));
+    assert!(!refused, "a full heap refuses the place");
+    assert!(table.store.made(0).is_none(), "the refusal made nothing");
+    assert!(!table.make_place(3), "a place past the places is refused");
+    assert!(table.make_place(0));
+    let made = table.store.made(0);
+    assert!(made.is_some(), "the place is made before its take");
+    let taken = crate::test_heap::refused(|| put(&mut table, 0, FaceKind::Dial, 1, &dropped));
+    assert_eq!(taken, (true, true), "the take asks the heap for nothing");
+    assert_eq!(table.store.made(0), made, "the take fills the place made");
+    assert!(table.make_place(0), "a held place is there");
+}
+
 /// A store of the build's bound that made no place is all zero bytes, and takes no memory until a
 /// face first takes a place; one counted under the bound holds that count, a place past it refused;
 /// a full heap refuses a place as a value, the store left with none made. Turned red by a count
