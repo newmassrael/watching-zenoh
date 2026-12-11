@@ -1,8 +1,0 @@
-summary = '''
-A config's table of peers (the peer-slots capability): zext_config_set_peer_slots lends rows that
-give a node, by its zid, a slot of its own besides the slot of its link, so a set naming the slot
-reaches that node's face alone; zext_peer_slot_row_t is the row. Off, as in the zenoh-pico preset,
-the door is not in the library.
-'''
-change = "addition"
-adds = ["peer-slots"]

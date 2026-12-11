@@ -1,8 +1,0 @@
-summary = '''
-zext_clock_get_time, in the clock-source capability: the time since the Unix epoch from the clock
-z_timestamp_new reads (the first registered clock that can say, else the system clock), with no
-session; ZEXT_ERR_TIMESTAMP_GENERATION_FAILED when clocks are registered and none can say. A door
-added, nothing changed.
-'''
-change = "addition"
-adds = []

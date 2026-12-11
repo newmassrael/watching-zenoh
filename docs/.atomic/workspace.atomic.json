@@ -8527,6 +8527,182 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5210": {
+      "decision_summary": "Hold a congested fan-out as one counted encoding with the credit.",
+      "changes_bullets": [
+        "test(runtime-tokio): Count a fan-out held by full destination queues.",
+        "test(runtime-tokio): Hold the congested fan-out to a cycle's totals.",
+        "test(runtime-tokio): Record what a congested fan-out costs today.",
+        "docs(design): Hold a congested fan-out's bytes, not a copy each.",
+        "refactor(router): Hold a congested fan-out as one counted encoding.",
+        "test(runtime-tokio): Record the congested fan-out held as bytes.",
+        "docs(design): Record what holding a fan-out as bytes measured.",
+        "refactor(router): Read a held fan-out's payload only when held.",
+        "refactor(router): Keep a fan-out's counted copy with its bytes.",
+        "refactor(router): Keep a held fan-out's copy with the credit.",
+        "docs(design): Record the hot path's count after the held copy moved.",
+        "docs(design): Name the layout a fan-out cell needs to read the router."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5211": {
+      "decision_summary": "Interop legs hold their batches past the handshake and wait for a probe's child with a bound.",
+      "changes_bullets": [
+        "test(wz-integration-tests): Wait for a guard probe's child with a bound.",
+        "test(wz-integration-tests): Hold pico legs' batches past the handshake.",
+        "test(integration): Read the tokio leg's sample id as its own half's.",
+        "test(wz-integration-tests): Hold zenohd legs' batches past the handshake.",
+        "test(wz-integration-tests): Read a restart after zenohd's abandon.",
+        "test(wz-integration-tests): Read a restart after an abandon in the lib.",
+        "docs(wz-integration-tests): Root the relay's second upstream citation."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5212": {
+      "decision_summary": "Four small zext doors, the REQUEST's id, and an entity's set of links naming a peer by its zid.",
+      "changes_bullets": [
+        "docs(design): State four small zext doors a surface check asked for.",
+        "feat(capi-pico): Tell a named locality from any other value.",
+        "feat(capi-pico): Read the registered clock's time with no session.",
+        "feat(capi-pico): Read an encoding back as the text it was made from.",
+        "feat(capi-pico): Read the id of the REQUEST a query came in.",
+        "fix(capi-pico): Adapt the doors of this branch to main.",
+        "docs(design): Name a peer by its zid in an entity's set of links.",
+        "feat(capi-pico): Give a node a slot of links by its zid."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5213": {
+      "decision_summary": "Claim a frame's bytes with its link's room and ask a link for a Push through one body.",
+      "changes_bullets": [
+        "docs(size): Put S3-1c and S3-2 on the sizes lane's branch.",
+        "refactor(session-core): Ask a link for a Push through one body.",
+        "refactor(session-core): Claim a frame's bytes with its link's room.",
+        "fix(session-core): Bound a whole frame's own buffer by its message.",
+        "test(session-core): Read a chain cut by a budget spent within it.",
+        "refactor(session-core): Count an open frame's messages in its place.",
+        "docs(size): Record what S3-1c and S3-2 measured on two images."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5214": {
+      "decision_summary": "State the bounds of the serial frame algorithms' input and loops.",
+      "changes_bullets": [
+        "feat(sce): Bound the serial frame algorithms' input and loops.",
+        "fix(sce): Leave the crc32 test vector on its own line."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5215": {
+      "decision_summary": "Record the SCE request SR14 in the size documents.",
+      "changes_bullets": [
+        "docs(size): Record SCE request SR14, the proven read's call."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5216": {
+      "decision_summary": "Refuse a link whose end no reader holds whole.",
+      "changes_bullets": [
+        "fix(links): Refuse a link whose end no reader holds whole."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5217": {
+      "decision_summary": "Generate four rules the session core asks: the held-back sample, the instance value admission, the publication cache store and the locator hint's end.",
+      "changes_bullets": [
+        "feat(session-core): Place a held-back live sample by a generated rule.",
+        "feat(app-frame): Admit an instance's last value by a generated rule.",
+        "refactor(session-core): State the instance value admission once.",
+        "refactor(session-core): Store a cached publication by one generated rule.",
+        "feat(session-core): End a locator hint by a generated rule.",
+        "build(codegen): Generate the four rules the session core now asks.",
+        "build(c11): Record what the four new rules cost on the target."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5218": {
+      "decision_summary": "Take the D5 size step: the client and the api image both shrink (nostd -1,466 B, api -4,311 B on the base it was measured at).",
+      "changes_bullets": [
+        "docs(size): Put D5-left on its branch.",
+        "feat(session-core): Fold each limit nothing after the build states.",
+        "test(session-core): Read the tables' zero as the build's bounds.",
+        "refactor(session-core): Hold a kind's bound as its gap from the build's.",
+        "refactor(session-core): Keep the key arena's block-making one body."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

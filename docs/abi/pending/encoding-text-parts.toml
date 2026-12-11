@@ -1,9 +1,0 @@
-summary = '''
-zext_encoding_parts_t gains text_mime and text_schema past its base: the encoding read as the text
-it was made from, the default id's schema split at its first ';' (zenoh-pico keeps a text whose
-MIME its table does not name whole as the default id's schema), and mime and schema again for every
-other encoding. The base ends where they begin, so a program built before them hands a shorter
-struct and is written no further.
-'''
-change = "addition"
-adds = []

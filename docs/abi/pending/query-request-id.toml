@@ -1,8 +1,0 @@
-summary = '''
-The id of the REQUEST a query came in (the query-request-id capability): zext_query_get_request_id
-writes the id its sender wrote on the link, which every reply and the final go back under, and
-answers ZEXT_ERR_NOT_FOUND for a query the session asked of itself. Off, as in the zenoh-pico
-preset, the door is not in the library.
-'''
-change = "addition"
-adds = ["query-request-id"]
