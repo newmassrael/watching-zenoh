@@ -12010,6 +12010,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5401": {
+      "decision_summary": "A pico peer owes its first transport no initial Final; the rule is settled once at open from the ports actually bound, as zenoh-pico does (consumer report).",
+      "changes_bullets": [
+        "test(replay): Tell a pico peer's first transport no initial Final.",
+        "fix(replay): Owe a pico peer's first transport no initial Final.",
+        "fix(capi-coop): Settle the link owed the initial Final at the open.",
+        "test(capi-coop): Read the initial Final rule at each place.",
+        "refactor(capi-coop): Settle the first transport at the first dial.",
+        "refactor(capi-coop): Hold the initial Final rule as the places it tells."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
