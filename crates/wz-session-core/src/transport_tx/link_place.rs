@@ -903,6 +903,12 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                     }
                 }
             }
+            // A batch whose sender holds a promise of its room is lent that room, which the link
+            // keeps from its every other lend.
+            #[cfg(feature = "room-promises")]
+            None if what.promised => {
+                BoxedLinkDriver::tx_lend_promised(&*driver, want, what.priority)
+            }
             None => None,
         };
         // A slot lent with the room and not taken goes back with the lease's drop.

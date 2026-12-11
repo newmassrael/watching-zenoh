@@ -424,6 +424,18 @@ impl<
         on_flow!(self, flow => flow.tx_lend(want, priority))
     }
 
+    // A stream lends its promise's frame the room the promise holds, which its plain lend keeps
+    // back; a datagram socket holds no room back, and lends as it always does.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        match self {
+            LinkBody::Datagram(flow) => flow.tx_lend(want, priority),
+            LinkBody::Stream(flow) => flow.tx_lend_promised(want, priority),
+            LinkBody::Added(link) => link.tx_lend_promised(want, priority),
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_send(
         &self,

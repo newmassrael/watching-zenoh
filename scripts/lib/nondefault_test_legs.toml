@@ -4975,6 +4975,15 @@
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc held-sessions" = ""
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc paced-window" = ""
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
+
+# A session over a stream link whose KeepAlive is lent none of the room a promise holds
+# (`room-promises`, with the session's KeepAlive, `transport-keepalive`). The one test by name:
+# the module's others read a session that builds its frames apart, which a promise's lend is not.
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds|"
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 room-promises" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 switchboard" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 transport-keepalive" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -6345,6 +6354,20 @@
 "wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
 "wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
 
+# A frame whose room its sender holds a promise of (`room-promises`) is claimed under the promise
+# (`send_place::tests::`), and lent through the link's lend of promised room
+# (`session_actions::bundle_tests::link_place::`), on the storage profile the lend's tests build.
+"wz-session-core:send_place::tests:::4b852d7b" = "wz-session-core|hook|send_place::tests::|"
+"wz-session-core:send_place::tests:::4b852d7b codec-declare" = ""
+"wz-session-core:send_place::tests:::4b852d7b codec-frame" = ""
+"wz-session-core:send_place::tests:::4b852d7b codec-push" = ""
+"wz-session-core:send_place::tests:::4b852d7b declare-subscriber" = ""
+"wz-session-core:send_place::tests:::4b852d7b pubsub-put" = ""
+"wz-session-core:send_place::tests:::4b852d7b room-promises" = ""
+"wz-session-core:send_place::tests:::4b852d7b rx-control" = ""
+"wz-session-core:send_place::tests:::4b852d7b session-unicast" = ""
+"wz-session-core:send_place::tests:::4b852d7b storage-profile" = ""
+
 # `serialize-quota` over the codec: a value past the quota refused whole and counted. The
 # format's storage under the same build is the leg below; the two modules are the whole of it.
 "wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
@@ -6647,6 +6670,16 @@
 # The same build has no `declaration-sync-watch` either (a default no engine of the C library
 # names: only the tokio runtime notes the events a watch begins on), so the lease wakes for its
 # own expiry alone and an event noted moves nothing. NOT YET MEASURED.
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b" = "wz-session-core|hook|session_actions::bundle_tests::link_place::|"
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b codec-declare" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b declare-subscriber" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b pubsub-put" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b room-promises" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b rx-control" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::link_place:::4b852d7b storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3" = "wz-session-core|hook|session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone|"
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 -default" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 alloc" = ""

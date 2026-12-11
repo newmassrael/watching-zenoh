@@ -3205,12 +3205,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // Room for `frames` frames promised on the ring past every frame promised already, once the link
-    // wrote what the stream takes now: held back from every sender that asks for room
-    // (`Self::room_past_promises`) until the permit drops. The promise's own frames are lent without
-    // asking (`Self::tx_lend`) and take the room held for them, the permit held until the last is
-    // handed over. A link that has ended promises room, as it answers room, so the send that
-    // follows reports the end; a frame carried apart is promised its carriage's room as it stands,
-    // its datagrams written as they are sent.
+    // wrote what the stream takes now: held back from every sender that asks for room and from every
+    // frame lent with no promise (`Self::room_past_promises`) until the permit drops. The promise's
+    // own frames are lent without asking (`Self::tx_lend_promised`) and take the room held for them,
+    // the permit held until the last is handed over. A link that has ended promises room, as it
+    // answers room, so the send that follows reports the end; a frame carried apart is promised its
+    // carriage's room as it stands, its datagrams written as they are sent.
     #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn try_reserve_rooms_for(
@@ -3244,24 +3244,61 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // and lends the room that frees; one the stream frees none for is refused, before the session
     // numbers or writes anything of the frame. The room reserved is what the batch is sealed in,
     // so a framing whose unit grows over the batch (a serial line's) has it to grow into.
+    // Where the link promises room, a frame lent here is answered past the promises
+    // (`Self::room_past_promises`): what the session lends with no promise of its own, its KeepAlive
+    // among them, does not take the room another sender holds.
     #[inline(always)]
     pub(crate) fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        #[cfg(wz_room_promises)]
+        {
+            self.lend_past_promises(want, TxLane::of(priority))
+        }
+        #[cfg(not(wz_room_promises))]
+        {
+            self.lend_in(want, TxLane::of(priority))
+        }
+    }
+
+    // A frame whose room its sender holds a promise of (`Self::try_reserve_rooms_for`) is lent the
+    // room the promise holds, asking it of no one.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    pub(crate) fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
         self.lend_in(want, TxLane::of(priority))
     }
 
-    /// [`Self::tx_lend`] of a frame that goes in `lane`: the Close goes behind every other.
+    // [`Self::tx_lend`] of a frame with no promise of room, under the hold that asks whether the
+    // room past the promises is there.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn lend_past_promises(&self, want: usize, lane: TxLane) -> Option<TxLent> {
+        let tx = self.tx.hold();
+        if !self.room_past_promises(&tx, lane) {
+            return None;
+        }
+        self.lend_held(&tx, want, lane)
+    }
+
+    /// A frame that goes in `lane` lent as the ring has room for it, promised or not: a promise's
+    /// own frame, and the Close, which goes behind every other and ends every promise with the link.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn lend_in(&self, want: usize, lane: TxLane) -> Option<TxLent> {
         let tx = self.tx.hold();
+        self.lend_held(&tx, want, lane)
+    }
+
+    /// [`Self::lend_in`] under the hold `tx` of the send half.
+    #[inline(always)]
+    fn lend_held(&self, tx: &TxHold<'_, C>, want: usize, lane: TxLane) -> Option<TxLent> {
         let headroom = self.headroom();
         let want = self.sealed_room(want);
         if let Some(lent) = tx.region().lend_for(want, headroom, lane) {
             return Some(lent);
         }
-        if !self.owes_held(&tx) {
+        if !self.owes_held(tx) {
             return None;
         }
-        self.write_owed(&tx);
+        self.write_owed(tx);
         tx.region().lend_for(want, headroom, lane)
     }
 
@@ -7129,10 +7166,11 @@ mod tests {
 
     /// A promise of room is room the ring holds back: while the permit of one frame's promise
     /// lives, a sender that asks for room is answered past it, no room where the ring holds none
-    /// for one frame more, and a promise past the ring's room is refused; the promise's own frame,
-    /// lent without asking, takes the room promised, and the permit's drop gives the room back. The
-    /// CONTROL is the same question before the promise, answered room. Turned red by a promise that
-    /// holds nothing (`Self::room_past_promises` not asked), or one granted past the ring's room.
+    /// for one frame more, a frame lent with no promise is refused it, and a promise past the
+    /// ring's room is refused; the promise's own frame, lent under it, takes the room promised, and
+    /// the permit's drop gives the room back. The CONTROL is the same question before the promise,
+    /// answered room. Turned red by a promise that holds nothing (`Self::room_past_promises` not
+    /// asked), one granted past the ring's room, or a plain lend of the room promised.
     #[cfg(wz_room_promises)]
     #[test]
     fn a_promise_of_room_holds_it_from_every_sender_that_asks() {
@@ -7162,8 +7200,12 @@ mod tests {
             RoomAnswer::at_once(LinkRoom::Congested),
             "a sender that asks is answered past the promise"
         );
+        assert!(
+            link.tx_lend(30, Priority::DEFAULT).is_none(),
+            "a frame with no promise is lent no room past it"
+        );
         let promised = link
-            .tx_lend(30, Priority::DEFAULT)
+            .tx_lend_promised(30, Priority::DEFAULT)
             .expect("the promise's frame takes the room promised");
         link.tx_slot_abort(promised.grant.slot);
         core::mem::drop(promise);
@@ -8236,6 +8278,71 @@ mod tests {
                 "written in the order they were sent: {wire:?}"
             );
             assert!(at(&keys[owed - 1]) < at("home/next"), "then the next");
+        }
+
+        /// A KeepAlive takes none of the room a promise holds: on a stream that takes nothing, the
+        /// session promises every frame its link's ring holds, and its KeepAlive, lent with no
+        /// promise, finds no room past them and is owed; each Push sent under its promise is lent
+        /// the room promised and reaches the stream once it takes bytes. The CONTROL is the ring's
+        /// promise, held. Turned red by a KeepAlive lent the room a promise holds (the link's plain
+        /// lend not answered past the promises), which leaves the last Push promised without it.
+        #[cfg(all(wz_room_promises, feature = "transport-keepalive"))]
+        #[test]
+        fn a_keep_alive_takes_none_of_the_room_a_promise_holds() {
+            use wz_session_core::network_message::NetworkMessage;
+            use wz_session_core::send_wire_error::SendWireError;
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).full.set(true);
+            let mut promises = std::vec::Vec::new();
+            for _ in 0..16 {
+                match actions.try_reserve_wire_frames(true, Priority::DEFAULT, 1) {
+                    Ok(Some(room)) => promises.push(room),
+                    Ok(None) => break,
+                    Err(error) => panic!("an established session promises: {error:?}"),
+                }
+            }
+            assert!(
+                !promises.is_empty() && promises.iter().all(|room| room.is_held()),
+                "CONTROL: the ring promises its room, held"
+            );
+            let keep_alive = actions.send_keep_alive();
+            let keys: std::vec::Vec<std::string::String> = (0..promises.len())
+                .map(|n| std::format!("home/p{n:02}"))
+                .collect();
+            for (key, room) in keys.iter().zip(promises) {
+                let push = wz_session_core::push_build::build_push_literal(key, b"P")
+                    .expect("a push of a literal key");
+                assert_eq!(
+                    actions.send_network_message_reserved_chain(
+                        NetworkMessage::Push(std::boxed::Box::new(push)),
+                        true,
+                        false,
+                        Priority::DEFAULT,
+                        room,
+                    ),
+                    Ok(()),
+                    "{key} is sent under its promise"
+                );
+            }
+            pipe(&link).full.set(false);
+            actions
+                .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
+                .expect("a stream that takes bytes is written");
+            let wire = pipe(&link).writes.borrow().concat();
+            let has = |key: &str| wire.windows(key.len()).any(|bytes| bytes == key.as_bytes());
+            assert!(
+                keys.iter().all(|key| has(key)),
+                "every Push promised reached the stream: {wire:?}"
+            );
+            assert_eq!(
+                keep_alive,
+                Err(SendWireError::NoRoom),
+                "the KeepAlive found no room past the promises"
+            );
         }
 
         /// A blocking message on a stream that takes no more bytes is owed whole and its send

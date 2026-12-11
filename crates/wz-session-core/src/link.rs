@@ -1570,6 +1570,19 @@ pub trait BoxedLinkDriver {
         TxLent::of(self, self.tx_slot_acquire(want, priority)?)
     }
 
+    /// [`Self::tx_lend`] of a frame whose room its sender holds a promise of
+    /// ([`Self::try_reserve_rooms_for`]), asked under that promise: a link whose promises hold
+    /// room back from its other lends lends it here, and answers [`Self::tx_lend`], which every
+    /// other frame of the session is lent by, its KeepAlive among them, past the room promised.
+    ///
+    /// The default is [`Self::tx_lend`]: a link whose promises are trivial has no room held back.
+    /// A driver that WRAPS another must forward this, or a promised frame behind the wrapper is
+    /// lent past its own promise and refused.
+    #[cfg(feature = "room-promises")]
+    fn tx_lend_promised(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
+    }
+
     /// Send `len` bytes of a granted slot, starting `start` bytes in (the
     /// headroom the grant named, where the frame begins): the bytes the session
     /// wrote, however far short of the `want` the slot was asked for. Take the slot: it
