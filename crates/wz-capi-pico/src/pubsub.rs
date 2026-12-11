@@ -2098,13 +2098,15 @@ impl PlainPublisher {
         // One read of the word, so the write is sent wholly with the settings before a change or
         // wholly with those after it.
         #[cfg(feature = "publisher-settings")]
-        let Sends { bits, retry } = self.sends(engine);
+        let sends = self.sends(engine);
+        #[cfg(feature = "publisher-settings")]
+        let bits = sends.bits;
         #[cfg(not(feature = "publisher-settings"))]
         let bits = self.bits();
         bits.levels().apply(opts);
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(all(feature = "publisher-settings", feature = "publish-retry"))]
         {
-            opts.admission_retry = opts.admission_retry.or(retry);
+            opts.admission_retry = opts.admission_retry.or(sends.retry);
         }
         if opts.encoding.is_none() {
             if let Some(encoding) = self.encoding_of(bits, engine) {
