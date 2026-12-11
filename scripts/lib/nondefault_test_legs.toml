@@ -1926,6 +1926,15 @@
 # to every address listed at the host's addresses but loopback, and a closed session's none.
 "wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
 "wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
+
+# A session's own delivery on a build of one thread and no key-matching listener (`-default`,
+# `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
+# tests compiled in that form, whose imports no default feature then keeps in use.
+"wz-capi-coop:tests::local:::89862d80" = "wz-capi-coop|hook|tests::local::|"
+"wz-capi-coop:tests::local:::89862d80 -default" = ""
+"wz-capi-coop:tests::local:::89862d80 local-subscriber" = ""
+"wz-capi-coop:tests::local:::89862d80 std" = ""
+
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb" = "wz-capi-coop|hook|tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer|"
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb local-subscriber" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb transport-shm" = ""
@@ -2070,6 +2079,14 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# A publish addressed to a set of nodes on a build whose session hands its own subscribers
+# nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
+"wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::4276d381 listen" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 publish-targets" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 query" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.

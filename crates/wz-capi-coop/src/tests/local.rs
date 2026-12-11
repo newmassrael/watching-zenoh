@@ -12,7 +12,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "key-matching-listener")]
 use wz_capi_port::FilteredPut;
 use wz_capi_port::{EntityRow, FanoutError, FilterPlane, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;

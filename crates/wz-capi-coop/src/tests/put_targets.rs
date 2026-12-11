@@ -21,11 +21,17 @@ use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleRef;
 
 use super::config_zid;
+// The listener hands its own subscribers its puts where the build carries that delivery, and the
+// tests read its own leg only there.
+#[cfg(feature = "local-subscriber")]
+use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
 use super::sim::{
     each_seed, end_stream_beside, room_again, turn_beside, HandedSession, IpEngine, Sim,
     SESSION_HOST,
 };
+#[cfg(not(feature = "local-subscriber"))]
+use crate::engine::resolve_policy as listener_policy;
 use crate::EngineHold;
 
 /// A subscriber on `key` of `session` that takes every locality, and how many samples it heard.
@@ -97,7 +103,7 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
             &sim,
             SESSION_HOST,
             |config| config.max_faces = 2,
-            super::delivering_locally,
+            listener_policy,
         );
         let listener = sim.hand(engine);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
@@ -236,7 +242,7 @@ impl TwoClients {
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.batching = false;
             },
-            super::delivering_locally,
+            listener_policy,
         );
         let listener = sim.hand(engine);
         let clients = [

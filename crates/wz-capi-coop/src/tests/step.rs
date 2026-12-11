@@ -20,7 +20,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
-use super::{CatchAll, Command, ROUTER_ZID};
+#[cfg(feature = "threads")]
+use super::Command;
+use super::{CatchAll, ROUTER_ZID};
 use crate::CoopConfig;
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
