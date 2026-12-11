@@ -2062,12 +2062,15 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 
 # The atomics a core has none of, for the modules that choose them by the target and not by the
 # `no_std` profile (`round`, `query_plane`, `session_tables`), as `wz-runtime-coop`'s `atomic`
-# does: `AtomicU64` where the core has no 64-bit atomic (`thumbv7em`), and `AtomicU32` where it
-# has no compare-and-swap (`thumbv6m`, which has no 64-bit atomic either). The declaration of the
-# optional one above; an image on such a core links the `critical_section` impl, as it does for
+# does: `AtomicU32` and `AtomicUsize` where the core has no compare-and-swap (`thumbv6m`), from
+# portable-atomic, the declaration of the optional one above. The 64-bit word where the core has
+# none (`thumbv7em`, `thumbv7m`) is `src/atomic64.rs`'s, one critical section an access, and not
+# portable-atomic's, which on a core with a 32-bit compare-and-swap is a sequence lock of a static
+# table of them. An image on such a core links the `critical_section` impl, as it does for
 # `wz-runtime-coop`'s.
 [target.'cfg(not(target_has_atomic = "64"))'.dependencies]
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
+critical-section = "1"
 
 # The family numbers of a POSIX host's address calls (`host-address-text`), which differ by host.
 # Optional, and pulled by that feature alone; already in the graph (the pico ABI's host layer).
@@ -2087,6 +2090,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The section the tests run the 64-bit word of a core with no 64-bit atomic under
+# (`atomic64::Sectioned`): critical-section's own over the host's lock.
+critical-section = { version = "1", features = ["std"] }
 # The matcher's count of its walks, which the tests of the registries read to tell an answer from
 # the keys' facts from a walk.
 wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, features = ["walk-count"] }

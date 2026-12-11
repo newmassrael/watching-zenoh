@@ -46,11 +46,11 @@
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
-// Chosen by what the target has: `portable-atomic`'s on a core with no 64-bit atomic.
+// Chosen by what the target has: `atomic64`'s on a core with no 64-bit atomic.
+#[cfg(not(target_has_atomic = "64"))]
+use crate::atomic64::AtomicU64;
 #[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
-#[cfg(not(target_has_atomic = "64"))]
-use portable_atomic::AtomicU64;
 
 use crate::bounded::{BoundedVec, Static};
 use crate::caps;

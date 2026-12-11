@@ -18,6 +18,10 @@ pub(crate) use wz_host_sync::atomic::*;
 pub(crate) mod portable {
     #[cfg(not(feature = "model"))]
     pub(crate) use portable_atomic::*;
+    // The 64-bit word is the session core's, one critical section an access on a core with no
+    // 64-bit atomic, where portable-atomic's is a sequence lock of a static table of them.
+    #[cfg(not(feature = "model"))]
+    pub(crate) use wz_session_core::atomic64::AtomicU64;
 
     #[cfg(feature = "model")]
     pub(crate) use wz_host_sync::atomic::*;

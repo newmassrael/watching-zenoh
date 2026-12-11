@@ -287,9 +287,9 @@ pub mod byte_cells;
 pub mod chunks;
 
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
-// (`counter` on a core without compare-and-swap) or where the `no_std` profile chooses it
-// (`interval_meter`, `session_actions`). Documented in its own `//!`.
-#[cfg(any(feature = "no_std", not(target_has_atomic = "ptr")))]
+// (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
+// Documented in its own `//!`.
+#[cfg(not(target_has_atomic = "ptr"))]
 mod atomic_update;
 
 // Witnesses: counts that rise and are read from any thread, each an atomic with `Relaxed` ordering.
@@ -658,8 +658,8 @@ pub mod epoch;
 pub mod event_ring;
 
 // The Hybrid Logical Clock arithmetic over the `epoch` port. The word is 64 bits, so the module
-// exists where the target has a 64-bit atomic or the `no_std` feature brings `portable-atomic` to
-// provide one (the same split `session_actions` makes); a bare cross-compile of the crate for a
+// exists where the target has a 64-bit atomic or the `no_std` profile takes the word of
+// `atomic64` (the same split `session_actions` makes); a bare cross-compile of the crate for a
 // core with neither (`thumbv7em`, `thumbv6m`) does not carry it.
 #[cfg(any(target_has_atomic = "64", feature = "no_std"))]
 pub mod hlc;
@@ -689,8 +689,8 @@ mod feature_bits_generated;
 
 // The message counter of a receive path that runs on several threads: the same rules as
 // `resource_snapshot::MessageStats`, in atomics. Its counts and its latest-message word are 64 bits,
-// so it exists where the target has a 64-bit atomic or the `no_std` feature brings
-// `portable-atomic` to provide one, as `hlc` does. Documented in its own `//!`.
+// so it exists where the target has a 64-bit atomic or the `no_std` profile takes the word of
+// `atomic64`, as `hlc` does. Documented in its own `//!`.
 #[cfg(any(target_has_atomic = "64", feature = "no_std"))]
 pub mod interval_meter;
 
@@ -1460,6 +1460,10 @@ pub mod send_gate;
 // The flags and words a session's holders write without a lock, as an atomic or as a cell,
 // whichever the runtime's concurrency asks for. Unconditional, no_std and no_alloc.
 pub mod runtime_cell;
+
+// The 64-bit atomic word of every target, the core's or one critical section an access where the
+// target has none. Unconditional, no_std and no_alloc. Documented in its own `//!`.
+pub mod atomic64;
 
 // A face's link held by value in its row, the generational handle every other holder keeps on it,
 // and the row whose resolves count their holds where the holders share no lock. Unconditional,

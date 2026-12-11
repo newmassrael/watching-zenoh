@@ -690,6 +690,7 @@ version = "0.1.0"
 name = "wz-session-core"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "heapless",
  "hmac",
  "portable-atomic",
