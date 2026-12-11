@@ -11,10 +11,10 @@ written down by hand: it is derived from the DLL's crate closure, by the definit
 that is asked (`--at`), so the lanes move with the commit that defines them.
 
     dll_lanes.py --lanes [--at REV]
-    dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]
+    dll_lanes.py --reds SHA [SHA ...] [--at REV | --lane ID ...] [--repo OWNER/NAME]
     dll_lanes.py --pick PINNED CANDIDATE [CANDIDATE ...] [--at REV] [--repo OWNER/NAME]
-    dll_lanes.py --judge SHA --tree DIR [--again] [--no-wait] [--repo OWNER/NAME]
-    dll_lanes.py --judge SHA --plan
+    dll_lanes.py --judge SHA --tree DIR [--lane ID ...] [--again] [--no-wait] [--repo OWNER/NAME]
+    dll_lanes.py --judge SHA --plan [--lane ID ...]
     dll_lanes.py --follow PINNED --tree DIR [--again] [--no-wait] [--repo OWNER/NAME]
     dll_lanes.py --key REV
     dll_lanes.py --check
@@ -127,6 +127,11 @@ ci` call as `scripts/postsubmit.sh` makes it (every unit runs, whatever fails), 
 receipt with the call's log (`postsubmit.record`), and prints the line of `--reds`. `--plan` says how
 many would run, which, and the time bx's timings give them, and runs nothing. A unit the fleet did
 not measure twice is not run again for six hours unless `--again` asks (`UNMEASURED_RUNS`).
+
+`--lane ID` (once for each lane) asks of those lanes of the commit in place of the DLL's, whatever
+hosted run judges them there (a nightly lane's units are judged and read as any other's): the same
+units, receipts and fleet, so a consumer that judges a lane of wz needs no judge of its own. A name
+the commit's lane declaration does not hold is refused (`named_lanes`).
 
 `--follow` is a pinning service's one command: it fetches main, judges its tip and the pinned
 commit, and prints what `--pick` of the two prints. Once the pinned commit is judged, a call runs
@@ -500,6 +505,46 @@ def undeclared(tree, rev: str, decl_path: str) -> str | None:
     return None
 
 
+#: What a lane is named by on the command line (`--lane`): a dispatch id of its declaration.
+LANE_ID = re.compile(r"[A-Za-z0-9]+")
+
+
+def show(root: Path, rev: str, path: str) -> str | None:
+    """The text of `path` at the commit `rev`; None when the commit holds no such file."""
+    proc = subprocess.run(["git", "-C", str(root), "show", f"{rev}:{path}"], capture_output=True, text=True,
+                          env=_git_env())
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def named_lanes(root: Path, rev: str, lanes: list[str]) -> dict:
+    """The derivation `--lane` reads in place of the DLL's (`derive`): the lanes `lanes` of the
+    commit `rev`, each with the steps of every hosted workflow that runs it (`lane_steps` of
+    `lane_verdicts.WORKFLOWS`), so a
+    lane of the nightly runs is named with its job as one of the push run is. Refused: a commit with
+    no lane declaration, and a name its declaration does not hold."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lane_decl  # noqa: E402
+    import lane_verdicts  # noqa: E402
+    import yaml  # noqa: E402
+
+    text = show(root, rev, lane_decl.DECL_PATH)
+    if text is None:
+        raise Refusal(f"{rev[:12]} predates the lane declaration ({lane_decl.DECL_PATH}): it names no lane")
+    declared = lane_decl.ids(text)
+    unknown = [lane for lane in lanes if lane not in declared]
+    if unknown:
+        raise Refusal(f"lane(s) {', '.join(unknown)} of --lane are not declared at {rev[:12]} ({lane_decl.DECL_PATH})")
+    steps: dict[str, list[list]] = {}
+    for name in lane_verdicts.WORKFLOWS:
+        workflow = show(root, rev, f".github/workflows/{name}")
+        if workflow is None:
+            continue
+        for lane, entries in lane_steps(lane_verdicts.units(name, yaml.safe_load(workflow))).items():
+            if lane in lanes:
+                steps.setdefault(lane, []).extend(entries)
+    return {"schema": SCHEMA, "at": rev, "lanes": list(dict.fromkeys(lanes)), "units": steps}
+
+
 def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
     """The line of a commit (module docstring): the DLL lanes of the definition `derived`, and what
     the receipts say of each of `units` (`units_at`). A lane no unit of the commit runs is not owed
@@ -737,14 +782,14 @@ def to_run(units: list[dict], now_ns: int, again: bool = False) -> tuple[list[di
     return [u for u in asked if u not in wait], wait
 
 
-def plan_said(sha: str, units: list[dict], run: list[dict], wait: list[dict]) -> list[str]:
-    """What `--judge --plan` prints: the DLL's units at a commit, those to run by name, and the
-    time bx's timings give them (`unit_times`)."""
+def plan_said(sha: str, units: list[dict], run: list[dict], wait: list[dict], of: str = "the DLL's lanes") -> list[str]:
+    """What `--judge --plan` prints: the units of the lanes `of` names at a commit, those to run
+    by name, and the time bx's timings give them (`unit_times`)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import unit_times  # noqa: E402
 
     stood = [u["stands"] for u in units]
-    out = [f"dll-lanes: judge {sha[:12]}: {len(units)} unit(s) of the DLL's lanes: {stood.count('pass')} passed, "
+    out = [f"dll-lanes: judge {sha[:12]}: {len(units)} unit(s) of {of}: {stood.count('pass')} passed, "
            f"{stood.count('fail') + stood.count('flaky')} red, {len(run)} to run"]
     if wait:
         out.append("dll-lanes: not run again yet, not measured twice: " + " ".join(u["unit"] for u in wait))
@@ -852,13 +897,14 @@ def run_units(root: Path, tree: Path, sha: str, lanes: list[str], run: list[dict
 
 def judge(sha: str, read: Callable[[str], tuple[dict, list[dict]]],
           run: Callable[[str, list[str], list[dict]], None] | None, again: bool = False,
-          say: Callable[[str], None] = lambda _line: None, now_ns: Callable[[], int] = time.time_ns) -> tuple[dict, int]:
+          say: Callable[[str], None] = lambda _line: None, now_ns: Callable[[], int] = time.time_ns,
+          of: str = "the DLL's lanes") -> tuple[dict, int]:
     """`--judge`: the units of `sha` no receipt judges run (`run(sha, lanes, units)`, None to run none),
     and (its line then, how many were to run). A run that cannot be made is said, and its units
     stay not judged."""
     line, units = read(sha)
     todo, wait = to_run(units, now_ns(), again)
-    for text in plan_said(sha, units, todo, wait):
+    for text in plan_said(sha, units, todo, wait, of):
         say(text)
     if todo and run is not None:
         try:
@@ -1725,6 +1771,53 @@ def selftest() -> int:
                                "predates": reason})
     expect("the reader's hash moves with any module of it", len(reader_hash(running_lib())) == 64)
 
+    # A lane named by `--lane` is read of the commit's own declaration and of every hosted workflow:
+    # red if a nightly lane's job is lost, a lane the declaration does not hold is judged, a lane
+    # not asked is taken in, or a commit without a declaration is read as naming none.
+    def step(name: str, lane: str) -> dict:
+        return {"name": name, "run": f"bash scripts/run-ci.sh --layer {lane}"}
+
+    with git_tree.Fixture() as fx:
+        bare = fx.commit({"a.txt": "a\n"})
+        at = fx.commit({
+            "scripts/lib/lanes.toml": 'schema = "wz-lanes/6"\n[[lane]]\nid = "FM"\n[[lane]]\nid = "C1"\n'
+                                      '[[lane]]\nid = "Q"\n',
+            ".github/workflows/ci.yml": json.dumps({"jobs": {"clippy": {"steps": [step("Layer C1", "C1")]},
+                                                             "q": {"steps": [step("Layer Q", "Q")]}}}),
+            ".github/workflows/nightly.yml": json.dumps({"jobs": {"formal-models": {
+                "name": "formal models", "strategy": {"matrix": {"shard": [0, 1, 2]}},
+                "steps": [step("Layer FM", "FM")]}}})})
+        named_ = named_lanes(fx.root, at, ["FM", "C1", "FM"])
+        expect("the named lanes, each once, with the job of the workflow that runs it",
+               named_["lanes"] == ["FM", "C1"] and set(named_["units"]) == {"FM", "C1"}
+               and {s[0] for s in named_["units"]["FM"]} == {"formal models (0)", "formal models (1)",
+                                                             "formal models (2)"}
+               and named_["units"]["C1"] == [["clippy", "Layer C1", False]], named_)
+        line = verdict_line(at, at, named_, [unit("FM", "pass", name="FM:shard-0-of-3"),
+                                             unit("Q", "fail")])
+        expect("a named nightly lane is judged by its receipts, and a lane not named counts nothing",
+               line["lanes"] == ["FM", "C1"] and not line["reds"]
+               and [u["lane"] for u in line["unjudged"]] == ["C1"] and "formal models (1)" in line["jobs"], line)
+        for rev, lanes, says in [(at, ["FM", "Z9"], "Z9 of --lane are not declared"),
+                                 (bare, ["FM"], "predates the lane declaration")]:
+            try:
+                named_lanes(fx.root, rev, lanes)
+                refused = ""
+            except Refusal as err:
+                refused = str(err)
+            expect(f"--lane refuses {lanes} at {rev[:7]}", says in refused, refused)
+    expect("--judge --plan names the lanes it plans",
+           "unit(s) of lane(s) FM:" in plan_said(sha, [], [], [], "lane(s) FM")[0],
+           plan_said(sha, [], [], [], "lane(s) FM"))
+    for argv, says in [(["--lanes", "--lane", "FM"], "--lane names the lanes"),
+                       (["--reds", sha, "--lane", "FM", "--at", "HEAD"], "--at the DLL's of another"),
+                       (["--judge", sha, "--plan", "--lane", "F-M"], "not 'F-M'")]:
+        err_out = io.StringIO()
+        with contextlib.redirect_stderr(err_out):
+            status = main(argv)
+        expect(f"{argv} is a usage error", status == USAGE and says in err_out.getvalue(),
+               (status, err_out.getvalue()))
+
     # What a fork of a derivation asks is asked by the derivation. Red if a fork's read, or its open
     # of a file of the tree, is kept in that fork alone.
     with git_tree.Fixture() as fx:
@@ -1835,6 +1928,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--tree", metavar="DIR")
     ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--lane", metavar="ID", action="append", default=[])
     ap.add_argument("--again", action="store_true")
     ap.add_argument("--no-wait", action="store_true")
     ap.add_argument("--root", metavar="DIR", help=argparse.SUPPRESS)
@@ -1855,6 +1949,13 @@ def main(argv: list[str]) -> int:
 
                 tool_memory.die_with_parent(args.parent)
             return part(args)
+        if args.lane and not (args.judge or args.reds):
+            raise Refusal("--lane names the lanes --judge and --reds ask of, in place of the DLL's")
+        if args.lane and args.at:
+            raise Refusal("--lane reads the named lanes of each commit asked, and --at the DLL's of another")
+        bad = [lane for lane in args.lane if not LANE_ID.fullmatch(lane)]
+        if bad:
+            raise Refusal(f"--lane takes a lane's dispatch id (letters and digits), not {', '.join(map(repr, bad))}")
         root = checkout_root(Path.cwd())
         if args.check:
             return check(root)
@@ -1905,7 +2006,14 @@ def answer(root: Path, args: argparse.Namespace) -> int:
     """`--reds`, `--pick`, `--judge` and `--follow`: what the receipts say, the last two after running
     what they do not."""
     spent: dict[str, tuple[float, float]] = {}
-    read = reader(root, commit_of(root, args.at) if args.at else None, spent=spent)
+    if args.lane:
+        def derive_named(root_: Path, rev: str, _memo: dict) -> dict:
+            return named_lanes(root_, rev, args.lane)
+
+        read = reader(root, None, derive_named, spent=spent)
+    else:
+        read = reader(root, commit_of(root, args.at) if args.at else None, spent=spent)
+    of = f"lane(s) {', '.join(dict.fromkeys(args.lane))}" if args.lane else "the DLL's lanes"
     signal_of = hosted_runs(root, args.repo)
 
     def note(text: str) -> None:
@@ -1947,7 +2055,7 @@ def answer(root: Path, args: argparse.Namespace) -> int:
     lock = common_dir(root) / RECEIPTS_DIR / JUDGE_LOCK
     with contextlib.nullcontext() if args.plan else judging(lock, not args.no_wait):
         for sha in dict.fromkeys([*candidates, pinned]):
-            lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note)
+            lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
             missing += todo if args.plan else unjudged_count(lines[sha])
     if args.follow:
         chosen = pick([lines[pinned], *(lines[sha] for sha in candidates)], pinned, candidates, say=told)
