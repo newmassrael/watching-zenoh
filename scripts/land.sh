@@ -43,9 +43,9 @@
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
 #      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`);
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
-#      (`docs/rounds/pending/`, `round_descriptor.py write`, which refuses what the
+#      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
-#      white space) and commits it; an item the queue returns keeps that commit, and
+#      white space) and, after step 2, commits it; an item the queue returns keeps that commit, and
 #      `bash scripts/land.sh --commit <sha>`, with no round, lands it again (step 2 refuses a new round beside a
 #      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
 #      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
@@ -354,6 +354,44 @@ step_end fetch "$step_rc"
 [[ $step_rc -eq 0 ]] || exit "$step_rc"
 main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 
+# The round's descriptor is written first, and validated beside the preflight: the hook of its
+# commit validates the state that commit makes, which takes most of that commit's time, and
+# validate_once.py there replays the pass this call records. The state is the index with the file in
+# it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
+# records nothing, and the hook runs its own and says why.
+descriptor=""
+validating=""
+validated_index=""
+# shellcheck disable=SC2317,SC2329 # called by the trap
+descriptor_undone() {
+    # The validator reads the file, and a pass it records has to be of a tree that held it.
+    [[ -z "$validating" ]] || wait "$validating" || true
+    [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
+    if [[ -n "$descriptor" ]] && ! git ls-files --error-unmatch -- "$descriptor" >/dev/null 2>&1; then
+        rm -f -- "$descriptor"
+    fi
+}
+trap descriptor_undone EXIT
+if [[ ${#ledger_args[@]} -gt 0 ]]; then
+    # Named by when and on what it was written, so two sessions' descriptors never share
+    # a name and the integrator files them in the order they were made.
+    descriptor="docs/rounds/pending/$(date -u +%Y%m%dT%H%M%SZ)-${named:0:12}.toml"
+    step_rc=0
+    step_begin
+    python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}" || step_rc=$?
+    step_end descriptor "$step_rc"
+    if [[ $step_rc -ne 0 ]]; then
+        echo "land: the ledger arguments are not a round (the line above says why)" >&2
+        exit 1
+    fi
+    validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
+    if cp -- "$(git rev-parse --git-path index)" "$validated_index" \
+        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor"; then
+        GIT_INDEX_FILE="$validated_index" python3 -I scripts/lib/validate_once.py >/dev/null 2>&1 &
+        validating=$!
+    fi
+fi
+
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
@@ -383,21 +421,11 @@ if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
     exit 1
 fi
 submitted="$named"
-if [[ ${#ledger_args[@]} -gt 0 ]]; then
-    # Named by when and on what it was written, so two sessions' descriptors never share
-    # a name and the integrator files them in the order they were made.
-    descriptor="docs/rounds/pending/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).toml"
-    step_rc=0
-    step_begin
-    python3 -I scripts/lib/round_descriptor.py write "$descriptor" "${ledger_args[@]}" || step_rc=$?
-    step_end descriptor "$step_rc"
-    if [[ $step_rc -ne 0 ]]; then
-        echo "land: the ledger arguments are not a round (the line above says why)" >&2
-        exit 1
-    fi
+if [[ -n "$descriptor" ]]; then
     git add -- "$descriptor"
     step_rc=0
     step_begin
+    [[ -z "$validating" ]] || wait "$validating" || true
     printf '%s\n' "docs: Carry the ledger round of this landing" \
         | git commit -q -F - -- "$descriptor" || step_rc=$?
     step_end descriptor-commit "$step_rc"

@@ -799,7 +799,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         for key, value in (("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false"), ("gc.auto", "0")):
             git(root, "config", key, value)
         git(root, "remote", "add", REMOTE, str(root))
-        (root / "scripts").symlink_to(REPO_ROOT / "scripts")
+        # A copy: a state with a link out of the tree is one no validation is recorded of.
+        shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -821,7 +822,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             (tools / name).write_text(f"{name}\n", encoding="utf-8")
             told += [f"--{name}-file", str(tools / name)]
         told = ["--", *told, "--impact", "a/b"]
-        env = {**clean_env(), **FIXTURE_COMMIT_ENV, "PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '')}"}
+        env = {**clean_env(), **FIXTURE_COMMIT_ENV, "WZ_VALIDATE_CACHE": str(tools / "passes"), "PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '')}"}
 
         def land(at: str, *args: str) -> tuple[int, str, list[str], str]:
             """land.sh in the folder at `at`: its status, its words, what it submitted, HEAD after."""
@@ -863,7 +864,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "preflight", "descriptor", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -882,7 +883,36 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, _ = land(own, "--commit", own, *told)
         expect("land.sh: a folder moved by the round's commit submits nothing",
                rc == 1 and took == [] and "not on the commit named" in said, (rc, said))
+        hook.unlink()
+        # The validator the hook of the round's commit runs, as .githooks/pre-commit ends in it.
+        ran = tools / "validated"
+        cli = tools / "mnemosyne-cli"
+        cli.write_text(f'#!/bin/sh\nls docs/rounds/pending >>"{ran}"\necho "T1 orphan total=0"\n', encoding="utf-8")
+        hook = tools / "pre-commit"
+        hook.write_text("#!/bin/sh\nexec python3 -I scripts/lib/validate_once.py\n", encoding="utf-8")
+        for program in (cli, hook):
+            program.chmod(0o755)
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when what is validated beside the preflight is not the state the commit makes.
+        expect("land.sh: the hook of the round's commit replays the pass made beside the preflight",
+               rc == 0 and took == [after] and "this state passed before" in said
+               and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
+        cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
+        ran.unlink()
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a validation that failed beside the preflight is not made again by the hook.
+        expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
+               rc == 1 and took == [] and "a new orphan" in said
+               and len(ran.read_text(encoding="utf-8").splitlines()) == 2, (rc, said))
+        cli.unlink()
+        hook.unlink()
         git(root, "config", "core.hooksPath", "/dev/null")
+        git(root, "reset", "-q", "--hard", queued)
+        rc, said, took, after = land(queued, "--commit", queued, *told)
+        # Red when a refused item leaves its round's descriptor in the folder.
+        expect("land.sh: a refused round leaves no descriptor and nothing staged",
+               rc == 1 and not _text(root, "status", "--porcelain", "--", "docs").strip()
+               and not list((root / ".git").glob("wz-land-index.*")), _text(root, "status", "--porcelain"))
         (tools / "queue.json").write_text("not the queue", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
         expect("land.sh: an item is not submitted past a queue that was not read", rc == 1 and took == [], (rc, said))
