@@ -132,6 +132,7 @@ capabilities! {
     127 "peer-slots"
     128 "query-request-id"
     129 "config-plan"
+    130 "handshake-sieve"
 }
 
 retired_capabilities! {

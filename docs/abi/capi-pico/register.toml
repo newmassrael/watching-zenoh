@@ -944,6 +944,19 @@ the retry of zext_publisher_put does. None as a publisher is declared. A program
 hands a shorter struct, whose stated does not name it, and leaves it as it is.
 '''
 
+[[revision]]
+revision = 58
+major = 1
+records = ["handshake-sieve"]
+summary = '''
+A handshake message longer than a stream link's buffer read through (the handshake-sieve
+capability): the extensions the session does not run are passed over as their bytes arrive, so an
+extension of a later release or the authentication of credentials this session does not hold opens
+the link, as zenoh reads it. Off, as in the zenoh-pico preset, such a message ends the link, as
+zenoh-pico refuses a handshake message longer than its batch. No door and no layout changes; the
+release profiles turn it on.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2062,3 +2075,8 @@ since = 53
 id = 129
 name = "config-plan"
 since = 56
+
+[[capability]]
+id = 130
+name = "handshake-sieve"
+since = 58

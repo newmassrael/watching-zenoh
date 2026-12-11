@@ -9512,6 +9512,61 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5261": {
+      "decision_summary": "A sieve walks one way over every table, and a place is taken after the session in one lock: 2,009 and 2,018 fewer bytes in the two coop rows.",
+      "changes_bullets": [
+        "docs(size): Take sieve-W into the sizemisc lane.",
+        "feat(runtime-coop): Put the handshake sieve behind a capability.",
+        "docs(size): Tie ltx-S5 to tokio-T9 and take img-S12.",
+        "feat(gates): Measure a size case at another level on both sides.",
+        "fix(capi-coop): Take the session before a place in one lock.",
+        "docs(size): Record sieve-W's measured bytes.",
+        "docs(census): Place the keyed send place in the logic census.",
+        "docs(size): Take e2d-T2-3 to T2-5 into the sizemisc lane.",
+        "refactor(coop): Hold a placed link's session and facts as fields.",
+        "docs(size): Record e2d-T2-3's measured bytes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5262": {
+      "decision_summary": "A lane that finds one leg red runs the legs after it, so one run names every red.",
+      "changes_bullets": [
+        "fix(ci): Run every leg a lane can, past a red or an absent need.",
+        "fix(verify): Refuse an early ledger close and a loop that stops."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5263": {
+      "decision_summary": "A test of a write that states its reach says what the product answers in a build without the local halves.",
+      "changes_bullets": [
+        "fix(session-core): Expect a write to the peers held back by their half."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
