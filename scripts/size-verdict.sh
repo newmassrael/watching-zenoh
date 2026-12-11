@@ -132,8 +132,8 @@ fi
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"
 
-# measured_in_base_wt <commit> <what>: its receipts, built in the base worktree under the machine's
-# lock when one is missing.
+# measured_in_base_wt <commit> <what>: its receipts, built in the base worktree under that worktree's
+# lock when one is missing, so two base worktrees are read side by side.
 measured_in_base_wt() {
     local rev="$1" what="$2" tree missing=0 c
     tree="$(git rev-parse "$rev^{tree}")"
@@ -141,7 +141,7 @@ measured_in_base_wt() {
     [ "$missing" -eq 1 ] || return 0
     [ -d "$BASE_WT" ] || die "no base worktree at $BASE_WT (make it once: bx-wt new size-base)"
     mkdir -p "$RECEIPTS"
-    exec 9>"$RECEIPTS/base.lock"
+    exec 9>"$RECEIPTS/base.$(basename "$BASE_WT").lock"
     flock 9
     git -C "$BASE_WT" checkout -q --detach "$rev" || die "could not move $BASE_WT to $rev"
     (cd "$MAIN_CHECKOUT" && bx-wt submodules "$BASE_WT" >/dev/null) \
