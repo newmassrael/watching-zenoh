@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a declared build failure before the pairs, declare the upstream multi-queryable test defect on Windows, and point Layer Zpu at the declarations.
+'''
+changes = '''
+- fix(pico-upstream): Read a declared build failure before the pairs.
+- fix(pico-upstream): Declare the multi-queryable test on Windows.
+- docs(run-ci): Point Layer Zpu at the declarations, not a copy.
+'''
+verification = '''
+- pico_upstream_programs.py --selftest 233/233 rc 0; bash -n scripts/run-ci.sh rc 0 (comment-only change); 14 static gates rc 0 by the agent.
+'''
+carry = '''
+- None.
+'''
