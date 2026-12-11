@@ -398,7 +398,7 @@ impl Endpoint<'_, '_> {
         if asked.has(Receiving::ANSWER_END) {
             let result = match end_word_of(state) {
                 Some(EndWord::There) => Some(accepted),
-                Some(EndWord::NotThere) => Some(self.plan.refused.unwrap_or(0)),
+                Some(EndWord::NotThere) => self.plan.result(OfferResult::NotHeld),
                 None => None,
             };
             if let Some(result) = result {
@@ -795,9 +795,10 @@ impl Endpoint<'_, '_> {
             // Under the name of the message a place holds, whose pieces were another's and were
             // not kept: that one is not there.
             None if self.renamed_place_of(message) => {
-                let reply = self.reply_to(message, from, Class::EndAnswer);
-                let result = self.plan.refused.unwrap_or(0);
-                self.reply(Reply { result, ..reply });
+                if let Some(result) = self.plan.result(OfferResult::NotHeld) {
+                    let reply = self.reply_to(message, from, Class::EndAnswer);
+                    self.reply(Reply { result, ..reply });
+                }
             }
             // A transfer this side has let go of, or never held: there is nothing more to say of
             // it, so its sender may end it as done.

@@ -37,7 +37,7 @@ const ASKED: &str = r#"{"name":"asked","transfer":{
             "piece":{"roles":{"id":"id","index":"at","last":"end"}}}}},
     "pieces":{"size":"first","order":"strict"},
     "id":{"lsb":0,"width":4},
-    "results":{"accepted":1,"busy":2,"no_room":3},
+    "results":{"accepted":1,"busy":2,"no_room":3,"not_held":9},
     "reasons":{"broken":7,"lease":8},
     "target":{"keys":"keys-a"},
     "total_max":1024}}"#;
@@ -637,7 +637,9 @@ fn a_gap_ends_a_transfer_in_turn() {
     assert!(net.is_over());
 }
 
-/// Of a message whose pieces may come in any order, the end says whether one is missing.
+/// Of a message whose pieces may come in any order, the end says whether one is missing, by the
+/// result the protocol names `not_held`. Turned red by the end of a failed transfer answered with
+/// any other result, which a description's order of its results would choose.
 #[test]
 fn a_gap_is_told_at_the_end_when_pieces_come_in_any_order() {
     let mut net = Net::of(&ASKED.replace("strict", "any"), 1);
@@ -645,7 +647,16 @@ fn a_gap_is_told_at_the_end_when_pieces_come_in_any_order() {
     net.send(60, &[2]);
     net.settle();
     assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+
+    // A protocol that names no `not_held` says nothing of that end, whatever else it names.
+    let unnamed = edited(ASKED, &[(r#","not_held":9"#, ""), ("strict", "any")]);
+    let mut net = Net::of(unnamed, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.run(60_000);
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Unconfirmed, Some(1))]);
 }
 
 #[test]
@@ -1604,14 +1615,14 @@ fn a_stall_of_no_time_is_refused() {
 }
 
 /// `text` whose results name every word of the table: `unsupported` 4, `invalid_size` 5 and
-/// `invalid_parameter` 6 besides `accepted` 1, `busy` 2 and `no_room` 3.
+/// `invalid_parameter` 6 besides `accepted` 1, `busy` 2, `no_room` 3 and `not_held` 9.
 fn every_result(text: &str) -> &'static str {
     edited(
         text,
         &[(
-            r#""results":{"accepted":1,"busy":2,"no_room":3}"#,
-            r#""results":{"accepted":1,"busy":2,"no_room":3,"unsupported":4,"invalid_size":5,
-                "invalid_parameter":6}"#,
+            r#""results":{"accepted":1,"busy":2,"no_room":3,"not_held":9}"#,
+            r#""results":{"accepted":1,"busy":2,"no_room":3,"not_held":9,"unsupported":4,
+                "invalid_size":5,"invalid_parameter":6}"#,
         )],
     )
 }

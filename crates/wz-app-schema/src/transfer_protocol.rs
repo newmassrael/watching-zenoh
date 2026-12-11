@@ -65,7 +65,8 @@
 //!   others are the sender's own. The whole id by default.
 //! * `results` and `reasons` call the values of those roles by name. A result is one of the
 //!   words of [`OfferResult`]: `accepted` takes the transfer, and is required with an answer;
-//!   `busy` asks to be asked again; the others refuse it, each for its own cause, and a receiver
+//!   `busy` asks to be asked again; `not_held` answers the end of a transfer whose message the
+//!   receiver does not hold whole; the others refuse it, each for its own cause, and a receiver
 //!   says none the protocol does not name. Of the `reasons`, the words of [`AbortReason`] are
 //!   those an endpoint gives a transfer up for: `broken` a message that cannot become whole, or
 //!   that the program will not take, and `lease` one that was silent, or that the program said
@@ -323,16 +324,12 @@ impl TransferProtocol {
             }
         }
         let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
-        let (accepted, busy) = (OfferResult::Accepted, OfferResult::Busy);
-        let said = [accepted, busy].map(|result| results[result as usize]);
-        let refuses = |value: &u64| !said.contains(&Some(*value));
         TransferPlan {
             classes,
             piece_size: self.piece_size,
             order: self.order,
             id_count: self.id_count,
             results,
-            refused: self.results.iter().map(|(_, value)| *value).find(refuses),
             reasons: AbortReason::ALL.map(|reason| value_called(&self.reasons, reason.word())),
             version: self.version,
             total_max: self.total_max,
@@ -797,7 +794,7 @@ fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), DocError> {
                 "`",
                 word,
                 "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
-                 \"unsupported\", \"invalid_size\" or \"invalid_parameter\""
+                 \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\""
             ]));
         }
     }

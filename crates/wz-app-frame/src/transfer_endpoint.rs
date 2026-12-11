@@ -21,6 +21,14 @@
 //! more now tries later. What is said of a transfer goes before the pieces, and the pieces of
 //! several messages take turns.
 //!
+//! # A transfer let go of
+//!
+//! An end or an abort of a transfer the node holds no place for, or sends no more, is answered as
+//! done: the node has nothing more to say of it. An end under the name of a message a place holds
+//! whose pieces were another's is answered `not_held`; once that place is given back the name is
+//! forgotten, so a sender that starts over under an id used before may be told a message is there
+//! that only its earlier namesake reached.
+//!
 //! # What it does not do
 //!
 //! It reads no byte of a message. A message that is protected is protected whole, before it is

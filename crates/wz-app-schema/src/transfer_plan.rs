@@ -221,7 +221,8 @@ impl PieceOrder {
     }
 }
 
-/// What a receiver answers an offer: the one table of the words a protocol's `results` name.
+/// What a receiver answers an offer, or the end of a transfer: the one table of the words a
+/// protocol's `results` name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OfferResult {
     /// It takes the transfer.
@@ -237,17 +238,21 @@ pub enum OfferResult {
     InvalidSize,
     /// The offer breaks the protocol: not for this receiver, of no bytes, of pieces of no bytes.
     InvalidParameter,
+    /// Asked the end of a transfer, it does not hold the message whole: it never became whole,
+    /// or it was given up. A protocol that names it not says nothing of such an end.
+    NotHeld,
 }
 
 impl OfferResult {
     /// Every result, in the order of the table.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Accepted,
         Self::NoRoom,
         Self::Busy,
         Self::Unsupported,
         Self::InvalidSize,
         Self::InvalidParameter,
+        Self::NotHeld,
     ];
 
     /// The word a description writes for it.
@@ -259,6 +264,7 @@ impl OfferResult {
             Self::Unsupported => "unsupported",
             Self::InvalidSize => "invalid_size",
             Self::InvalidParameter => "invalid_parameter",
+            Self::NotHeld => "not_held",
         }
     }
 
@@ -353,9 +359,6 @@ pub struct TransferPlan<'t> {
     pub id_count: Option<IdCount>,
     /// The value of each result the protocol names, by [`OfferResult`].
     pub results: Results,
-    /// The result a receiver gives the end of a transfer whose message it does not hold whole: the
-    /// first the protocol names that is neither `accepted` nor `busy`.
-    pub refused: Option<u64>,
     /// The value of each reason of an abort the protocol names, by [`AbortReason`].
     pub reasons: Reasons,
     /// The version of the protocol this node writes and reads; `None` when no message states one.
