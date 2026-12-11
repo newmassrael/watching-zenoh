@@ -502,6 +502,11 @@ impl Default for RowPlaces {
 }
 
 impl RowPlaces {
+    /// Whether the set names no row.
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+
     /// The words of `table`'s places.
     fn words(&self, table: ToldTable) -> &[u64] {
         let first = table.first_word();
@@ -915,6 +920,11 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)> {
+        // Every write of what a face is owed asks first, and mostly of tables that owe no
+        // retraction: an empty set is read off its words, with no walk of its places.
+        if self.gone.is_empty() {
+            return None;
+        }
         // The row that went first is the one whose count lies furthest behind the last given.
         let mut first: Option<(u32, ToldTable, usize, u16)> = None;
         for (table, place) in self.gone.places() {
