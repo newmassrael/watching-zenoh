@@ -104,12 +104,13 @@ impl LinkWaits for Answers {
 }
 
 /// `count` places of the table of rooms lent from an arena the test leaks, as the open lends them
-/// where it lays them out.
+/// where it lays them out: as many as a build has faces where it has fewer.
 #[cfg(all(
     not(wz_on_use),
     any(feature = "group", feature = "listen", feature = "tx-held-wait")
 ))]
 fn places(count: usize) -> RoomPlaces {
+    let count = count.min(crate::arena::MAX_FACE_SETS);
     let bytes =
         Arena::table_bytes::<Option<RoomPlace>>(count).expect("places the address space holds");
     let arena: &'static mut SessionArena = Box::leak(Box::new(
@@ -378,7 +379,6 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
 #[cfg(not(feature = "tx-held-wait"))]
-#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
     use wz_session_core::session_init_params::HeldDrop;
