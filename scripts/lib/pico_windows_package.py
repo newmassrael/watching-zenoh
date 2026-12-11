@@ -5298,7 +5298,8 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             return 1 if failed else 0
         failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
                                statement, programs)
-        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, named)
+        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header, statement,
+                                  named)
         return 1 if failed else 0
 
 
@@ -5337,7 +5338,8 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
 
 
 def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
-                    libraries: tuple[str, ...], statement: dict, named: ProductVersion | None) -> int:
+                    libraries: tuple[str, ...], header: str, statement: dict,
+                    named: ProductVersion | None) -> int:
     """1 when the no-heap reading of the package's release build failed, 0 when it held: each
     library held to the imports its count can stand in front of (`allocator_import_findings`),
     then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
@@ -5345,7 +5347,8 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     roles, each appending its family's line to a reading, and the families of the package's
     threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
     filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
-    the rows of the one library: what the two ask together is held to what the one may."""
+    the rows of the one library: what the two ask together is held to what the one may. The program
+    includes wz's header by the name `header` the package gives it, as the check program does."""
     multi = statement_multi_threaded(statement)
     said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
     findings = [f"{dll_file(library, named)} {finding}" for library in libraries
@@ -5358,7 +5361,9 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
         return 1
     work = tmp / "work-no-heap"
     work.mkdir()
-    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
+    program = work / NO_HEAP_PROGRAM.name
+    copy_named(NO_HEAP_PROGRAM, program, header)
+    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, program, work, libraries)
     if exe is None:
         say(f"{said}: did not compile or link: FAIL")
         return 1
