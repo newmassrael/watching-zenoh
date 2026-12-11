@@ -16,6 +16,7 @@ The items of the debt and the section that pays each:
 | a per-call destination by zid | 1 | `publication-options` |
 | a publisher declared for one node | 1 | `publication-options` |
 | a send report | 1 | `publication-options` |
+| one write to a set of nodes, all or none | 8 | `publication-targets` |
 | change and read back a live publisher's settings | 2 | `publisher-settings` |
 | change a subscriber's or a queryable's options without undeclaring | 3 | `entity-settings` |
 | an exported locality check | 4 | `locality-check` |
@@ -614,3 +615,59 @@ for one of two nodes that dialled its session writes to that node and not to the
 a plain put made after it; its matching status reads nothing on a key only the other node
 subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key
 matches; a session whose `targeted-publication` is off declares none, and leaves the block null.
+
+## 8. One write to a set of nodes
+
+```c
+/* appended to zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and
+ * zext_publisher_delete_options_t, past their base */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
+```
+
+A write that states `targets` goes to every node of the set or to none. Upstream addresses a write
+to localities, never to nodes, so the parity is its locality rules where they apply and the set is
+wz's own (`publication-targets`, off by default, implying `publication-options`). The members lie
+past each struct's base (`SizedIn::BASE` ends at `targets`), so a program built before them is read
+whole with no set, and a build without the capability refuses a set past its struct with
+`ZEXT_ERR_UNSUPPORTED` by the sized-struct rule and holds no code of it.
+
+**What the door checks.** `ZEXT_ERR_NULL` for a `target_count` with a NULL `targets`; `Z_EINVAL`
+for a set of no id, an all-zero id, an id the set repeats (a repeat is the program's mistake, not
+folded), a set beside a `destination`, and a set on a publisher declared for one node, whose writes
+go to it alone. A session's write is admitted by its `targeted-publication` policy; a publisher's by
+what it kept of its session's policy as it was declared (a bit of its `PublisherBits`, as the retry
+policy is kept), since a publisher's door reaches the publisher and not its session. The set is
+borrowed for the call: `PublishOptions::target_nodes` holds the program's ids, and no copy of a
+publish kept past its call (`PublishOptions::lend_apart`) holds a set.
+
+**What the engine does.** The cooperative engine judges the set once, under the take that decides
+the publish (`Session::decide_put`), before anything is sent: each node of the set but the
+session's own must be the peer of an up face whose link the publish's links admit
+(`Session::reaches_every_node`), or the publish is sent to none and answered
+`StatementNotHonoured::NodesUnreached`, which the door reports `ZEXT_SEND_NO_ROUTE` with `Z_OK`, as
+a write to one node no link reaches. What its locality excludes is judged first, with no take: a
+set naming another node under `SessionLocal`, or the session's own node under `Remote` or in a
+session that hands nothing to its own subscribers, is the same answer. The faces are then sent it
+as a write to one node is (`Reach::reaches_peer` naming each node of the set), to no multicast
+group, and the session's own leg is taken once where the set names its own node, through the
+local delivery every put takes. A publisher's write goes through its write filter and its key id as
+any write of it does. The router node refuses a set by name (`StatementNotHonoured::TargetNodes`),
+as it refuses every statement of a publish, and so does an engine built without the feature.
+
+**Residue.** The judgement covers policy, locality, links and routes; congestion is met link by
+link as by a write to every node. A dropping write a congested link drops is `ZEXT_SEND_DROPPED`
+with the other links sent it, and a blocking write waits for room on each link in turn, so one whose
+wait ends on a link (its expiry, or the link lost) is sent to the links that had room. A set made
+atomic against congestion too asks for a probe of every link's room under the take before any send,
+registered as a debt of its own. A set does not compose with the all-or-none form of a publish at
+the door (`atomic-tx`); the engine reads both, the door states one.
+
+**Tests.** A hub's put to the two nodes that dialled it reaches each once; to one of them, that one
+and not the other, which hears a plain put made after it; to a set one node of which no link
+reaches, neither, reported `ZEXT_SEND_NO_ROUTE`, while the plain put after it reaches both; a
+repeated id is `Z_EINVAL`; a publisher's write to a set reaches only the set; a publisher declared
+for one node, or of a session whose policy is off, is refused a set. In the engine, a set naming the
+session's own node beside a client is heard once by its own subscriber and once by that client, and
+not by the other; a set of its own node alone is heard by its own subscriber alone and sends nothing
+on a link.

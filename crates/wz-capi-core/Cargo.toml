@@ -760,6 +760,7 @@ config-plan = []
 locality-check = ["unstable-api"]
 encoding-parts = ["unstable-api"]
 publication-options = ["unstable-api"]
+publication-targets = ["publication-options"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate

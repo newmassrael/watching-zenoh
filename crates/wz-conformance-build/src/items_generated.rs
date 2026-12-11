@@ -80,6 +80,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
+    ("publication-targets", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
