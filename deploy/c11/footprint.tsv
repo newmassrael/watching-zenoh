@@ -1,10 +1,14 @@
-# What each C11 unit of wz's SCE sources costs a Cortex-M4 object, in bytes, and how far
-# each figure may drift (Layer Bc, scripts/c11-lane.sh, step 4).
+# What each C11 unit of wz's SCE sources, and each header of SCE's C11 runtime they
+# include, costs a Cortex-M4 object, in bytes, and how far each figure may drift (Layer
+# Bc, scripts/c11-lane.sh, step 4).
 #
-# Columns: unit, .text, .rodata, .data, .bss of the object the unit's header compiles to
-# alone with SCE ADR 0110 D3's flags and every inline function kept: the unit and what
-# it includes (the codecs it imports and the header-only runtime), so a figure is what
-# the unit can cost an image that uses all of it, not what one image pays.
+# Columns: row, .text, .rodata, .data, .bss. A row is a unit's name, or a runtime header's
+# path as it is included. A header-only unit and a runtime header are weighed by their own
+# share: the object the header compiles to alone with SCE ADR 0110 D3's flags and every
+# inline function kept, less that object of the headers it includes. So a figure is what
+# the row's own functions can cost an image that uses all of them, not what one image pays,
+# and no function is in two of those rows. A statechart is weighed whole, its translation unit with
+# no function kept, which is what an image that links it pays.
 #
 # Every figure is MEASURED by `bash scripts/c11-lane.sh --record`, with the compiler
 # named on the measured-with line, never estimated. A figure moves only by a commit

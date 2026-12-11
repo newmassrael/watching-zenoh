@@ -55,10 +55,16 @@
 #      defines that a header of SCE's runtime declares, as the compiler's own
 #      -aux-info reads both. Any other undefined symbol is a call into a hosted
 #      library and fails, named.
-#   4. WEIGH. .text, .rodata, .data and .bss of each unit's object (the unit and what
-#      it includes; the runtime is header-only too) against deploy/c11/footprint.tsv,
-#      in both directions, by the compiler that file names. A figure moves only by a
-#      commit that re-records it and says what the bytes bought.
+#   4. WEIGH. .text, .rodata, .data and .bss of each unit's object against
+#      deploy/c11/footprint.tsv, in both directions, by the compiler that file names. A
+#      figure moves only by a commit that re-records it and says what the bytes bought.
+#      A header-only unit's figure is its own share: its object less the object of the
+#      headers it includes, which hold every inline function of theirs whether the unit
+#      calls it or not. Each header of SCE's runtime the units reach has its own share in
+#      a row of its own, so a runtime header that grows moves one row, and a unit that
+#      starts to include one moves by what it calls and not by the header. A machine's
+#      figure is its whole object: it is compiled with no function kept, so what it holds
+#      of the runtime is what an image that links it pays.
 #   5. VECTORS. A document's <sce:test-vector> rows are emitted as <unit>_test.h. Each
 #      is compiled with the host's cc and run; every row must hold, and the number of
 #      rows the sidecar runs must be the number the document states, so a sidecar that
@@ -146,10 +152,11 @@ KEEP_FLAGS=(-fkeep-inline-functions -fkeep-static-functions)
 # directory the tree was checked out in: the pools' .rodata moved by one byte between two
 # worktrees whose names differ by one character, and a hosted runner's path is another.
 PATH_FLAGS=("-ffile-prefix-map=$ROOT/=" "-ffile-prefix-map=$WZ_ARTIFACTS/=")
-INCLUDES=(-I "$SCE/backends/c/runtime/include" -I "$SCE/backends/c/forge-runtime/include" -I "$GEN")
+RUNTIME_ROOTS=("$SCE/backends/c/runtime/include" "$SCE/backends/c/forge-runtime/include")
+INCLUDES=(-I "${RUNTIME_ROOTS[0]}" -I "${RUNTIME_ROOTS[1]}" -I "$GEN")
 
 rm -rf "$OUT"
-mkdir -p "$GEN" "$CHARTS_GEN" "$OBJ" "$HOST" "$OUT/refused"
+mkdir -p "$GEN" "$CHARTS_GEN" "$OBJ" "$HOST" "$OUT/refused" "$OUT/control"
 
 FAILURES=()
 MEASURED=()
@@ -512,6 +519,118 @@ first_error() {
     sed -n 's|^\(.*/\)\{0,1\}\([^/:]*\.[ch]\):[0-9]*:[0-9]*: error: \(.*\)$|\2\t\3|p' "$1" | sed -n '1p'
 }
 
+# ── the weighing ────────────────────────────────────────────────────────────────
+# The bytes of the object $1: ".text .rodata .data .bss".
+weigh() {
+    "$SIZE" -A -d "$1" |
+        awk '$1 ~ /^\.text/ { t += $2 } $1 ~ /^\.rodata/ { r += $2 }
+             $1 ~ /^\.data/ { d += $2 } $1 ~ /^\.bss/ { b += $2 }
+             END { printf "%d %d %d %d\n", t, r, d, b }'
+}
+
+# The headers under the directories $3.. that the compiler's account of a file's includes
+# (the file $1, as -H writes it: a dot for each level, then the path) reads from the second
+# level to the level $2, one a line, each named as it is included. The first level is the
+# header weighed, which the file includes and nothing else.
+headers_in() {
+    local account="$1" deepest="$2" dots path root
+    shift 2
+    while read -r dots path; do
+        if [[ "$dots" == ..* && "$dots" != *[!.]* ]] && (( ${#dots} <= deepest )); then
+            for root in "$@"; do
+                if [[ "$path" == "$root/"* ]]; then
+                    printf '%s\n' "${path#"$root/"}"
+                    break
+                fi
+            done
+        fi
+    done < "$account"
+}
+
+# WEIGHED: the bytes of the headers $@ as one translation unit with every inline function
+# kept, nothing for none. A header may hold no declaration of its own, and no unit's fault
+# is judged here, so the compiler warns of nothing.
+declare -A HEADERS_WEIGHED=()
+WEIGHED=""
+weigh_headers() {
+    local key="$*" stem
+    WEIGHED="0 0 0 0"
+    (( $# > 0 )) || return 0
+    if [[ -z "${HEADERS_WEIGHED[$key]+x}" ]]; then
+        stem="$OBJ/headers-${#HEADERS_WEIGHED[@]}"
+        printf '#include "%s"\n' "$@" > "$stem.c"
+        "$GCC" "${D3_FLAGS[@]}" "${PATH_FLAGS[@]}" "${KEEP_FLAGS[@]}" -w "${INCLUDES[@]}" \
+            -c "$stem.c" -o "$stem.o" >"$stem.log" 2>&1 \
+            || { sed -n '1,20p' "$stem.log" >&2; fail "the headers '$key' do not compile for the target as one translation unit"; }
+        HEADERS_WEIGHED["$key"]="$(weigh "$stem.o")"
+    fi
+    WEIGHED="${HEADERS_WEIGHED[$key]}"
+}
+
+# OWN: the own share of the header that the translation unit $1 is, whose object weighs $2:
+# less the headers it includes. Each header of the runtime it reaches, at any level, joins
+# RUNTIME_HEADERS, whose rows are weighed after the units.
+declare -A RUNTIME_HEADERS=()
+OWN=""
+own_share() {
+    local src="$1" account="$1.includes" name includes=() whole=() held=()
+    "$GCC" "${D3_FLAGS[@]}" -w "${INCLUDES[@]}" -H -fsyntax-only "$src" >/dev/null 2>"$account" \
+        || { sed -n '1,20p' "$account" >&2; fail "what $src includes could not be read"; }
+    mapfile -t includes < <(headers_in "$account" 2 "${RUNTIME_ROOTS[@]}" "$GEN" "$OUT/control")
+    while read -r name; do
+        RUNTIME_HEADERS["$name"]=1
+    done < <(headers_in "$account" 200 "${RUNTIME_ROOTS[@]}")
+    weigh_headers "${includes[@]}"
+    read -r -a whole <<<"$2"
+    read -r -a held <<<"$WEIGHED"
+    OWN="$((whole[0] - held[0])) $((whole[1] - held[1])) $((whole[2] - held[2])) $((whole[3] - held[3]))"
+}
+
+# The instrument, before a figure of it is read: of two headers, one including the other,
+# each one's own share is the section its function is compiled to.
+printf '#ifndef WZ_C11_CONTROL_INNER_H\n#define WZ_C11_CONTROL_INNER_H\nstatic inline int wz_c11_control_inner(int a) { return a * 7 + 1; }\n#endif\n' \
+    > "$OUT/control/wz_c11_control_inner.h"
+printf '#include "wz_c11_control_inner.h"\nstatic inline int wz_c11_control_outer(int a) { return wz_c11_control_inner(a) ^ (a << 5); }\n' \
+    > "$OUT/control/wz_c11_control_outer.h"
+INCLUDES+=(-I "$OUT/control")
+for name in outer inner; do
+    src="$OUT/control/$name.c"
+    printf '#include "wz_c11_control_%s.h"\n' "$name" > "$src"
+    "$GCC" "${D3_FLAGS[@]}" "${KEEP_FLAGS[@]}" -w "${INCLUDES[@]}" -c "$src" -o "$OUT/control/$name.o"
+    want="$("$SIZE" -A -d "$OUT/control/$name.o" | awk -v s=".text.wz_c11_control_$name" '$1 == s { print $2 }')"
+    own_share "$src" "$(weigh "$OUT/control/$name.o")"
+    [[ -n "$want" && "$OWN" == "$want 0 0 0" ]] \
+        || fail "the weighing reads the own share of a header of one function of '$want' bytes as '$OWN'"
+done
+
+# Hold the row $1 to its budget: it weighs $2 (".text .rodata .data .bss"), and the report
+# says $3 after the verdict.
+hold_row() {
+    local row="$1" note="$3" verdict="within budget" text rodata data bss wt wr wd wb name got want pair
+    read -r text rodata data bss <<<"$2"
+    MEASURED+=("$row"$'\t'"$text"$'\t'"$rodata"$'\t'"$data"$'\t'"$bss")
+    for pair in "text $text" "rodata $rodata" "data $data" "bss $bss"; do
+        read -r name got <<<"$pair"
+        if (( got < -TOLERANCE )); then
+            FAILURES+=("$row: its .$name is $got bytes, less than the headers it includes hold")
+        fi
+    done
+    if [[ -z "${WANT[$row]+x}" ]]; then
+        UNMEASURED+=("$row")
+        verdict="unmeasured"
+    else
+        read -r wt wr wd wb <<<"${WANT[$row]}"
+        for pair in "text $text $wt" "rodata $rodata $wr" "data $data $wd" "bss $bss $wb"; do
+            read -r name got want <<<"$pair"
+            if (( got > want + TOLERANCE || got < want - TOLERANCE )); then
+                OUT_OF_BAND+=("$row .$name is $got, budget $want (band $((want - TOLERANCE))..$((want + TOLERANCE)))")
+                verdict="out of budget"
+            fi
+        done
+    fi
+    printf '| %s | %d | %d | %d | %d | %s%s |\n' "$row" "$text" "$rodata" "$data" "$bss" "$verdict" "$note" >> "$REPORT"
+}
+
 {
     printf '# Layer Bc: the C11 emission of the SCE sources\n\n'
     printf -- '- Compiler: %s\n' "$GCC_VERSION"
@@ -583,34 +702,34 @@ for unit in "${UNITS[@]}"; do
     fi
 
     # ── 4. weigh ──
-    read -r text rodata data bss < <("$SIZE" -A -d "$obj" |
-        awk '$1 ~ /^\.text/ { t += $2 } $1 ~ /^\.rodata/ { r += $2 }
-             $1 ~ /^\.data/ { d += $2 } $1 ~ /^\.bss/ { b += $2 }
-             END { printf "%d %d %d %d\n", t, r, d, b }')
-    MEASURED+=("$unit"$'\t'"$text"$'\t'"$rodata"$'\t'"$data"$'\t'"$bss")
-    verdict="within budget"
-    if [[ -z "${WANT[$unit]+x}" ]]; then
-        UNMEASURED+=("$unit")
-        verdict="unmeasured"
-    else
-        read -r wt wr wd wb <<<"${WANT[$unit]}"
-        for pair in "text $text $wt" "rodata $rodata $wr" "data $data $wd" "bss $bss $wb"; do
-            read -r name got want <<<"$pair"
-            if (( got > want + TOLERANCE || got < want - TOLERANCE )); then
-                OUT_OF_BAND+=("$unit .$name is $got, budget $want (band $((want - TOLERANCE))..$((want + TOLERANCE)))")
-                verdict="out of budget"
-            fi
-        done
+    figures="$(weigh "$obj")"
+    if [[ ! -f "$GEN/$unit.c" ]]; then
+        own_share "$src" "$figures"
+        figures="$OWN"
     fi
-    printf '| %s | %d | %d | %d | %d | %s%s |\n' "$unit" "$text" "$rodata" "$data" "$bss" "$verdict" "$calls" >> "$REPORT"
+    hold_row "$unit" "$figures" "$calls"
 done
 
-# A budget row or a refusal whose unit the set no longer has names nothing. Membership is
-# read from the set, not from a pipe into `grep -q`: under pipefail a grep that stops at its
+# Each header of the runtime, its own share. Weighing one may reach another, which the
+# units reached through it, so the set is whole before the first.
+mapfile -t HEADER_ROWS < <(printf '%s\n' "${!RUNTIME_HEADERS[@]}" | LC_ALL=C sort)
+(( ${#RUNTIME_HEADERS[@]} > 0 )) || HEADER_ROWS=()
+declare -A IS_HEADER_ROW=()
+for header in "${HEADER_ROWS[@]}"; do
+    IS_HEADER_ROW["$header"]=1
+    src="$OBJ/runtime-${#IS_HEADER_ROW[@]}.c"
+    printf '#include "%s"\n' "$header" > "$src"
+    weigh_headers "$header"
+    own_share "$src" "$WEIGHED"
+    hold_row "$header" "$OWN" ""
+done
+
+# A budget row or a refusal whose unit the set no longer has names nothing, and nor does a
+# row of a runtime header no unit reaches. Membership is read from the set, not from a pipe into `grep -q`: under pipefail a grep that stops at its
 # first match leaves the writer a SIGPIPE and the pipe reads as "absent".
 for unit in "${!WANT[@]}"; do
-    [[ -n "${IS_UNIT[$unit]+x}" ]] \
-        || FAILURES+=("$BUDGET holds a row for '$unit', which the set does not generate")
+    [[ -n "${IS_UNIT[$unit]+x}" || -n "${IS_HEADER_ROW[$unit]+x}" ]] \
+        || FAILURES+=("$BUDGET holds a row for '$unit', which the set does not generate or include")
 done
 for unit in "${!REFUSED_WHERE[@]}"; do
     if [[ "${REFUSED_WHERE[$unit]}" == generate ]]; then
@@ -675,7 +794,7 @@ if (( RECORD )); then
         printf '%s\n' "${MEASURED[@]}" | LC_ALL=C sort
     } > "$BUDGET.new"
     mv "$BUDGET.new" "$BUDGET"
-    echo "c11-lane: recorded ${#MEASURED[@]} unit(s) into $BUDGET with $GCC_VERSION; read the diff and say in the commit what the bytes bought"
+    echo "c11-lane: recorded ${#MEASURED[@]} row(s) into $BUDGET with $GCC_VERSION; read the diff and say in the commit what the bytes bought"
 fi
 
 if (( ${#FAILURES[@]} > 0 )); then
@@ -692,4 +811,4 @@ if (( ! RECORD )); then
         fail "a unit's cost on the target is outside its budget; re-record with --record if the change is meant"
     fi
 fi
-echo "Bc: $COMPILED unit(s) compiled with no C library and weighed, $CALLS_AS_DECLARED calling what is declared, $REFUSED_AS_DECLARED refused as declared, $GENERATION_REFUSED document(s) refused by the generator as declared, $VECTOR_ROWS document vector(s) of $VECTOR_UNITS document(s) held"
+echo "Bc: $COMPILED unit(s) compiled with no C library and weighed, $CALLS_AS_DECLARED calling what is declared, $REFUSED_AS_DECLARED refused as declared, $GENERATION_REFUSED document(s) refused by the generator as declared, $VECTOR_ROWS document vector(s) of $VECTOR_UNITS document(s) held, ${#HEADER_ROWS[@]} runtime header(s) weighed apart"
