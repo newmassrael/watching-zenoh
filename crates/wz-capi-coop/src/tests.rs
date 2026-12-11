@@ -6871,6 +6871,8 @@ mod listen;
 mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
+// What a session's close writes of what its links hold, and how long it waits for their room.
+mod close_drain;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
