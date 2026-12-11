@@ -495,10 +495,10 @@ KEPT_INTEREST_RECONCILE = v0_body("wz_capi_coop::engine::registry", "reconcile_f
 # of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
 # read beside it reads nothing, so none of it is linked.
 CONCURRENT_READS = v0_method("wz_capi_coop::engine::Session", "lead_read|step_lent")
-# The cooperative engine's transfer of a link's declarations paced by the cursor
-# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
-# transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
-# pace, and the explain report reads 0 bytes of `replay_cursor.rs` on its images.
+# The cursor a replay of the cooperative engine counted its place in the declarations by
+# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the writer of what each face
+# is owed tells a replay's turns, and the tables keep what each face was told, so no place is
+# counted.
 PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # The reassembly Router a face's fragments rejoin in (`reassembly-router`,
 # docs/design/d1-10-pico-face-reassembly.md): its module, its slots' SCE machine, its lend to a
@@ -521,8 +521,6 @@ PORT_SINKS = (r"wz_capi_port::(query::)?(SubscriberSink|QueryableSink|Liveliness
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
 # control.
 CONTROL_PENDING: dict[str, str] = {
-    PACED_TRANSFER: "no case builds the pico library with `declaration-sync-pacing` on, the pace "
-                    "a transfer reaches: the first such case requires the cursor",
     PORT_SINKS: "no reading yet names the case of the Rust or zenoh-c ABI whose image links a "
                 "body of the port's sinks; the reading that names one requires the pattern there",
 }
@@ -557,11 +555,13 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
 # query is answered and released by its row through the one answer every row takes.
 HELD_REPLY = (r" as wz_capi_port::engine::SessionApi>::(?:reply|release)_held\b"
               r"|wz_capi_coop::engine::Session(?:<.*>)?>::(?:reply|release)_held\b")
-# The one walk of the faces that tells every face a change of the session's declarations (D4.1,
-# b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
-FAN_OUT = v0_body("wz_capi_coop::engine", "fan_out")
+# The walk of the faces that told every face a change of the session's declarations as it was made
+# (D4.1, b4709c13a0), which the one writer of what a face is owed replaced once every coop form kept
+# what each face was told (S2-1): no build links it. The session's own `fan_out` of a put is a
+# namesake in the engine's module, so the walk is read in the replay's module alone.
+FAN_OUT = v0_body("wz_capi_coop::engine::replay", "fan_out")
 # The one body of every transfer, a link brought up, a redeclare and a paced turn alike (D4.2,
-# 740b4fb735), out of line by `#[inline(never)]`. `transfer_rows` is its scan, not it.
+# 740b4fb735), out of line by `#[inline(never)]`.
 TRANSFER = v0_body("wz_capi_coop::engine", "transfer")
 # The exclusion of a destination whose link refused a change (`declaration-refusal-excludes`,
 # D4.4, b04f6a20df), out of line by `#[inline(never)]`: off in the zenoh-pico preset, whose peer
@@ -640,8 +640,12 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     ANNOUNCE_ON: Removed("pico-client-coop-nostd", r"\bfn\s+announce_on\b",
                          within="crates/wz-capi-coop/src"),
     RETRACT_AT: Removed("pico-client-coop-nostd", r"\bfn\s+retract_at\b"),
+    FAN_OUT: Removed("pico-api-coop-nostd", r"\bfn\s+fan_out\b",
+                     within="crates/wz-capi-coop/src/engine/replay.rs"),
     TELL_LAP: Removed("pico-client-coop-nostd",
                       r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b"),
+    PACED_TRANSFER: Removed("pico-client-coop-nostd", r"\bReplayCursor\b",
+                            within="crates/wz-capi-coop/src"),
     GROUP_DECLARATION_ARMS: Removed("pico-api-coop-nostd",
                                     r"\bfn\s+(?:announce_keyexpr|ask_filter|end_filter|"
                                     r"ask_liveliness|end_liveliness_ask)\b",
@@ -1252,9 +1256,9 @@ CASES: tuple[Case, ...] = (
          253_900,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
+                 CONFIG_LIMITS, POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
                  PORT_SINKS, *COOP_REMOVED),
-         require=(UDP, SINGLE_THREADED, COOP_ENGINE, FAN_OUT, TRANSFER),
+         require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
          note="Linked with its relative relocations packed, as pico-client-coop is, and so is "
@@ -1545,11 +1549,11 @@ CASES: tuple[Case, ...] = (
          # Nor zenoh's arms of the advanced rules: the door hands zenoh-pico's contract alone.
          # Nor the subscriber's one job from its declaration: the door hands one for each source.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, PACED_TRANSFER,
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
                  PORT_SINKS, *COOP_REMOVED),
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, FAN_OUT,
-                  TRANSFER, PICO_ADV_ARMS),
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, TRANSFER,
+                  PICO_ADV_ARMS),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
@@ -1613,7 +1617,7 @@ CASES: tuple[Case, ...] = (
          # in no library of this ABI.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
-                 POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
+                 POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
                  *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
@@ -4527,7 +4531,6 @@ def cmd_selftest() -> int:
         (HELD_REPLY, "<wz_capi_coop::engine::Session<L, C>>::release_held"),
         (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
         (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
-        (FAN_OUT, "<wz_capi_coop::engine::Session<L, C, A>>::fan_out"),
         (TRANSFER, "<wz_session_core::session_state::SessionState<wz_capi_coop::engine::CoopSession<"
                    "R, A, E, H>> as wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer"),
         (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing::<F>"),
@@ -4574,6 +4577,7 @@ def cmd_selftest() -> int:
                (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"),
                (TURN_BODIES, "<wz_session_core::step_client::StepClient<C>>::replay_turn"),
                (ANNOUNCE_ON, "wz_runtime_tokio::faces::announce_on"),
+               (FAN_OUT, "<wz_capi_coop::engine::Session<L, C, A>>::fan_out"),
                (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_some"))))
     expect("the scan of a transfer is not the transfer it serves",
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))

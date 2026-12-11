@@ -7,9 +7,9 @@
 //! # What it is
 //!
 //! When a session comes up, the peer holds none of the node's declarations, and the node tells it
-//! all of them. The hosts keep their declarations in three different shapes (an ordered cache on
-//! the heap runtime, lists by kind in the cooperative engine, a static slice in the slot node), so
-//! what they share is not a cache. It is a place in a sequence the host can recite in a fixed
+//! all of them. The hosts keep their declarations in different shapes (an ordered cache on the
+//! heap runtime, a static slice in the slot node), so what they share is not a cache. It is a
+//! place in a sequence the host can recite in a fixed
 //! order, and the rules about that place: how far the peer has been told, what to do with a
 //! declaration or a retraction made while the telling is going on, and where to resume after a
 //! refused send.

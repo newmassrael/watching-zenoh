@@ -354,7 +354,7 @@ the build's type or a constant, so that the pico preset's image holds none of it
 | link sets | the `links` factor | `link-sets`: `RowLinks` zero-sized, `admits` true | absent |
 | FUTURE Interests | the `asked` factor | `interest-future` (`wz_interest_future`) | absent |
 | a linked peer's Interest | `transfer`'s filter on a face | `interest-answer` (`wz_interest_answer` and the crate's feature) | absent; a group's answer present |
-| a paced transfer | the destination's cursor | `ReplayPacing::REACHABLE`, a constant | absent |
+| a paced transfer | the replay's pace over what the face is owed | `ReplayPacing::REACHABLE`, a constant | absent |
 | a deferred transfer | `synced` | `wz_one_send_place`: true by type | as its send places say |
 | exclusion | the `excluded` factor and its setter | `declaration-refusal-excludes`: no field, the factor `false` by type | absent |
 | the caller's error (local admission; a client's one destination refusing) | the declaration's caller, on `fan_out`'s answer | none: every build | present |
@@ -515,9 +515,9 @@ each row with its step's commit.
 |---|---|---|---|---|
 | `LINK_INTEREST_ANSWER` (exists) | `wz_capi_coop::engine::Core\b.*::settle_links\b` | forbid | pico-api-coop-nostd | the base |
 | `KEPT_INTEREST_RECONCILE` (exists) | `wz_capi_coop::engine::registry::reconcile_face\b` | forbid | pico-api-coop-nostd | the base |
-| `PACED_TRANSFER` | `wz_session_core::replay_cursor::` (from D4.2: the paced turn is `transfer` itself, so the cursor's code is what a pace links) | forbid; `CONTROL_PENDING` until a case builds a reachable pace | pico-api-coop-nostd, pico-client-coop-nostd | D4.0 |
+| `PACED_TRANSFER` | `wz_session_core::replay_cursor::`; definition `\bReplayCursor\b` in `crates/wz-capi-coop/src` | `REMOVED` (S2-4: the tables keep what each face was told, so a replay counts no place) | every case of the engine (reading: pico-client-coop-nostd) | D4.0 |
 | `TURN_BODIES` | definition `\bfn\s+(tell_turn\|replay_turn\|end_initial_interest)\b` | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.2 |
-| `FAN_OUT` | `wz_capi_coop::engine::.*::fan_out\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.1 |
+| `FAN_OUT` | `wz_capi_coop::engine::replay::fan_out\b` | forbid (removed, S2-1: the one writer of what a face is owed tells every change) | pico-api-coop-nostd | D4.1 |
 | `ANNOUNCE_ON`, `RETRACT_AT` | `wz_capi_coop::engine::replay::(announce_on\|retract_at)\b`; definition `\bfn\s+(announce_on\|retract_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.1 |
 | `TRANSFER` | `wz_capi_coop::engine::.*::transfer\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.2 |
 | `TELL_LAP` | `wz_capi_coop::engine::.*::(tell_lap\|tell_in_one_lap\|declared_at)\b`; definition `\bfn\s+(tell_lap\|tell_in_one_lap\|declared_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.2 |

@@ -1383,8 +1383,8 @@ fn a_key_expression_no_link_could_carry_is_not_declared() {
 /// by a row not given back (the third refused as
 /// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
 /// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
-/// that excludes its one link, the third then made with no link told (`fan_out`'s
-/// `refusal_fails_whole`, `LegRefused::whole_refused`; the face counted as left the view
+/// that excludes its one link, the third then made with no link told (`Replays::tell_owed`'s
+/// `whole`, `LegRefused::whole_refused`; the face counted as left the view
 /// where the refusal is found under the session's lock).
 #[cfg(feature = "query")]
 #[test]
@@ -1512,12 +1512,10 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
 /// session's lock, where the build writes no plans, or at the write of the plan it was decided
 /// into, after the lock. In the client's session the hold is refused
 /// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
-/// Either way each replay counts as many declarations as the session holds, so a row taken back
-/// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
-/// a refusal at a plan's write the hold is not told of (`Session::planned_whole`,
-/// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
-/// link's refusal, or by a key taken back with its place left in a replay's count
-/// (`Declarations::take_back_keyexpr`).
+/// The session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in
+/// both. Turned red by a refusal at a plan's write the hold is not told of
+/// (`Session::planned_whole`, `Legs::fails_whole_at_write`), by a client's refused key kept, or
+/// by a peer's key failed for one link's refusal.
 #[test]
 fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
     each_seed(|seed| {
@@ -1539,9 +1537,8 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
         ..sim.config()
     });
     // Paced, with a refused turn tried again and never given up, so a refusal keeps the replay
-    // rather than giving it up with the link, which would leave nothing counted to compare.
-    let paced = ReplayPacing::REACHABLE;
-    if paced {
+    // rather than giving it up with the link.
+    if ReplayPacing::REACHABLE {
         engine
             .set_replay_pacing(
                 ReplayPacing::new(1, 50).and_then(|pace| pace.with_refusal(10, 0).ok()),
@@ -1552,17 +1549,6 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
     let _first = engine
         .acquire_keyexpr("demo/kr/a")
         .unwrap_or_else(|why| panic!("{whatami:?}: CONTROL: the first key is held: {why:?}"));
-    let counts_held = |when: &str| {
-        if !paced {
-            return;
-        }
-        let (totals, held) = engine.replay_totals();
-        assert!(
-            totals.iter().all(|&total| total == held),
-            "{whatami:?}: {when}: each replay counts what the session holds ({totals:?} of {held})"
-        );
-    };
-    counts_held("CONTROL: the first key");
     let used = engine.key_counts().used;
     let refused = engine.acquire_keyexpr("demo/kr/b");
     if whatami == WhatAmI::Client {
@@ -1583,7 +1569,6 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
             "{whatami:?}: the key keeps its block"
         );
     }
-    counts_held("after the second key");
 }
 
 /// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`,

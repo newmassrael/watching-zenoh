@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The declarations a link owes its peer, told in turns: the cooperative engine's host of
-//! `wz_session_core::replay_cursor::ReplayCursor` (the `declaration-sync-pacing` policy).
+//! The declarations a link owes its peer, told in turns at the session's pace (the
+//! `declaration-sync-pacing` policy).
 //!
 //! A link that has just come up has a peer that holds none of what the session declared, so the
-//! session declares it again, under the ids it was declared with. The session keeps its
-//! declarations in lists by kind, so the sequence the cursor walks is the lists in one fixed order
-//! (`ORDER`): the key expressions first, since a subscriber or an Interest may name one, then the
-//! subscribers with the liveliness subscribers' Interests (both kinds rows of one table, each told
-//! as its row's kind says), the write filters' Interests (a filter's row is its Interest's place,
-//! and one that asks nothing holds its place with nothing to send), the queryables and the tokens.
-//! The place of an entry is its kind's offset in that order plus
-//! its index in the list, so a declaration or a retraction that is made while the replay goes on
-//! asks the cursor what to do about the peer, and every list's push and remove goes through it
-//! (`announce` and `retract`, by the one walk of the faces, `fan_out`).
+//! session declares it again, under the ids it was declared with. What each face's peer holds is
+//! kept beside the rows (`wz_session_core::session_tables::told`), and the one writer of what a
+//! face is owed (`Replays::tell_owed`) tells the face the difference, in the tables' order: so a
+//! replay is that writer begun from a face told nothing, and keeps its pace alone. It is under way
+//! from the link's coming up until the writer finds the face owed nothing, and a declaration or a
+//! retraction made meanwhile is told, or not, in its turns, as the tables stand at each.
 //!
 //! Without the `declaration-sync-pacing` policy the replay is one turn of the whole sequence, as
 //! zenoh-pico's client reopens (`vendor/zenoh-pico/src/net/session.c` @
@@ -23,9 +19,8 @@
 //! idle wait is shortened to.
 //!
 //! A build whose domain of the policy leaves `on` out (`ReplayPacing::REACHABLE`) reaches no
-//! pace, so it holds that one turn alone, as one lap over the sequence when the link comes up,
-//! and nothing of the turns: no cursor moves, no place in the order is read, every face that is
-//! up is told a declaration or a retraction as it is made, and no turn is ever due.
+//! pace, so its replay is one turn when the link comes up, and what the link had no room for goes
+//! on as it has room.
 //!
 //! A refused send is answered by the replay's pace. Without one, it ends the link, as zenoh-pico's
 //! reopen task clears a transport it could not send a declaration over and opens again
@@ -33,7 +28,7 @@
 //! every frame on the heap, so a send is refused only when the link is gone or the declaration
 //! cannot be made at all, and neither is a thing a later try on the same link outlives. A paced
 //! replay answers a refused turn as its pace says (`ReplayPacing::after_refusal`), as the tokio
-//! host does: it tries again from the entry the link refused after the pace's own retry wait, or,
+//! host does: it tries what the link refused again after the pace's own retry wait, or,
 //! with no retry wait or after the no-progress bound, gives the replay up and the link with it
 //! ([`TurnEnd::EndsLink`]). A send refused by a stream whose sends had ended, its writer gone, gives
 //! the replay up and leaves the link to its receive, paced or not: the receive ends it once it has
@@ -53,7 +48,6 @@
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
 //! a client that only dials, owes no face the Final, whatever its config says.
 
-use core::ops::Range;
 use wz_capi_port::EngineCallbacks;
 
 use super::link_sets;
@@ -69,7 +63,9 @@ use wz_session_core::extbound::INITIAL_INTEREST_ID;
 #[cfg(feature = "group")]
 use wz_session_core::lent_control::declare_kexpr;
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_restriction::{FaceLink, RowLinks};
+#[cfg(feature = "interest-answer")]
+use wz_session_core::link_restriction::FaceLink;
+use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "group")]
 use wz_session_core::locality::Locality;
 #[cfg(feature = "group")]
@@ -79,109 +75,29 @@ use wz_session_core::multicast_tx::DeclarationReply;
 use wz_session_core::named_key::NamedKey;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::pubsub::{LinkInterest, LinkKey, SubscriberPeer};
-use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
-use wz_session_core::row_callback::ListenerKind;
 #[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
 use wz_session_control::owed::{write_owed, WriteEnd, Wrote};
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 use wz_session_core::named_key::KeyShape;
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
 use wz_session_core::session_tables::told::Owed;
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-use wz_session_core::slot_map::Handle;
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 use super::plan::{Plan, Span};
-#[cfg(not(wz_plans))]
-use super::Timing as _;
-use super::{EngineHalf, EngineState, Face};
-use crate::LinkCount;
-
-/// The order the session's tables of declarations are told in. A declaration names what it depends
-/// on by a mapping id, and the peer's tables are empty, so what a kind depends on comes before it:
-/// the key expressions, then the entities and the Interests, of which none names another. zenoh-pico
-/// keeps no order of kinds at all: a reopened session sends its one list of declarations again in
-/// the order they were first sent (`vendor/zenoh-pico/src/net/session.c` @
-/// `_z_network_message_t *n_msg = _z_network_message_slist_value(iter);`), so an entity may follow
-/// an Interest or precede it, and the peer holds the same declarations either way.
-const ORDER: &[DeclaredTable] = &[
-    DeclaredTable::Keyexprs,
-    DeclaredTable::Subscribers,
-    DeclaredTable::Interests,
-];
-
-/// The table of [`ORDER`] whose slots hold the rows of `table`: the one table of entities for a
-/// liveliness subscriber, a token, a queryable and a matching listener, whose rows are that table's, so a row's place is
-/// its rank among them.
-fn lap_of(table: DeclaredTable) -> DeclaredTable {
-    match table {
-        DeclaredTable::LivelinessSubscribers
-        | DeclaredTable::Tokens
-        | DeclaredTable::Queryables
-        | DeclaredTable::MatchingListeners => DeclaredTable::Subscribers,
-        #[cfg(feature = "open-plan")]
-        DeclaredTable::Aggregates => DeclaredTable::Subscribers,
-        other => other,
-    }
-}
-
-/// A turn of a transfer, as [`Replay::plan`] lays it out.
-struct Turn {
-    /// The places of the sequence the turn tells.
-    places: Range<usize>,
-    /// Where the replay stands once the turn told its places; idle in a build that reaches no
-    /// pace.
-    cursor: ReplayCursor,
-    /// What the turn sends once its places are told, when it is the turn that leaves nothing owed.
-    end: Option<Delta<'static>>,
-    /// Whether the places are fewer than the pace's burst, cut to what a plan has room for: the
-    /// rest is the next part of the turn, due at once.
-    cut: bool,
-}
-
-/// What a transfer of a range of places did ([`transfer_rows`]).
-#[derive(Clone, Copy)]
-struct Transferred {
-    /// Whether the link took any declaration of it, a place with nothing to send counting as
-    /// taken.
-    told: bool,
-    /// Where it stopped short of the range's end, when it did.
-    stopped: Option<Stopped>,
-}
-
-/// How the sends of a turn went beside what they told ([`Legs::written`]): whether one found a plan
-/// with no room left for it, and whether the turn was decided into a plan, which is known to have
-/// reached the link only at its write.
-#[derive(Clone, Copy, Default)]
-struct Written {
-    short: bool,
-    #[cfg(wz_plans)]
-    planned: bool,
-}
-
-/// The place a transfer stopped at, and why.
-#[derive(Clone, Copy)]
-struct Stopped {
-    /// The place of the declaration not told.
-    at: usize,
-    /// Whether the link refused it; a link whose place lent no wire stopped it with no refusal.
-    refused: bool,
-    /// Whether it is a stream whose sends had ended as it refused it ([`Legs::take_ended`]): its writer
-    /// gone, so nothing more is told over it, and its receive ends it.
-    ended: bool,
-}
+use super::{EngineHalf, EngineState};
 
 /// What a turn of a replay leaves of the link it was told over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,24 +110,47 @@ pub(super) enum TurnEnd {
     EndsLink,
 }
 
-/// How [`Replays::tell_owed`] sends one change to the face's link: what the link answered it.
-pub(super) type OwedTell<'t, C, L, Abi> =
-    dyn FnMut(&super::FaceLink<'_, C, L, Abi>, Option<DeclaredRow>, &Delta<'_>) -> OwedSend + 't;
-
-/// What a face's link answered one change [`Replays::tell_owed`] sent it ([`OwedTell`]): whether
-/// it took it, as [`Legs::tell`] answers, and whether it refused it as a stream whose sends had
-/// ended ([`ended_stream`]).
-#[derive(Clone, Copy)]
-pub(super) struct OwedSend {
-    pub(super) took: Option<bool>,
-    pub(super) ended: bool,
+/// How a write of what a face is owed reaches the face's link ([`Replays::tell_owed`]).
+pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
+    /// Through the hold an operation took, which lends the link or not; `waits` where each change
+    /// waits for its link's room, as a message of an operation's own does.
+    Held {
+        tx: super::LinkTxOf<'a, C, L>,
+        #[cfg(not(wz_plans))]
+        waits: bool,
+    },
+    /// Over the link's actions, which the caller holds lent.
+    #[cfg(any(wz_send_lock, wz_plans))]
+    Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
-impl OwedSend {
-    /// Whether a stream refused the change with its sends ended: nothing more is told over it, and
-    /// its receive ends it once it has read what its peer sent before its end.
-    fn refused_ended(self) -> bool {
-        self.took == Some(false) && self.ended
+impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
+    /// Send the face whose link is `wire` the change `delta`, asking for room once where nothing
+    /// waits: whether the link took it, `None` while the face holds no wire or its link no room.
+    /// `ended` is set where a stream refused it with its sends ended ([`ended_stream`]): nothing
+    /// more is told over it, and its receive ends it.
+    // Out of line: a change and the end of a transfer are sent by this one body.
+    #[inline(never)]
+    fn send<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        delta: &Delta<'_>,
+        ended: &mut bool,
+    ) -> Option<bool> {
+        let send = OwedSend {
+            delta,
+            #[cfg(not(wz_plans))]
+            waits: matches!(self, Self::Held { waits: true, .. }),
+            no_room: core::cell::Cell::new(false),
+            ended: core::cell::Cell::new(false),
+        };
+        let took = match self {
+            Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
+            #[cfg(any(wz_send_lock, wz_plans))]
+            Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
+        };
+        *ended |= send.ended.get();
+        took.filter(|_| !send.no_room.get())
     }
 }
 
@@ -289,29 +228,21 @@ impl<
 }
 
 /// Where the replay of the current link stands; its pace is the session's
-/// (`SessionState::replay_pacing`).
+/// (`SessionState::replay_pacing`). What the peer holds is the tables' to say
+/// (`SessionTables::told_to`), so a replay keeps no place in what it tells.
 pub(super) struct Replay {
-    /// How far the peer has been told. Idle while no link is established: a cursor is never
-    /// resumed on another link, whose peer holds nothing.
-    cursor: ReplayCursor,
-    /// Not before this time, in milliseconds on the session's clock, does the next turn send.
-    next_turn_ms: u64,
+    /// Whether the peer is being told everything the session holds: from the link's coming up, or a
+    /// redeclaration, until the writer of what a face is owed finds it owed nothing. Never while
+    /// no link is established.
+    under_way: bool,
+    /// Not before this time, in milliseconds on the session's clock, does the next turn tell
+    /// anything: `None` for one that waits on no time, which goes on as the link has room.
+    next_turn_ms: Option<u64>,
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
     last_progress_ms: u64,
-    /// When the last turn decided into a plan was decided, while what it told is not yet known to
-    /// have reached the link: it counts as progress once the next turn is decided with no refusal
-    /// of it between, or once its refused write is found to have told the face something before
-    /// the refusal (`Self::refused_at_write`).
-    #[cfg(wz_plans)]
-    planned_ms: Option<u64>,
-    /// Whether the link that came up is still owed the one lap of a build that reaches no pace
-    /// (`Replays::transfer`): a declaration or a retraction made meanwhile is not told to
-    /// it, as the lap reads the tables as they stand when it runs. A build that reaches a pace
-    /// keeps the same in its cursor and never sets it.
-    lap_owed: bool,
     /// Whether the peer is owed the `DeclareFinal` of the initial interest once it has been told
-    /// everything: set when the link comes up, taken by the turn that finishes the replay, and
+    /// everything: set when the link comes up, taken by the write that leaves nothing owed, and
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
     #[cfg(wz_initial_final)]
     initial_final: bool,
@@ -330,12 +261,9 @@ impl Replay {
     /// A replay of a face whose link is not up: nothing is owed.
     pub(super) fn idle() -> Self {
         Self {
-            cursor: ReplayCursor::idle(),
-            next_turn_ms: 0,
+            under_way: false,
+            next_turn_ms: None,
             last_progress_ms: 0,
-            #[cfg(wz_plans)]
-            planned_ms: None,
-            lap_owed: false,
             #[cfg(wz_initial_final)]
             initial_final: false,
             #[cfg(all(feature = "link-sets", feature = "liveliness"))]
@@ -366,8 +294,8 @@ impl Replay {
         self.initial_final = owed;
     }
 
-    /// The end of the transfer, taken once by the turn that leaves nothing owed
-    /// ([`Self::plan`]): the `DeclareFinal` of the initial interest when the link owes it.
+    /// The end of the transfer, taken once by the write that leaves nothing owed
+    /// ([`Replays::tell_owed`]): the `DeclareFinal` of the initial interest when the link owes it.
     fn take_end(&mut self) -> Option<Delta<'static>> {
         #[cfg(wz_initial_final)]
         if core::mem::take(&mut self.initial_final) {
@@ -388,12 +316,6 @@ impl Replay {
         }
     }
 
-    /// Whether the link is owed a turn of its transfer still: a replay under way, or, in a build
-    /// that reaches no pace, the one lap its link came up with.
-    fn owes_turn(&self) -> bool {
-        !self.finished() || (!ReplayPacing::REACHABLE && self.lap_owed)
-    }
-
     /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
     fn owe_end_again(&mut self) {
         #[cfg(wz_initial_final)]
@@ -402,240 +324,84 @@ impl Replay {
         }
     }
 
-    /// The next turn of the transfer this replay owes, at `now_ms` paced by `pacing`: the places
-    /// it tells, at most `room` of them (what a plan has room for, past the end it may send), the
-    /// cursor it leaves, and the end it sends after them when it is the turn that leaves nothing
-    /// owed ([`Self::take_end`]). In a build that reaches no pace the turn is the one lap of the
-    /// whole sequence, and the destination is synced from here on: what is declared or retracted
-    /// after it is told as it is made. `None` while no turn is due, or the replay owes nothing.
-    fn plan(&mut self, now_ms: u64, pacing: Option<ReplayPacing>, room: usize) -> Option<Turn> {
-        let mut cursor = self.cursor;
-        let mut cut = false;
-        let places = if ReplayPacing::REACHABLE {
-            if !cursor.finished() && now_ms < self.next_turn_ms {
-                return None;
-            }
-            let burst = pacing.map_or(usize::MAX, |pace| pace.burst());
-            cut = room < burst;
-            cursor.turn(burst.min(room))
-        } else {
-            self.lap_owed = false;
-            0..usize::MAX
-        };
-        let end = if !ReplayPacing::REACHABLE || cursor.finished() {
-            self.take_end()
-        } else {
-            None
-        };
-        if places.is_empty() && end.is_none() {
+    /// How many changes a write of what the face is owed tells at most at `now_ms`, the replay
+    /// paced by `pacing`: all of them once the replay is finished, and in a replay that is not
+    /// paced; a burst in a paced one's turn; `None` before that turn is due.
+    fn budget(&self, now_ms: u64, pacing: Option<ReplayPacing>) -> Option<usize> {
+        if !ReplayPacing::REACHABLE || !self.under_way {
+            return Some(usize::MAX);
+        }
+        if self.next_turn_ms.is_some_and(|due_ms| now_ms < due_ms) {
             return None;
         }
-        Some(Turn {
-            places,
-            cursor,
-            end,
-            cut,
-        })
+        Some(pacing.map_or(usize::MAX, |pace| pace.burst()))
     }
 
-    /// Keep what the turn `turn` at `now_ms` paced by `pacing` did (`done`), its sends having
-    /// gone as `written` says, and say what the link is left with ([`Self::settle`] under a
-    /// pace, [`Self::settle_planned`] for a turn decided into a plan; a refusal ends the link
-    /// otherwise). A turn that stopped short resumes at the place it stopped at, one that found no
-    /// wire to tell it through, or no room in a plan, having stopped with no refusal; a turn a
-    /// plan's room cut short of its burst goes on at once. An end the link did not take stays
-    /// owed, unless the turn ends the link, the next link being owed its own.
-    fn end_turn(
-        &mut self,
-        mut turn: Turn,
-        done: Transferred,
-        written: Written,
-        now_ms: u64,
-        pacing: Option<ReplayPacing>,
-    ) -> TurnEnd {
-        // A stream whose sends ended under the turn is told nothing more, and is not ended here: its
-        // receive ends it once it has read what its peer sent before its end, which an end asked of
-        // it now would lose.
-        if done.stopped.is_some_and(|stopped| stopped.ended) {
-            self.discard();
-            return TurnEnd::Kept;
-        }
-        let refused = done.stopped.is_some_and(|stopped| stopped.refused);
-        let end = if ReplayPacing::REACHABLE {
-            if let Some(stopped) = done.stopped {
-                turn.cursor.refused(stopped.at);
-            }
-            #[cfg(wz_plans)]
-            let end = if written.planned && !refused {
-                self.settle_planned(turn.cursor, done.told, now_ms, pacing)
-            } else {
-                self.settle(turn.cursor, done.told, refused, now_ms, pacing)
-            };
-            #[cfg(not(wz_plans))]
-            let end = self.settle(turn.cursor, done.told, refused, now_ms, pacing);
-            if !refused && (turn.cut || written.short) {
-                self.next_turn_ms = now_ms;
-            }
-            end
-        } else if refused {
-            TurnEnd::EndsLink
-        } else {
-            TurnEnd::Kept
-        };
-        #[cfg(wz_initial_final)]
-        if turn.end.is_some() && done.stopped.is_some() && end == TurnEnd::Kept {
-            self.initial_final = true;
-        }
-        end
-    }
-
-    /// Begin, at `now_ms`, to tell a peer that holds nothing the `owed` declarations the session
-    /// holds: the first turn is due at once.
-    fn begin(&mut self, owed: usize, now_ms: u64) {
-        self.cursor = ReplayCursor::begin(owed);
-        self.next_turn_ms = now_ms;
-        self.last_progress_ms = now_ms;
+    /// A turn at `now_ms` paced by `pacing` left the face owed something with nothing refused,
+    /// `told` whether the link took any of it: the next is the pace's interval away, or goes on as
+    /// the link has room where the session is not paced.
+    fn goes_on(&mut self, told: bool, now_ms: u64, pacing: Option<ReplayPacing>) {
+        self.progressed(told, now_ms);
         #[cfg(all(feature = "link-sets", feature = "liveliness"))]
         {
             self.held_back = false;
         }
-        #[cfg(wz_plans)]
-        {
-            self.planned_ms = None;
+        self.next_turn_ms = pacing.map(|pace| now_ms.saturating_add(pace.interval_ms()));
+    }
+
+    /// The link refused a change of a turn at `now_ms` paced by `pacing`, `told` whether it took
+    /// any before: what the turn leaves of the link. The pace answers a refusal
+    /// ([`ReplayPacing::after_refusal`]); a session that is not paced gives the replay up, as
+    /// upstream's one call does (see the module's note). When it is given up, nothing more is owed
+    /// over this link.
+    fn refused(&mut self, told: bool, now_ms: u64, pacing: Option<ReplayPacing>) -> TurnEnd {
+        self.progressed(told, now_ms);
+        let step = match pacing.filter(|_| ReplayPacing::REACHABLE) {
+            Some(pace) => pace.after_refusal(self.last_progress_ms, now_ms),
+            None => RefusalStep::EndsLink,
+        };
+        match step {
+            RefusalStep::RetryIn(wait_ms) => {
+                #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+                {
+                    self.held_back = true;
+                }
+                self.next_turn_ms = Some(now_ms.saturating_add(wait_ms));
+                TurnEnd::Kept
+            }
+            RefusalStep::EndsLink => {
+                self.discard();
+                TurnEnd::EndsLink
+            }
         }
     }
 
-    /// Keep what a turn at `now_ms` paced by `pacing` did, `cursor` being where it left the
-    /// replay, `told` whether the link took any declaration of it and `refused` whether the link
-    /// refused one, and say what the link is left with. An unfinished replay sends its next turn
-    /// after the pace's interval, or, when the link refused a send, as the pace's answer to a
-    /// refusal says ([`ReplayPacing::after_refusal`]); a session that is not paced gives the
-    /// replay up on a refused send, as upstream's one call does (see the module's note). When the
-    /// replay is given up, nothing more is owed over this link.
-    fn settle(
-        &mut self,
-        cursor: ReplayCursor,
-        told: bool,
-        refused: bool,
-        now_ms: u64,
-        pacing: Option<ReplayPacing>,
-    ) -> TurnEnd {
-        self.cursor = cursor;
-        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-        {
-            self.held_back = refused && !cursor.finished();
-        }
+    /// A turn at `now_ms` told the link something, where `told`: progress, which a refused turn's
+    /// retries count from.
+    fn progressed(&mut self, told: bool, now_ms: u64) {
         if told {
             self.last_progress_ms = now_ms;
         }
-        if cursor.finished() {
-            return TurnEnd::Kept;
-        }
-        let wait_ms = if refused {
-            let step = match pacing {
-                Some(pace) => pace.after_refusal(self.last_progress_ms, now_ms),
-                None => RefusalStep::EndsLink,
-            };
-            match step {
-                RefusalStep::RetryIn(wait_ms) => wait_ms,
-                RefusalStep::EndsLink => {
-                    self.discard();
-                    return TurnEnd::EndsLink;
-                }
-            }
-        } else {
-            // A turn the link took whole leaves more owed only under a pace, whose interval it
-            // waits; an unpaced turn is the whole sequence.
-            pacing.map_or(0, |pace| pace.interval_ms())
-        };
-        self.next_turn_ms = now_ms.saturating_add(wait_ms);
-        TurnEnd::Kept
     }
 
-    /// [`Self::settle`] of a turn decided into a plan at `now_ms`, which told the plan
-    /// `told` declarations: what the turn told counts as progress only once it is known to have
-    /// reached the link (`Self::planned_ms`), and a turn before it whose write was not refused
-    /// counts now.
-    #[cfg(wz_plans)]
-    fn settle_planned(
-        &mut self,
-        cursor: ReplayCursor,
-        told: bool,
-        now_ms: u64,
-        pacing: Option<ReplayPacing>,
-    ) -> TurnEnd {
-        if let Some(planned_ms) = self.planned_ms.take() {
-            self.last_progress_ms = planned_ms;
+    /// The peer has been told everything the session holds.
+    fn finish(&mut self) {
+        self.under_way = false;
+        self.next_turn_ms = None;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = false;
         }
-        if told {
-            self.planned_ms = Some(now_ms);
-        }
-        self.settle(cursor, false, false, now_ms, pacing)
-    }
-
-    /// A write refused the declaration at `place`, decided when the replay stood past it: the
-    /// replay goes back to it and its next turn is due as the pace's answer to a refusal says
-    /// (`Self::settle`). `told`: whether the write told the face something before the refusal,
-    /// which makes the turn it was decided in progress; `owes_final`: whether it left the Final of
-    /// the initial interest untold, which the replay owes again.
-    #[cfg(wz_plans)]
-    fn refused_at_write(
-        &mut self,
-        place: usize,
-        told: bool,
-        owes_final: bool,
-        now_ms: u64,
-        pacing: Option<ReplayPacing>,
-    ) -> TurnEnd {
-        if let Some(planned_ms) = self.planned_ms.take().filter(|_| told) {
-            self.last_progress_ms = planned_ms;
-        }
-        #[cfg(wz_initial_final)]
-        if owes_final {
-            self.initial_final = true;
-        }
-        #[cfg(not(wz_initial_final))]
-        let _ = owes_final;
-        let mut cursor = self.cursor;
-        cursor.refused(place);
-        self.settle(cursor, false, true, now_ms, pacing)
     }
 
     /// The link is gone: what the peer was told went with it.
     pub(super) fn discard(&mut self) {
-        self.cursor = ReplayCursor::idle();
-        self.lap_owed = false;
-        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-        {
-            self.held_back = false;
-        }
-        #[cfg(wz_plans)]
-        {
-            self.planned_ms = None;
-        }
-        #[cfg(feature = "declaration-refusal-excludes")]
-        {
-            self.excluded = false;
-        }
-        #[cfg(wz_initial_final)]
-        {
-            self.initial_final = false;
-        }
+        *self = Self::idle();
     }
 
-    /// Whether the peer has been told everything the session owes it: always, in a build that
-    /// reaches no pace, whose replay is one lap made when the link comes up.
+    /// Whether the peer has been told everything the session owes it as its link came up.
     pub(super) fn finished(&self) -> bool {
-        !ReplayPacing::REACHABLE || self.cursor.finished()
-    }
-
-    /// Whether the peer of the link this replay tells, while it is up, was told the declaration at
-    /// `place` of the replay's order (`Replays::place_of`): once the one lap of a build that reaches no
-    /// pace is made, and once the cursor is past the place; a live declaration made behind the
-    /// cursor is told at once, and one ahead of it in its turn (`ReplayCursor::inserted`).
-    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-    pub(super) fn has_told(&self, place: usize) -> bool {
-        !self.lap_owed && (self.cursor.finished() || place < self.cursor.next())
+        !self.under_way
     }
 
     /// Whether what is still owed over this link waits on a turn the link refused, which the
@@ -645,9 +411,11 @@ impl Replay {
         self.held_back
     }
 
-    /// When the next turn is due, while a replay is owed: never, in a build that reaches no pace.
+    /// When the next turn is due, while the replay under way waits on a time: never, in a build
+    /// that reaches no pace.
     pub(super) fn next_turn_ms(&self) -> Option<u64> {
-        (ReplayPacing::REACHABLE && !self.cursor.finished()).then_some(self.next_turn_ms)
+        self.next_turn_ms
+            .filter(|_| ReplayPacing::REACHABLE && self.under_way)
     }
 
     /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
@@ -656,79 +424,16 @@ impl Replay {
         self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
 
-    /// Set the replay to tell its peer, from `now_ms` on, the `owed` declarations the session
-    /// holds, its first turn due at once. A build that reaches no pace, whose replay is one lap and
-    /// keeps no cursor, marks the lap owed: what is declared or retracted before it runs is the
-    /// lap's to tell, not the operation's.
-    fn start(&mut self, owed: usize, now_ms: u64) {
-        if !ReplayPacing::REACHABLE {
-            self.lap_owed = true;
-            return;
-        }
-        self.begin(owed, now_ms);
-    }
-
-    /// Whether this replay is past the declaration at `place`, so its face, whose link is `link`,
-    /// is told it now: in a build that reaches no pace, once the lap its link came up with ran. A
-    /// face the declaration's links (`links`) do not admit is told nothing of it, now or in its
-    /// replay. The cursor is read as a declaration inserted at `place` would move it, which for one
-    /// standing there is whether the replay already passed it.
-    fn emits_now(&self, place: usize, link: FaceLink, links: RowLinks) -> bool {
-        if !links.admits(link) {
-            return false;
-        }
-        if !ReplayPacing::REACHABLE {
-            return !self.lap_owed;
-        }
-        let mut cursor = self.cursor;
-        cursor.inserted(place) == Insertion::EmitNow
-    }
-
-    /// A change at `place` reached the face of this replay, whose link is `link`, the change's
-    /// `links` naming the links it is for: whether the face is told it now. The cursor moves by the
-    /// change whether or not it is: past a declaration made behind it, back over one that went
-    /// before it. A face whose replay has not reached the place tells the declaration in its turn,
-    /// and was never told one that went before it; in a build that reaches no pace, the replay is
-    /// the one lap its link came up with, past everything once it ran. A face that left the view,
-    /// or that the change's links do not admit, is told nothing.
-    fn meets(&mut self, place: Place, link: FaceLink, links: RowLinks) -> bool {
-        self.moved_by(place) && self.admits_changes() && links.admits(link)
-    }
-
-    /// Move the cursor by a change at `place`, past a declaration made behind it and back over one
-    /// that went before it, so it counts every declaration the session holds: whether the replay
-    /// is past the change, which a face whose replay has not reached it tells in its turn.
-    fn moved_by(&mut self, place: Place) -> bool {
-        if !ReplayPacing::REACHABLE {
-            return !self.lap_owed;
-        }
-        match place {
-            Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
-            Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
-        }
-    }
-
-    /// The face's link answered the change at `place` it was told as `took` says
-    /// ([`Legs::tell`]): a declaration it did not take, refused or with no room in a plan, puts the
-    /// replay back to the declaration's place, so its next turn tells it and what follows it.
-    /// Whether the face leaves the view for a refusal ([`exclude_refusing`]): where a refusal
-    /// excludes (`declaration-refusal-excludes`), unless it fails the change whole
-    /// (`refusal_fails_whole`, a client's declaration), which then goes back, so the face missed
-    /// nothing that stands.
-    fn answered(&mut self, place: Place, took: Option<bool>, refusal_fails_whole: bool) -> bool {
-        if let Place::Made(made, _) = place {
-            if ReplayPacing::REACHABLE && took != Some(true) {
-                self.cursor.refused(made);
-            }
-        }
-        #[cfg(feature = "declaration-refusal-excludes")]
+    /// Set the replay to tell its peer everything the session holds from `now_ms` on, its first
+    /// turn due at once. The end owed the link is kept: a redeclaration begins a replay again over
+    /// a link that may owe it still.
+    fn start(&mut self, now_ms: u64) {
+        self.under_way = true;
+        self.next_turn_ms = Some(now_ms);
+        self.last_progress_ms = now_ms;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
         {
-            took == Some(false) && !refusal_fails_whole
-        }
-        #[cfg(not(feature = "declaration-refusal-excludes"))]
-        {
-            let _ = (took, refusal_fails_whole);
-            false
+            self.held_back = false;
         }
     }
 }
@@ -736,33 +441,6 @@ impl Replay {
 /// What a face is told the session holds: the transfer of its declarations at the session's pace,
 /// the announcement of one and its retraction.
 pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The place of the declaration at `rank` of `table`'s slot order in the replay's order.
-    /// Only a replay's cursor reads a place, so a build that reaches no pace reads none.
-    fn place(&self, table: DeclaredTable, rank: usize) -> usize;
-
-    /// The place in the replay's order of the declaration `declared` names, the one past the last
-    /// of its table for a row that names none: its rank in its table's slot order, which the
-    /// replay tells them in.
-    fn place_of(&self, declared: DeclaredRow) -> usize;
-
-    /// The place in the replay's order of the declaration `declared` names while its table holds it:
-    /// `None` for a row that went, which a replay tells no more.
-    #[cfg(wz_plans)]
-    fn held_place(&self, declared: DeclaredRow) -> Option<usize>;
-
-    /// A write to the face at `at` refused the declaration at `place` (`Replay::refused_at_write`):
-    /// what it leaves of the link. A build that reaches no pace forgets a refused live
-    /// declaration: its replay is one lap, told under the face's own place and not from a plan.
-    #[cfg(wz_plans)]
-    fn refused_at_write(
-        &mut self,
-        at: usize,
-        place: usize,
-        told: bool,
-        owes_final: bool,
-        now_ms: u64,
-    ) -> TurnEnd;
-
     /// The link of the face at `at` refused a change at a plan's write: whether the face leaves the
     /// view for it, as one that refused under the lock does ([`exclude_refusing`]), where a refusal
     /// excludes (`declaration-refusal-excludes`); its link is then the caller's to end, after the
@@ -770,12 +448,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// face's miss alone, and nothing leaves.
     #[cfg(wz_plans)]
     fn excluded_at_write(&mut self, at: usize) -> bool;
-
-    /// The stream of the face at `at` refused a change at a plan's write with its sends ended, its
-    /// writer gone (`Session::leg_refused`): the face's replay is given up, nothing more being
-    /// owed over that link, and the link is left to its receive, which ends it.
-    #[cfg(wz_plans)]
-    fn ended_at_write(&mut self, at: usize);
 
     /// The link of the face at `at` refused the operation's own message as it was sent, under the
     /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
@@ -785,11 +457,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
     #[cfg(feature = "query")]
     fn exclude_refused_now(&mut self, at: usize);
-
-    /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
-    /// wire) counts in its sequence, and how many the session holds (`Session::replay_totals`).
-    #[cfg(all(test, feature = "std"))]
-    fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize);
 
     /// How many faces left the view for a refusal and hold their links still
     /// (`Session::excluded_faces`, built where its one reader is).
@@ -802,10 +469,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn excluded_faces(&mut self) -> usize;
 
     /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
-    /// failed under the lock. Where the session is a client ([`fails_whole`]), a refusal a write
-    /// finds after it fails it too, which the write reports to the caller
-    /// (`Session::planned_whole`): a plan's, after the lock, and one of a change a link had no room
-    /// for.
+    /// failed under the lock, and no group is told of it then. Where the session is a client
+    /// ([`fails_whole`]), a refusal a write finds after it fails it too, which the write reports
+    /// to the caller (`Session::planned_whole`): a plan's, after the lock, and one of a change a
+    /// link had no room for.
     fn announce_whole(
         &mut self,
         declared: DeclaredRow,
@@ -813,33 +480,39 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool;
 
-    /// Tell each face of the declaration `declared` names ([`fan_out`]) through `legs`, read off
-    /// its row once before any face is walked, and each group the declaration's links reach, in
-    /// the group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
-    /// that its row keeps no part of: the tables stored it before any link is told of it. Whether
-    /// the declaration failed whole: a destination's refusal is that destination's, and the
-    /// declaration stands at every other one, as zenoh-pico's peer sends a declaration to each of
-    /// its peers and reads no peer's refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_flush_buffer(`), the refusing face's
-    /// replay telling it again in its next turn; only where the session is a client, whose one
-    /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
-    /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
-    /// replay's to answer (`Replays::refused_at_write`), and a client's caller's to take back where
-    /// it fails the declaration whole ([`Self::announce_whole`]), which `whole` says it does.
-    /// Call it once for each declaration.
+    /// Owe every face the declaration `declared` names, written by the one writer of what a face
+    /// is owed ([`Self::tell_owed`]), and tell each group the declaration's links reach, in the
+    /// group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
+    /// that its row keeps no part of: the tables stored it before any link is told of it. A
+    /// destination's refusal is that destination's, and the declaration stands at every other one,
+    /// as zenoh-pico's peer sends a declaration to each of its peers and reads no peer's refusal
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
+    /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]),
+    /// which its caller takes back ([`Self::announce_whole`]). Call it once for each
+    /// declaration.
     fn announce(
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
-        whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool;
+    );
 
-    /// Tell the peer of each face that is up, that the links of the declaration `declared` names
-    /// admit and whose replay is past it, the declaration again, through `legs`: how many links
-    /// took it. A face whose replay has not reached it is told it by the replay, and not counted;
-    /// no replay moves, the declaration standing where it stood. Refused for a row that no longer
-    /// stands.
+    /// Every face may be owed a declaration, written by the one writer of what a face is owed
+    /// ([`Self::tell_owed`]).
+    fn owe_every_face(&mut self);
+
+    /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
+    fn tell_groups_declared(
+        &self,
+        declared: DeclaredRow,
+        ask: GroupAsk<'_>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    );
+
+    /// Owe the peer of each face the declaration `declared` names again: how many faces that are
+    /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
+    /// row that no longer stands.
     fn reannounce(
         &mut self,
         declared: DeclaredRow,
@@ -856,49 +529,30 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// declaration stands where it was told before.
     fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
-    /// The write filter whose place among the Interests was `rank`, read while it stood, went,
-    /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
-    /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
-    /// whose peer was asked it, and each group asked it, its Final through `legs`, and move every
-    /// face's replay past the place ([`Self::retract`]), which a filter that asked nothing held
-    /// too. Nothing when `rank` is `None`.
+    /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
+    /// it asked the groups by, told through the faces `links` (its set, read while it stood)
+    /// admits: tell each group asked it its Final through `legs` ([`Self::retract`]); the faces are
+    /// owed it off the row's going.
     fn end_interest(
         &mut self,
         interest: Option<EntityId>,
         asked_groups: Option<EntityId>,
-        rank: Option<usize>,
         links: RowLinks,
         legs: &mut Legs<'_, C, L, Abi>,
     );
 
-    /// The declaration that lay at `place` in the replay's order was removed: tell `gone`, its
-    /// retraction when there is one, to each group `links` (the declaration's, read while it
-    /// stood) reaches, and to each face ([`fan_out`]) through `legs`, and move every face's
-    /// replay past it. Call it once, after the row went, with the place read while it stood: a
-    /// send then finds none of the session's tables borrowed. A retraction is told as it is made
-    /// or not at all, as a replay tells only declarations that stand: a refusal of one, or a plan
-    /// with no room for it, is the refusing link's, whose peer learns what stands when the session
-    /// declares over a new link.
-    fn retract(
-        &mut self,
-        place: usize,
-        gone: Option<Delta<'_>>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-    );
+    /// A declaration was removed: tell `gone`, its retraction when there is one, to each group
+    /// `links` (the declaration's, read while it stood) reaches, through `legs`. The faces told it
+    /// are owed its retraction off the row's going, written by the one writer of what a face is
+    /// owed ([`Self::tell_owed`]). Call it once, after the row went: a send then finds none of the
+    /// session's tables borrowed.
+    fn retract(&mut self, gone: Option<Delta<'_>>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>);
 
-    /// Tell `change`, of the declaration `row` where it is one, to each group `links` reach, in the
-    /// group's own words, through `legs` (`Legs::tell_group`): the one walk of the groups for every
-    /// change, as [`fan_out`] is of the faces, sharing the change's `entry` in a plan with it.
+    /// Tell `change` to each group `links` reach, in the group's own words, through `legs`
+    /// (`Legs::tell_group`): the one walk of the groups for every change, one entry of a plan
+    /// shared among them.
     #[cfg(feature = "group")]
-    fn tell_groups(
-        &self,
-        change: &Delta<'_>,
-        row: Option<DeclaredRow>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-        entry: &mut EntryAt,
-    );
+    fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>);
 
     /// Tell the peer of every face whose link is up everything the session holds again, as a link
     /// that has just come up is told (`begin_replay`), at the session's pace; the count of faces.
@@ -922,34 +576,27 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(feature = "router")]
     fn quiet_replays(&mut self);
 
-    /// How many declarations `session` holds, which is how many a replay owes.
-    fn sequence_len(&self) -> usize;
-
     /// The link of the face at `at` has been established: begin to tell its peer what the session
     /// holds, and send the first turn of it through `legs` ([`Self::transfer`]); what that turn
-    /// leaves of the link. In a build that reaches no pace the first turn is the whole of it. A
-    /// build that writes plans begins the replay under the lock and makes the turn apart
+    /// leaves of the link. A build that writes plans begins the replay under the lock and makes the turn apart
     /// (`Session::replay_face`).
     #[cfg(not(wz_plans))]
     fn begin_replay(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd;
 
     /// Set the replay of the face at `at` to tell its peer, from `now_ms` on, everything the
-    /// session holds, its first turn due at once. A build that reaches no pace, whose replay is
-    /// one lap and keeps no cursor, marks the lap owed: what is declared or retracted before it
-    /// runs is the lap's to tell, not the operation's.
+    /// session holds, its first turn due at once: what is declared or retracted before it runs is
+    /// that turn's to tell, not the operation's.
     fn start_replay(&mut self, at: usize, now_ms: u64);
 
     /// One turn of the state transfer the face at `at` is owed, at `now_ms`, through `legs`,
-    /// when one is due ([`Replay::plan`]): the declarations of its places in the replay's order
-    /// ([`transfer_rows`]), then, from the turn that leaves nothing owed, the `DeclareFinal` of
-    /// the initial interest when the link owes it, as upstream's peer ends what it propagates to
-    /// a new face with it. In a build that reaches no pace the one turn is the whole sequence, as
+    /// when one is due ([`Self::tell_owed`]): the declarations the face is owed, then, once none is
+    /// left, the `DeclareFinal` of the initial interest when the link owes it, as upstream's peer
+    /// ends what it propagates to a new face with it. With no pace the one turn is all of them, as
     /// upstream's reopen sends its whole cache of declarations (see the module's note); under a
-    /// pace it is a burst, as much of it as a plan has room for, and the next is an interval
-    /// away. What the turn leaves of the link: [`TurnEnd::EndsLink`] when the transfer was given
-    /// up on a refused send, at once without a pace or when the pace says so, which the caller
-    /// answers by ending the link, as the reopen clears a transport it could not send a
-    /// declaration over.
+    /// pace it is a burst, and the next is an interval away. What the turn leaves of the link:
+    /// [`TurnEnd::EndsLink`] when the transfer was given up on a refused send, at once without a
+    /// pace or when the pace says so, which the caller answers by ending the link, as the reopen
+    /// clears a transport it could not send a declaration over.
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd;
 
     /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
@@ -964,31 +611,32 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>);
 
     /// Write the face at `at` what it is owed of the declarations (`SessionTables::next_owed`),
-    /// where the tables keep what each face was told, at `now_ms`: each change through `tell`,
-    /// which sends one to the face's link as [`Legs::tell`] answers, asking for room once. A face
-    /// whose replay is under way is written its turn when one is due, at the replay's pace, the end
+    /// where the tables keep what each face was told, at `now_ms`: each change sent over `reach`
+    /// ([`Reach::send`]). A face whose replay is under way is written its turn when one is due, at the replay's pace, the end
     /// of the transfer after the last of it; one whose replay is done is written all it is owed.
     /// What the link has no room for stays owed, and so does what it refused, but a refusal
     /// excludes the face where a refusal excludes, ends a paced turn as a refused turn does, and
     /// is the face's miss otherwise, unless it is of `whole`, the declaration the operation fails
-    /// whole, which the operation takes back. A refusal by a stream whose sends had ended, its writer
+    /// whole, which the operation takes back. A link a replay is given up on is ended here. A refusal by a stream whose sends had ended, its writer
     /// gone, gives the face's replay up and leaves the link to its receive, nothing more owed over
     /// it.
     fn tell_owed(
         &mut self,
         at: usize,
         now_ms: u64,
-        tell: &mut OwedTell<'_, C, L, Abi>,
+        reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
-    /// [`Self::tell_owed`] of every face, through `legs`, the links a replay gave up on ended:
-    /// whether a link refused the declaration the operation fails whole.
+    /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
+    /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
+    /// is written what it is owed waiting for its link's room, as the message waits, then the
+    /// message.
     #[cfg(not(wz_plans))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool;
 
-    /// The faces that are up, whose replay is done, and that are owed something still: what the
-    /// session's reader writes once their links have room.
+    /// The faces that are up and owed something still, but for those whose replay waits for the time
+    /// of its next turn: what the session's reader writes once their links have room.
     fn owing_faces(&mut self) -> super::ToldFaces;
 
     /// Whether the face at `at` is up, takes changes and is owed something of the declarations: a
@@ -1007,50 +655,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Replays<L, C, Abi> for EngineState<L, C, Abi>
 {
-    fn place(&self, table: DeclaredTable, rank: usize) -> usize {
-        place_in(super::tables(&self.app), table, rank)
-    }
-
-    fn place_of(&self, declared: DeclaredRow) -> usize {
-        place_of_row(super::tables(&self.app), declared)
-    }
-
-    #[cfg(wz_plans)]
-    fn held_place(&self, declared: DeclaredRow) -> Option<usize> {
-        held_place_of(super::tables(&self.app), declared)
-    }
-
-    #[cfg(wz_plans)]
-    fn refused_at_write(
-        &mut self,
-        at: usize,
-        place: usize,
-        told: bool,
-        owes_final: bool,
-        now_ms: u64,
-    ) -> TurnEnd {
-        if !ReplayPacing::REACHABLE {
-            return TurnEnd::Kept;
-        }
-        let pacing = self.replay_pacing;
-        self.engine
-            .transport
-            .links
-            .face_mut(&mut self.faces, at)
-            .map_or(TurnEnd::Kept, |face| {
-                face.up
-                    .replay
-                    .refused_at_write(place, told, owes_final, now_ms, pacing)
-            })
-    }
-
-    #[cfg(wz_plans)]
-    fn ended_at_write(&mut self, at: usize) {
-        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.discard();
-        }
-    }
-
     #[cfg(wz_plans)]
     fn excluded_at_write(&mut self, at: usize) -> bool {
         #[cfg(feature = "declaration-refusal-excludes")]
@@ -1075,23 +679,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = at;
     }
 
-    #[cfg(all(test, feature = "std"))]
-    fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize) {
-        let held = self.sequence_len();
-        let totals = self
-            .engine
-            .transport
-            .links
-            .places_mut(&mut self.faces)
-            .placed_mut()
-            .filter(|(_, held)| {
-                held.row.life.phase() == LinkPhase::Up && held.face.link.placed().is_some()
-            })
-            .map(|(_, held)| held.face.up.replay.cursor.total())
-            .collect();
-        (totals, held)
-    }
-
     #[cfg(all(
         test,
         feature = "std",
@@ -1114,90 +701,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: GroupAsk<'_>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let failed = self.announce(declared, ask, true, legs);
-        if !failed && fails_whole(true, self.engine.config.whatami) {
+        self.owe_every_face();
+        if fails_whole(true, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
+            // Written now where the sends are made under the take, so its refusal takes it back
+            // under the same take: left to a later one, the row would stand owed, and a write that
+            // fails no declaration whole would be refused it and exclude the face.
+            #[cfg(not(wz_plans))]
+            if self.tell_owed_faces(legs, self.engine.now_us() / 1000) {
+                return true;
+            }
         }
-        failed
+        self.tell_groups_declared(declared, ask, legs);
+        false
     }
 
-    // Out of line: every kind's declaration announces through it, and the message of each kind is
-    // built by the one write of a message (`ControlMsg`'s `send_to`).
-    #[inline(never)]
     fn announce(
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
-        whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> bool {
-        let place = self.place_of(declared);
-        let whatami = self.engine.config.whatami;
-        // The router tells the faces' peers what the session declares; the groups are the
-        // session's still.
+    ) {
+        self.owe_every_face();
+        self.tell_groups_declared(declared, ask, legs);
+    }
+
+    fn owe_every_face(&mut self) {
+        // The router tells the faces' peers what the session declares.
         #[cfg(feature = "router")]
-        let on_faces = self.engine.speaks_on_faces();
-        #[cfg(not(feature = "router"))]
-        let on_faces = true;
-        // Where the tables keep what each face was told, every face may be owed the declaration,
-        // written by the one writer of what a face is owed (`Self::tell_owed`).
-        let owed = super::CoopTables::<Abi>::TOLD_KEPT;
-        if owed && on_faces {
-            super::tables_mut(&mut self.app).owe_every();
-            count_in_replays(
-                self.engine.transport.links.places_mut(&mut self.faces),
-                Place::Made(place, declared),
-            );
-            // A declaration that fails whole is written now where the sends are made under the
-            // take, so its refusal takes it back under the same take: left to a later one, the row
-            // would stand owed, and a write that fails no declaration whole would be refused it
-            // and exclude the face.
-            #[cfg(not(wz_plans))]
-            if whole && fails_whole(true, whatami) {
-                legs.fails_whole_at_write(declared);
-                let now_ms = self.now_us() / 1000;
-                if self.tell_owed_faces(legs, now_ms) {
-                    return true;
-                }
-            }
+        if !self.engine.speaks_on_faces() {
+            return;
         }
-        #[cfg(wz_plans)]
-        let _ = whole;
-        let tables = super::tables(&self.app);
-        // An entity declared on a set is told to the faces and groups its links admit alone.
-        let links = tables.links_of(declared);
-        let delta = declared_value(tables, declared, ask);
-        // The change's entry in a plan, made once for every face and group it is told to.
-        let mut entry = None;
-        if owed || !on_faces {
-            #[cfg(feature = "group")]
-            if let Some(delta) = delta.as_ref() {
-                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
-            }
-            return false;
-        }
-        #[cfg(feature = "interest-answer")]
-        let asked = self.engine.asks_faces().then_some(tables);
-        let refused = fan_out(
-            self.engine.transport.links.places_mut(&mut self.faces),
-            Place::Made(place, declared),
-            delta.as_ref(),
-            links,
-            fails_whole(true, whatami),
-            #[cfg(feature = "interest-answer")]
-            asked,
-            ToldThrough {
-                legs,
-                entry: &mut entry,
-            },
-        );
-        let failed = fails_whole(refused, whatami);
-        // The groups are told the same change, unless the declaration failed.
+        super::tables_mut(&mut self.app).owe_every();
+    }
+
+    fn tell_groups_declared(
+        &self,
+        declared: DeclaredRow,
+        ask: GroupAsk<'_>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) {
         #[cfg(feature = "group")]
-        if let Some(delta) = delta.as_ref().filter(|_| !failed) {
-            self.tell_groups(delta, Some(declared), links, legs, &mut entry);
+        {
+            let tables = super::tables(&self.app);
+            if let Some(delta) = declared_value(tables, declared, ask) {
+                // An entity declared on a set is told to the groups its links admit alone.
+                let links = tables.links_of(declared);
+                self.tell_groups(&delta, links, legs);
+            }
         }
-        failed
+        #[cfg(not(feature = "group"))]
+        let _ = (declared, ask, legs);
     }
 
     fn reannounce(
@@ -1212,78 +766,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
+        let _ = legs;
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return 0;
         }
-        // Where the tables keep what each face was told, every face is owed it again, written by
-        // the one writer of what a face is owed: the faces it will reach are counted.
-        if super::CoopTables::<Abi>::TOLD_KEPT {
-            super::tables_mut(&mut self.app).tell_again(declared);
-            let links = super::tables(&self.app).links_of(declared);
-            return self
-                .faces
-                .placed()
-                .filter(|(_, place)| {
-                    place.face.up_wire(place.row).is_some()
-                        && links.admits(link_sets::face_link(place.row))
-                })
-                .count();
-        }
-        let place = self.place_of(declared);
-        let tables = super::tables(&self.app);
-        let links = tables.links_of(declared);
-        let Some(value) =
-            declared_value(tables, declared, None).filter(|value| !matches!(value, Delta::Unnamed))
-        else {
-            return 0;
-        };
-        #[cfg(feature = "interest-answer")]
-        let asks = self.engine.asks_faces();
-        let faces = self.engine.transport.links.places_mut(&mut self.faces);
-        let mut entry = None;
-        #[cfg(not(feature = "interest-answer"))]
-        return faces
+        // Every face is owed it again, written by the one writer of what a face is owed: the faces
+        // it will reach are counted.
+        super::tables_mut(&mut self.app).tell_again(declared);
+        let links = super::tables(&self.app).links_of(declared);
+        self.faces
             .placed()
-            .filter(|(at, held)| {
-                held.face.up_wire(held.row).is_some_and(|wire| {
-                    held.face
-                        .up
-                        .replay
-                        .emits_now(place, link_sets::face_link(held.row), links)
-                        && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
-                })
+            .filter(|(_, place)| {
+                place.face.up_wire(place.row).is_some()
+                    && links.admits(link_sets::face_link(place.row))
             })
-            .count();
-        // A face whose peer is told only what its kept Interests ask is told it where they do.
-        #[cfg(feature = "interest-answer")]
-        {
-            faces
-                .placed_mut()
-                .map(|(at, held)| {
-                    let Some(wire) = held.face.up_wire(held.row).filter(|_| {
-                        held.face.up.replay.emits_now(
-                            place,
-                            link_sets::face_link(&*held.row),
-                            links,
-                        )
-                    }) else {
-                        return false;
-                    };
-                    let asked = asked_by(asks, held.face.up.facts.as_ref(), held.row);
-                    tell_face(
-                        legs,
-                        at,
-                        &wire,
-                        Some(declared),
-                        &value,
-                        &mut entry,
-                        asked.map(|peer| (peer, tables)),
-                    ) == Telling::Told(Some(true))
-                })
-                .filter(|told| *told)
-                .count()
-        }
+            .count()
     }
 
     fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
@@ -1292,14 +790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let tables = super::tables(&self.app);
             if let Some(value) = declared_value(tables, declared, None) {
-                let mut entry = None;
-                self.tell_groups(
-                    &value,
-                    Some(declared),
-                    tables.links_of(declared),
-                    legs,
-                    &mut entry,
-                );
+                self.tell_groups(&value, tables.links_of(declared), legs);
             }
         }
     }
@@ -1310,14 +801,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         interest: Option<EntityId>,
         asked_groups: Option<EntityId>,
-        rank: Option<usize>,
         links: RowLinks,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
-        let Some(at) = rank else {
-            return;
-        };
-        let place = self.place(DeclaredTable::Interests, at);
         // The groups were asked by the id the filter spent, the links' Interest's where it held
         // one, so one id ends both.
         #[cfg(feature = "group")]
@@ -1331,68 +817,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = asked_groups;
             interest.map(|id| Delta::InterestEnds { id: u64::from(id) })
         };
-        self.retract(place, ends, links, legs);
+        self.retract(ends, links, legs);
     }
 
-    #[inline(never)]
     fn retract(
         &mut self,
-        place: usize,
         gone: Option<Delta<'_>>,
         links: RowLinks,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
-        // The change's entry in a plan, made once for every group and face it is told to.
-        let mut entry = None;
         #[cfg(feature = "group")]
         if let Some(gone) = &gone {
-            self.tell_groups(gone, None, links, legs, &mut entry);
+            self.tell_groups(gone, links, legs);
         }
-        #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
-            return;
-        }
-        // Where the tables keep what each face was told, a retraction is owed as the row goes, to
-        // the faces it was told to, read off the slot the row keeps until each took it.
-        if super::CoopTables::<Abi>::TOLD_KEPT {
-            count_in_replays(
-                self.engine.transport.links.places_mut(&mut self.faces),
-                Place::Gone(place),
-            );
-            return;
-        }
-        #[cfg(feature = "interest-answer")]
-        let asked = self.engine.asks_faces().then(|| super::tables(&self.app));
-        let faces = self.engine.transport.links.places_mut(&mut self.faces);
-        let _ = fan_out(
-            faces,
-            Place::Gone(place),
-            gone.as_ref(),
-            links,
-            false,
-            #[cfg(feature = "interest-answer")]
-            asked,
-            ToldThrough {
-                legs,
-                entry: &mut entry,
-            },
-        );
+        #[cfg(not(feature = "group"))]
+        let _ = (gone, links, legs);
     }
 
     // Out of line: each change a group is told inlined the walk of the groups and their words.
     #[cfg(feature = "group")]
     #[inline(never)]
-    fn tell_groups(
-        &self,
-        change: &Delta<'_>,
-        row: Option<DeclaredRow>,
-        links: RowLinks,
-        legs: &mut Legs<'_, C, L, Abi>,
-        entry: &mut EntryAt,
-    ) {
+    fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>) {
+        let mut entry = None;
         let groups = self.engine.groups.joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-            legs.tell_group(group, row, change, entry);
+            legs.tell_group(group, change, &mut entry);
         }
     }
 
@@ -1413,19 +862,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !up {
             return false;
         }
-        match self.begin_replay(at, now_ms, legs) {
-            TurnEnd::Kept => true,
-            TurnEnd::EndsLink => {
-                if let Some(wire) = self
-                    .faces
-                    .place(at)
-                    .and_then(|place| place.face.up_wire(place.row))
-                {
-                    wz_runtime_coop::faces::FaceWire::abort(&wire);
-                }
-                false
-            }
-        }
+        self.begin_replay(at, now_ms, legs) == TurnEnd::Kept
     }
 
     #[cfg(feature = "router")]
@@ -1434,10 +871,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (_, held) in faces.placed_mut() {
             held.face.up.replay = Replay::idle();
         }
-    }
-
-    fn sequence_len(&self) -> usize {
-        held_before(super::tables(&self.app), None)
     }
 
     #[cfg(not(wz_plans))]
@@ -1453,27 +886,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The peer of a link that comes up holds nothing, and is asked nothing of the session's
         // liveliness subscribers where the dialect asks a new link nothing.
-        if super::CoopTables::<Abi>::TOLD_KEPT {
-            let tables = super::tables_mut(&mut self.app);
-            tables.forget_told(at);
-            #[cfg(feature = "liveliness")]
-            if !self
-                .engine
-                .config
-                .wire_dialect
-                .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client)
-            {
-                tables.tell_asks(at);
-            }
+        let tables = super::tables_mut(&mut self.app);
+        tables.forget_told(at);
+        #[cfg(feature = "liveliness")]
+        if !self
+            .engine
+            .config
+            .wire_dialect
+            .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client)
+        {
+            tables.tell_asks(at);
         }
-        // A build that reaches no pace owes the one lap, whatever its length.
-        let owed = if ReplayPacing::REACHABLE {
-            self.sequence_len()
-        } else {
-            0
-        };
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.start(owed, now_ms);
+            face.up.replay.start(now_ms);
         }
     }
 
@@ -1485,57 +910,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return TurnEnd::Kept;
         }
-        // Where the tables keep what each face was told, a turn writes what the face is owed.
-        if super::CoopTables::<Abi>::TOLD_KEPT {
-            if legs.lends_no_link() {
-                return TurnEnd::Kept;
-            }
-            let turn = self.tell_owed(
-                at,
-                now_ms,
-                &mut |wire, row, delta| legs.tell_owed_change(at, wire, row, delta),
-                None,
-            );
-            turn.end
-        } else {
-            let pacing = self.replay_pacing;
-            let tables = super::tables(&self.app);
-            #[cfg(feature = "interest-answer")]
-            let asks = self.engine.asks_faces();
-            // The face is reached once for the whole turn: its replay and its wire are fields apart,
-            // and the rows are read off the tables beside it.
-            let Some(held) = self.engine.transport.links.place_mut(&mut self.faces, at) else {
-                return TurnEnd::Kept;
-            };
-            let face = held.face;
-            let Some(turn) = face.up.replay.plan(now_ms, pacing, legs.turn_room()) else {
-                return TurnEnd::Kept;
-            };
-            let walk = TransferWalk::new(
-                tables,
-                link_sets::face_link(&*held.row),
-                #[cfg(feature = "liveliness")]
-                self.engine
-                    .config
-                    .wire_dialect
-                    .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client),
-                turn.places.clone(),
-                turn.end,
-            );
-            let done = transfer_rows::<C, L, Abi>(
-                walk,
-                TransferTo {
-                    wire: face.link.wire(),
-                    at,
-                    #[cfg(feature = "interest-answer")]
-                    asked: asked_by(asks, face.up.facts.as_ref(), held.row),
-                },
-                legs,
-            );
-            face.up
-                .replay
-                .end_turn(turn, done, legs.written(), now_ms, pacing)
+        // A turn writes what the face is owed.
+        if legs.lends_no_link() {
+            return TurnEnd::Kept;
         }
+        self.tell_owed(at, now_ms, &legs.reach(), None).end
     }
 
     #[cfg(wz_initial_final)]
@@ -1556,7 +935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         at: usize,
         now_ms: u64,
-        tell: &mut OwedTell<'_, C, L, Abi>,
+        reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
         let mut out = OwedTurn {
@@ -1580,130 +959,79 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return out;
         };
         let link = link_sets::face_link(&*held.row);
-        let mut turn = if !face.up.replay.owes_turn() {
-            None
-        } else {
-            match face.up.replay.plan(now_ms, pacing, usize::MAX) {
-                Some(turn) => Some(turn),
-                None => return out,
-            }
+        let replay = &mut face.up.replay;
+        let turn = !replay.finished();
+        let Some(budget) = replay.budget(now_ms, pacing) else {
+            return out;
         };
-        let start = turn.as_ref().map_or(0, |turn| turn.places.start);
-        let budget = turn.as_ref().map_or(usize::MAX, |turn| turn.places.len());
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.up.facts.as_ref(), held.row);
         let mut told = false;
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
-        let ended = loop {
-            let wrote = write_owed(tables, at, link, budget, &mut |read, owed, change| {
-                let row = match owed {
-                    Owed::Declared(row) => Some(row),
-                    Owed::Retraction(_) => None,
-                };
-                #[cfg(feature = "interest-answer")]
-                let took = tell_face_by(
-                    &mut |row, delta, _| {
-                        let answer = tell(&wire, row, delta);
-                        sends_ended |= answer.refused_ended();
-                        answer.took
-                    },
-                    row,
-                    change,
-                    asked.as_mut().map(|peer| (peer.reborrow(), read)),
-                )
-                .took();
-                #[cfg(not(feature = "interest-answer"))]
-                let took = {
-                    let _ = read;
-                    let answer = tell(&wire, row, change);
-                    sends_ended |= answer.refused_ended();
-                    answer.took
-                };
-                match took {
-                    Some(true) => {
-                        told = true;
-                        Wrote::Took
-                    }
-                    None => Wrote::NoRoom,
-                    Some(false) => Wrote::Refused,
+        let ended = write_owed(tables, at, link, budget, &mut |read, owed, change| {
+            #[cfg(feature = "interest-answer")]
+            let took = tell_face_by(
+                &mut |delta| reach.send(&wire, delta, &mut sends_ended),
+                change,
+                asked.as_mut().map(|peer| (peer.reborrow(), read)),
+            );
+            #[cfg(not(feature = "interest-answer"))]
+            let took = {
+                let _ = read;
+                reach.send(&wire, change, &mut sends_ended)
+            };
+            match took {
+                Some(true) => {
+                    told = true;
+                    return Wrote::Took;
                 }
-            });
-            match wrote {
-                // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
-                // reads no peer's refusal: the face is held to hold it, and told the rest.
-                WriteEnd::Refused(owed)
-                    if !sends_ended
-                        && !cfg!(feature = "declaration-refusal-excludes")
-                        && turn.is_none()
-                        && whole.map(Owed::Declared) != Some(owed) =>
-                {
-                    tables.settle_owed(at, owed);
-                }
-                ended => break ended,
+                None => return Wrote::NoRoom,
+                Some(false) => {}
             }
-        };
-        let stopped = match ended {
-            _ if sends_ended => None,
+            out.whole_refused = whole.map(Owed::Declared) == Some(owed);
+            // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
+            // reads no peer's refusal: the face is held to hold it, and told the rest.
+            if sends_ended
+                || cfg!(feature = "declaration-refusal-excludes")
+                || turn
+                || out.whole_refused
+            {
+                Wrote::Refused
+            } else {
+                Wrote::Took
+            }
+        });
+        match ended {
+            _ if sends_ended => {}
             WriteEnd::Done => {
-                if let Some(turn) = turn.as_mut() {
-                    turn.cursor = ReplayCursor::idle();
-                }
-                let end = turn
-                    .as_mut()
-                    .and_then(|turn| turn.end.take())
-                    .or_else(|| face.up.replay.take_end());
-                match end.map(|end| tell(&wire, None, &end)) {
-                    Some(answer) if answer.took == Some(true) => None,
-                    None => None,
-                    Some(answer) if answer.refused_ended() => {
-                        sends_ended = true;
-                        None
-                    }
-                    Some(_) => {
+                face.up.replay.finish();
+                if let Some(end) = face.up.replay.take_end() {
+                    if reach.send(&wire, &end, &mut sends_ended) != Some(true) {
                         face.up.replay.owe_end_again();
-                        Some(Stopped {
-                            at: start,
-                            refused: false,
-                            ended: false,
-                        })
                     }
                 }
             }
-            WriteEnd::Spent => {
-                // A burst that told as many as it may leaves the end owed while anything is.
-                if turn.as_mut().and_then(|turn| turn.end.take()).is_some() {
-                    face.up.replay.owe_end_again();
+            WriteEnd::Refused if !out.whole_refused => {
+                if turn {
+                    out.end = face.up.replay.refused(told, now_ms, pacing);
+                    if out.end == TurnEnd::EndsLink {
+                        wz_runtime_coop::faces::FaceWire::abort(&wire);
+                    }
                 }
-                None
-            }
-            WriteEnd::NoRoom => Some(Stopped {
-                at: start,
-                refused: false,
-                ended: false,
-            }),
-            WriteEnd::Refused(owed) if whole.map(Owed::Declared) == Some(owed) => {
-                out.whole_refused = true;
-                Some(Stopped {
-                    at: start,
-                    refused: false,
-                    ended: false,
-                })
-            }
-            WriteEnd::Refused(_) => {
                 #[cfg(feature = "declaration-refusal-excludes")]
                 exclude_refusing(&mut face.up.replay, &wire);
-                Some(Stopped {
-                    at: start,
-                    refused: true,
-                    ended: false,
-                })
             }
-        };
-        // A stream whose sends ended under the write is told nothing more, and is not ended here:
-        // its receive ends it once it has read what its peer sent before its end, which an end
-        // asked of it now would lose. It refuses the declaration the operation fails whole with
-        // the rest, whichever change it refused first.
+            _ => {
+                if turn {
+                    face.up.replay.goes_on(told, now_ms, pacing);
+                }
+            }
+        }
+        // A stream whose sends ended under the write is told nothing more, and is not ended here: its
+        // receive ends it once it has read what its peer sent before its end, which an end asked
+        // of it now would lose. It refuses the declaration the operation fails whole with the
+        // rest, whichever change it refused first.
         if sends_ended {
             out.whole_refused = whole.is_some_and(|row| {
                 tables.links_of(row).admits(link) && !tables.told_to(row).has(at)
@@ -1712,18 +1040,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tables.owes_nothing(at);
             return out;
         }
-        if let Some(turn) = turn {
-            out.end = face.up.replay.end_turn(
-                turn,
-                Transferred { told, stopped },
-                Written::default(),
-                now_ms,
-                pacing,
-            );
-        }
         // The write settles the tables' mark of the face by the declarations alone: a replay that
         // still owes a turn or its end keeps the face marked, so the next walk reaches it.
-        if face.up.replay.owes_turn() || face.up.replay.owes_end() {
+        if !face.up.replay.finished() || face.up.replay.owes_end() {
             tables.owe_face(at);
         }
         out
@@ -1735,19 +1054,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let whole = legs.whole();
+        let held = legs.take_held_own();
         let mut refused = false;
         // The faces owed something are found once: a face's write changes what its own place
         // owes and nothing of another's, so a face found owing nothing here is written nothing.
-        for at in self.owing_changes().places() {
-            let turn = self.tell_owed(
-                at,
-                now_ms,
-                &mut |wire, row, delta| legs.tell_owed_change(at, wire, row, delta),
-                whole,
-            );
-            refused |= turn.whole_refused;
-            if turn.end == TurnEnd::EndsLink {
-                self.engine.transport.links.abort_link(&self.faces, at);
+        let mut faces = self.owing_changes();
+        faces.join(&held);
+        for at in faces.places() {
+            let reach = Reach::Held {
+                tx: legs.tx,
+                waits: held.has(at),
+            };
+            refused |= self.tell_owed(at, now_ms, &reach, whole).whole_refused;
+            if !held.has(at) {
+                continue;
+            }
+            let wire = self
+                .faces
+                .place(at)
+                .and_then(|place| place.face.up_wire(place.row));
+            if let Some(wire) = wire {
+                let _ = legs.own(at, &wire, &mut None);
             }
         }
         refused
@@ -1766,7 +1093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place.row.life.phase() == LinkPhase::Up
             && place.face.link.wire().is_some()
             && replay.admits_changes()
-            && (replay.owes_turn() || super::tables(&self.app).owes_face(at) || replay.owes_end())
+            && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
     fn owing_changes(&mut self) -> super::ToldFaces {
@@ -1803,11 +1130,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn owing_faces(&mut self) -> super::ToldFaces {
         let mut owing = self.owing_changes();
         for at in owing.places() {
-            let turning = self
+            let waits = self
                 .faces
                 .place(at)
-                .is_none_or(|place| place.face.up.replay.owes_turn());
-            if turning {
+                .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some());
+            if waits {
                 owing.clear(at);
             }
         }
@@ -1848,107 +1175,6 @@ fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
     refused && whatami == WhatAmI::Client
 }
 
-/// How many declarations the session holds in the tables before `end` in the replay's order, or
-/// in every table when `end` is `None`: the place of `end`'s first declaration, or the length
-/// of the sequence. The counts are of declarations the session holds in memory, so no sum of them
-/// reaches `usize::MAX`; were one to, it would saturate to a place past the sequence, which has
-/// nothing to send.
-fn held_before<Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
-    end: Option<DeclaredTable>,
-) -> usize {
-    ORDER
-        .iter()
-        .take_while(|&&table| Some(table) != end)
-        .map(|&table| tables.slots_of(table).len())
-        .fold(0, usize::saturating_add)
-}
-
-/// The place in the replay's order of the declaration at `rank` of `table`'s slot order. Only a
-/// replay's cursor reads a place, so a build that reaches no pace reads none.
-fn place_in<Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
-    table: DeclaredTable,
-    rank: usize,
-) -> usize {
-    if !ReplayPacing::REACHABLE {
-        return 0;
-    }
-    held_before(tables, Some(lap_of(table))).saturating_add(rank)
-}
-
-/// The place in the replay's order of the declaration `declared` names, the one past the last of
-/// its table for a row that names none: its rank in its table's slot order, which the replay tells
-/// them in.
-// Out of line: every kind's declaration, and the retraction of a key expression, read it.
-#[inline(never)]
-fn place_of_row<Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
-    declared: DeclaredRow,
-) -> usize {
-    if !ReplayPacing::REACHABLE {
-        return 0;
-    }
-    let slots = tables.slots_of(declared.table);
-    let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
-    held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
-}
-
-/// The place in the replay's order of the declaration `declared` names while its table holds it:
-/// `None` for a row that went, which a replay tells no more.
-#[cfg(wz_plans)]
-fn held_place_of<Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
-    declared: DeclaredRow,
-) -> Option<usize> {
-    let rank = tables.slots_of(declared.table).rank_of(declared.row)?;
-    Some(held_before(tables, Some(lap_of(declared.table))).saturating_add(rank))
-}
-
-/// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
-/// places pass into it: the scan of a transfer.
-struct Scan<'t, Abi: EngineCallbacks> {
-    tables: &'t super::CoopTables<Abi>,
-    /// The tables after the current one.
-    order: core::slice::Iter<'static, DeclaredTable>,
-    /// The table the last place asked lay in; `None` past the last.
-    table: Option<DeclaredTable>,
-    /// The place of the first row of `table`: the count of the tables before it.
-    first: usize,
-}
-
-impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
-    fn new(tables: &'t super::CoopTables<Abi>) -> Self {
-        let mut order = ORDER.iter();
-        let table = order.next().copied();
-        Self {
-            tables,
-            order,
-            table,
-            first: 0,
-        }
-    }
-
-    /// The declaration at `place`, which is at no place before the one last asked: `Some(None)`
-    /// for a place that holds none, `None` past the last declaration the tables hold.
-    fn at(&mut self, place: usize) -> Option<Option<DeclaredRow>> {
-        loop {
-            let table = self.table?;
-            let slots = self.tables.slots_of(table);
-            let past = self.first.saturating_add(slots.len());
-            if place < past {
-                return Some(
-                    slots
-                        .nth_live(place.wrapping_sub(self.first))
-                        .map(|row| DeclaredRow { table, row }),
-                );
-            }
-            self.first = past;
-            self.table = self.order.next().copied();
-        }
-    }
-}
-
 /// A change of the session's declarations as a link is told it, its texts borrowed from the
 /// tables ([`Change`]): a declaration, read off its row while the tables hold it, or a retraction,
 /// read before its row went and borrowing nothing of the tables, or the end of a transfer. One send
@@ -1959,36 +1185,33 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`).
-pub(super) struct TriedSend<'d, 't> {
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that `waits` is
+/// sent as a message of an operation's own is, waiting for its link's room.
+struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
+    #[cfg(not(wz_plans))]
+    waits: bool,
     no_room: core::cell::Cell<bool>,
+    ended: core::cell::Cell<bool>,
 }
 
-impl<'d, 't> TriedSend<'d, 't> {
-    /// The write of `delta`.
-    pub(super) fn new(delta: &'d Delta<'t>) -> Self {
-        Self {
-            delta,
-            no_room: core::cell::Cell::new(false),
-        }
-    }
-
-    /// What the write came to, `took` being what its send answered: `None` where the link had no
-    /// room for it, as [`Legs::tell`] answers.
-    pub(super) fn answer(&self, took: bool) -> Option<bool> {
-        (!self.no_room.get()).then_some(took)
-    }
-}
-
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for TriedSend<'_, '_> {
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        let before = actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
+        #[cfg(not(wz_plans))]
+        let waits = self.waits;
+        #[cfg(wz_plans)]
+        let waits = false;
+        let before = actions.room_ask();
+        if !waits {
+            actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
+        }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
         let took = ControlMsg::Change(self.delta).send_to(actions);
-        self.no_room.set(actions.take_room_refused());
+        let no_room = actions.take_room_refused();
         actions.set_room_ask(before);
+        self.no_room.set(no_room);
+        self.ended.set(!took && !no_room && ended_stream(actions));
         took
     }
 }
@@ -2010,7 +1233,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
     /// Send it over `actions`: whether the link took it, every kind alike, so a message its link
     /// had no room for is never counted as told. Every kind's message is built by the session's
     /// one send of that kind. Out of line: the tried write's
-    /// send (`TriedSend`) calls it beside the send's table.
+    /// send (`OwedSend`) calls it beside the send's table.
     #[inline(never)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let change = match *self {
@@ -2068,12 +1291,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
 /// neither the links nor the groups. Generic over nothing, so a build that sends through several links' actions reads the row
 /// by one body whichever it sends through; a build of one link's has one caller, which it is left
 /// to the compiler to inline, as a body kept apart for one caller is a call and a returned value
-/// more and no copy fewer.
+/// more and no copy fewer. Read by the groups' tells and an Interest's answer; the faces are told
+/// what they are owed by the one writer of it, which reads the row itself.
+#[cfg(any(
+    feature = "group",
+    feature = "interest-answer",
+    all(test, not(wz_on_use))
+))]
 pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     tables: &'t super::CoopTables<Abi>,
     declared: DeclaredRow,
     ask: GroupAsk<'t>,
 ) -> Option<Delta<'t>> {
+    use wz_session_core::row_callback::ListenerKind;
+    use wz_session_core::slot_map::Handle;
+
     #[cfg(not(feature = "group"))]
     let _ = ask;
     let bits = declared.row;
@@ -2310,11 +1542,16 @@ trait InterestAnswer {
     }
 }
 
+/// The tables an Interest is answered from, in the order it is: the key expressions first, since
+/// an entity's answer may name one, then the entities. The session's own Interests answer none.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+const ORDER: &[DeclaredTable] = &[DeclaredTable::Keyexprs, DeclaredTable::Subscribers];
+
 /// Where an Interest's answer stands in the session's tables: the table of [`ORDER`] and the
 /// place of a slot in it ([`wz_session_core::slot_map::Slots::live_at`]). A slot keeps its place while rows before it go
 /// and come, so an answer that stopped goes on from the row it stopped at, where a rank among the
-/// live rows, as a transfer's [`Scan`] reads one, would pass a row over for each that went
-/// before it and tell one twice for each that came.
+/// live rows would pass a row over for each that went before it and tell one twice for each that
+/// came.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 #[derive(Clone, Copy)]
 struct AnswerAt {
@@ -2873,303 +2110,6 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
     }
 }
 
-/// Where a change lies in the replay's order, and which way it moves a face's replay.
-#[derive(Clone, Copy)]
-enum Place {
-    /// The declaration of this row was made at this place.
-    Made(usize, DeclaredRow),
-    /// The declaration that lay at this place went.
-    Gone(usize),
-}
-
-/// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, and, where a peer
-/// is told only what its kept Interests ask, what it `asked`.
-struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    wire: Option<super::FaceLink<'a, C, L, Abi>>,
-    at: usize,
-    #[cfg(feature = "interest-answer")]
-    asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
-}
-
-/// The walk of one turn of a transfer over its places in the replay's order, then its `end` when
-/// there is one: the change each place tells a face whose link is `link`, read off its row in
-/// `tables` as it is reached, over the tables in [`ORDER`] ([`Scan`]). Which change comes next
-/// and where the walk stops is the walk's; the telling is its caller's ([`transfer_rows`]), which
-/// hands it each answer before it asks for the next change. A place with nothing to send, and a
-/// declaration whose links do not admit `link`, count as taken: the latter's retraction is not
-/// told to the face either (`fan_out`). One stop rule: the walk ends at the first change the link
-/// does not take, refused, with no wire to go through, or with no room left in a plan; the places
-/// end at the last declaration the tables hold, so a lap names no length.
-struct TransferWalk<'t, Abi: EngineCallbacks> {
-    tables: &'t super::CoopTables<Abi>,
-    scan: Scan<'t, Abi>,
-    link: FaceLink,
-    /// Whether the face's peer is asked for what the session's liveliness subscribers hear, as
-    /// the session's dialect says of a link that comes up (`WireDialect::asks_each_new_link`).
-    #[cfg(feature = "liveliness")]
-    asks: bool,
-    /// The place of the change last handed out, or of the next to read.
-    place: usize,
-    /// The end of the places: the turn's, or the place past the last declaration the tables hold.
-    last: usize,
-    end: Option<Delta<'static>>,
-    /// Whether the link took any declaration of the walk.
-    told: bool,
-}
-
-impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
-    /// The walk of `places`, then of `end`, for a face whose link is `link`.
-    fn new(
-        tables: &'t super::CoopTables<Abi>,
-        link: FaceLink,
-        #[cfg(feature = "liveliness")] asks: bool,
-        places: Range<usize>,
-        end: Option<Delta<'static>>,
-    ) -> Self {
-        Self {
-            tables,
-            scan: Scan::new(tables),
-            link,
-            #[cfg(feature = "liveliness")]
-            asks,
-            place: places.start,
-            last: places.end,
-            end,
-            told: false,
-        }
-    }
-
-    /// The next change to tell and the declaration it is read off, where it is one: `None` once
-    /// every place and the end are told.
-    // Out of line: the walk's one body, whatever link its caller tells the changes over.
-    #[inline(never)]
-    fn next(&mut self) -> Option<(Option<DeclaredRow>, Delta<'t>)> {
-        loop {
-            if self.place >= self.last {
-                return self.end.take().map(|end| (None, end));
-            }
-            let Some(declared) = self.scan.at(self.place) else {
-                // Past the last declaration the tables hold.
-                self.last = self.place;
-                continue;
-            };
-            let tables = self.tables;
-            let row = declared.filter(|declared| tables.links_of(*declared).admits(self.link));
-            let delta = row.and_then(|declared| declared_value(tables, declared, None));
-            // A liveliness subscriber's Interest where the dialect asks a new link nothing is a
-            // place with nothing to send.
-            #[cfg(feature = "liveliness")]
-            let delta = delta.filter(|delta| self.asks || !matches!(delta, Delta::Ask { .. }));
-            match delta {
-                Some(delta) => return Some((row, delta)),
-                None => self.place = self.place.saturating_add(1),
-            }
-        }
-    }
-
-    /// The link answered the change [`Self::next`] handed out as [`Legs::tell`] does, its sends
-    /// `ended` where it refused it as one whose writer is gone: what the walk did, where it stops
-    /// at that change, which one the link took does not.
-    fn answer(&mut self, took: Option<bool>, ended: bool) -> Option<Transferred> {
-        if took == Some(true) {
-            self.told = true;
-            self.place = self.place.saturating_add(1);
-            return None;
-        }
-        Some(Transferred {
-            told: self.told,
-            stopped: Some(Stopped {
-                at: self.place,
-                refused: took.is_some(),
-                ended: ended && took == Some(false),
-            }),
-        })
-    }
-
-    /// What a walk that told every change it handed out did.
-    fn done(&self) -> Transferred {
-        Transferred {
-            told: self.told,
-            stopped: None,
-        }
-    }
-
-    /// What a walk did that could tell nothing, its face holding no wire or the caller's hold
-    /// lending none: it stops at its first place, where a stop at its first declaration would
-    /// resume too, the places before it holding nothing to send.
-    fn unlinked(&self) -> Transferred {
-        Transferred {
-            told: false,
-            stopped: Some(Stopped {
-                at: self.place,
-                refused: false,
-                ended: false,
-            }),
-        }
-    }
-}
-
-/// Tell the face `to` each change `walk` hands out, through the face's `wire` and `legs`
-/// ([`Legs::tell`]), one send for every change, each answer handed back to the walk before the
-/// next change: the one loop of every transfer, a lap's of the whole sequence and a paced turn's of
-/// its burst alike. A turn the hold already says reaches no link (`Legs::lends_no_link`), or whose
-/// face holds none, tells nothing.
-fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    mut walk: TransferWalk<'_, Abi>,
-    to: TransferTo<'_, C, L, Abi>,
-    legs: &mut Legs<'_, C, L, Abi>,
-) -> Transferred {
-    let TransferTo {
-        wire,
-        at,
-        #[cfg(feature = "interest-answer")]
-        mut asked,
-    } = to;
-    let Some(wire) = wire.filter(|_| !legs.lends_no_link()) else {
-        return walk.unlinked();
-    };
-    #[cfg(feature = "interest-answer")]
-    let tables = walk.tables;
-    while let Some((row, delta)) = walk.next() {
-        #[cfg(feature = "interest-answer")]
-        let took = tell_face(
-            legs,
-            at,
-            &wire,
-            row,
-            &delta,
-            &mut None,
-            asked.as_mut().map(|peer| (peer.reborrow(), tables)),
-        )
-        .took();
-        #[cfg(not(feature = "interest-answer"))]
-        let took = legs.tell(at, &wire, row, &delta, &mut None);
-        if let Some(done) = walk.answer(took, legs.take_ended()) {
-            return done;
-        }
-    }
-    walk.done()
-}
-
-/// Tell `delta`, when there is one, to each face of `faces` that is up, through `legs`, where the
-/// face's replay is past `place` and the declaration's `links` admit the face's link, and move
-/// the replay of every face that is up by `place`: whether a face it was sent to refused it. The
-/// one walk of the faces for every change, a declaration and a retraction of every kind alike;
-/// `faces` alone, so a caller can read another part of the session (a row of the session core's
-/// tables, which `delta` borrows) while the faces are written. A plan tells the change in one
-/// entry, made for the first face it is told to and marked for each face after.
-///
-/// A face whose replay has not reached the place tells the declaration in its turn, and was never
-/// told one that went before it, so a retraction is told only to a face whose peer was told what
-/// it retracts; in a build that reaches no pace, the replay is the one lap its link came up with,
-/// past everything once it ran. A face the declaration's links do not admit is told nothing of it,
-/// now or in its replay. A refusal is the refusing face's: every other face is told all the same,
-/// and nothing is taken back from a face that took it. A face that refuses a declaration, or that
-/// a plan has no room left to tell it, has its replay put back to the declaration's place, so its
-/// next turn tells it and what follows it. Where a refusal excludes
-/// (`declaration-refusal-excludes`) the refusing face leaves the view ([`exclude_refusing`]),
-/// and no later change is sent it, unless a refusal fails the change whole
-/// (`refusal_fails_whole`, a client's declaration): the change then goes back, so the face missed
-/// nothing that stands and stays in the view. A face whose link refused it with its sends ended
-/// has its replay given up and its link left to its receive, which ends it, nothing sent over the
-/// link reaching its peer again.
-#[inline(never)]
-/// Move the replay of each face [`fan_out`] walks (its link up and holding a wire) by a change at
-/// `place` (`Replay::moved_by`), where the tables keep what each face was told and the one writer
-/// of what a face is owed tells the change (`Replays::tell_owed`): the change's walk tells no
-/// face, and each replay's turns still count every declaration the session holds.
-fn count_in_replays<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
-    place: Place,
-) {
-    if !ReplayPacing::REACHABLE {
-        return;
-    }
-    for (_, held) in faces.placed_mut() {
-        if held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some() {
-            let _ = held.face.up.replay.moved_by(place);
-        }
-    }
-}
-
-fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
-    place: Place,
-    delta: Option<&Delta<'_>>,
-    links: RowLinks,
-    refusal_fails_whole: bool,
-    #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables<Abi>>,
-    through: ToldThrough<'_, '_, C, L, Abi>,
-) -> bool {
-    let ToldThrough { legs, entry } = through;
-    // Where the tables keep what each face was told, a face is written a change by the one writer
-    // of what it is owed (`Replays::tell_owed`), never by the change's walk.
-    if super::CoopTables::<Abi>::TOLD_KEPT {
-        return false;
-    }
-    // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
-    // the replays' cursors, of which a build that reaches no pace keeps none.
-    let delta = delta.filter(|_| !legs.lends_no_link());
-    #[cfg(feature = "group")]
-    let delta = delta.filter(|delta| delta.tells_links());
-    if delta.is_none() && !ReplayPacing::REACHABLE {
-        return false;
-    }
-    let row = match place {
-        Place::Made(_, row) => Some(row),
-        Place::Gone(_) => None,
-    };
-    let mut refused = false;
-    for (at, held) in faces.placed_mut() {
-        if held.row.life.phase() != LinkPhase::Up {
-            continue;
-        }
-        // The wire and the replay are fields apart: the replay's cursor moves while the wire is
-        // held.
-        let face = held.face;
-        let Some(wire) = face.link.wire() else {
-            continue;
-        };
-        let meets = face
-            .up
-            .replay
-            .meets(place, link_sets::face_link(&*held.row), links);
-        let Some(delta) = delta.filter(|_| meets) else {
-            continue;
-        };
-        #[cfg(feature = "interest-answer")]
-        let took = tell_face(
-            legs,
-            at,
-            &wire,
-            row,
-            delta,
-            entry,
-            asked.and_then(|tables| {
-                Some((asked_by(true, face.up.facts.as_ref(), held.row)?, tables))
-            }),
-        )
-        .took();
-        #[cfg(not(feature = "interest-answer"))]
-        let took = legs.tell(at, &wire, row, delta, entry);
-        refused |= took == Some(false);
-        // A stream whose sends ended under the change is told nothing more and is not ended here:
-        // its receive ends it once it has read what its peer sent before its end.
-        if legs.take_ended() && took == Some(false) {
-            face.up.replay.discard();
-            continue;
-        }
-        let leaves = face.up.replay.answered(place, took, refusal_fails_whole);
-        #[cfg(feature = "declaration-refusal-excludes")]
-        if leaves {
-            exclude_refusing(&mut face.up.replay, &wire);
-        }
-        #[cfg(not(feature = "declaration-refusal-excludes"))]
-        let _ = leaves;
-    }
-    refused
-}
-
 /// The FUTURE Interests the row `row` of a face keeps, where the face's peer is told a subscriber
 /// only where one of them asks for it: a client's (`facts`, what its link said as it came up), of a
 /// session that asks its faces (`asks`, [`EngineHalf::asks_faces`]). `None` for every other face,
@@ -3184,90 +2124,34 @@ fn asked_by<'r>(
     (asks && client).then(|| row.peer.subscribers_mut())
 }
 
-/// What a tell to a face whose peer may be told only what it asks came to ([`tell_face`]).
+/// One message told to a face ([`tell_face_by`]): what its link answered, as [`Legs::tell`] answers.
 #[cfg(feature = "interest-answer")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Telling {
-    /// Nothing was told: none of the Interests the face's peer keeps asks for the change.
-    Unasked,
-    /// Told, taken as [`Legs::tell`] says: the first of its messages that was not taken.
-    Told(Option<bool>),
-}
+type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 
-#[cfg(feature = "interest-answer")]
-impl Telling {
-    /// As [`Legs::tell`] answers: a change the face was told nothing of counts as taken, as a
-    /// declaration its links do not admit does.
-    fn took(self) -> Option<bool> {
-        match self {
-            Self::Unasked => Some(true),
-            Self::Told(took) => took,
-        }
-    }
-}
-
-/// Tell the face at `at`, whose link is `wire`, the change `delta` through `legs`
-/// ([`Legs::tell`]), as its peer is told it. Where `asked` holds the FUTURE Interests its row keeps
-/// ([`asked_by`]), a subscriber is told as itself where a plain one asks for it, and as each
-/// AGGREGATE one's declaration under that Interest's own key where none was told yet; its retraction
-/// as itself where a plain one asked for it, and as an aggregate's retraction where no subscriber
-/// left in `asked`'s tables meets it. An aggregate whose message was not taken stays untold, so the
-/// next subscriber, or the face's replay, tells it. A queryable and a token are told every face.
-#[cfg(feature = "interest-answer")]
-fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    legs: &mut Legs<'_, C, L, Abi>,
-    at: usize,
-    wire: &super::FaceLink<'_, C, L, Abi>,
-    row: Option<DeclaredRow>,
-    delta: &Delta<'_>,
-    entry: &mut EntryAt,
-    asked: Option<(
-        wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
-        &super::CoopTables<Abi>,
-    )>,
-) -> Telling {
-    tell_face_by(
-        &mut |row, delta, shares| {
-            if shares {
-                legs.tell(at, wire, row, delta, entry)
-            } else {
-                legs.tell(at, wire, row, delta, &mut None)
-            }
-        },
-        row,
-        delta,
-        asked,
-    )
-}
-
-/// One message told to a face ([`tell_face_by`]): the row it names, the message, and whether it is
-/// the change itself; what its link answered, as [`Legs::tell`] answers.
-#[cfg(feature = "interest-answer")]
-type TellOne<'t> = dyn FnMut(Option<DeclaredRow>, &Delta<'_>, bool) -> Option<bool> + 't;
-
-/// [`tell_face`] through `tell`, which sends one message to the face as [`Legs::tell`] answers,
-/// told whether the message is the change itself, which shares the change's entry in a plan, or
-/// an aggregate's, the face's alone: the one body of a face's tell, through the decision's legs
-/// and through a link lent to the writer of what the face is owed (`Replays::tell_owed`) alike.
+/// Tell a face the change `delta` through `tell`, which sends one message to the face as [`Legs::tell`] answers, as the face's peer is told it:
+/// the one body of the writer of what a face is owed (`Replays::tell_owed`). Where `asked` holds
+/// the FUTURE Interests the face's row keeps ([`asked_by`]), a subscriber is told as itself where a
+/// plain one asks for it, and as each AGGREGATE one's declaration under that Interest's own key
+/// where none was told yet; its retraction as itself where a plain one asked for it, and as an
+/// aggregate's retraction where no subscriber left in `asked`'s tables meets it. An aggregate whose
+/// message was not taken stays untold, so the face's next write tells it. A queryable and a token
+/// are told every face.
 #[cfg(feature = "interest-answer")]
 fn tell_face_by<Abi: EngineCallbacks>(
     tell: &mut TellOne<'_>,
-    row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     asked: Option<(
         wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
         &super::CoopTables<Abi>,
     )>,
-) -> Telling {
+) -> Option<bool> {
     let Some((mut peer, tables)) = asked else {
-        return Telling::Told(tell(row, delta, true));
+        return tell(delta);
     };
+    // A change none of its Interests asks for tells the face nothing, which counts as taken.
     let mut took = Some(true);
-    let mut told = false;
-    // An aggregate's message is its face's alone, so it takes no entry another face shares.
     let mut tell_aggregate = |tell: &mut TellOne<'_>, message: &Delta<'_>| {
-        told = true;
-        let this = tell(None, message, false);
+        let this = tell(message);
         if took == Some(true) {
             took = this;
         }
@@ -3308,20 +2192,15 @@ fn tell_face_by<Abi: EngineCallbacks>(
             };
             tell_aggregate(&mut *tell, &gone)
         }),
-        _ => return Telling::Told(tell(row, delta, true)),
+        _ => return tell(delta),
     };
     if plain {
-        let this = tell(row, delta, true);
-        told = true;
+        let this = tell(delta);
         if took == Some(true) {
             took = this;
         }
     }
-    if told {
-        Telling::Told(took)
-    } else {
-        Telling::Unasked
-    }
+    took
 }
 
 /// The destination whose link refused a change leaves the view (fail-stop exclusion: F. B.
@@ -3336,17 +2215,9 @@ fn exclude_refusing<W: wz_runtime_coop::faces::FaceWire + ?Sized>(replay: &mut R
     wire.abort();
 }
 
-/// Where the entry of one message stands in a plan as its faces are told it ([`Legs`]): not made
+/// Where the entry of one message stands in a plan as its rows are told it ([`Legs`]): not made
 /// yet, made at its index, or found no room for.
 type EntryAt = Option<Option<usize>>;
-
-/// What one change is told through ([`fan_out`]): the `legs` of the decision and the change's
-/// `entry` in a plan, shared by every face and group it is told to.
-// Two references only: a call passes the pair in two registers, as it passes them apart.
-struct ToldThrough<'l, 'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    legs: &'l mut Legs<'a, C, L, Abi>,
-    entry: &'l mut EntryAt,
-}
 
 /// What a decision tells the faces through ([`Replays::announce`], [`Replays::retract`], a turn of a
 /// transfer): where the build writes plans (`wz_plans`) and the caller holds a slot, the plan of
@@ -3365,9 +2236,6 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// alone.
     #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
     tells: bool,
-    /// Whether the last change sent now was refused by a stream whose sends had ended
-    /// ([`Self::take_ended`]).
-    ended: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
     /// of its own overtakes (`Self::stand_behind`), and those its own message was held back from.
     #[cfg(not(wz_plans))]
@@ -3395,7 +2263,6 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
-            ended: false,
             #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
             #[cfg(not(wz_plans))]
@@ -3420,7 +2287,6 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
-            ended: false,
             #[cfg(not(wz_plans))]
             behind: super::ToldFaces::NONE,
             #[cfg(not(wz_plans))]
@@ -3441,7 +2307,6 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
-            ended: false,
         }
     }
 
@@ -3457,7 +2322,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     ) -> Option<bool> {
         #[cfg(wz_plans)]
         if let Some(draft) = self.draft.as_mut() {
-            let index = (*entry.get_or_insert_with(|| draft.entry(None, |_| Some(Told::Own))))?;
+            let index = (*entry.get_or_insert_with(|| draft.entry(|_| Some(Told::Own))))?;
             draft.leg(at, index);
             return Some(true);
         }
@@ -3479,12 +2344,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// plan to the group's row, which its writer writes under the row's send place once the
     /// session's lock is let go of, or now, through the row's send place `tx` reaches. A group
     /// whose session ended is told nothing. `entry` keeps the change's entry in the plan, the
-    /// faces' and the groups' one, which a declaration's row `row` names.
+    /// groups' one.
     #[cfg(feature = "group")]
     fn tell_group(
         &mut self,
         group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
-        row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,
     ) {
@@ -3496,13 +2360,13 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             if group.has_ended() || !delta.tells_groups() {
                 return;
             }
-            let made = entry.get_or_insert_with(|| draft.entry(row, |plan| told_of(plan, delta)));
+            let made = entry.get_or_insert_with(|| draft.entry(|plan| told_of(plan, delta)));
             if let Some(index) = *made {
                 draft.leg(group.at(), index);
             }
             return;
         }
-        let _ = (row, entry);
+        let _ = entry;
         super::through_group::<L, C, Abi>(group, self.tx, |push| group.tell(push, delta));
     }
 
@@ -3517,7 +2381,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     ) {
         #[cfg(wz_plans)]
         if let Some(draft) = self.draft.as_mut() {
-            if let Some(index) = draft.entry(None, |_| Some(Told::Own)) {
+            if let Some(index) = draft.entry(|_| Some(Told::Own)) {
                 draft.leg(group.at(), index);
             }
             return;
@@ -3578,132 +2442,30 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         self.whole
     }
 
-    /// Tell the face at `at`, whose link is `wire`, the change `delta` as a message of the
-    /// operation's own is sent, waiting for its link's room: what a face its own message was held
-    /// back from is written first (`Self::take_held_own`), as the message would have waited.
-    #[cfg(not(wz_plans))]
-    pub(super) fn tell_waiting(
-        &self,
-        wire: &super::FaceLink<'_, C, L, Abi>,
-        delta: &Delta<'_>,
-    ) -> OwedSend {
-        let ended = core::cell::Cell::new(false);
-        let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-            let took = ControlMsg::Change(delta).send_to(actions);
-            ended.set(!took && ended_stream(actions));
-            took
-        });
-        OwedSend {
-            took,
-            ended: ended.get(),
-        }
-    }
-
-    /// [`Self::tell`] of a change a face is owed (`Replays::tell_owed`), with whether a refusal
-    /// was its link's with its sends ended ([`Self::take_ended`]).
-    fn tell_owed_change(
-        &mut self,
-        at: usize,
-        wire: &super::FaceLink<'_, C, L, Abi>,
-        row: Option<DeclaredRow>,
-        delta: &Delta<'_>,
-    ) -> OwedSend {
-        let took = self.tell(at, wire, row, delta, &mut None);
-        OwedSend {
-            took,
-            ended: self.take_ended(),
-        }
-    }
-
-    /// How many declarations a turn of a transfer tells through these legs at most: a plan's room,
-    /// less the Final that may end the turn; no bound for sends made now.
-    fn turn_room(&self) -> usize {
-        #[cfg(wz_plans)]
-        if self.draft.is_some() {
-            return super::plan::PLAN_ENTRIES - 1;
-        }
-        usize::MAX
-    }
-
-    /// How the sends made through these legs went ([`Written`]).
-    fn written(&self) -> Written {
-        Written {
-            #[cfg(wz_plans)]
-            short: self.draft.as_ref().is_some_and(|draft| draft.is_short()),
+    /// How the faces are written what they are owed through these legs, each change asked for room
+    /// once: one a link has no room for stays owed (`Replays::tell_owed`).
+    fn reach(&self) -> Reach<'a, C, L> {
+        Reach::Held {
+            tx: self.tx,
             #[cfg(not(wz_plans))]
-            short: false,
-            #[cfg(wz_plans)]
-            planned: self.draft.is_some(),
+            waits: false,
         }
-    }
-
-    /// Tell the face at place `at`, whose link is `wire`, the change `delta`, read off the
-    /// declaration `row` where it is one: whether it took it, `Some(true)` for a leg of the
-    /// plan, whose refusal at its write is answered there; `None` while the face holds no wire, or
-    /// the plan has no room for it. `entry` keeps the change's entry in the plan for the next face
-    /// it is told to.
-    fn tell(
-        &mut self,
-        at: usize,
-        wire: &super::FaceLink<'_, C, L, Abi>,
-        row: Option<DeclaredRow>,
-        delta: &Delta<'_>,
-        entry: &mut EntryAt,
-    ) -> Option<bool> {
-        #[cfg(wz_plans)]
-        if let Some(draft) = self.draft.as_mut() {
-            if matches!(delta, Delta::Unnamed) {
-                return Some(false);
-            }
-            // A change that tells the links nothing has no message to plan.
-            #[cfg(feature = "group")]
-            if !delta.tells_links() {
-                return Some(true);
-            }
-            let index =
-                (*entry.get_or_insert_with(|| draft.entry(row, |plan| told_of(plan, delta))))?;
-            draft.leg(at, index);
-            return Some(true);
-        }
-        let _ = (at, row, entry);
-        // A write that finds a stream's writer gone closes its sends, so a refusal is read with
-        // them: the first change refused for it, and every one after it.
-        let ended = core::cell::Cell::new(false);
-        // No change waits for room under a hold: one a link has no room for stays owed
-        // (`Replays::tell_owed`).
-        let send = TriedSend::new(delta);
-        let took = super::send_through(wire, self.tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-            let took = send.send_to(actions);
-            ended.set(!took && ended_stream(actions));
-            took
-        });
-        self.ended = ended.get();
-        send.answer(took?)
-    }
-
-    /// Whether the last change sent through these legs, since this was last asked, was refused by
-    /// a stream whose sends had ended: its writer gone, which nothing sent over it outlives. A link's
-    /// sends that ended stay ended, so of the changes told one face the last says it whichever
-    /// first found them ended. Read with the refusal it explains. Such a link is not ended by the
-    /// refusal; its receive ends it once it has read what its peer sent before its end. Never for a
-    /// plan's legs, whose write reads it (`Session::leg_refused`).
-    fn take_ended(&mut self) -> bool {
-        core::mem::take(&mut self.ended)
     }
 }
 
 /// A change as a plan keeps it ([`Change`]): its texts copied into the plan's text, an entity's
 /// key with the shape the tables named it by, so the copy is named on the wire as the tables
 /// named the key.
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 pub(super) type Kept = Change<Span, (Span, KeyShape)>;
 
-/// One message of a plan ([`super::plan::Entry`]): a change with its texts copied into the plan,
-/// so it borrows nothing of the session's state, or the operation's own message.
+/// One message of a plan ([`super::plan::Plan`]): a change the groups are told, its texts copied
+/// into the plan so it borrows nothing of the session's state, or the operation's own message.
 #[cfg(wz_plans)]
 #[derive(Clone, Copy)]
 pub(super) enum Told {
-    /// A change, as a link and a group are told it.
+    /// A change, as a group is told it.
+    #[cfg(feature = "group")]
     Change(Kept),
     /// The operation's own message, which its caller hands the plan's write and which borrows
     /// nothing of the session's state (a reply's parts, a keep-alive): written as the caller made
@@ -3712,10 +2474,10 @@ pub(super) enum Told {
 }
 
 /// A change's texts copied into a plan: `None` where the plan has no room for one.
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 struct Copying<'p>(&'p mut Plan);
 
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
     type Out = Span;
     type OutKey = (Span, KeyShape);
@@ -3738,10 +2500,10 @@ impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
 }
 
 /// A change's texts read back off the plan that copied them.
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 struct Reading<'p>(&'p Plan);
 
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
     type Out = &'p str;
     type OutKey = NamedKey<'p>;
@@ -3764,17 +2526,16 @@ impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
 }
 
 /// `delta` as a plan keeps it, its texts copied into `plan`: `None` for a declaration whose key
-/// the tables name no more, or where the plan has no room for its texts. It keeps what the change
-/// tells the groups beside what it tells the links, so one entry is told to the faces and the
-/// groups alike (`Legs::tell_group`).
-#[cfg(wz_plans)]
+/// the tables name no more, or where the plan has no room for its texts. One entry is told to
+/// every group (`Legs::tell_group`).
+#[cfg(all(wz_plans, feature = "group"))]
 fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
     delta.in_form(&mut Copying(plan)).map(Told::Change)
 }
 
-#[cfg(wz_plans)]
+#[cfg(all(wz_plans, feature = "group"))]
 impl Told {
-    /// The change it tells a link and a group, read off `plan`, which copied it: `None` for the
+    /// The change it tells a group, read off `plan`, which copied it: `None` for the
     /// operation's own message, and [`Change::Unnamed`] for a key its copy names no more.
     pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
         match self {
@@ -3784,48 +2545,6 @@ impl Told {
                     .unwrap_or(Change::Unnamed),
             ),
             Self::Own => None,
-        }
-    }
-
-    /// Whether it is a declaration, which a refusal at its write leaves to the face's replay:
-    /// a retraction is told as it is made or not at all, and the Final is owed again by its replay.
-    pub(super) fn is_declaration(&self) -> bool {
-        match self {
-            Self::Change(change) => !change.is_retraction() && !matches!(change, Change::Final(_)),
-            Self::Own => false,
-        }
-    }
-
-    /// Its kind as the bits a plan keeps of an entry at index 0 (`Plan::push`): the operation's
-    /// own message, or an entry a refusal leaves to the replay, a declaration or a Final, the
-    /// Final marked as such too; a retraction is neither.
-    pub(super) fn kind_bits(&self) -> u64 {
-        match self {
-            Self::Own => super::plan::KIND_OWN,
-            Self::Change(change) if change.is_retraction() => 0,
-            Self::Change(Change::Final(_)) => super::plan::KIND_REPLAYED | super::plan::KIND_FINAL,
-            Self::Change(_) => super::plan::KIND_REPLAYED,
-        }
-    }
-
-    /// Whether it is the Final of a transfer.
-    pub(super) fn is_final(&self) -> bool {
-        matches!(self, Self::Change(Change::Final(_)))
-    }
-
-    /// Write it to the link whose actions are `actions`, its texts read off `plan`, the
-    /// operation's own message by `own`: whether the link took it, by the one send of a change
-    /// ([`ControlMsg`]'s `send_to`). A retraction and the Final count as taken, as a send of them does
-    /// where it is made now.
-    pub(super) fn tell_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
-        &self,
-        plan: &Plan,
-        actions: &LinkActions<C, D>,
-        own: Option<&dyn SendTo<C, D>>,
-    ) -> bool {
-        match self.delta(plan) {
-            Some(delta) => ControlMsg::Change(&delta).send_to(actions),
-            None => own.is_none_or(|own| own.send_to(actions)),
         }
     }
 }
@@ -4878,197 +3597,6 @@ mod tests {
         });
     }
 
-    /// A change meets a face as its replay stands: a declaration made behind the cursor is told now
-    /// and one ahead of it in its turn, a retraction of what was told is told and of what was not
-    /// is not; a declaration the link did not take puts the cursor back to its place; and a face
-    /// whose link the change's links do not admit is told nothing. In a build that reaches no pace
-    /// the lap owed holds every change back until it ran, and nothing moves back. Turned red by
-    /// `Replay::meets` reading the cursor the wrong way or telling a face its links do not admit,
-    /// or by `Replay::answered` leaving the cursor past a declaration not taken.
-    #[test]
-    fn a_change_meets_a_face_as_its_replay_stands_and_a_refusal_puts_it_back() {
-        let link = FaceLink::UNNAMED;
-        let any = RowLinks::ANY;
-        let made = |at| {
-            Place::Made(
-                at,
-                DeclaredRow {
-                    table: DeclaredTable::Keyexprs,
-                    row: core::num::NonZeroU32::MIN,
-                },
-            )
-        };
-        let mut replay = Replay::idle();
-        replay.start(4, 0);
-        if !ReplayPacing::REACHABLE {
-            assert!(!replay.meets(made(0), link, any), "the lap owed tells it");
-            assert!(!replay.emits_now(0, link, any));
-            replay.lap_owed = false;
-            assert!(replay.meets(made(0), link, any), "once the lap ran");
-            assert!(!replay.answered(made(0), Some(false), true));
-            return;
-        }
-        // The first two places told: the cursor stands at 2 of 4.
-        assert_eq!(replay.cursor.turn(2), 0..2);
-        assert!(
-            replay.emits_now(1, link, any),
-            "a place behind the cursor is told"
-        );
-        assert!(
-            !replay.emits_now(2, link, any),
-            "the cursor's own place is its turn's"
-        );
-        assert!(
-            replay.meets(made(1), link, any),
-            "made behind the cursor: told now"
-        );
-        assert_eq!(replay.cursor.next(), 3, "and the cursor moves over it");
-        assert!(
-            !replay.meets(made(4), link, any),
-            "made ahead: told in its turn"
-        );
-        assert!(
-            replay.meets(Place::Gone(0), link, any),
-            "what was told is retracted"
-        );
-        assert!(
-            !replay.meets(Place::Gone(3), link, any),
-            "what was not is not"
-        );
-        assert_eq!(replay.cursor.next(), 2);
-        let refuses_whole = false;
-        let _ = replay.answered(made(1), Some(false), refuses_whole);
-        assert_eq!(
-            replay.cursor.next(),
-            1,
-            "a refused declaration is told again"
-        );
-        let _ = replay.answered(made(0), None, refuses_whole);
-        assert_eq!(replay.cursor.next(), 0, "and one with no room");
-        let _ = replay.answered(made(2), Some(true), refuses_whole);
-        assert_eq!(replay.cursor.next(), 0, "a taken one moves nothing back");
-        #[cfg(feature = "link-sets")]
-        {
-            let elsewhere = RowLinks::of(
-                wz_session_core::link_restriction::LinkRestriction::of_mask(1)
-                    .expect("a mask of the dial's slot"),
-            );
-            assert!(
-                !replay.emits_now(0, link, elsewhere),
-                "links that do not admit it"
-            );
-        }
-    }
-
-    /// A turn's walk hands out each declaration of its places in the replay's order, then its end,
-    /// and stops at the first change its link does not take: at the refused one with a refusal, at
-    /// one with no room or wire without, and at its first place where nothing could be told. The
-    /// CONTROL is the walk whose every change is taken, which hands out the end and then nothing.
-    /// Turned red by a walk that skips a declaration, hands one out twice, moves past a change the
-    /// link did not take, or stops at another place than the one it was refused at.
-    #[cfg(all(wz_plans, not(wz_on_use)))]
-    #[test]
-    fn a_turns_walk_stops_at_the_first_change_its_link_does_not_take() {
-        use wz_capi_port::{SubscriberSink, WireKey};
-        use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::KeyForm;
-
-        with_placed_tables(|tables| {
-            let mut ids = [Default::default(); 2];
-            for (key, id) in ["demo/a", "demo/b"].into_iter().zip(&mut ids) {
-                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
-                let sink =
-                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
-                *id = tables
-                    .declare_subscriber(
-                        key,
-                        Locality::Any,
-                        KeyForm::default(),
-                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                            WireKey::literal().into_anchor(),
-                            sink,
-                            false,
-                        ),
-                    )
-                    .map_err(|refused| refused.why)
-                    .expect("the subscriber is declared")
-                    .id;
-            }
-            let walk = |start: usize| {
-                TransferWalk::new(
-                    tables,
-                    FaceLink::UNNAMED,
-                    #[cfg(feature = "liveliness")]
-                    true,
-                    start..usize::MAX,
-                    Some(Delta::Final(7)),
-                )
-            };
-            let entity = |change: Option<(Option<DeclaredRow>, Delta<'_>)>| match change {
-                Some((Some(_), Delta::Entity { id, .. })) => id,
-                _ => panic!("a declaration of the tables is handed out with its row"),
-            };
-
-            let mut taken = walk(0);
-            assert_eq!(entity(taken.next()), ids[0]);
-            assert!(taken.answer(Some(true), false).is_none());
-            assert_eq!(entity(taken.next()), ids[1]);
-            assert!(taken.answer(Some(true), false).is_none());
-            assert!(
-                matches!(taken.next(), Some((None, Delta::Final(7)))),
-                "CONTROL: the end follows the last declaration"
-            );
-            assert!(taken.answer(Some(true), false).is_none());
-            assert!(taken.next().is_none(), "CONTROL: nothing after the end");
-            let done = taken.done();
-            assert!(done.told && done.stopped.is_none());
-
-            let mut refused = walk(0);
-            assert_eq!(entity(refused.next()), ids[0]);
-            assert!(refused.answer(Some(true), false).is_none());
-            assert_eq!(entity(refused.next()), ids[1]);
-            let done = refused
-                .answer(Some(false), false)
-                .expect("a refusal stops the walk");
-            let stopped = done.stopped.expect("stopped short");
-            assert!(done.told, "the first declaration was taken");
-            assert_eq!(stopped.at, 1, "at the refused declaration's place");
-            assert!(stopped.refused && !stopped.ended);
-
-            let mut ended = walk(0);
-            assert_eq!(entity(ended.next()), ids[0]);
-            let done = ended
-                .answer(Some(false), true)
-                .expect("a refusal of a link whose sends ended stops the walk");
-            let stopped = done.stopped.expect("stopped short");
-            assert!(
-                stopped.refused && stopped.ended,
-                "refused by a link whose sends ended"
-            );
-
-            let mut roomless = walk(1);
-            assert_eq!(
-                entity(roomless.next()),
-                ids[1],
-                "a walk begins at its first place"
-            );
-            let done = roomless.answer(None, true).expect("no room stops the walk");
-            let stopped = done.stopped.expect("stopped short");
-            assert!(!done.told);
-            assert_eq!(stopped.at, 1);
-            assert!(!stopped.refused, "with no refusal");
-            assert!(
-                !stopped.ended,
-                "an ended note read with no refusal explains none"
-            );
-
-            let unlinked = walk(1).unlinked();
-            let stopped = unlinked.stopped.expect("a walk with no link stops at once");
-            assert_eq!(stopped.at, 1, "at its first place");
-            assert!(!unlinked.told && !stopped.refused && !stopped.ended);
-        });
-    }
-
     /// Hears nothing of a token it is handed: the callback of a liveliness subscriber whose calls
     /// this module never makes.
     #[cfg(all(feature = "liveliness", not(wz_on_use)))]
@@ -5079,34 +3607,15 @@ mod tests {
     }
 
     /// A liveliness subscriber's row is a row of the subscribers' one table: read through a word
-    /// of either table it is its Interest, with its history, and the replay's order walks it once,
-    /// at its rank among the subscribers' slots, with no lap of its own. The CONTROL is the
-    /// subscriber declared before it, at the first place. Turned red by `declared_value` reading
-    /// the row as a subscriber's declaration, by `ORDER` walking the table's slots twice, or by a
-    /// place of the liveliness subscriber outside the subscribers' lap (`lap_of`).
+    /// of either table it is its Interest, with its history. Turned red by `declared_value` reading
+    /// the row as a subscriber's declaration.
     #[cfg(all(feature = "liveliness", not(wz_on_use)))]
     #[test]
-    fn a_liveliness_subscribers_row_is_told_as_its_interest_in_the_subscribers_lap() {
-        use wz_capi_port::{LivelinessSink, SubscriberSink, WireKey};
-        use wz_session_core::locality::Locality;
+    fn a_liveliness_subscribers_row_is_told_as_its_interest() {
+        use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::session_tables::KeyForm;
 
         with_placed_tables(|tables| {
-            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
-            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
-            let subscriber = tables
-                .declare_subscriber(
-                    "demo/a",
-                    Locality::Any,
-                    KeyForm::default(),
-                    super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
-                        WireKey::literal().into_anchor(),
-                        sink,
-                        false,
-                    ),
-                )
-                .map_err(|refused| refused.why)
-                .expect("the subscriber is declared");
             // SAFETY: `hears_no_token` reads nothing, and no context or drop is given.
             let sink = unsafe { LivelinessSink::raw(hears_no_token, core::ptr::null_mut(), None) };
             let live = tables
@@ -5134,38 +3643,7 @@ mod tests {
                     _ => panic!("a liveliness subscriber's row is told as its Interest"),
                 }
             }
-            // The transfer reads the row at each place off its table's slots in [`ORDER`]
-            // (`transfer_rows`).
-            let slots = tables.slots_of(lap_of(DeclaredTable::LivelinessSubscribers));
-            assert_eq!(
-                slots.nth_live(0),
-                Some(DeclaredRow::of(subscriber.handle).row),
-                "CONTROL: the subscriber holds the first place"
-            );
-            assert_eq!(
-                slots.nth_live(1),
-                Some(bits),
-                "the liveliness subscriber is the next row of the same lap"
-            );
-            assert_eq!(
-                held_before(tables, None),
-                2,
-                "each row holds one place: no table's slots are walked twice"
-            );
-            assert_eq!(
-                held_before(tables, Some(lap_of(DeclaredTable::LivelinessSubscribers))),
-                0,
-                "a liveliness subscriber's place is counted from the subscribers' lap"
-            );
         });
-    }
-
-    /// The cursor a turn of `burst` leaves when the link refuses its first send.
-    fn refused_at_once(replay: &Replay, burst: usize) -> ReplayCursor {
-        let mut cursor = replay.cursor;
-        let places = cursor.turn(burst);
-        cursor.refused(places.start);
-        cursor
     }
 
     /// A pace of two a turn every 10 ms that answers a refused turn by waiting `retry_ms` and
@@ -5189,58 +3667,13 @@ mod tests {
         }
         let pace = pace_answering(0, 0);
         let mut replay = Replay::idle();
-        replay.begin(5, 100);
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(
-            replay.settle(cursor, false, true, 100, pace),
-            TurnEnd::EndsLink
-        );
+        replay.start(100);
+        assert_eq!(replay.refused(false, 100, pace), TurnEnd::EndsLink);
         assert!(replay.finished(), "the link that ends is owed nothing more");
         assert_eq!(replay.next_turn_ms(), None);
     }
 
-    /// A turn refused by a link whose sends had ended under it gives the replay up and keeps the
-    /// link, paced or not, retrying or not: nothing more is owed over it, and its receive ends it
-    /// once it has read what its peer sent. The CONTROL is the same turn refused by a link that
-    /// still writes, which a session that is not paced answers by ending the link. Turned red by
-    /// `Replay::end_turn` answering an ended link's refusal as the pace answers a refusal.
-    #[test]
-    fn a_turn_refused_by_a_link_whose_sends_ended_keeps_the_link() {
-        let refused_at_start = |turn: &Turn, ended: bool| Transferred {
-            told: false,
-            stopped: Some(Stopped {
-                at: turn.places.start,
-                refused: true,
-                ended,
-            }),
-        };
-        for pace in [None, pace_answering(0, 0), pace_answering(3, 50)] {
-            let mut replay = Replay::idle();
-            replay.begin(5, 100);
-            let turn = replay.plan(100, pace, usize::MAX).expect("a turn is due");
-            let done = refused_at_start(&turn, true);
-            assert_eq!(
-                replay.end_turn(turn, done, Written::default(), 100, pace),
-                TurnEnd::Kept,
-                "the link is left to its receive"
-            );
-            assert!(replay.finished(), "nothing more is owed over it");
-            assert_eq!(replay.next_turn_ms(), None, "and no turn is due");
-        }
-        let mut replay = Replay::idle();
-        replay.begin(5, 100);
-        let turn = replay
-            .plan(100, None, usize::MAX)
-            .expect("CONTROL: a turn is due");
-        let done = refused_at_start(&turn, false);
-        assert_eq!(
-            replay.end_turn(turn, done, Written::default(), 100, None),
-            TurnEnd::EndsLink,
-            "CONTROL: a refusal of a link that writes ends it"
-        );
-    }
-
-    /// With a retry wait, a refused turn is tried again after that wait and not the turn
+    /// With a retry wait, a refused turn is tried again after that wait and not the turn's
     /// interval, until no declaration has gone out for the no-progress bound, counted from the
     /// start of the replay when none has.
     #[test]
@@ -5251,19 +3684,16 @@ mod tests {
         }
         let pace = pace_answering(3, 50);
         let mut replay = Replay::idle();
-        replay.begin(5, 100);
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(replay.settle(cursor, false, true, 120, pace), TurnEnd::Kept);
+        replay.start(100);
+        assert_eq!(replay.refused(false, 120, pace), TurnEnd::Kept);
         assert_eq!(
             replay.next_turn_ms(),
             Some(123),
             "the retry wait (3 ms), not the turn interval (10 ms)"
         );
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(replay.settle(cursor, false, true, 149, pace), TurnEnd::Kept);
-        let cursor = refused_at_once(&replay, 2);
+        assert_eq!(replay.refused(false, 149, pace), TurnEnd::Kept);
         assert_eq!(
-            replay.settle(cursor, false, true, 150, pace),
+            replay.refused(false, 150, pace),
             TurnEnd::EndsLink,
             "50 ms with nothing told since the replay began"
         );
@@ -5271,7 +3701,7 @@ mod tests {
     }
 
     /// A declaration the link took starts the no-progress stretch again, even in a turn the link
-    /// then cut short; and a no-progress bound of 0 never gives up.
+    /// then refused; and a no-progress bound of 0 never gives up.
     #[test]
     fn a_declaration_told_starts_the_no_progress_stretch_again() {
         // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
@@ -5280,373 +3710,126 @@ mod tests {
         }
         let pace = pace_answering(3, 50);
         let mut replay = Replay::idle();
-        replay.begin(5, 100);
-        let mut cursor = replay.cursor;
-        let places = cursor.turn(2);
-        cursor.refused(places.start + 1);
-        assert_eq!(replay.settle(cursor, true, true, 140, pace), TurnEnd::Kept);
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(replay.settle(cursor, false, true, 189, pace), TurnEnd::Kept);
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(
-            replay.settle(cursor, false, true, 190, pace),
-            TurnEnd::EndsLink
-        );
+        replay.start(100);
+        assert_eq!(replay.refused(true, 140, pace), TurnEnd::Kept);
+        assert_eq!(replay.refused(false, 189, pace), TurnEnd::Kept);
+        assert_eq!(replay.refused(false, 190, pace), TurnEnd::EndsLink);
 
         let patient = pace_answering(3, 0);
         let mut replay = Replay::idle();
-        replay.begin(5, 0);
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(
-            replay.settle(cursor, false, true, u64::MAX, patient),
-            TurnEnd::Kept
-        );
+        replay.start(0);
+        assert_eq!(replay.refused(false, u64::MAX, patient), TurnEnd::Kept);
     }
 
-    /// A peer is told the places its replay's cursor is past, and all of them once it is finished;
-    /// a refused turn holds back what is owed until a turn is taken. Turned red by a place counted
-    /// told before its turn (`Replay::has_told`), or a refusal still held after a turn the link
-    /// took (`Replay::settle`).
+    /// A refused turn holds back what is owed until a turn is taken. Turned red by a refusal still
+    /// held after a turn the link took (`Replay::goes_on`, `Replay::finish`).
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     #[test]
-    fn a_place_is_told_once_the_cursor_is_past_it_and_a_refusal_holds_the_rest_back() {
-        // A build that reaches no pace tells the whole sequence in one lap.
+    fn a_refusal_holds_the_rest_back_until_a_turn_is_taken() {
+        // A build that reaches no pace ends the link on a refused turn.
         if !ReplayPacing::REACHABLE {
             return;
         }
         let pace = pace_answering(3, 0);
         let mut replay = Replay::idle();
-        assert!(replay.has_told(0), "an idle replay owes nothing");
-        replay.begin(4, 0);
-        assert!(!replay.has_told(0), "nothing is told before the first turn");
-        let mut cursor = replay.cursor;
-        let _ = cursor.turn(2);
-        assert_eq!(replay.settle(cursor, true, false, 0, pace), TurnEnd::Kept);
-        assert!(replay.has_told(1) && !replay.has_told(2));
-        assert!(!replay.held_back());
-        let cursor = refused_at_once(&replay, 2);
-        assert_eq!(replay.settle(cursor, false, true, 10, pace), TurnEnd::Kept);
+        replay.start(0);
+        replay.goes_on(true, 0, pace);
+        assert!(!replay.held_back(), "CONTROL: nothing refused");
+        assert_eq!(replay.refused(false, 10, pace), TurnEnd::Kept);
         assert!(replay.held_back(), "the refused turn holds the rest back");
-        assert!(!replay.has_told(2), "the refused place is still owed");
-        let mut cursor = replay.cursor;
-        let _ = cursor.turn(usize::MAX);
-        assert_eq!(replay.settle(cursor, true, false, 20, pace), TurnEnd::Kept);
-        assert!(replay.has_told(3) && !replay.held_back());
+        replay.goes_on(true, 13, pace);
+        assert!(!replay.held_back(), "a turn the link took");
+        assert_eq!(replay.refused(false, 23, pace), TurnEnd::Kept);
+        replay.finish();
+        assert!(!replay.held_back(), "all is told");
+        replay.start(30);
+        assert_eq!(replay.refused(false, 30, pace), TurnEnd::Kept);
         replay.discard();
-        assert!(!replay.held_back());
+        assert!(!replay.held_back(), "the link is gone");
     }
 
-    /// A turn the link took whole waits the interval when more is owed and nothing when all is
-    /// told.
+    /// A turn that leaves something owed waits the interval, its budget a burst when it is due and
+    /// none before; once all is told a write's budget is everything. The CONTROL is an idle replay,
+    /// which owes no turn. Turned red by a budget handed before its time (`Replay::budget`), or by a
+    /// wait that is not the interval (`Replay::goes_on`).
     #[test]
-    fn a_turn_not_refused_waits_the_interval_until_all_is_told() {
-        // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
-        if !ReplayPacing::REACHABLE {
-            return;
-        }
-        let pace = ReplayPacing::new(2, 10);
-        let mut paced = Replay::idle();
-        paced.begin(5, 100);
-        let mut cursor = paced.cursor;
-        let _ = cursor.turn(2);
-        assert_eq!(paced.settle(cursor, true, false, 100, pace), TurnEnd::Kept);
-        assert_eq!(paced.next_turn_ms(), Some(110));
-        let mut cursor = paced.cursor;
-        let _ = cursor.turn(usize::MAX);
-        assert_eq!(paced.settle(cursor, true, false, 110, pace), TurnEnd::Kept);
-        assert!(paced.finished());
-    }
-
-    /// What a turn did when the link took every change it was sent.
-    #[cfg(wz_initial_final)]
-    const TAKEN: Transferred = Transferred {
-        told: true,
-        stopped: None,
-    };
-
-    /// What a turn did when its first change was not taken: `refused` by the link, or with no wire
-    /// to go through.
-    #[cfg(wz_initial_final)]
-    fn stopped_at_once(refused: bool) -> Transferred {
-        Transferred {
-            told: false,
-            stopped: Some(Stopped {
-                at: 0,
-                refused,
-                ended: false,
-            }),
-        }
-    }
-
-    /// Whether the next turn of `replay` at `now_ms` would send the Final of the initial interest,
-    /// which planning the turn takes.
-    #[cfg(wz_initial_final)]
-    fn takes_final(replay: &mut Replay, now_ms: u64, pacing: Option<ReplayPacing>) -> bool {
-        replay
-            .plan(now_ms, pacing, usize::MAX)
-            .and_then(|turn| turn.end)
-            .is_some_and(|end| matches!(end, Delta::Final(INITIAL_INTEREST_ID)))
-    }
-
-    /// A lap of a build that reaches no pace marks the destination synced as it is planned, so
-    /// what is declared after it is told as it is made; under a pace a turn is planned only at its
-    /// time, a burst of places from the cursor. The CONTROL is an idle replay, which owes no turn.
-    /// Turned red by a plan that leaves the lap owed (a later declaration is then told to no one),
-    /// or that plans a turn before its time.
-    #[test]
-    fn a_turn_is_planned_at_its_time_and_a_lap_marks_the_destination_synced() {
-        let mut replay = Replay::idle();
-        if !ReplayPacing::REACHABLE {
-            replay.lap_owed = true;
-            let turn = replay
-                .plan(0, None, usize::MAX)
-                .expect("a lap is planned when it is asked");
-            assert_eq!(turn.places, 0..usize::MAX, "a lap names no length");
-            assert!(
-                !replay.lap_owed,
-                "the destination is synced from its lap on"
-            );
-            return;
-        }
-        let pace = ReplayPacing::new(2, 10);
-        assert!(
-            replay.plan(0, pace, usize::MAX).is_none(),
-            "CONTROL: an idle replay owes no turn"
-        );
-        replay.begin(5, 100);
-        assert!(
-            replay.plan(99, pace, usize::MAX).is_none(),
-            "not before its time"
-        );
-        let turn = replay
-            .plan(100, pace, usize::MAX)
-            .expect("the first turn is due at once");
-        assert_eq!(turn.places, 0..2, "a burst of places from the cursor");
-        assert!(turn.end.is_none(), "three declarations are still owed");
-    }
-
-    /// A turn whose places a plan's room holds fewer of than the pace's burst tells what fits and
-    /// goes on at once, as does one whose sends found the plan with no room left, resuming at the
-    /// place that found none; a turn a link refused waits as the pace answers a refusal. The
-    /// CONTROL is a turn of the whole burst, which waits the interval. Turned red by a plan that
-    /// tells past its room (`Replay::plan`), or by a turn cut short that waits the interval
-    /// (`Replay::end_turn`).
-    #[test]
-    fn a_turn_cut_short_by_a_plans_room_goes_on_at_once() {
-        // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
-        if !ReplayPacing::REACHABLE {
-            return;
-        }
-        let pace = pace_answering(3, 50);
-        let taken = Transferred {
-            told: true,
-            stopped: None,
-        };
-        let mut replay = Replay::idle();
-        replay.begin(9, 100);
-        let turn = replay
-            .plan(100, pace, usize::MAX)
-            .expect("CONTROL: the first turn is due at once");
-        assert_eq!(turn.places, 0..2, "CONTROL: the whole burst");
-        let end = replay.end_turn(turn, taken, Written::default(), 100, pace);
-        assert_eq!(end, TurnEnd::Kept);
-        assert_eq!(replay.next_turn_ms(), Some(110), "CONTROL: the interval");
-        let turn = replay.plan(110, pace, 1).expect("the next turn is due");
-        assert_eq!(turn.places, 2..3, "what the plan has room for");
-        let end = replay.end_turn(turn, taken, Written::default(), 110, pace);
-        assert_eq!(end, TurnEnd::Kept);
-        assert_eq!(
-            replay.next_turn_ms(),
-            Some(110),
-            "the rest of the burst at once"
-        );
-        let turn = replay
-            .plan(110, pace, usize::MAX)
-            .expect("the rest of the burst is due");
-        assert_eq!(turn.places, 3..5);
-        let short = Written {
-            short: true,
-            #[cfg(wz_plans)]
-            planned: false,
-        };
-        let full = Transferred {
-            told: true,
-            stopped: Some(Stopped {
-                at: 4,
-                refused: false,
-                ended: false,
-            }),
-        };
-        assert_eq!(replay.end_turn(turn, full, short, 110, pace), TurnEnd::Kept);
-        assert_eq!(
-            replay.next_turn_ms(),
-            Some(110),
-            "a plan found full goes on at once"
-        );
-        let turn = replay
-            .plan(110, pace, 1)
-            .expect("the place it stopped at is due");
-        assert_eq!(turn.places, 4..5, "resumed where the plan had no room");
-        let refused = Transferred {
-            told: false,
-            stopped: Some(Stopped {
-                at: 4,
-                refused: true,
-                ended: false,
-            }),
-        };
-        let end = replay.end_turn(turn, refused, Written::default(), 110, pace);
-        assert_eq!(end, TurnEnd::Kept);
-        assert_eq!(
-            replay.next_turn_ms(),
-            Some(113),
-            "the retry wait of a refusal, not at once"
-        );
-    }
-
-    /// The Final of the initial interest is the end of the turn that finishes the replay and of no
-    /// other: not while a declaration is still owed, once when none is, and not again by a replay
-    /// begun anew over the same link. Turned red by a Final taken before the last turn, or twice.
-    #[cfg(wz_initial_final)]
-    #[test]
-    fn the_initial_final_is_taken_once_by_the_turn_that_finishes_the_replay() {
+    fn a_turn_tells_a_burst_at_its_time_until_all_is_told() {
         let pace = ReplayPacing::new(2, 10);
         let mut replay = Replay::idle();
-        replay.owe_initial_final(true);
-        replay.begin(3, 0);
-        // A build that reaches no pace tells the whole sequence in the lap its link comes up with.
-        if ReplayPacing::REACHABLE {
-            let turn = replay
-                .plan(0, pace, usize::MAX)
-                .expect("the first turn is due at once");
-            assert_eq!(turn.places, 0..2);
-            assert!(turn.end.is_none(), "one declaration is still owed");
-            assert_eq!(
-                replay.end_turn(turn, TAKEN, Written::default(), 0, pace),
-                TurnEnd::Kept
-            );
-        }
-        let turn = replay
-            .plan(10, pace, usize::MAX)
-            .expect("the last turn is due");
-        assert!(
-            matches!(turn.end, Some(Delta::Final(INITIAL_INTEREST_ID))),
-            "the turn that tells the last declaration takes it"
-        );
-        assert_eq!(
-            replay.end_turn(turn, TAKEN, Written::default(), 10, pace),
-            TurnEnd::Kept
-        );
-        assert!(!takes_final(&mut replay, 20, pace), "and only once");
-        replay.begin(0, 20);
-        assert!(
-            !takes_final(&mut replay, 20, pace),
-            "a redeclaration over the same link owes no second Final"
-        );
-    }
-
-    /// A turn that ends the link drops the owed Final, as a link that goes does: the next link is
-    /// owed its own, from its own coming up; a turn that found no wire keeps it owed. The CONTROL
-    /// is a link that comes up owing none, which is sent none, beside one that owes it. Turned red
-    /// by a Final sent over a link whose replay was given up on, carried to the next link, or lost
-    /// with a turn that could not send it.
-    #[cfg(wz_initial_final)]
-    #[test]
-    fn a_link_that_ends_drops_the_owed_initial_final() {
-        let mut replay = Replay::idle();
-        replay.owe_initial_final(true);
-        replay.begin(1, 0);
-        let turn = replay
-            .plan(0, None, usize::MAX)
-            .expect("the lap is due at once");
-        assert!(
-            turn.end.is_some(),
-            "the lap that tells everything ends with it"
-        );
-        assert_eq!(
-            replay.end_turn(turn, stopped_at_once(true), Written::default(), 0, None),
-            TurnEnd::EndsLink
-        );
-        assert!(!takes_final(&mut replay, 0, None), "given up with the link");
-
-        replay.owe_initial_final(true);
-        replay.begin(1, 0);
-        let turn = replay
-            .plan(0, None, usize::MAX)
-            .expect("the lap is due at once");
-        assert_eq!(
-            replay.end_turn(turn, stopped_at_once(false), Written::default(), 0, None),
-            TurnEnd::Kept
-        );
-        assert!(
-            takes_final(&mut replay, 0, None),
-            "a turn with no wire to go through leaves it owed"
-        );
-
-        replay.owe_initial_final(true);
-        replay.discard();
-        assert!(!takes_final(&mut replay, 0, None), "gone with the link");
-
-        replay.owe_initial_final(false);
-        replay.begin(0, 0);
-        assert!(!takes_final(&mut replay, 0, None), "none was owed");
-        replay.owe_initial_final(true);
-        assert!(takes_final(&mut replay, 0, None), "one was owed");
-    }
-
-    /// A turn is due only while the replay owes one and its time has come: never for a replay
-    /// that owes nothing, before its interval, or once it is finished.
-    #[test]
-    fn a_turn_is_due_only_while_owed_and_at_its_time() {
-        let mut replay = Replay::idle();
-        assert!(!replay.turn_due(u64::MAX), "an idle replay owes no turn");
+        assert!(replay.finished() && !replay.turn_due(u64::MAX), "CONTROL");
+        assert_eq!(replay.budget(0, pace), Some(usize::MAX), "CONTROL");
+        replay.start(100);
+        assert!(!replay.finished());
         // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
         if !ReplayPacing::REACHABLE {
-            replay.begin(3, 100);
+            assert_eq!(replay.budget(99, None), Some(usize::MAX), "one turn");
             assert!(!replay.turn_due(u64::MAX));
             return;
         }
-        let pace = ReplayPacing::new(2, 10);
-        replay.begin(5, 100);
+        assert_eq!(replay.budget(99, pace), None, "not before its time");
         assert!(!replay.turn_due(99));
         assert!(replay.turn_due(100), "the first turn is due at once");
-        let mut cursor = replay.cursor;
-        let _ = cursor.turn(2);
-        assert_eq!(replay.settle(cursor, true, false, 100, pace), TurnEnd::Kept);
+        assert_eq!(replay.budget(100, pace), Some(2), "a burst");
+        replay.goes_on(true, 100, pace);
+        assert_eq!(replay.next_turn_ms(), Some(110));
         assert!(!replay.turn_due(109), "the next turn waits the interval");
         assert!(replay.turn_due(110));
-        let mut cursor = replay.cursor;
-        let _ = cursor.turn(usize::MAX);
-        assert_eq!(replay.settle(cursor, true, false, 110, pace), TurnEnd::Kept);
-        assert!(!replay.turn_due(u64::MAX), "a finished replay owes no turn");
+        replay.finish();
+        assert!(replay.finished() && !replay.turn_due(u64::MAX));
+        assert_eq!(replay.budget(110, pace), Some(usize::MAX));
+    }
+
+    /// The Final of the initial interest is owed until it is taken, once, a replay begun anew over
+    /// the same link owing no second, and is gone with the link. The CONTROL is a link that comes
+    /// up owing none. Turned red by a Final taken twice, or carried to the next link.
+    #[cfg(wz_initial_final)]
+    #[test]
+    fn the_initial_final_is_taken_once_and_gone_with_its_link() {
+        let takes_final = |replay: &mut Replay| {
+            matches!(replay.take_end(), Some(Delta::Final(INITIAL_INTEREST_ID)))
+        };
+        let mut replay = Replay::idle();
+        replay.owe_initial_final(false);
+        replay.start(0);
+        assert!(!takes_final(&mut replay), "CONTROL: none was owed");
+        replay.owe_initial_final(true);
+        replay.start(0);
+        assert!(replay.owes_end(), "a replay begun anew keeps it");
+        assert!(takes_final(&mut replay) && !replay.owes_end());
+        assert!(!takes_final(&mut replay), "and only once");
+        replay.owe_end_again();
+        assert!(takes_final(&mut replay), "one not sent is owed again");
+        replay.owe_initial_final(true);
+        assert_eq!(replay.refused(false, 0, None), TurnEnd::EndsLink);
+        assert!(!takes_final(&mut replay), "given up with the link");
+        replay.owe_initial_final(true);
+        replay.discard();
+        assert!(!takes_final(&mut replay), "gone with the link");
     }
 
     /// A session that is not paced gives its replay up on the first send the link refuses, even
     /// after the link took some of the turn, so the link ends and the next one is told everything
-    /// from the start, as upstream's reopen does; it does not try the send again on this link.
+    /// from the start, as upstream's reopen does; it does not try the send again on this link. The
+    /// CONTROL is a turn the link had no room to finish, which goes on as it has room, with no time
+    /// to wait for. Turned red by `Replay::refused` retrying with no pace, or `Replay::goes_on`
+    /// timing a turn of no pace.
     #[test]
     fn an_unpaced_refusal_ends_the_link() {
         let mut unpaced = Replay::idle();
-        unpaced.begin(3, 100);
-        let mut cursor = unpaced.cursor;
-        let places = cursor.turn(usize::MAX);
-        cursor.refused(places.start + 1);
+        unpaced.start(100);
+        unpaced.goes_on(true, 100, None);
+        assert!(!unpaced.finished(), "CONTROL: more is owed");
         assert_eq!(
-            unpaced.settle(cursor, true, true, 100, None),
-            TurnEnd::EndsLink
+            unpaced.next_turn_ms(),
+            None,
+            "CONTROL: as the link has room"
         );
+        assert_eq!(unpaced.budget(100, None), Some(usize::MAX), "CONTROL");
+        assert_eq!(unpaced.refused(true, 100, None), TurnEnd::EndsLink);
         assert!(
             unpaced.finished(),
             "the link that ends is owed nothing more"
         );
         assert_eq!(unpaced.next_turn_ms(), None);
-
-        // Control: the same session with nothing refused tells everything and keeps its link.
-        let mut whole = Replay::idle();
-        whole.begin(3, 100);
-        let mut cursor = whole.cursor;
-        let _ = cursor.turn(usize::MAX);
-        assert_eq!(whole.settle(cursor, true, false, 100, None), TurnEnd::Kept);
-        assert!(whole.finished());
     }
 }

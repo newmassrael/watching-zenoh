@@ -92,9 +92,8 @@ fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
 /// A subscriber on a set is declared to the dial role's face only when the set names slot 0, and
 /// so is it in the replay the face is told when its link comes up again; its retraction is told
 /// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
-/// and retracted on the face. Turned red by a declaration or a replay that reads no set
-/// (`fan_out`, `replay::transfer_rows`), or a retraction told to a face its set does not admit
-/// (`fan_out`'s link factor).
+/// and retracted on the face. Turned red by a declaration, a replay or a retraction that the one
+/// writer of what a face is owed tells a face its set does not admit (`write_owed`'s link).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {

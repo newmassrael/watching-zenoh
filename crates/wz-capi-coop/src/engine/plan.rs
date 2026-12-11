@@ -9,7 +9,7 @@
 //!
 //! A plan lies in a slot of the session's room ([`PlanRoom`]), reserved at the open and sized by
 //! the session's `PLAN_SLOTS`: the operations that write at once, which the program's threads
-//! that call the session at once fill. Its entries ([`Entry`]) are one owned message each, its
+//! that call the session at once fill. Its entries ([`Told`]) are one owned message each, its
 //! key texts copied into the slot's text, so nothing the session's lock guards is borrowed past
 //! it. The faces its legs go to are a column of the face table ([`FaceLegs`]): each face's row
 //! holds, for each slot, the write ticket the decision took of the face and which of the plan's
@@ -33,10 +33,9 @@ use wz_session_core::session_tables::DeclaredRow;
 
 use super::replay::Told;
 
-/// The entries one plan holds at most, as many as a face's word has bits for: an operation's
-/// messages to the faces (an undeclaration's retraction and those of the key expressions it held
-/// last are the most of them), or as much of a replay's turn as fits with its Final, the rest
-/// told by the next part of the turn.
+/// The entries one plan holds at most, as many as a face's word has bits for: an operation's own
+/// message to the faces and its changes' to the groups (an undeclaration's retraction and those of
+/// the key expressions it held last are the most of them).
 pub(super) const PLAN_ENTRIES: usize = 15;
 
 // A face's word of a slot keeps the plan's entries told it as bits, and the room its free slots
@@ -55,12 +54,14 @@ const LEG: u16 = 1 << (ENTRY_BITS - 1);
 const LINK_BITS: u32 = 16;
 
 /// Where a text copied into a plan lies in its text.
+#[cfg(feature = "group")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Span {
     at: u32,
     len: u32,
 }
 
+#[cfg(feature = "group")]
 impl Span {
     /// The last `len` bytes of this text: a rest of a key after a declaration, read where the
     /// key was copied rather than copied again.
@@ -73,40 +74,20 @@ impl Span {
     }
 }
 
-/// One message of a plan, and the declaration whose place in the replay's order it holds, if it
-/// is one: what a refusal at its write moves the face's replay back to.
-#[derive(Clone, Copy)]
-pub(super) struct Entry {
-    pub(super) told: Told,
-    pub(super) row: Option<DeclaredRow>,
-}
-
 /// What an operation decided to tell the faces, owned: its entries and the texts they name.
-/// Only its slot's holder writes it, under the session's lock; read by that holder as it writes
-/// the legs, and by a writer of another slot under the session's lock (`Session::leg_refused`).
+/// Only its slot's holder writes it, under the session's lock, and reads it as it writes the legs.
 pub(super) struct Plan {
-    entries: [MaybeUninit<Entry>; PLAN_ENTRIES],
+    entries: [MaybeUninit<Told>; PLAN_ENTRIES],
     len: usize,
     /// The key of an entity and the rest of it after a declaration copied apart, whatever the
     /// session's longest key.
+    #[cfg(feature = "group")]
     text: [MaybeUninit<u8>; 2 * caps::MAX_KEYEXPR_BYTES],
+    #[cfg(feature = "group")]
     text_len: usize,
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
     whole: Option<DeclaredRow>,
-    /// The entries' kinds, one bit each in a word of 16 bits per kind (`Told::kind_bits`): the
-    /// operation's own message ([`KIND_OWN`]), an entry a refusal leaves to the face's replay
-    /// ([`KIND_REPLAYED`]) and the Final of a transfer ([`KIND_FINAL`]). One word, so a plan's
-    /// layout keeps the fields every write reads where they were.
-    kinds: u64,
 }
-
-/// The bit of an entry that is the operation's own message, at index 0 ([`Plan::kinds`]).
-pub(super) const KIND_OWN: u64 = 1;
-/// The bit of an entry a refusal leaves to the face's replay, its declarations and the Final of
-/// a transfer, which the replay tells again in its own order, at index 0.
-pub(super) const KIND_REPLAYED: u64 = 1 << 16;
-/// The bit of an entry that is the Final of a transfer, at index 0.
-pub(super) const KIND_FINAL: u64 = 1 << 32;
 
 impl Plan {
     /// Write an empty plan at `at`: its entries and its text are read only up to what was written.
@@ -117,18 +98,20 @@ impl Plan {
         // SAFETY: the caller's; the arrays hold `MaybeUninit`, which needs no write.
         unsafe {
             addr_of_mut!((*at).len).write(0);
+            #[cfg(feature = "group")]
             addr_of_mut!((*at).text_len).write(0);
             addr_of_mut!((*at).whole).write(None);
-            addr_of_mut!((*at).kinds).write(0);
         }
     }
 
     /// No entry and no text: a slot's plan as an operation takes the slot.
     fn clear(&mut self) {
         self.len = 0;
-        self.text_len = 0;
+        #[cfg(feature = "group")]
+        {
+            self.text_len = 0;
+        }
         self.whole = None;
-        self.kinds = 0;
     }
 
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
@@ -138,6 +121,7 @@ impl Plan {
 
     /// Copy `text` into the plan: where it lies, or `None` with nothing copied where the plan has
     /// no room left for it.
+    #[cfg(feature = "group")]
     pub(super) fn copy(&mut self, text: &str) -> Option<Span> {
         let end = self.text_len.checked_add(text.len())?;
         let room = self.text.get_mut(self.text_len..end)?;
@@ -153,6 +137,7 @@ impl Plan {
     }
 
     /// The text copied at `span`.
+    #[cfg(feature = "group")]
     pub(super) fn text(&self, span: Span) -> &str {
         let at = span.at as usize;
         let end = at.saturating_add(span.len as usize).min(self.text_len);
@@ -163,35 +148,17 @@ impl Plan {
         unsafe { core::str::from_utf8_unchecked(&*(core::ptr::from_ref(bytes) as *const [u8])) }
     }
 
-    /// Put `entry` last in the plan: its index, or `None` where the plan holds every entry it can.
-    /// Its kind is kept as its bit in the words a write reads by kind, so a write reads which of a
-    /// leg's entries are of a kind by one mask, not by a walk of the entries.
-    fn push(&mut self, entry: Entry) -> Option<usize> {
+    /// Put `told` last in the plan: its index, or `None` where the plan holds every entry it can.
+    fn push(&mut self, told: Told) -> Option<usize> {
         let index = self.len;
-        self.entries.get_mut(index)?.write(entry);
+        self.entries.get_mut(index)?.write(told);
         self.len = index.saturating_add(1);
-        self.kinds |= entry.told.kind_bits() << index;
         Some(index)
     }
 
-    /// Whether the entries `entries` tell the operation's own message.
-    pub(super) fn tells_own(&self, entries: u16) -> bool {
-        u64::from(entries) & self.kinds != 0
-    }
-
-    /// Of the entries `entries`, those a refusal leaves to the face's replay: the declarations
-    /// and the Final of a transfer.
-    pub(super) fn replayed(&self, entries: u16) -> u16 {
-        entries & (self.kinds / KIND_REPLAYED) as u16
-    }
-
-    /// Whether the entries `entries` hold the Final of a transfer.
-    pub(super) fn holds_final(&self, entries: u16) -> bool {
-        (u64::from(entries) * KIND_FINAL) & self.kinds != 0
-    }
-
     /// The entry at `index`, while the plan holds one there.
-    pub(super) fn entry(&self, index: usize) -> Option<&Entry> {
+    #[cfg(feature = "group")]
+    pub(super) fn entry(&self, index: usize) -> Option<&Told> {
         let entry = self.entries.get(index).filter(|_| index < self.len)?;
         // SAFETY: every entry before `len` was written by `push`.
         Some(unsafe { entry.assume_init_ref() })
@@ -301,20 +268,6 @@ impl FaceLegs {
         self.turn.load(Ordering::SeqCst) as u32 == leg.ticket
     }
 
-    /// Leave the entries `entries` of slot `slot`'s leg untold: what a refusal of an earlier
-    /// declaration on the face leaves to the face's replay. Under the session's lock and the face's
-    /// send place, which every other writer of the face's words holds one of.
-    pub(super) fn leave_untold(&self, slot: usize, entries: u16) {
-        let Some(owed) = self.owed.get(slot) else {
-            return;
-        };
-        if let Some(mut leg) = Leg::of(owed.load(Ordering::Acquire)) {
-            // A leg left with no entry keeps its ticket: its writer still passes its turn on.
-            leg.entries &= !entries;
-            owed.store(leg.word(), Ordering::Release);
-        }
-    }
-
     /// The leg of slot `slot` was written but for `entries`, which its link had no room for: the
     /// leg keeps those and steps out of the face's order, its turn passed on at once, and its
     /// writer writes the rest whenever the link has room, at no turn. A leg that kept its turn
@@ -323,8 +276,7 @@ impl FaceLegs {
     /// is what makes the room the writer on the other side waits for. What this gives up is the
     /// order of the rest against legs decided after it on other threads, whose operations ran at
     /// once with it: the writer's own thread decides nothing more until the rest is written.
-    /// Under the face's send place, by the leg's writer: a decision writes only a slot it holds,
-    /// and a refusal's `Self::leave_untold` holds the place too.
+    /// Under the face's send place, by the leg's writer: a decision writes only a slot it holds.
     pub(super) fn step_aside(&self, slot: usize, entries: u16) {
         let Some(owed) = self.owed.get(slot) else {
             return;
@@ -390,8 +342,7 @@ impl PlanSlot<'_> {
 
     /// The plan, to write under the session's lock as the operation decides.
     pub(super) fn plan_mut(&mut self) -> &mut Plan {
-        // SAFETY: the slot is this hold's alone while it lives (`PlanRoom::take`), and a reader of
-        // another slot reads it only under the session's lock, which a decision holds as it writes.
+        // SAFETY: the slot is this hold's alone while it lives (`PlanRoom::take`).
         unsafe { &mut *self.plan.get() }
     }
 
@@ -479,12 +430,6 @@ impl PlanRoom {
         }
     }
 
-    /// The slots the room holds: the session's own, and the build's past them, which no operation
-    /// takes and a walk of every slot's leg reads as holding none.
-    pub(super) fn slots_held(&self) -> usize {
-        self.plans.len()
-    }
-
     /// A free slot, its plan empty: at once where one is free, else as `on_full` says, waiting
     /// on the session's wait object with nothing held. `now_ms` reads the clock a bounded wait
     /// counts on. `None` for an operation refused, which is counted.
@@ -536,17 +481,6 @@ impl PlanRoom {
     fn give_back(&self, slot: usize) {
         self.free.fetch_or(1 << slot, Ordering::SeqCst);
         self.ring();
-    }
-
-    /// The plan of slot `slot`, read by a writer of another slot.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, which a decision holds as it writes a plan, and the
-    /// slot's plan has a leg to a face whose send place the caller holds, so its holder has not
-    /// written that leg, nor let the slot go: nothing writes the plan meanwhile.
-    pub(super) unsafe fn plan_of(&self, slot: usize) -> Option<&Plan> {
-        // SAFETY: the caller's.
-        self.plans.get(slot).map(|plan| unsafe { &*plan.get() })
     }
 
     /// How many operations were refused for want of a slot.
@@ -629,8 +563,6 @@ pub(super) struct Draft<'a> {
     slot: usize,
     /// The legs of each face, by its place in the face table.
     faces: &'a dyn LegsOf,
-    /// Whether a message found no room left in the plan.
-    short: bool,
 }
 
 impl<'a> Draft<'a> {
@@ -641,29 +573,19 @@ impl<'a> Draft<'a> {
             plan: slot.plan_mut(),
             slot: at,
             faces,
-            short: false,
         }
     }
 
-    /// Whether a message found no room left in the plan, and was told to no face.
-    pub(super) fn is_short(&self) -> bool {
-        self.short
-    }
-
-    /// Put an entry in the plan, `told` writing its message with the texts it copies, `row` the
-    /// declaration whose place it holds: its index, or `None` where the plan has no room for it,
-    /// which tells it to no face now.
-    pub(super) fn entry(
-        &mut self,
-        row: Option<DeclaredRow>,
-        told: impl FnOnce(&mut Plan) -> Option<Told>,
-    ) -> Option<usize> {
+    /// Put an entry in the plan, `told` writing its message with the texts it copies: its index,
+    /// or `None` where the plan has no room for it, which tells it to no face now.
+    pub(super) fn entry(&mut self, told: impl FnOnce(&mut Plan) -> Option<Told>) -> Option<usize> {
+        #[cfg(feature = "group")]
         let text_len = self.plan.text_len;
-        let entry = told(self.plan).and_then(|told| self.plan.push(Entry { told, row }));
+        let entry = told(self.plan).and_then(|told| self.plan.push(told));
+        #[cfg(feature = "group")]
         if entry.is_none() {
             // What the message copied before it found no room goes with it.
             self.plan.text_len = text_len;
-            self.short = true;
         }
         entry
     }
@@ -714,6 +636,7 @@ mod tests {
     /// A text copied into a plan reads back whole and by its tail, and one past the plan's room is
     /// not copied and takes none of it. Turned red by a copy that writes past the text it was
     /// given room for, or a tail measured from the front.
+    #[cfg(feature = "group")]
     #[test]
     fn a_plans_text_reads_back_and_refuses_what_has_no_room() {
         let room = room(1);
@@ -759,25 +682,6 @@ mod tests {
         assert!(face.at_turn(second));
         assert!(second.is_on(3), "CONTROL: the link it was decided on");
         assert!(!second.is_on(4), "a leg decided on another link");
-    }
-
-    /// Entries left untold leave the leg its ticket, so its writer still passes its turn on, and
-    /// a leg left with no entry tells nothing. Turned red by a leg emptied of its ticket, which
-    /// would leave every later writer of the face waiting.
-    #[test]
-    fn entries_left_untold_keep_their_legs_ticket() {
-        let face = legs();
-        face.mark(0, 0, 0);
-        face.mark(0, 1, 0);
-        face.leave_untold(0, 0b01);
-        assert_eq!(face.leg(0).map(|leg| leg.entries), Some(0b10));
-        face.leave_untold(0, 0b10);
-        let left = face.leg(0).expect("the ticket stays");
-        assert_eq!(
-            (left.ticket, left.entries),
-            (0, 0),
-            "no entry of the plan is told"
-        );
     }
 
     /// A leg written but for the entries its link had no room for keeps those and steps aside: the

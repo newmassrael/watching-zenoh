@@ -8,7 +8,6 @@ use std::vec::Vec;
 use super::*;
 use wz_session_core::bounded::Static;
 use wz_session_core::caps;
-use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
@@ -75,6 +74,7 @@ fn tables() -> (Tables, DeclaredRow) {
 struct Link {
     room: usize,
     refuses: bool,
+    refused: Option<Owed>,
     written: Vec<&'static str>,
 }
 
@@ -83,12 +83,14 @@ impl Link {
         Self {
             room,
             refuses: false,
+            refused: None,
             written: Vec::new(),
         }
     }
 
-    fn write(&mut self, change: &Change<&str, NamedKey<'_>>) -> Wrote {
+    fn write(&mut self, owed: Owed, change: &Change<&str, NamedKey<'_>>) -> Wrote {
         if self.refuses {
+            self.refused = Some(owed);
             return Wrote::Refused;
         }
         if self.room == 0 {
@@ -107,8 +109,8 @@ impl Link {
 }
 
 fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> WriteEnd {
-    write_owed(tables, at, LINK, budget, &mut |_, _, change| {
-        link.write(change)
+    write_owed(tables, at, LINK, budget, &mut |_, owed, change| {
+        link.write(owed, change)
     })
 }
 
@@ -143,9 +145,10 @@ fn a_walk_stops_at_its_budget_and_at_a_refusal() {
     assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Spent);
     assert_eq!(link.written, ["keyexpr"], "CONTROL");
     link.refuses = true;
+    assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Refused);
     assert_eq!(
-        write(&mut tables, 0, 1, &mut link),
-        WriteEnd::Refused(Owed::Declared(row)),
+        link.refused,
+        Some(Owed::Declared(row)),
         "the refused one named"
     );
     link.refuses = false;

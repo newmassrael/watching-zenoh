@@ -65,11 +65,9 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(wz_plans)]
-use super::plan::{self, Draft, OnFull, Plan, PlanSlot};
+use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, feature = "queryable"))]
 use wz_session_core::session_actions::RoomAsk;
-#[cfg(wz_plans)]
-use wz_session_core::session_tables::DeclaredRow;
 
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
@@ -2127,53 +2125,6 @@ impl LegWrite {
     }
 }
 
-/// What the write of a leg found refused (`write_entries`): the declaration whose place the
-/// face's replay goes back to, whether the leg told the face anything before it, whether it
-/// left the replay's Final untold, whether the declaration the plan fails whole
-/// (`Plan::whole`) is the one refused or one left untold after it, and whether it is the one
-/// refused, which then goes back whole and leaves the face nothing that stands to miss.
-#[cfg(wz_plans)]
-struct LegRefused {
-    row: Option<DeclaredRow>,
-    told: bool,
-    owes_final: bool,
-    whole: bool,
-    whole_refused: bool,
-    /// Refused for want of room by a writer that may not wait for it, and not by the link
-    /// (`refused_for_room`): the face is not excluded for it.
-    for_room: bool,
-    /// Refused by a stream whose sends had ended, its writer gone: the face's replay is given up and
-    /// the link left to its receive (`Session::leg_refused`).
-    ended: bool,
-}
-
-/// What the session's reader gives up of a leg whose entries `left` of `entries` its link had
-/// no room for (`Session::write_leg_on`), the write having refused nothing before: the first
-/// declaration or Final among them, as a link's refusal of it is told (`write_entries`), so
-/// the face's replay goes back to it and tells it and every later one again. `None` where only
-/// retractions and replies are left, which are told as they are made or not at all.
-#[cfg(wz_plans)]
-fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> {
-    let replayed = plan.replayed(left);
-    if replayed == 0 {
-        return None;
-    }
-    let first = replayed.trailing_zeros() as usize;
-    let whole = plan.whole();
-    let fails_whole =
-        |index: usize| whole.is_some() && plan.entry(index).is_some_and(|entry| entry.row == whole);
-    Some(LegRefused {
-        row: plan.entry(first)?.row,
-        told: (entries & !left) != 0,
-        owes_final: plan.holds_final(replayed),
-        whole: (first..plan::PLAN_ENTRIES)
-            .any(|index| replayed & (1 << index) != 0 && fails_whole(index)),
-        whole_refused: fails_whole(first),
-        for_room: true,
-        ended: false,
-    })
-}
-
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
 /// for the operation to be told once the leg is written (`SendTo::told`).
 #[cfg(wz_plans)]
@@ -2191,58 +2142,31 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C
     }
 }
 
-/// Write the entries `entries` of `plan` to the link whose actions are `actions`, in the plan's
-/// order: what the link refused, if it refused a declaration, and the entries left for want of
-/// room. After a refused declaration the leg's later declarations and its Final are left to the
-/// replay, which tells them again in the replay's order; its retractions are written, as a
-/// retraction is told as it is made or not at all. Where the session asks its link for room once
-/// and a send found none (`RoomAsk::Tries`), the write stops at that entry, which is unsent, and
-/// it and every later entry the write would have told are left for the writer to write again
-/// once the link has room (`entries_from`).
+/// Write the link whose actions are `actions` the entries `entries` of a plan's leg to it, each
+/// of which is the operation's own message, `own`: whether the link refused one, and the entries
+/// left for want of room. Where the session asks its link for room once and a send found none
+/// (`RoomAsk::Tries`), the write stops at that entry, which is unsent, and it and every later one
+/// are left for the writer to write again once the link has room.
 #[cfg(wz_plans)]
 fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    plan: &Plan,
     entries: u16,
     actions: &LinkActions<C, D>,
     own: Option<&dyn SendTo<C, D>>,
-) -> (Option<LegRefused>, u16) {
-    let mut refused: Option<LegRefused> = None;
-    let mut told = false;
-    let whole = plan.whole();
+) -> (bool, u16) {
+    let mut refused = false;
+    let mut left = entries;
     // A refusal before this write was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    for index in (0..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
-        let Some(entry) = plan.entry(index) else {
-            continue;
-        };
-        let fails_whole = whole.is_some() && entry.row == whole;
-        if let Some(refused) = refused.as_mut() {
-            refused.owes_final |= entry.told.is_final();
-            if entry.told.is_declaration() || entry.told.is_final() {
-                refused.whole |= fails_whole;
-                continue;
-            }
-        }
-        let took = entry.told.tell_link(plan, actions, own);
+    while left != 0 {
+        let took = own.is_none_or(|own| own.send_to(actions));
         if actions.take_room_refused() {
-            let left = entries_from(plan, entries, index, refused.is_some());
-            return (refused, left);
+            break;
         }
-        if took {
-            told = true;
-        } else if refused.is_none() {
-            refused = Some(LegRefused {
-                row: entry.row,
-                told,
-                owes_final: false,
-                whole: fails_whole,
-                whole_refused: fails_whole,
-                for_room: false,
-                ended: super::replay::ended_stream(actions),
-            });
-        }
+        refused |= !took;
+        // The lowest entry left is the one sent.
+        left &= left.wrapping_sub(1);
     }
-    (refused, 0)
+    (refused, left)
 }
 
 /// Send the Final of `rid`, of `qos`, over `actions` on the share of the link's room kept for what
@@ -2299,21 +2223,6 @@ fn sent_of(took: bool) -> super::owed::Sent {
     } else {
         super::owed::Sent::NoRoom
     }
-}
-
-/// The entries of `entries` a write of `plan` that stopped at entry `at` for want of room
-/// leaves to be written again: `at`, which was not sent, and each after it that the write would
-/// have told, which after a refused declaration (`refused`) is no declaration and no Final, those
-/// being the replay's.
-#[cfg(wz_plans)]
-fn entries_from(plan: &Plan, entries: u16, at: usize, refused: bool) -> u16 {
-    let at_bit = 1u16 << at;
-    // `at_bit` is one bit set, so the mask of the bits below it never wraps.
-    let after = entries & !(at_bit | at_bit.wrapping_sub(1));
-    if refused {
-        return at_bit | (after & !plan.replayed(after));
-    }
-    at_bit | after
 }
 
 /// The place the take that decides a publish holds (`FaceTx::deciding`): no row's, so behind a
@@ -11338,14 +11247,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
-    /// room once (`Replays::tell_owed_faces`): what the read of a face left owing writes.
+    /// room once (`Self::tell_faces_owed`): what the read of a face left owing writes.
     #[cfg(not(wz_plans))]
     #[inline(never)]
     fn write_told(&self) {
         let _ = self.live_on_link(|core, tx| {
-            let now_ms = core.now_us() / 1000;
-            core.tell_owed_faces(&mut Legs::now(tx, None), now_ms);
-            let _ = self.note_owing(core);
+            let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
         });
     }
 
@@ -12168,9 +12075,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return TurnEnd::Kept;
         }
         let end = core.transfer(at, now_us / 1000, legs);
-        if end == TurnEnd::EndsLink {
-            core.engine.transport.links.abort_link(&core.faces, at);
-        }
         // A paced replay's next turn is a look's, which no other event of the face makes: the
         // life's entry is armed at it, under the hold that turned the replay.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -12743,8 +12647,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send place holds, which the caller holds, then pass the face's turn on: a group's row's leg
     /// through the group's send part (`Self::write_group_leg`), any other through the wire. A leg
     /// decided on a link the face holds no more writes nothing, nor does a face whose place holds
-    /// no wire now: the face's next link is told everything by its replay. A declaration the link
-    /// refuses is left to the face's replay (`Self::leg_refused`).
+    /// no wire now: the face's next link is told everything by its replay. A leg to a face tells it
+    /// the operation's own message alone, as a declaration is told by the one writer of what a
+    /// face is owed (`Replays::tell_owed`); one the link refuses is answered by
+    /// `Self::leg_refused`.
     ///
     /// The link is asked for room once and waited for by no send (`RoomAsk::Tries`), the place
     /// being held: a wait under it would hold up the read of the face, which takes the place to
@@ -12773,8 +12679,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let wire = tx.and_then(RowSend::wire);
-        // Read with the place held: a refusal on the face leaves entries of the leg untold, under
-        // the place (`Self::leg_refused`).
         let planned = face.legs.leg(slot.at());
         // A leg decided on a link the gate has since retired is not written on the next: that
         // link's replay tells its peer everything the session holds.
@@ -12814,38 +12718,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
-                (None, 0)
+                (false, 0)
             } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender))
                 // A face still owed changes of the declarations is written them first, as one with
                 // no room while it owes any: the leg may name what they declare.
                 || (self.told_owes(at) && self.tell_owed_for(Some(slot), at, &wire.actions))
             {
-                (None, leg.entries)
+                (false, leg.entries)
             } else {
-                write_entries(slot.plan(), leg.entries, &wire.actions, noted)
+                write_entries(leg.entries, &wire.actions, noted)
             };
             wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
             left = stopped;
-            // A writer that waits for no room (`Self::waits_for_no_room`) has what the link had no
-            // room for refused as a link refuses it, the face's replay telling its declarations
-            // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && reader {
-                let gave_up = if refused.is_none() {
-                    refused_for_room(slot.plan(), leg.entries, left)
-                } else {
-                    None
-                };
+            // A writer that waits for no room (`Self::waits_for_no_room`) gives up what the link
+            // had no room for, so no leg is left to wait for. The session is kept.
+            if reader {
                 given_up = core::mem::take(&mut left);
-                gave_up
-            } else {
-                None
-            };
-            for refused in refused.into_iter().chain(for_room) {
-                if refused.whole {
-                    slot.note_refused_whole();
-                }
-                self.leg_refused(face, at, slot.at(), refused);
+            }
+            // A stream whose sends ended under the write is not ended here: its receive ends it
+            // once it has read what its peer sent before its end, which an end asked of it now
+            // would lose.
+            if refused && !super::replay::ended_stream(&wire.actions) {
+                self.leg_refused(face, at);
             }
         } else {
             self.wrote_off_link();
@@ -12854,11 +12749,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
         // reader's write gave up for room was not taken, whatever its send answered. A leg that met
         // no link of its face is told as such, so a peer's get passes over the face.
-        let own_told =
-            own.is_some() && planned.is_some_and(|leg| slot.plan().tells_own(leg.entries & !left));
+        let own_told = own.is_some() && planned.is_some_and(|leg| leg.entries & !left != 0);
         if let Some(own) = own.filter(|_| own_told) {
             if on_link {
-                let took = own.took.get() && !slot.plan().tells_own(given_up);
+                let took = own.took.get() && given_up == 0;
                 own.own.told(at, took);
             } else {
                 own.own.told_no_link(at);
@@ -12892,14 +12786,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.groups_told.fetch_add(1, Ordering::Relaxed);
             let plan = slot.plan();
             let entries = (0..plan::PLAN_ENTRIES).filter(|index| leg.entries & (1 << index) != 0);
-            for entry in entries.filter_map(|index| plan.entry(index)) {
-                if entry.told.kind_bits() & plan::KIND_OWN != 0 {
+            for told in entries.filter_map(|index| plan.entry(index)) {
+                match told.delta(plan) {
+                    Some(change) => group.tell(&change),
                     #[cfg(feature = "queryable")]
-                    if let Some(own) = own {
-                        own.answer_group(group);
+                    None => {
+                        if let Some(own) = own {
+                            own.answer_group(group);
+                        }
                     }
-                } else if let Some(change) = entry.told.delta(plan) {
-                    group.tell(&change);
+                    #[cfg(not(feature = "queryable"))]
+                    None => {}
                 }
             }
             self.group_sent(face, group);
@@ -12909,110 +12806,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.legs.written(slot.at());
     }
 
-    /// The link of `face`, the face at place `at`, refused a declaration of the leg of slot
-    /// `slot`, under the face's send place, which the caller holds: under the session's lock, taken
-    /// after it as the locks' order has it, the face's replay goes back to the declaration's place,
-    /// and its next turn is due as the pace's answer to a refusal says, or the link ends where the
-    /// pace gives the replay up. Each other slot's leg to the face leaves its declarations at or
-    /// past that place, and a Final, to the replay too, so the face is told in one order; its
-    /// retractions are written as they are. Where a refusal excludes
+    /// The link of `face`, the face at place `at`, refused the operation's own message at its leg,
+    /// under the face's send place, which the caller holds. Where a refusal excludes
     /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
-    /// refused under the lock does (`Replays::excluded_at_write`), unless the refused declaration is
-    /// the one the operation fails whole, which goes back with the refusal. The face is marked due and the
-    /// reader woken, so the turn is made. A declaration that went since it was decided is told
-    /// again by nothing.
+    /// refused under the lock does (`Replays::excluded_at_write`), under the session's lock, taken
+    /// after the place as the locks' order has it; the face is then marked due and the reader
+    /// woken. Without the feature a refusal is the refusing face's miss alone.
     #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
-    fn leg_refused(
-        &self,
-        face: &DirectFace<L, C, Abi>,
-        at: usize,
-        slot: usize,
-        refused: LegRefused,
-    ) {
-        // A build that reaches no pace forgets a refused live declaration, as it always has: it
-        // keeps no replay to put back, and its laps are told under the face's place, not planned.
-        // Where a refusal excludes, the refusing link ends all the same.
-        if !ReplayPacing::REACHABLE && !cfg!(feature = "declaration-refusal-excludes") {
+    fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
+        if !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
         let Some(mut live) = self.live() else {
             return;
         };
         let core = &mut live.0;
-        // A stream whose sends ended under the write is told nothing more, and is not ended here:
-        // its receive ends it once it has read what its peer sent before its end, which an end
-        // asked of it now would lose.
-        if refused.ended {
-            core.ended_at_write(at);
+        if !core.excluded_at_write(at) {
             return;
         }
-        let excluded = !refused.whole_refused && !refused.for_room && core.excluded_at_write(at);
-        let place = refused
-            .row
-            .and_then(|row| core.held_place(row))
-            .filter(|_| ReplayPacing::REACHABLE);
-        let Some(place) = place else {
-            if excluded {
-                self.end_refusing(face, at, live);
-            }
-            return;
-        };
-        let mut owes_final = refused.owes_final;
-        for other in (0..self.plans.slots_held()).filter(|&other| other != slot) {
-            let Some(leg) = face.legs.leg(other) else {
-                continue;
-            };
-            // SAFETY: the leg stands, so its plan's holder has not passed this face's turn on, which
-            // it does under the face's place the caller holds; its decision wrote it under the
-            // session's lock, held here.
-            let Some(plan) = (unsafe { self.plans.plan_of(other) }) else {
-                continue;
-            };
-            let mut untold = 0u16;
-            for index in (0..plan::PLAN_ENTRIES).filter(|index| leg.entries & (1 << index) != 0) {
-                let Some(entry) = plan.entry(index) else {
-                    continue;
-                };
-                let bit = 1u16 << index;
-                let is_final = plan.holds_final(bit);
-                let replayed = plan.replayed(bit) != 0
-                    && !is_final
-                    && entry
-                        .row
-                        .is_none_or(|row| core.held_place(row).is_none_or(|at| at >= place));
-                if replayed || is_final {
-                    owes_final |= is_final;
-                    untold |= 1 << index;
-                }
-            }
-            face.legs.leave_untold(other, untold);
-        }
-        let now_ms = core.engine.clock.now_us() / 1000;
-        let ends = core.refused_at_write(at, place, refused.told, owes_final, now_ms);
-        if excluded || ends == TurnEnd::EndsLink {
-            self.end_refusing(face, at, live);
-            return;
-        }
-        core.engine.ledger.owe();
-        drop(live);
-        self.wake_face(face);
-    }
-
-    /// End the link of `face`, the face at place `at`, which refused a change at a plan's write
-    /// (`Self::leg_refused`), under the session's lock `live` holds, which is let go of before
-    /// the face is marked due and the reader woken.
-    #[cfg(wz_plans)]
-    #[cold]
-    #[inline(never)]
-    fn end_refusing(
-        &self,
-        face: &DirectFace<L, C, Abi>,
-        at: usize,
-        mut live: LiveCore<'_, L, C, Abi>,
-    ) {
-        let core = &mut live.0;
         core.engine.transport.links.abort_link(&core.faces, at);
         core.engine.ledger.owe();
         drop(live);
@@ -14850,191 +14663,6 @@ mod hold_tests {
         type Sink = crate::engine::SinkOf<crate::tests::HostLinks>;
         let hold = super::FaceTx::<wz_runtime_posix::host::Clock, Sink> { wire: None };
         assert!(hold.lends_no_link(), "a place with no wire lends no link");
-    }
-}
-
-#[cfg(all(test, feature = "std", wz_plans))]
-mod given_up_for_room {
-    extern crate std;
-
-    use core::num::NonZeroU32;
-    use core::ptr::NonNull;
-    use std::boxed::Box;
-
-    use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-
-    use super::super::plan::{Draft, FaceLegs, LegsOf, OnFull, PlanRoom};
-    use super::super::replay::Told;
-    use super::{entries_from, refused_for_room};
-    use wz_session_control::Change;
-
-    struct NoFaces;
-
-    impl LegsOf for NoFaces {
-        fn legs_at(&self, _: usize) -> Option<(&FaceLegs, u16)> {
-            None
-        }
-    }
-
-    fn room() -> Box<PlanRoom> {
-        let mut place = Box::<PlanRoom>::new_uninit();
-        // SAFETY: the box's place is aligned for a room, holds none and does not move.
-        unsafe { PlanRoom::init_at(NonNull::from(&mut *place).cast(), 1) };
-        // SAFETY: written whole above.
-        unsafe { place.assume_init() }
-    }
-
-    fn row(at: u32) -> DeclaredRow {
-        DeclaredRow {
-            table: DeclaredTable::Keyexprs,
-            row: NonZeroU32::new(at).expect("a row is numbered from one"),
-        }
-    }
-
-    /// What the session's reader gives up of a leg its link had no room for is told as a link's
-    /// refusal of its first declaration, the face's replay going back to it, and marked as one for
-    /// room, so the face is not excluded for it; a leg left with nothing but retractions gives up
-    /// no declaration, as a retraction is told as it is made or not at all. The plan holds the
-    /// operation's own message, a declaration, a retraction and a second declaration the operation
-    /// fails whole. The CONTROL is the leg given up whole, which told the face nothing. Turned red
-    /// by a refusal that names a retraction or the later declaration, one not marked as for room,
-    /// one that names the declaration the operation fails whole as the one refused when an
-    /// earlier one is, or one made of a leg that left only a retraction.
-    #[test]
-    fn a_leg_given_up_for_room_goes_back_to_its_first_declaration() {
-        let room = room();
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
-        {
-            let mut draft = Draft::new(&mut slot, &NoFaces);
-            assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
-            assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
-                    1,
-                    plan.copy("a/b")?
-                )))),
-                Some(1)
-            );
-            assert_eq!(
-                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
-                Some(2)
-            );
-            assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
-                    2,
-                    plan.copy("c/d")?
-                )))),
-                Some(3)
-            );
-            draft.fails_whole(row(2));
-        }
-        let plan = slot.plan();
-
-        let whole = refused_for_room(plan, 0b1111, 0b1111).expect("CONTROL: a declaration left");
-        assert_eq!(whole.row, Some(row(1)));
-        assert!(!whole.told, "CONTROL: the face was told nothing");
-
-        let refused = refused_for_room(plan, 0b1111, 0b1110).expect("a declaration left");
-        assert_eq!(refused.row, Some(row(1)), "the first declaration left");
-        assert!(refused.told, "the own message was told before it");
-        assert!(refused.for_room, "refused for room, not by the link");
-        assert!(!refused.owes_final);
-        assert!(
-            refused.whole,
-            "the declaration failed whole is left after it"
-        );
-        assert!(!refused.whole_refused, "and is not the one refused");
-
-        let last = refused_for_room(plan, 0b1111, 0b1000).expect("the last declaration left");
-        assert_eq!(last.row, Some(row(2)));
-        assert!(last.whole && last.whole_refused, "the one failed whole");
-
-        assert!(
-            refused_for_room(plan, 0b1111, 0b0100).is_none(),
-            "a retraction alone gives up no declaration"
-        );
-    }
-
-    /// A plan reads its entries' kinds by mask: the operation's own message, the declarations and
-    /// a Final the replay tells again, and a retraction of neither; a write that stopped for room
-    /// at an entry leaves that entry and every later one, but after a refused declaration leaves
-    /// no declaration or Final, which are the replay's. A slot taken again keeps no mask of the
-    /// plan before it. The CONTROL is the own message found in the leg that holds it. Turned red
-    /// by a kind set on the wrong entry in `Plan::push`, a mask `Plan::clear` keeps, or
-    /// `entries_from` keeping an entry before the stop or a declaration after a refusal.
-    #[test]
-    fn a_plan_reads_its_entries_kinds_by_mask() {
-        let room = room();
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
-        {
-            let mut draft = Draft::new(&mut slot, &NoFaces);
-            assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
-            assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
-                    1,
-                    plan.copy("a/b")?
-                )))),
-                Some(1)
-            );
-            assert_eq!(
-                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
-                Some(2)
-            );
-            assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
-                    2,
-                    plan.copy("c/d")?
-                )))),
-                Some(3)
-            );
-        }
-        let plan = slot.plan();
-        assert!(plan.tells_own(0b0001), "CONTROL: the own message");
-        assert!(!plan.tells_own(0b1110), "no other entry is the own message");
-        assert_eq!(plan.replayed(0b1111), 0b1010, "the two declarations");
-        assert!(!plan.holds_final(0b1111), "no Final was planned");
-
-        assert_eq!(entries_from(plan, 0b1111, 1, false), 0b1110);
-        assert_eq!(
-            entries_from(plan, 0b1111, 1, true),
-            0b0110,
-            "after a refusal the later declaration is the replay's"
-        );
-        assert_eq!(entries_from(plan, 0b1011, 0, false), 0b1011);
-        assert_eq!(entries_from(plan, 0b0101, 2, true), 0b0100);
-
-        drop(slot);
-        let again = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("the slot given back");
-        assert!(!again.plan().tells_own(0b1111), "no own message is kept");
-        assert_eq!(again.plan().replayed(0b1111), 0, "nor any declaration");
-    }
-
-    /// A Final of a transfer is the replay's and is read as a Final by its mask. Turned red by a
-    /// Final left out of either mask in `Plan::push`.
-    #[cfg(wz_initial_final)]
-    #[test]
-    fn a_plans_final_is_the_replays_and_read_as_a_final() {
-        let room = room();
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
-        {
-            let mut draft = Draft::new(&mut slot, &NoFaces);
-            assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
-            assert_eq!(
-                draft.entry(None, |_| Some(Told::Change(Change::Final(5)))),
-                Some(1)
-            );
-        }
-        let plan = slot.plan();
-        assert!(!plan.holds_final(0b01), "CONTROL: the own message");
-        assert!(plan.holds_final(0b10));
-        assert_eq!(plan.replayed(0b11), 0b10);
     }
 }
 
