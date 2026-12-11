@@ -295,7 +295,8 @@ mod tests {
         let at = told.now();
         assert!(epoch.stands(at), "CONTROL: the handle reads the word");
         let mut row = 0_u8;
-        let tellings: [(&str, fn(&mut LaneTold<Unpublished>, core::ptr::NonNull<u8>)); 3] = [
+        type Telling = fn(&mut LaneTold<Unpublished>, core::ptr::NonNull<u8>);
+        let tellings: [(&str, Telling); 3] = [
             ("a row written", |told, row| {
                 RowsPublished::<u8>::written(told, 0, row)
             }),
