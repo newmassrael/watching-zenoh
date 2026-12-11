@@ -182,7 +182,10 @@ impl SessionLinks for CelledLinks {
         Err(LinkOpenError::Unsupported)
     }
 
-    const LINK_CELL_BYTES: usize = wz_session_core::bounded::ARENA_ALIGN;
+    // The cell of what it places a wrapping stack's link as (`places_behind_tables`).
+    const LINK_CELL_BYTES: usize = CellRc::<
+        crate::link_body::LinkBody<crate::erased_socket::OneStream<Stream<Open>>>,
+    >::cell_bytes();
 }
 
 crate::ip_link::places_behind_tables!(CelledLinks, crate::erased_socket::OneStream<Stream<Open>>);
