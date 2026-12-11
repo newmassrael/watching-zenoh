@@ -162,6 +162,43 @@ fn a_change_with_no_message_or_no_room_is_carried_into_no_form() {
     assert_eq!(store.copies, 0, "no text was copied");
 }
 
+/// A retraction's key whole is carried into another form, which a link that names keys in a
+/// form of its own names the retraction by, and the rest the retraction names is read off its
+/// copy, taking none of its own. The CONTROL is a retraction by its id alone, whose key whole is
+/// carried as well. Turned red by `in_form` dropping the key whole, or copying the
+/// rest apart from it.
+#[cfg(all(feature = "key-wire-forms", not(feature = "group")))]
+#[test]
+fn a_retractions_key_whole_is_carried_and_its_rest_read_off_it() {
+    let gone = |names| Sent::EntityGone {
+        kind: DeclaredKind::Subscriber,
+        id: 7,
+        names,
+        #[cfg(feature = "interest-answer")]
+        key: None,
+        whole: Some("demo/w/x"),
+    };
+    for (names, copies) in [(Some((3, "/x")), 1), (None, 1)] {
+        let mut store = Store::new();
+        let kept = gone(names)
+            .in_form(&mut Copying(&mut store))
+            .expect("room for the retraction");
+        assert_eq!(
+            store.copies, copies,
+            "{names:?}: the key whole alone is copied"
+        );
+        match kept.in_form(&mut Reading(&store)) {
+            Some(Change::EntityGone {
+                names: read, whole, ..
+            }) => {
+                assert_eq!(whole, Some("demo/w/x"), "{names:?}: the key whole");
+                assert_eq!(read, names, "the rest the links are told");
+            }
+            _ => panic!("a retraction reads back as one"),
+        }
+    }
+}
+
 /// A retraction's rest of the key, the end of the key a group is told it by, is read off that
 /// key's copy and takes none of its own; a rest that does not end that key takes its own; its key
 /// whole is not carried. The CONTROL is the key the group is told. Turned red by `in_form`
@@ -183,6 +220,8 @@ fn a_retractions_rest_is_read_off_the_key_beside_it() {
         }),
         #[cfg(feature = "interest-answer")]
         key: Some("demo/g/x"),
+        #[cfg(feature = "key-wire-forms")]
+        whole: None,
     };
     let mut store = Store::new();
     let kept = gone("/x")
@@ -328,6 +367,8 @@ fn a_retraction_names_the_declaration_it_ends() {
         groups: None,
         #[cfg(feature = "interest-answer")]
         key: None,
+        #[cfg(feature = "key-wire-forms")]
+        whole: None,
     };
     let ends = |id| Sent::InterestEnds {
         id,

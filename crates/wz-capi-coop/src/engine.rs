@@ -6270,6 +6270,8 @@ fn retraction_of<K: KeyBacking>(
         groups: facts.map(group::gone_of),
         #[cfg(feature = "interest-answer")]
         key: facts.map(Retracting::key),
+        #[cfg(feature = "key-wire-forms")]
+        whole: facts.map(Retracting::key),
     })
 }
 

@@ -110,7 +110,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
     ) -> Self {
-        #[cfg(not(feature = "interest-answer"))]
+        #[cfg(not(any(feature = "interest-answer", feature = "key-wire-forms")))]
         let _ = key;
         Self::EntityGone {
             kind,
@@ -120,6 +120,8 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
             groups: None,
             #[cfg(feature = "interest-answer")]
             key,
+            #[cfg(feature = "key-wire-forms")]
+            whole: key,
         }
     }
 

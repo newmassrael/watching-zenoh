@@ -15297,6 +15297,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What an entity's retraction names on this link, `names` being what it names as the session
+    /// names its key and `whole` the key whole: named by the link's key-wire form as
+    /// [`Self::named_on_link`] named its declaration, so the peer reads it by what it was told.
+    /// The declared form keeps `names`, the literal form names the key whole, and the shared form
+    /// by the dictionary's id and the rest after its entry. Under `on-use` `names` is kept: a
+    /// retraction declares nothing, and one whose declaration the link was not told is named
+    /// whole where it is sent (`Self::retraction_key`).
+    #[cfg(feature = "key-wire-forms")]
+    pub fn retraction_on_link<'k>(
+        &self,
+        names: (crate::wire_id::ExprId, &'k str),
+        whole: &'k str,
+    ) -> (crate::wire_id::ExprId, &'k str) {
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        if self.declares_on_use() {
+            return names;
+        }
+        match self.key_wire_on_link(whole) {
+            crate::shared_key_ids::KeyWire::Declared => names,
+            crate::shared_key_ids::KeyWire::Literal => (0, whole),
+            crate::shared_key_ids::KeyWire::Shared { id, suffix } => (id, suffix.unwrap_or("")),
+        }
+    }
+
     /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
     /// names it, the declaration it is named by sent first where the link was not told it yet,
     /// so the peer holds the declaration before the message that names it; whole where that
