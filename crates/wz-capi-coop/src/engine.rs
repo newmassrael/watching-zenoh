@@ -19126,7 +19126,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// apart, as upstream's router sends each face its own push, so a face that took the put is not
     /// offered it again and does not end the retry of one that had no room. A face that found no
     /// room on the last pass is not sent the put, `Ok`, the session open. A face that failed ends
-    /// the put with its failure. Each face whose link took the offer is told to the put's `wait`,
+    /// the put with its failure, but for a drop a droppable put's queue profile tells on a face
+    /// whose place another holder has, which is that face's alone and ends no other face's retry.
+    /// Each face whose link took the offer is told to the put's `wait`,
     /// so a drop told on a face is answered as sent where another face took the put
     /// (`SendWait::answer`).
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
@@ -19152,24 +19154,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut passes = RetryPasses::of(retry);
         let mut again = None;
+        // A drop told on a face of a droppable put is that face's alone: the faces that had no
+        // room are offered the put again, and the drop answers the put once the retry ends, as
+        // sent where another face took it (`SendWait::answer`).
+        let mut told = Ok(0);
         loop {
             let mut no_room = DroppedOn::none(reached.as_of());
-            let sent = self.offer_face_legs(
+            let sent = match self.offer_face_legs(
                 droppable,
                 reached,
                 again.as_ref(),
                 &mut no_room,
                 &mut passes,
                 &mut offer_on,
-            )?;
+            ) {
+                Err(FanoutError::HeldConduit) => {
+                    told = Err(FanoutError::HeldConduit);
+                    0
+                }
+                pass => pass?,
+            };
             let Some(delay_ms) = passes.after_pass() else {
-                return Ok(sent);
+                return told.and(Ok(sent));
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_ms);
             let Some(core) = self.live() else {
-                return Ok(0);
+                return told.and(Ok(0));
             };
             core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);

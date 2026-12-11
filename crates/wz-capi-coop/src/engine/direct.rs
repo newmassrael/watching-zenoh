@@ -13261,7 +13261,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
     /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
     /// stack, so two publishes never read each other's. What the last leg that failed came to,
-    /// else `Ok(0)`.
+    /// a drop told on a face (`FanoutError::HeldConduit`) only where no other leg failed, else
+    /// `Ok(0)`.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     pub(super) fn offer_face_legs(
         &self,
@@ -13297,8 +13298,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     no_room.insert(at);
                 }
             }
+            // A face's failure outweighs a drop told on another face, which is that face's alone.
             if let Some(Err(error)) = sent {
-                outcome = Err(error);
+                if error != FanoutError::HeldConduit || outcome.is_ok() {
+                    outcome = Err(error);
+                }
             }
         }
         outcome
