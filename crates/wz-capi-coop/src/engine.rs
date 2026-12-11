@@ -19377,7 +19377,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
-        let sent = self.walk_after_take(&leg, &reached, wait, send);
+        let sent = self.walk_passes(&leg, &reached, wait, self.chain_sender(), None, Some(send));
         (
             Some(Answer::Through(keyexpr)),
             wait.answer(groups.and(sent)),
@@ -20493,7 +20493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sender = self.chain_sender();
         let mut no_room = DroppedOn::none(reached.as_of());
         // The first pass is made here, under the hold its caller took: a put that finds room on
-        // every face, most puts, ends with it and enters no wait (`Self::walk_after_room`).
+        // every face, most puts, ends with it and enters no wait (`Self::walk_passes`).
         let sent = {
             // Marked as a publish's holder of the send lock for as long as it holds it.
             let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
@@ -20513,34 +20513,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return sent;
         }
-        self.walk_after_room(leg, reached, wait, sender, (sent, no_room))
+        self.walk_passes(leg, reached, wait, sender, Some((sent, no_room)), None)
     }
 
-    /// The passes of a put's legs after its first (`Self::walk_after_take`), which came to
-    /// `first` and found no room on its faces: each takes the send lock afresh after its wait
-    /// (`Self::until_room`), and keeps the last leg that failed of every pass, the first's too.
-    // Out of line: only a put whose link had no room waits.
+    /// The passes of a put's legs (`Self::until_room`) made out of line: after a first that
+    /// came to `first` and found no room on its faces (`Self::walk_after_take`), or, for a put
+    /// its take decided, every pass, the first under the hold `send` its caller took. Each pass
+    /// after the first takes the send lock afresh after its wait, and the last leg that failed of
+    /// every pass is kept, the first's too.
+    // Out of line: only a put whose link had no room waits, and a put its take decided is not
+    // the prepared one most puts are, so neither carries a copy of the first pass.
     #[cfg(wz_send_lock)]
     #[inline(never)]
-    fn walk_after_room(
+    fn walk_passes(
         &self,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
         wait: &SendWait,
         sender: u64,
-        first: (Result<usize, FanoutError>, DroppedOn),
+        first: Option<(Result<usize, FanoutError>, DroppedOn)>,
+        send: Option<SendHeld<'_>>,
     ) -> Result<usize, FanoutError> {
-        let mut outcome = first.0;
+        let mut held = send;
+        let mut outcome = first.as_ref().map_or(Ok(0), |(sent, _)| *sent);
         self.until_room(
             reached.as_of(),
             wait,
-            Some(first),
+            first,
             |spent, again, no_room| {
-                let _send = self.send_held();
-                // A close made while the put waited ended it: no face is sent it.
-                if self.closed.load(Ordering::Acquire) {
-                    return outcome;
-                }
+                let _send = match held.take() {
+                    Some(send) => send,
+                    None => {
+                        let send = self.send_held();
+                        // A close made while the put waited ended it: no face is sent it.
+                        if self.closed.load(Ordering::Acquire) {
+                            return outcome;
+                        }
+                        send
+                    }
+                };
                 let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
                 let fan = Fan {
                     how: if spent {
@@ -20548,8 +20559,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     } else {
                         FaceSend::Probe
                     },
-                    // A put waited for its room is no longer dropped behind a wait.
-                    droppable: false,
+                    // Dropped behind a wait ahead of it on its first pass alone (`BehindWaiters`).
+                    droppable: wait.droppable() && again.is_none(),
                     again,
                     no_room: Some(no_room),
                     sender,
