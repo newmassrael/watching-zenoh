@@ -2480,6 +2480,66 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
+    /// Each way a Push is asked of its link through the one send (`SessionLinkActions::push_as`)
+    /// asks the gate as it names, under a gate that admits one message whole: an offer and a try
+    /// whole, a send that follows a probe and a send whose wait was spent its QoS alone. The
+    /// CONTROL is the first offer, asked whole and written. Turned red by a way that asks the
+    /// gate whole where it names its QoS (refused, nothing written), or a try that asks it nothing
+    /// (written, though the gate admits no second message whole).
+    #[test]
+    fn each_way_a_push_is_asked_asks_the_gate_as_it_names() {
+        use crate::session_actions::{Probed, PushAsk, PushParts};
+        let (actions, link) = established_bundle();
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        let none = crate::metadata::PushMetadata::default();
+        let parts = PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: b"value",
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+
+        assert_eq!(
+            actions.push_as(key, parts, SEND, PushAsk::Offer(EgressAsk::Admission)),
+            Some(Ok(Probed::Sent))
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            1,
+            "CONTROL: asked whole"
+        );
+        let mut before = written(&link);
+        assert_ne!(before, 0, "CONTROL: the first offer is written");
+
+        for (name, how) in [
+            ("a send after a probe", PushAsk::Send(EgressAsk::Qos)),
+            ("a spent send", PushAsk::Spent),
+        ] {
+            assert_eq!(
+                actions.push_as(key, parts, SEND, how),
+                Some(Ok(Probed::Sent)),
+                "{name}"
+            );
+            assert!(written(&link) > before, "{name}: written");
+            before = written(&link);
+        }
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "neither asked whole");
+
+        assert_eq!(
+            actions.push_as(key, parts, SEND, PushAsk::Try),
+            Some(Ok(Probed::Sent)),
+            "a try the gate refuses is answered as sent"
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            2,
+            "a try is asked whole"
+        );
+        assert_eq!(written(&link), before, "and nothing of it is written");
+    }
+
     /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
     /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
     /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
@@ -3538,7 +3598,7 @@ mod lent_frame_refusal {
     /// A frame is written in the slot its link lent with the room, and asks for no slot apart:
     /// between a room that only looked and an acquire after it, another link of a pool takes the
     /// slot and the frame told it had room is refused. Turned red by a claim leasing through
-    /// `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends no slot
+    /// `lease_on` alone (the slot lent with the room let go), whose link here lends no slot
     /// apart and refuses the put for one.
     #[test]
     fn a_frame_is_written_in_the_slot_lent_with_its_room() {
@@ -3563,7 +3623,8 @@ mod lent_frame_refusal {
     }
 
     /// A slot that comes with an answer of no room is given back unsent, and the put is dropped
-    /// as one with no room is. Turned red by `RoomLent`'s drop not giving its slot back.
+    /// as one with no room is. Turned red by a slot lent with an answer of no room kept
+    /// (`room_lent` not giving it back).
     #[test]
     fn a_slot_lent_with_no_room_goes_back_unsent() {
         let link = DryLink::of_width(512, false);
@@ -4256,6 +4317,35 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A budget that pays for a chain's first fragment alone ends the chain at its second, with
+    /// its stop fragment on the number that one would have had, written in the slot the second
+    /// was lent and in no other, and the next frame takes the number after it. Turned red by a
+    /// second fragment that leaves unpaid, a cut that owes no stop (one frame held after it), or a
+    /// stop that asks the link for a slot past the one its fragment was lent (a third grant).
+    #[cfg(feature = "tx-fragment-credit")]
+    #[test]
+    fn a_budget_spent_within_a_chain_ends_it_with_its_stop_fragment() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session_crediting(&link, true);
+        let long = chain_len(&actions);
+        actions.set_fragment_tx_budget(1);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::FragmentTxBudgetExhausted))
+        );
+        assert_eq!(link.held(), 2, "the first fragment and the stop left");
+        assert_eq!(
+            link.grants.load(Ordering::SeqCst),
+            2,
+            "the first fragment's slot, and the second's, which the stop left in"
+        );
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 3);
+        // The second byte of a frame or a fragment is its SN while it is below 128.
+        assert_eq!((sent[0][1], sent[1][1], sent[2][1]), (0, 1, 2));
+    }
+
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
     /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
@@ -4289,8 +4379,9 @@ mod chain_cut_without_a_stop_fragment {
     /// The first fragment of a message its frame's slot is found too small for is written in that
     /// slot again, and asks the link for no other: a link that grants one ask lets the first
     /// fragment leave, and the chain is cut at the second fragment's ask, whose number the next
-    /// frame carries. Turned red by `RoomLent::keep` taken out of the frame's past-the-budget
-    /// answer (the first fragment's own ask refused, nothing of the chain left).
+    /// frame carries. Turned red by a first fragment that asks for bytes of its own where the
+    /// frame's are still claimed (`PlaceState::chain_from`'s `reopened`; the first fragment's own
+    /// ask refused, nothing of the chain left).
     #[test]
     fn a_first_fragment_is_written_in_the_slot_its_frame_was_lent() {
         let link = CuttingLink::new(usize::MAX, usize::MAX);
@@ -10865,6 +10956,8 @@ mod link_place {
     use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
+    #[cfg(feature = "transport-tx-lend")]
+    use crate::send_place::Reserved;
     use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer};
     use crate::session_init_params::TxQueueConf;
     use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
@@ -10877,6 +10970,8 @@ mod link_place {
         with_room: bool,
         /// Whether the link begins no frame handed over as bytes to be kept.
         busy: core::sync::atomic::AtomicBool,
+        /// Whether the link answers that it has no room for a frame.
+        full: core::sync::atomic::AtomicBool,
         slot: Mutex<Vec<u8>>,
         acquired: AtomicUsize,
         aborted: AtomicUsize,
@@ -10931,7 +11026,12 @@ mod link_place {
                 }
             });
             let lent = lent.and_then(|grant| crate::link::TxLent::of(self, grant));
-            (RoomAnswer::at_once(LinkRoom::Free), lent)
+            let room = if self.full.load(Ordering::SeqCst) {
+                LinkRoom::Congested
+            } else {
+                LinkRoom::Free
+            };
+            (RoomAnswer::at_once(room), lent)
         }
 
         #[cfg(feature = "transport-tx-lend")]
@@ -11055,6 +11155,30 @@ mod link_place {
         assert_eq!(link.as_bytes().len(), 1);
     }
 
+    /// A frame sent whole claims no more of the place's own buffer than its message is bounded to,
+    /// whatever the batch holds; the CONTROL is a fragment, which claims what it asks for. Turned
+    /// red by a claim that asks for the whole batch for such a frame (`LinkLend::frame_ask` left
+    /// out of it), in a build that lends slots or in one that lends none.
+    #[test]
+    fn a_frame_sent_whole_claims_no_more_than_its_message_is_bounded_to() {
+        let link = Lender::new(0, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        lend.size_next_frame(8);
+        assert!(lend.claim(&wire, 1024, FRAME));
+        // The message, and the most its frame's header takes.
+        assert_eq!(lend.bytes().len(), 8 + 13);
+        lend.release(&wire);
+        let fragment = BatchFor {
+            kind: BatchKind::Fragment,
+            ..FRAME
+        };
+        assert!(lend.claim(&wire, 1024, fragment));
+        assert_eq!(lend.bytes().len(), 1024, "CONTROL: a fragment's own ask");
+    }
+
     /// A batch is written in the slot its link lends and handed over as that slot, nothing
     /// copied, counted as a slot's frame. Turned red by a claim that writes apart where the link
     /// lends, or an offer that copies the slot out.
@@ -11165,40 +11289,46 @@ mod link_place {
         assert!(!held(row), "the record cleared as it left");
     }
 
-    /// A link that lends its slot with its room has the frame that asked written in that slot,
-    /// asked for no other; a room no frame took goes back with the wire. Turned red by a claim
-    /// that asks the link for a slot again past the one its room lent, or a wire that keeps a
-    /// slot it was lent with a room no frame took.
+    /// A deadline of the default queue's waits, for a claim made with its frame's room.
+    #[cfg(feature = "transport-tx-lend")]
+    fn deadline() -> crate::tx_deadline::PushDeadline {
+        let tx_queue = TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        );
+        crate::tx_deadline::PushDeadline::new(false, &tx_queue)
+    }
+
+    /// A claim made with its frame's room is written in the slot its link lent with that room, in
+    /// one ask, and asks for no other. Turned red by a claim that lets the slot lent with the room
+    /// go and asks the link for a slot apart (`LinkWire::lend_slot` leasing through `lease_on`),
+    /// which this link lends none of, so the frame is written in the place's own buffer.
     #[cfg(feature = "transport-tx-lend")]
     #[test]
-    fn the_slot_lent_with_a_frames_room_is_the_one_its_claim_writes() {
-        use crate::send_place::PlaceWire;
+    fn a_claim_made_with_its_frames_room_writes_in_the_slot_lent_with_it() {
         let link = Lender::new(64, true);
         let group = group(&link);
         let route = group.route();
-        {
-            let wire = LinkWire::new(&route);
-            let mut lend = LinkLend::new();
-            let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
-            assert_eq!(room.room, LinkRoom::Free);
-            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
-            assert_eq!(
-                link.acquired.load(Ordering::SeqCst),
-                1,
-                "one slot, lent with the room"
-            );
-            assert_eq!(link.sent_from_slot(), [alloc::vec![1, 2, 3, 4]]);
-        }
-        {
-            let wire = LinkWire::new(&route);
-            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
-        }
-        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
         assert_eq!(
-            link.aborted.load(Ordering::SeqCst),
-            1,
-            "the slot lent with a room no frame took went back with the wire"
+            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            Reserved::Claimed
         );
+        assert_eq!(
+            link.acquired.load(Ordering::SeqCst),
+            1,
+            "one slot, lent with the room"
+        );
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        lend.began();
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Sent
+        );
+        assert_eq!(link.sent_from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.as_bytes().is_empty(), "nothing written apart");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
     }
 
     /// A batch in the place's own buffer that its link cannot begin yet is kept, not lost: the
@@ -11227,48 +11357,44 @@ mod link_place {
     }
 
     /// A frame's room replaces the one before it, whose slot goes back as it is replaced, and a
-    /// claim takes the room whole: the slot lent with it is the claim's, and the wire is left
-    /// holding nothing to give back, so the next claim is lent no slot of that room and the wire's
-    /// end gives nothing back. Turned red by a replaced room kept past its replacement, or a claim
-    /// that leaves the room's slot with the wire, which its end would give back as well as send.
+    /// A claim made with its frame's room on a link that has none claims nothing, and the slot
+    /// the link lent with that answer goes back in the same ask: the lender is left holding no
+    /// slot and no claim. The CONTROL is the same link with room, whose claim holds its slot.
+    /// Turned red by a slot lent with an answer of no room kept (`room_lent` not giving it back),
+    /// or a claim made where the link answered no room.
     #[cfg(feature = "transport-tx-lend")]
     #[test]
-    fn a_frames_room_replaces_the_last_and_its_claim_takes_it_whole() {
-        use crate::send_place::PlaceWire;
+    fn a_claim_whose_link_has_no_room_claims_nothing_and_gives_the_slot_back() {
         let link = Lender::new(64, true);
         let group = group(&link);
         let route = group.route();
-        {
-            let wire = LinkWire::new(&route);
-            let mut lend = LinkLend::new();
-            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
-            assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "CONTROL: one room");
-            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
-            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
-            assert_eq!(
-                link.aborted.load(Ordering::SeqCst),
-                1,
-                "the replaced room's slot went back as it was replaced"
-            );
-            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
-            assert_eq!(
-                link.sent_from_slot(),
-                [alloc::vec![1, 2, 3, 4]],
-                "the room's slot"
-            );
-            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
-            assert_eq!(
-                link.as_bytes(),
-                [alloc::vec![1, 2, 3, 4]],
-                "a claim past the room's is lent no slot of it"
-            );
-            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
-        }
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        assert_eq!(
+            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            Reserved::Claimed,
+            "CONTROL: room, and the slot claimed"
+        );
+        lend.release(&wire);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1, "CONTROL: let go");
+
+        link.full.store(true, Ordering::SeqCst);
+        assert_eq!(
+            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            Reserved::NoRoom(LinkRoom::Congested)
+        );
+        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
         assert_eq!(
             link.aborted.load(Ordering::SeqCst),
-            1,
-            "the wire's end gives back nothing the claim took"
+            2,
+            "the slot lent with no room went back"
         );
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Failed,
+            "no claim is left to offer"
+        );
+        assert!(link.sent_from_slot().is_empty() && link.as_bytes().is_empty());
     }
 
     /// A window's batch open in the slot of a link that leaves the session is taken off it: copied
