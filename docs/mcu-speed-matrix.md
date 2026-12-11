@@ -84,7 +84,8 @@ The first run of the control (2026-12-11, three repetitions) kept arm P's median
 cell and broke it at the 99th percentile in the single-threaded arm: 31,840 to 78,600 instructions at
 1,024 bytes and 17,360 to 21,760 at 8, the work of the first kind falling in more than five round trips of
 one repetition and in fewer of another. So the 99th percentile is read, not held, until that work is
-placed; the median is held once the second run keeps it within the same 5%.
+placed. The second run kept the medians within the same 5% (the widest 1.005, at 8 bytes in the
+single-threaded arm), so the median is held.
 
 **The network.** Each cell boots an image under QEMU's user network (`-nic user,model=lan9118`). The image
 is a client of a zenohd router on the host, reached at 10.0.2.2 over UDP; the host probe
