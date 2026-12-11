@@ -133,6 +133,20 @@ static uint64_t busy_cycles(void)
 	return stats.total_cycles;
 }
 
+/* The same cycles as busy_cycles(), read for one round trip through the core's own door: the board has
+ * one core, and k_thread_runtime_stats_all_get() stays entered only at the two ends of a measured span,
+ * the window scripts/host-bench/mcu_profile.py reads a traced cell by.
+ */
+static uint64_t core_busy_cycles(void)
+{
+	k_thread_runtime_stats_t stats;
+
+	if (k_thread_runtime_stats_cpu_get(0, &stats) != 0) {
+		return 0;
+	}
+	return stats.total_cycles;
+}
+
 /* One step of a wait: the program steps the session in the single-threaded arm, and the session's
  * own tasks run while the program sleeps in the multi-threaded one.
  */
@@ -507,7 +521,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 		return 0;
 	}
 	k_sem_reset(&answered);
-	const uint64_t busy0 = busy_cycles();
+	const uint64_t busy0 = core_busy_cycles();
 	const uint32_t t0 = k_cycle_get_32();
 
 	if (z_publisher_put(pub, z_bytes_move(&payload), NULL) != Z_OK) {
@@ -527,7 +541,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 	}
 	const uint32_t cycles = k_cycle_get_32() - t0;
 
-	*busy = (uint32_t)(busy_cycles() - busy0);
+	*busy = (uint32_t)(core_busy_cycles() - busy0);
 	return cycles == 0U ? 1U : cycles;
 }
 
