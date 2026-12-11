@@ -233,6 +233,9 @@ def operations(console: str, workload: str) -> tuple[int, float]:
     if result is None:
         raise Refused(f"the console has no RESULT line of workload {workload}")
     net = mcu_speed.net_of(console)
+    if net is None and mcu_speed.tagged(console, "NET"):
+        raise Refused("the console's NET line does not hold every count of it: whether the guest's network "
+                      "refused a frame is not known")
     if net is not None and net["processing_error"]:
         raise Refused(f"the guest's network refused {net['processing_error']} frame(s) in the cell, so its "
                       "window holds that work: run it at a lower rate")
@@ -530,7 +533,7 @@ def compare(args) -> int:
     p_owners, _ = load_tsv(args.p)
     print(f"{'owner':<28} {'W':>10} {'P':>10} {'W - P':>10}")
     for owner in sorted(set(w_owners) | set(p_owners),
-                        key=lambda o: -(w_owners.get(o, 0.0) - p_owners.get(o, 0.0))):
+                        key=lambda o: (p_owners.get(o, 0.0) - w_owners.get(o, 0.0), o)):
         w, p = w_owners.get(owner, 0.0), p_owners.get(owner, 0.0)
         print(f"{owner:<28} {w:>10.1f} {p:>10.1f} {w - p:>+10.1f}")
     w_sum, p_sum = sum(w_owners.values()), sum(p_owners.values())
@@ -700,8 +703,12 @@ def selftest() -> int:
     ops, busy = operations(console, "sub")
     expect("the sub cell's operations are the samples received", ops == 4 and abs(busy - 100000) < 1e-6)
     refused("a console without the workload's RESULT is refused", lambda: operations(console, "put"))
-    net_line = ("MCU-SPEED NET bytes_received=1 ipv4_recv=1 ipv4_drop=0 udp_recv=1 udp_drop=0 "
-                "processing_error=3\r\n")
+    import mcu_speed  # imported here, as `operations` does
+
+    net_line = f"MCU-SPEED NET {' '.join(f'{key}=3' for key in mcu_speed.NET_KEYS)}\r\n"
+    # Red if a line short of a count is read as a network that refused nothing.
+    refused("a window whose NET line is short of a count is refused",
+            lambda: operations(console + net_line.replace("processing_error=3", ""), "sub"))
     refused("a window over frames the guest's network refused is refused",
             lambda: operations(console + net_line, "sub"))
     expect("a window over a network that refused nothing is read",

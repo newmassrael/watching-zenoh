@@ -958,6 +958,44 @@ fn first_difference(a: &[String], b: &[String]) -> String {
     format!("run 1 has {} line(s), run 2 has {}", a.len(), b.len())
 }
 
+/// Why a run failed, in its own words: its lines that say `FAIL`, the first three, then its last
+/// line when that is none of them; under a traceback, the last line of it that names a place too.
+fn why(run: &Run) -> String {
+    let text = format!("{}\n{}", run.stdout, run.stderr);
+    let lines: Vec<&str> = py::splitlines(&text)
+        .into_iter()
+        .map(py::strip)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut said: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word == "FAIL")
+        })
+        .take(3)
+        .collect();
+    if lines
+        .iter()
+        .any(|line| line.starts_with("Traceback (most recent call last)"))
+    {
+        said.extend(lines.iter().rev().find(|line| line.starts_with("File \"")));
+    }
+    if let Some(last) = lines.last() {
+        if !said.contains(last) {
+            said.push(last);
+        }
+    }
+    if said.is_empty() {
+        return "(no output)".to_string();
+    }
+    said.iter()
+        .map(|line| first_chars(line, 160))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn last_line(run: &Run) -> String {
     let text = format!("{}\n{}", run.stdout, run.stderr);
     py::splitlines(&text)
@@ -1032,7 +1070,7 @@ fn run_twice(
                 "exit {} and {}: {}",
                 rc_text(one.rc),
                 rc_text(two.rc),
-                last_line(one)
+                why(one)
             ),
         ));
     }
@@ -2122,6 +2160,29 @@ mod tests {
             (failed.verdict, failed.detail.as_str()),
             (Verdict::Failing, "exit 3 and 3: broken")
         );
+        let said = |stdout: &str, stderr: &str| {
+            why(&Run {
+                rc: Some(1),
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+                seconds: 0.0,
+            })
+        };
+        // Red if a selftest that names what failed and then counts it is shown by its count alone,
+        // or a traceback by its error with no place.
+        assert_eq!(
+            said("a: ok\nx: FAIL - one\nx: FAIL - two\n2 failed\n", ""),
+            "x: FAIL - one; x: FAIL - two; 2 failed"
+        );
+        assert_eq!(
+            said(
+                "",
+                "Traceback (most recent call last):\n  File \"a.py\", line 1, in f\n  File \"b.py\", line 2, in g\n    g()\nKeyError: 'k'\n"
+            ),
+            "File \"b.py\", line 2, in g; KeyError: 'k'"
+        );
+        assert_eq!(said("FAILING\nend FAIL\n", ""), "end FAIL");
+        assert_eq!(said("", ""), "(no output)");
         let no_tool = |_: &str, _: &[(&str, String)], _: f64| -> Result<Run, String> {
             Ok(Run {
                 rc: Some(2),
@@ -2372,7 +2433,7 @@ mod tests {
         assert_eq!(filed, 1);
 
         // Red when a member whose own text moved is spared, or one whose text did not runs.
-        let moved = format!("{STEADY}X = 1\n");
+        let moved = STEADY.replace("one", "two");
         fx.commit(&[("scripts/b.py", Some(moved.as_str()))], &[]);
         assert_eq!(names(&round().0), ["b", "env", "tabled"]);
 

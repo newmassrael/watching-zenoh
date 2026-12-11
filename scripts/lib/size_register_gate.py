@@ -181,7 +181,8 @@ def parse(text: str) -> tuple[Register | None, list[str]]:
         if kind not in KEYS or not isinstance(tables[kind], list):
             found.append(f"`{kind}` is no table of the register (it holds {', '.join(KEYS)})")
     for kind, keys in KEYS.items():
-        for at, entry in enumerate(tables.get(kind, [])):
+        entries = tables.get(kind, [])
+        for at, entry in enumerate(entries if isinstance(entries, list) else []):
             label = f"{kind} {at + 1}"
             for key in REQUIRED[kind]:
                 if key not in entry:
@@ -797,6 +798,11 @@ def selftest() -> int:
                found_now)
         (root / VIEW).unlink()
         # the shape.
+        # Red if a table that is no array of tables ends the gate in an error of its own.
+        reg, found_now = parse("[family]\nid = \"declare\"\n")
+        expect("a kind that is no array of tables is refused",
+               reg is None and found_now == ["`family` is no table of the register "
+                                             f"(it holds {', '.join(KEYS)})"], found_now)
         _, found_now = parse(text.replace('owner = "size"', 'owner = "size"\nweight = 3'))
         expect("a key the register does not hold is refused", any("no key of a step" in f for f in found_now),
                found_now)

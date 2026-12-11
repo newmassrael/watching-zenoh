@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -260,7 +261,9 @@ def changed_tools(root: pathlib.Path, base: str) -> set[str] | None:
     return {pathlib.PurePosixPath(p).name for p in done.stdout.split()}
 
 
-def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main") -> list[str]:
+def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/main",
+          say: Callable[[str], None] = lambda line: print(line, flush=True)) -> list[str]:
+    """What is wrong with the table and with the runs of its selftests, each run's memory said."""
     try:
         budgets = read_table(root / TABLE)
     except (OSError, Malformed) as e:
@@ -281,8 +284,8 @@ def check(root: pathlib.Path = ROOT, every: bool = True, base: str = "origin/mai
     # Side by side: a run's memory is its own and its forks', whatever runs beside it.
     with concurrent.futures.ThreadPoolExecutor(max_workers=wz_jobs.workers(len(runs))) as pool:
         for b, got in zip(runs, pool.map(run, runs)):
-            print(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
-                  + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""), flush=True)
+            say(f"  {got.peak_mb:7.0f} MB of {b.mem_mb:5d}  {got.seconds:6.1f} s  {b.name}"
+                + (f"  (ended {got.rc})" if got.rc not in (0, None) else ""))
             finding = verdict(b.name, b.mem_mb, got)
             if finding:
                 found.append(finding)
@@ -766,7 +769,14 @@ def selftest() -> int:
             expect("a worker that dies with its parent says SIGKILL is its death signal",
                    os.waitstatus_to_exitcode(probed) == 0, probed)
 
-        found = check(root)
+        # What a run holds is never the same twice, and neither is what the machine leaves a pool:
+        # neither is this selftest's to say.
+        import jobs as wz_jobs  # noqa: PLC0415 -- as `check` imports it
+
+        said: list[str] = []
+        with wz_jobs.fixed(2):
+            found = check(root, say=said.append)
+        expect("check says each selftest it ran", any("grows.py --selftest  (ended 75)" in line for line in said), said)
         want = ("grows.py --selftest: ended 75, stopped by its own budget",
                 "nohold.py: a tool whose __main__ does not call",
                 # Red if a hold written in a string counted, or one after the tool's work.
@@ -780,7 +790,8 @@ def selftest() -> int:
                and all(any(f.startswith(w) for f in found) for w in want), found)
         expect("a library with no __main__ needs no table", not any(f.startswith("helper.py") for f in found))
         (lib / "holds.py").write_text((lib / "holds.py").read_text().replace("else 8", "else 200"))
-        over = check(root)
+        with wz_jobs.fixed(2):
+            over = check(root, say=said.append)
         expect("a selftest over its budget is a finding", any(f.startswith("holds.py --selftest: ") for f in over),
                over)
         expect("a check of a table that is no table is one finding",
