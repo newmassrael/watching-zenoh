@@ -862,7 +862,7 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
 
 /// How many puts were appended to the frame a link held open in the program's batch window.
 #[cfg(all(wz_prepared_puts, wz_face_places))]
-fn joined(engine: &Engine) -> usize {
+fn joined(engine: &IpEngine) -> usize {
     engine.takes.joined.load(Ordering::SeqCst)
 }
 
@@ -874,32 +874,35 @@ fn joined(engine: &Engine) -> usize {
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-    let bare_puts = |count: usize| {
-        for _ in 0..count {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
-        }
-    };
-    bare_puts(3);
-    assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
-    let ready = prepared(&engine);
-    assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
-    bare_puts(6);
-    assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
-    assert_eq!(joined(&engine), 5, "the first opens the frame");
-    assert_eq!(engine.batch_all(BatchStep::Stop), 1);
-    until(&engine, "the router to receive the window's puts", || {
-        router.seen(|s| s.pushes) == 9
-    });
-    bare_puts(2);
-    assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 11
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare_puts = |count: usize| {
+            for _ in 0..count {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            }
+        };
+        bare_puts(3);
+        assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
+        let ready = prepared(&engine);
+        assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+        bare_puts(6);
+        assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
+        assert_eq!(joined(&engine), 5, "the first opens the frame");
+        assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+        sim.reads_until(&engine, "the router to receive the window's puts", || {
+            router.seen(|s| s.pushes) == 9
+        });
+        bare_puts(2);
+        assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 11
+        });
     });
 }
 
