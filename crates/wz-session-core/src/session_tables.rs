@@ -1859,6 +1859,20 @@ impl CountsOwn {
     }
 }
 
+/// What the session reads of itself to judge its write filters ([`SessionTables::judge_filter`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterJudging {
+    /// Whether the peers' declarations judge a write at all: not where a router speaks for the
+    /// session, nor where its `write-filter-scope` is `off`.
+    pub judged: bool,
+    /// Whether a filter of the session was left unasked, so one addressed to no node holds no
+    /// write back.
+    pub unasked: bool,
+    /// Whether the session delivers to its own subscribers and to its own queryables.
+    pub own_subscribers: bool,
+    pub own_queryables: bool,
+}
+
 /// Whether a write filter lets a write through, by the reach its row keeps and by each half of a
 /// reach ([`SessionTables::write_filter_row_answer`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -6855,6 +6869,35 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             by_row: (row.count_local() && own) || (row.counts_peers() && peers),
             own,
             peers,
+        }
+    }
+
+    /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
+    /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
+    /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
+    /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
+    /// does one addressed to no node while a filter of the session was left unasked.
+    // Out of line: every hold's let-go that moved what the verdicts read judges each row by it.
+    #[inline(never)]
+    pub fn judge_filter(
+        &self,
+        row: &WriteFilterRow<P::Key>,
+        judging: FilterJudging,
+        peers: &impl PeerDeclarations,
+    ) -> crate::filter_verdicts::RowVerdict {
+        let own_delivered = match row.plane() {
+            Plane::Subscribers => judging.own_subscribers,
+            Plane::Queryables { .. } => judging.own_queryables,
+        };
+        let answer =
+            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
+                .then(|| self.write_filter_row_answer(row, peers, own_delivered));
+        crate::filter_verdicts::RowVerdict {
+            holds_back: answer.is_some_and(|answer| !answer.by_row),
+            wanted_here: judging.own_subscribers
+                && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
+            shut_own: answer.is_some_and(|answer| !answer.own),
+            shut_peers: answer.is_some_and(|answer| !answer.peers),
         }
     }
 

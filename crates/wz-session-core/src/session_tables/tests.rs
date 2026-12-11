@@ -1465,6 +1465,77 @@ fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
     assert!(holds(held), "CONTROL: the other filter is as it was");
 }
 
+/// A write filter's verdict is judged by what the session reads of itself: nothing held back where
+/// no peer's declarations judge a write, nor for a filter addressed to no node while one was left
+/// unasked; else held back as the row's answer says. One of the session's own subscribers wants
+/// its key only where the session delivers to them. Turned red by a verdict that holds back an
+/// unjudged write, or one that reads the subscribers the session does not deliver to
+/// (`SessionTables::judge_filter`).
+#[test]
+fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    tables
+        .declare_listener_on(
+            "k",
+            KeyForm::default(),
+            ListenerAsk::subscriber(Locality::Any, 7),
+            |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
+                match parts {
+                    EntityCallback::Samples(part) => Listener::Samples(u32::from(part)),
+                    _ => unreachable!("only a subscriber is asked"),
+                }
+            },
+            RowLinks::ANY,
+        )
+        .expect("a subscriber with room");
+    let row = tables.write_filter(filter).expect("the filter stands");
+    let judging = FilterJudging {
+        judged: true,
+        unasked: false,
+        own_subscribers: true,
+        own_queryables: false,
+    };
+    let answer = tables.write_filter_row_answer(row, &NoPeers, true);
+    let verdict = tables.judge_filter(row, judging, &NoPeers);
+    assert_eq!(verdict.holds_back, !answer.by_row);
+    assert_eq!(verdict.shut_peers, !answer.peers);
+    assert!(verdict.wanted_here, "a subscriber of its own on the key");
+    let unjudged = tables.judge_filter(
+        row,
+        FilterJudging {
+            judged: false,
+            ..judging
+        },
+        &NoPeers,
+    );
+    assert!(!(unjudged.holds_back || unjudged.shut_own || unjudged.shut_peers));
+    let unasked = tables.judge_filter(
+        row,
+        FilterJudging {
+            unasked: true,
+            ..judging
+        },
+        &NoPeers,
+    );
+    assert!(
+        !unasked.holds_back,
+        "addressed to no node, one left unasked"
+    );
+    let not_delivered = tables.judge_filter(
+        row,
+        FilterJudging {
+            own_subscribers: false,
+            ..judging
+        },
+        &NoPeers,
+    );
+    assert!(!not_delivered.wanted_here);
+}
+
 /// The verdict each write filter's row was published with is read back through its handle, and
 /// through no other: a row let go of answers nothing once the walk that follows is published, and a
 /// handle of a row whose slot was taken again answers nothing either, though a verdict stands at

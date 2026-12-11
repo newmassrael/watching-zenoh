@@ -73,7 +73,7 @@ use wz_session_core::filter_verdicts::FilterWays;
 #[cfg(wz_prepared_puts)]
 type PreparedPuts =
     wz_session_core::filter_verdicts::PreparedPuts<{ crate::arena::FACE_SLOT_WORDS }>;
-use wz_session_core::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+use wz_session_core::filter_verdicts::{FilterVerdicts, PutBrings, PutWay};
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
 #[cfg(feature = "key-set-closed")]
@@ -98,9 +98,10 @@ use wz_session_core::session_tables::own_key::{
     KeyNamed, NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed,
 };
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
-    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
-    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, FilterJudging, InterestKind,
+    InterestName, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
+    Retracting, RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
+    WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -12054,11 +12055,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
-    /// Whether one of the session's own subscribers wants a plain put on `key`, which the general
-    /// publish then sends and delivers there: never where the policy hands the session's own
-    /// subscribers nothing, nor in a build without them.
-    fn wanted_here(&self, key: &str) -> bool;
-
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
     /// key it declares and a local declaration are judged, and on the replies of its own
     /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
@@ -12291,48 +12287,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
         // A group is no one node's link, so one the filters do not ask lets no write of a filter
-        // addressed to a node through.
+        // addressed to a node through. A put that states its reach is judged by its halves, so
+        // one made before a change of its publisher's reach goes as that reach would
+        // (`FilterVerdicts::way`).
+        let judging = FilterJudging {
+            judged,
+            unasked: inputs.unasked,
+            own_subscribers: delivers_own(Plane::Subscribers, &self.engine.policy),
+            own_queryables: delivers_own(
+                Plane::Queryables {
+                    complete_required: false,
+                },
+                &self.engine.policy,
+            ),
+        };
         published
             .verdicts
             .publish(tables.kept_write_filter_rows(), |row| {
                 if forget {
                     row.forget_plan();
                 }
-                // A put that states its reach is judged by its halves, so one made before a
-                // change of its publisher's reach goes as that reach would
-                // (`FilterVerdicts::way`).
-                let answer =
-                    (judged && row.holds_writes() && (row.node().is_some() || !inputs.unasked))
-                        .then(|| {
-                            tables.write_filter_row_answer(
-                                row,
-                                &peers,
-                                delivers_own(row.plane(), &self.engine.policy),
-                            )
-                        });
-                RowVerdict {
-                    holds_back: answer.is_some_and(|answer| !answer.by_row),
-                    wanted_here: self.wanted_here(row.key()),
-                    shut_own: answer.is_some_and(|answer| !answer.own),
-                    shut_peers: answer.is_some_and(|answer| !answer.peers),
-                }
+                tables.judge_filter(row, judging, &peers)
             });
-    }
-
-    fn wanted_here(&self, key: &str) -> bool {
-        #[cfg(feature = "local-subscriber")]
-        {
-            self.engine.policy.local_subscriber()
-                && wz_session_core::pubsub::LocalSubscribers::has_local_matching(
-                    tables(&self.app),
-                    key,
-                )
-        }
-        #[cfg(not(feature = "local-subscriber"))]
-        {
-            let _ = key;
-            false
-        }
     }
 
     #[cfg(feature = "key-set-closed")]
