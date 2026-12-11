@@ -185,6 +185,9 @@
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
 # with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
+# PICO_CMP_PACKAGE_PROFILE (`perf` only, perf_package_arm below): arm X is the pico library of a package of wz's built
+# by that registered profile (configs/profiles/<id>.conf) and laid out by a trace of its own run, in place of an
+# external library (WZ_PERF_EXTERNAL_LIB, which is then refused); PICO_CMP_PACKAGE_PLATFORM its platform.
 # PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own` (unset) links each wz arm by the run-text list of a
 # trace of its own build, `committed` by crates/wz-capi-pico/link/run-text.ld, a baseline of the layout a build of
 # an earlier tree measured; PICO_CMP_RUN_TEXT_STORE the directory the own lists are kept in by their key.
@@ -3578,19 +3581,74 @@ stamped_layout() {
 # puts the second link in place only where it holds the first link's functions at their sizes). The probes are
 # not built again: the second link exports what the first did, and they load the library from its directory.
 perf_build_laid() {
-    local dir="$1" arm
+    local dir="$1" arm profile="${PICO_CMP_PACKAGE_PROFILE:-}"
+    if [ -n "$profile" ] && [ -n "${WZ_PERF_EXTERNAL_LIB:-}" ]; then
+        perf_fail "PICO_CMP_PACKAGE_PROFILE and WZ_PERF_EXTERNAL_LIB each name arm X; name one"
+    fi
     perf_build "$dir"
-    [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "$perf_layout" = own ] || return 0
+    if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+        [ "$(cat "$dir/package-profile" 2>/dev/null)" = "$profile" ] \
+            || perf_fail "PICO_CMP_PACKAGE_PROFILE=$profile, and the arms PICO_CMP_NO_BUILD=1 finds were built with arm X of the package profile '$(cat "$dir/package-profile" 2>/dev/null)'"
+        return 0
+    fi
+    echo "$profile" >"$dir/package-profile"
+    [ "$perf_layout" = own ] || [ -n "$profile" ] || return 0
     # Until every arm is laid out, what lib-<arm> holds is a first link no run may take for this tree's build.
     rm -f "$dir/tree-digest"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$dir" \
+    if [ "$perf_layout" = own ]; then
+        python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$dir" \
+            --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
+            --server-cpus "$server_cpus" \
+            || perf_fail "the wz arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
+        for arm in W Wapp Wudp; do
+            perf_matrix_wz_arm "$dir" "$arm" "$(perf_arm_features "$arm")" --run-text "$dir/run-text-$arm.ld"
+        done
+    fi
+    if [ -n "$profile" ]; then
+        perf_package_arm "$dir" "$profile"
+    fi
+    stamp_tree "$dir/tree-digest"
+}
+
+# perf_package_arm <dir> <profile>: arm X, the pico library of a package of wz's (scripts/lib/wz_package.py) built by
+# the registered profile <profile> for PICO_CMP_PACKAGE_PLATFORM (linux-x86_64-glibc when unset) and laid out by a
+# trace of its own run, as a deployment's library is: the package's first link (--first-link, kept with its symbols
+# in <dir>/first-X) traced as arm X over the headers of that profile's build (perf_matrix.py package-include,
+# perf_external_arm, lay-out-external), then the package built again and linked by that list (--run-text), which
+# ships the first link where the list does not lay the second out and says which it shipped, and why, in
+# <dir>/package-X-layout.json. Arm X is then that package's shipped library, its probe built against it again.
+# Its cells stand beside P's and W's in the run; no table of the repository judges arm X (the gate's W/X rows are
+# WZ_PERF_EXTERNAL_TABLE's).
+perf_package_arm() {
+    local dir="$1" profile="$2" platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" first laid
+    first="$dir/first-X"
+    laid="$dir/package-X"
+    rm -rf "$first" "$dir/package-X-first" "$laid" "$dir/package-X-layout.json" "$dir/run-text-X.ld" \
+        "$dir/run-text-X.json"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$dir" --profile "$profile" \
+        || perf_fail "arm X's headers of the profile $profile were not had (perf_matrix.py package-include said why above)"
+    python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico --profile "$profile" \
+        --first-link "$first" --out "$dir/package-X-first" >"$dir/build-package-X-first.log" 2>&1 \
+        || perf_fail "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
+    export WZ_PERF_EXTERNAL_LIB="$first/libwz_capi_pico.so" WZ_PERF_EXTERNAL_INCLUDE="$dir/include-X" \
+        WZ_PERF_EXTERNAL_NAME="package-$profile"
+    perf_external_arm "$dir"
+    [ -f "$dir/bin/perf_probe_X" ] \
+        || perf_fail "arm X's probe did not build against the first link (see $dir/build-probe-X.log)"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out-external --out "$dir" \
         --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
         --server-cpus "$server_cpus" \
-        || perf_fail "the wz arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
-    for arm in W Wapp Wudp; do
-        perf_matrix_wz_arm "$dir" "$arm" "$(perf_arm_features "$arm")" --run-text "$dir/run-text-$arm.ld"
-    done
-    stamp_tree "$dir/tree-digest"
+        || perf_fail "the list of the profile $profile's own run was not had (perf_matrix.py lay-out-external said why above)"
+    python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico --profile "$profile" \
+        --run-text "$dir/run-text-X.ld" --run-text-record "$dir/package-X-layout.json" --out "$laid" \
+        >"$dir/build-package-X.log" 2>&1 \
+        || perf_fail "the profile $profile's package linked by its list did not build (see $dir/build-package-X.log)"
+    export WZ_PERF_EXTERNAL_LIB="$laid/lib/libwz_capi_pico.so"
+    perf_external_arm "$dir"
+    [ -f "$dir/bin/perf_probe_X" ] \
+        || perf_fail "arm X's probe did not build against the package (see $dir/build-probe-X.log)"
+    echo "pico-compare: arm X is the profile $profile's package; what it shipped:"
+    cat "$dir/package-X-layout.json"
 }
 
 # perf_arm_features <arm>: the capabilities perf_build builds wz arm <arm> with over zenoh-pico's preset.

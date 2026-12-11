@@ -534,9 +534,13 @@ not name `pinning-lock` and a `pinning-lock` that misses a feature (`wz-capi-pic
 `refused` for its documentation sets, as no build holds it), and a package wz patches cannot reach a
 dependent (its build is refused).
 
-`pico_windows_package.py` and `wz_package.py` call its Python function for their own builds, so the
-command a product runs and the one wz's release runs are one code path. It needs Python 3 and the
-pinned Kconfig interpreter, as `wz_config.py` does now.
+`pico_windows_package.py` composes its builds with `cargo_command`, and `wz_package.py` builds the
+library of a GNU/Linux platform in the form `form_items` gives, the one the size gate's release cases
+and `--release-form` read, less the packed relocations (`wz_package.PACKAGE_FORM_WITHOUT`): they need
+glibc 2.36, and the aarch64 board wz packages for runs 2.35. So the form a product ships, the form
+wz's package ships and the form the gate measures are one list; on any other target the form is
+empty and the package's build is its profile's alone. It needs Python 3 and the pinned Kconfig
+interpreter, as `wz_config.py` does now.
 
 ### 5.6 The fixture
 

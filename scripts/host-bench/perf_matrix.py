@@ -44,6 +44,17 @@ committed rows.
         (`run_text.plan_key`, `trace_words`), and made, where none is kept, from one short traced run of the
         arms' cells over the probes in DIR/bin (TRACE_RUN, `run --trace-text --arms W`); each list copied to
         DIR/run-text-ARM.ld and what laid them out to DIR/run-text.json; exit 2 when a list was not had
+    perf_matrix.py lay-out-external --out DIR --store STORE [--client-cpus CPUS] [--server-cpus CPUS]
+        arm X's library (DIR/external.json, `external-record`), a first link of a deployment's build, laid out the
+        same way: its list kept in STORE by its key, the library's bytes, the trace's run, the probe's source and the
+        config.h the probe was built against (`external_trace_words`), made where none is kept from one short traced
+        run of arm X's probe over tcp, udp and multicast, copied to DIR/run-text-X.ld and what laid it out to
+        DIR/run-text-X.json; the library is linked again by the deployment's build (`wz_package.py --run-text`);
+        exit 2 when a list was not had
+    perf_matrix.py package-include --out DIR --profile ID
+        arm X's headers when arm X is a package of wz's built by the registered profile ID
+        (`wz_package.py --profile`): the reference export's in DIR/include-X with the config.h of that profile's
+        build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
     perf_matrix.py pair-layout HEAD BASE OUT
         the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
         sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
@@ -2077,53 +2088,173 @@ def arm_traces(profiles: list[pathlib.Path], transports: tuple[str, ...]) -> lis
                   and found["transport"] in transports)
 
 
-def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
-    """Each arm of LAID_ARMS laid out by a list of its own trace, its derivation an action addressed by its content:
-    the list of a first link (OUT/first-ARM) is kept in STORE under its key (`run_text.plan_key` of the library and
-    `trace_words`), so a library traced before is linked again by the list kept and not traced again. The arms whose
-    lists are not kept are traced in one run (`run --trace-text --arms W`, TRACE_RUN, of the probes in OUT/bin over
-    their first links), each list made of its own cells' profiles (`arm_traces`). Each list is copied to
-    OUT/run-text-ARM.ld (`laid_list`), and what laid each out to OUT/run-text.json, which the run's record takes.
-    Exit 0 every arm's list there, 2 not."""
+@dataclass(frozen=True)
+class Laying:
+    """A library a run lays out by a list of its own trace: the library (a first link), the transports of the cells that
+    run it (`binary_name`), and the words of its list's key besides the library's bytes (`run_text.plan_key`)."""
+    library: pathlib.Path
+    transports: tuple[str, ...]
+    words: tuple[str, ...]
+
+
+def lay_out_libraries(out: pathlib.Path, store: pathlib.Path, layings: dict[str, Laying], traced_arm: str,
+                      run_args: list[str], client_cpus: str, server_cpus: str) -> dict[str, dict] | None:
+    """Each library of `layings` laid out by a list of its own trace, its derivation an action addressed by its content:
+    the list is kept in STORE under its key (`run_text.plan_key` of the library and its words), so a library traced
+    before is linked again by the list kept and not traced again. The libraries whose lists are not kept are traced in
+    one run (`run --trace-text --arms TRACED_ARM`, TRACE_RUN and `run_args`, of the probes in OUT/bin), each list made
+    of its own cells' profiles (`arm_traces`), and copied to OUT/run-text-ARM.ld (`laid_list`). What laid each out,
+    by arm (its key and whether it was traced now), or None, said why, when a list was not had."""
     try:
-        probe = PROBE_SOURCE.read_bytes()
-        keys = {arm: run_text.plan_key((first_dir(out, arm) / "libwz_capi_pico.so").read_bytes(),
-                                       trace_words(arm, probe)) for arm in LAID_ARMS}
+        keys = {arm: run_text.plan_key(laying.library.read_bytes(), list(laying.words))
+                for arm, laying in layings.items()}
         store.mkdir(parents=True, exist_ok=True)
     except OSError as why:
-        print(f"perf-matrix: NOT-MEASURED, the arms' first links were not read (`wz-arm --first-link` first): {why}",
-              flush=True)
-        return 2
-    missing = [arm for arm in LAID_ARMS if not (store / f"{keys[arm]}.ld").is_file()]
+        print(f"perf-matrix: NOT-MEASURED, the first links to lay out were not read: {why}", flush=True)
+        return None
+    missing = [arm for arm in layings if not (store / f"{keys[arm]}.ld").is_file()]
     if missing:
         trace = out / f"trace-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}"
         traced = subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "run",
                                  "--bin-dir", str(out / "bin"), "--run", str(trace / "run"),
-                                 "--transports", ",".join(t for arm in missing for t in LAID_ARMS[arm]),
+                                 "--transports", ",".join(t for arm in missing for t in layings[arm].transports),
                                  *(word for pair in TRACE_RUN for word in pair),
-                                 "--client-cpus", client_cpus, "--server-cpus", server_cpus,
-                                 "--reference-record", str(out / "reference.json"),
-                                 "--trace-text", str(trace / "profiles"), "--arms", "W"])
+                                 "--client-cpus", client_cpus, "--server-cpus", server_cpus, *run_args,
+                                 "--trace-text", str(trace / "profiles"), "--arms", traced_arm])
         if traced.returncode != 0:
-            print("perf-matrix: NOT-MEASURED, the traced run of the arms' first links was refused (run said why "
-                  "above)", flush=True)
-            return 2
+            print("perf-matrix: NOT-MEASURED, the traced run of the first links was refused (run said why above)",
+                  flush=True)
+            return None
         profiles = list((trace / "profiles").iterdir()) if (trace / "profiles").is_dir() else []
         for arm in missing:
-            own = arm_traces(profiles, LAID_ARMS[arm])
+            own = arm_traces(profiles, layings[arm].transports)
             made = store / f"{keys[arm]}.ld.{os.getpid()}"
-            if not own or run_text.make(first_dir(out, arm) / "libwz_capi_pico.so", made, own) != 0:
+            if not own or run_text.make(layings[arm].library, made, own) != 0:
                 made.unlink(missing_ok=True)
                 print(f"perf-matrix: NOT-MEASURED, no list was made of arm {arm}'s first link from the "
                       f"{len(own)} profile(s) of its cells under {trace / 'profiles'}", flush=True)
-                return 2
+                return None
             os.replace(made, store / f"{keys[arm]}.ld")
-    for arm in LAID_ARMS:
+    for arm in layings:
         shutil.copy2(store / f"{keys[arm]}.ld", laid_list(out, arm))
         print(f"perf-matrix: arm {arm} is laid out by the list of its own trace {keys[arm][:16]}, "
               f"{'traced now' if arm in missing else 'kept from an earlier trace of the same library'}", flush=True)
-    said = {"layout": "own", "arms": {arm: {"key": keys[arm], "traced": arm in missing} for arm in LAID_ARMS}}
+    return {arm: {"key": keys[arm], "traced": arm in missing} for arm in layings}
+
+
+def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
+    """Each arm of LAID_ARMS laid out by a list of its own trace (`lay_out_libraries`): its first link (OUT/first-ARM)
+    keyed with `trace_words`, the arms whose lists are not kept traced in one run of arm W's probes, each list copied
+    to OUT/run-text-ARM.ld, and what laid each out to OUT/run-text.json, which the run's record takes. Exit 0 every
+    arm's list there, 2 not."""
+    try:
+        probe = PROBE_SOURCE.read_bytes()
+    except OSError as why:
+        print(f"perf-matrix: NOT-MEASURED, the probe's source was not read: {why}", flush=True)
+        return 2
+    layings = {arm: Laying(first_dir(out, arm) / "libwz_capi_pico.so", LAID_ARMS[arm], tuple(trace_words(arm, probe)))
+               for arm in LAID_ARMS}
+    arms = lay_out_libraries(out, store, layings, "W", ["--reference-record", str(out / "reference.json")],
+                             client_cpus, server_cpus)
+    if arms is None:
+        print("perf-matrix: the arms' first links are made by `wz-arm --first-link`", flush=True)
+        return 2
+    said = {"layout": "own", "arms": arms}
     (out / "run-text.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: The transports arm X's cells run its one library by (`binary_name`: one probe, `perf_probe_X`, for each); the
+#: program transport has no probe of arm X.
+EXTERNAL_LAID_TRANSPORTS = ("tcp", "udp", "multicast")
+
+
+def external_trace_words(record: dict, probe: bytes) -> list[str]:
+    """What a trace of arm X runs besides its library, as the words of its list's key (`run_text.plan_key`): its
+    transports, the traced run's arguments, the probe's source `probe` and the config.h the probe was compiled against
+    (the external record's `config_h_sha256`), which decides which of the library's doors the probe calls."""
+    return [f"transports={','.join(EXTERNAL_LAID_TRANSPORTS)}", *(f"{flag}={value}" for flag, value in TRACE_RUN),
+            f"probe={hashlib.sha256(probe).hexdigest()}", f"config_h={record['config_h_sha256']}"]
+
+
+def cmd_lay_out_external(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
+    """Arm X, a library built for a deployment (OUT/external.json, `external-record`), laid out by a list of its own
+    trace (`lay_out_libraries`): the library the record names is a first link, keyed with `external_trace_words`,
+    traced, where no list is kept, by one run of arm X's probe (`run --external-record`), the list copied to
+    OUT/run-text-X.ld and what laid it out to OUT/run-text-X.json. The library is not linked again here: its build is
+    the deployment's (`scripts/lib/wz_package.py --run-text` for a package of wz's). Exit 0 the list there, 2 not."""
+    try:
+        record = json.loads((out / "external.json").read_text(encoding="utf-8"))
+        probe = PROBE_SOURCE.read_bytes()
+    except (OSError, ValueError) as why:
+        print(f"perf-matrix: NOT-MEASURED, arm X has no record to lay out (`external-record` first): {why}", flush=True)
+        return 2
+    if not isinstance(record, dict) or record.get("status") != "built":
+        why = record.get("why") if isinstance(record, dict) else record
+        print(f"perf-matrix: NOT-MEASURED, arm X was not built: {why}", flush=True)
+        return 2
+    laying = Laying(pathlib.Path(record["library"]), EXTERNAL_LAID_TRANSPORTS,
+                    tuple(external_trace_words(record, probe)))
+    arms = lay_out_libraries(out, store, {"X": laying}, "X",
+                             ["--reference-record", str(out / "reference.json"),
+                              "--external-record", str(out / "external.json")], client_cpus, server_cpus)
+    if arms is None:
+        return 2
+    said = {"layout": "own", "arms": arms}
+    (out / "run-text-X.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: The registered profiles a package of wz's is built by (`scripts/lib/wz_package.py --profile`).
+PROFILES_DIR = ROOT / "configs" / "profiles"
+
+
+def cargo_named_features(cargo_args: list[str]) -> list[str]:
+    """The features a build's cargo arguments name (`wz_config.cargo_args_of`), none where they name none."""
+    if "--features" not in cargo_args:
+        return []
+    return [f for f in cargo_args[cargo_args.index("--features") + 1].split(",") if f]
+
+
+def cmd_package_include(out: pathlib.Path, profile: str) -> int:
+    """The headers arm X's probe compiles against when arm X is a package of wz's built by the registered profile
+    `profile` (`scripts/lib/wz_package.py --profile`): the reference export's (`reference` first) in OUT/include-X,
+    with the config.h of that profile's build of the pico ABI in place of the reference's, rendered from the
+    build the package's own resolver names (`wz_config.build_of` of the profile), its limits and policies with
+    it, so the probe allocates the structs the package's library writes. Exit 0 written, 2 not."""
+    import wz_config
+
+    conf = PROFILES_DIR / f"{profile}.conf"
+    if not wz_config.PLATFORM_ID_RE.match(profile) or not conf.is_file():
+        print(f"perf-matrix: NOT-MEASURED, `{profile}` is no registered profile ({PROFILES_DIR})", flush=True)
+        return 2
+    reference_include = out / "include-P"
+    if not (reference_include / "zenoh-pico" / "config.h").is_file():
+        print(f"perf-matrix: NOT-MEASURED, {reference_include} holds no headers of the reference: run "
+              "`reference` first", flush=True)
+        return 2
+    try:
+        decl = wz_config.load_decl()
+        table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        cargo, env = wz_config.build_of(decl, "pico", [conf])
+        built_env = {**os.environ, **dict(line.partition("=")[::2] for line in env)}
+        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, cargo_named_features(cargo)),
+                                              built_env)
+    except (wz_config.PresetError, KeyError, ValueError, OSError) as error:
+        print(f"perf-matrix: NOT-MEASURED, the build of profile {profile}: {error}", flush=True)
+        return 2
+    conflicts = wz_config.pico_header_conflicts(decl, "pico", header)
+    if conflicts:
+        print(f"perf-matrix: NOT-MEASURED, the config.h of profile {profile} reads back as another build: "
+              f"{'; '.join(conflicts)}", flush=True)
+        return 2
+    inc = out / "include-X"
+    if inc.exists():
+        shutil.rmtree(inc)
+    shutil.copytree(reference_include, inc, symlinks=True)
+    (inc / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
+    print(f"perf-matrix: arm X's headers: profile {profile}'s build, {len(cargo_named_features(cargo))} feature(s) "
+          f"named, {len(env)} limit and policy value(s)", flush=True)
     return 0
 
 
@@ -4505,6 +4636,42 @@ def cmd_selftest() -> int:
                and said.get("layout") == "own"
                and all(said["arms"][arm]["traced"] is False for arm in LAID_ARMS)
                and not any(out.glob("trace-*")))
+        # Arm X, a deployment's first link: refused without a record of a built arm, and laid out by the list
+        # kept under its key, made of the library, the trace and the config.h its probe was compiled against.
+        built = {"status": "built", "library": str(pathlib.Path(scratch) / "libx.so"), "config_h_sha256": "c1"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            no_record = cmd_lay_out_external(out, store, "", "")
+            (out / "external.json").write_text(json.dumps({"status": "not-measured", "why": "unset"}),
+                                               encoding="utf-8")
+            not_built = cmd_lay_out_external(out, store, "", "")
+            (out / "external.json").write_text(json.dumps(built), encoding="utf-8")
+            unread = cmd_lay_out_external(out, store, "", "")
+            pathlib.Path(built["library"]).write_bytes(b"first link of X")
+            x_key = run_text.plan_key(b"first link of X", external_trace_words(built, PROBE_SOURCE.read_bytes()))
+            (store / f"{x_key}.ld").write_text("list kept for X\n", encoding="utf-8")
+            x_hit = cmd_lay_out_external(out, store, "", "")
+        x_said = json.loads((out / "run-text-X.json").read_text(encoding="utf-8")) if x_hit == 0 else {}
+        expect("arm X is laid out only once its record says it was built and its library is there, and then by the "
+               "list kept under its key, with no trace",
+               no_record == 2 and not_built == 2 and unread == 2 and x_hit == 0
+               and laid_list(out, "X").read_text(encoding="utf-8") == "list kept for X\n"
+               and x_said == {"layout": "own", "arms": {"X": {"key": x_key, "traced": False}}}
+               and not any(out.glob("trace-*")))
+        expect("arm X's list is keyed by the config.h its probe was compiled against too, and is not a wz arm's",
+               external_trace_words(built, b"probe") != external_trace_words({**built, "config_h_sha256": "c2"},
+                                                                            b"probe")
+               and external_trace_words(built, b"probe") != external_trace_words(built, b"probe, changed")
+               and all(external_trace_words(built, b"probe") != trace_words(arm, b"probe") for arm in LAID_ARMS)
+               and all(binary_name("X", transport, {}) == "perf_probe_X" for transport in EXTERNAL_LAID_TRANSPORTS))
+        with contextlib.redirect_stdout(io.StringIO()):
+            unregistered = [cmd_package_include(out, name) for name in ("no-such-profile", "../host-peer", "")]
+            no_reference = cmd_package_include(out, "host-peer")
+        expect("arm X's headers are a registered profile's alone, and over the reference's headers",
+               unregistered == [2, 2, 2] and no_reference == 2 and not (out / "include-X").exists()
+               and (PROFILES_DIR / "host-peer.conf").is_file())
+        expect("a build's features are read off its cargo arguments, none where they name none",
+               cargo_named_features(["--no-default-features", "--features", "os-host,query"]) == ["os-host", "query"]
+               and cargo_named_features(["--no-default-features"]) == [])
         (out / "sideways.json").write_text('{"layout": "sideways"}', encoding="utf-8")
         expect("a side that wrote no record of its layout, or one of no layout this tree knows, was laid out by the "
                "committed list, and a side laid out by its own trace says so",
@@ -5555,16 +5722,19 @@ def main(argv: list[str]) -> int:
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
                           run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
+    if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] == "--profile":
+        return cmd_package_include(pathlib.Path(argv[3]), argv[5])
     if len(argv) == 5 and argv[1] == "pair-layout":
         return cmd_pair_layout(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
-    if len(argv) >= 2 and argv[1] == "lay-out":
-        lay = argparse.ArgumentParser(prog="perf_matrix.py lay-out")
+    if len(argv) >= 2 and argv[1] in ("lay-out", "lay-out-external"):
+        lay = argparse.ArgumentParser(prog=f"perf_matrix.py {argv[1]}")
         lay.add_argument("--out", required=True)
         lay.add_argument("--store", required=True)
         lay.add_argument("--client-cpus", default="")
         lay.add_argument("--server-cpus", default="")
         asked = lay.parse_args(argv[2:])
-        return cmd_lay_out(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
+        laying = cmd_lay_out if argv[1] == "lay-out" else cmd_lay_out_external
+        return laying(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
     if len(argv) >= 2 and argv[1] == "preset-arm":
         preset = argparse.ArgumentParser(prog="perf_matrix.py preset-arm")
         preset.add_argument("--out", required=True)

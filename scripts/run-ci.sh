@@ -17896,6 +17896,16 @@ layer_c1st_abi_stamp() {
         cmp "$work/$first/wz-target-manifest.json" "$work/$second/wz-target-manifest.json" \
             || { echo "  C1st FAIL: $what"; return 1; }
     }
+    # The release form moves where the library's code lies, drops its unwind tables and links it by
+    # GNU ld; a program links the same symbols: the packaged library defines in its dynamic symbol
+    # table the names the profile's own build of the same features defines, and at least one.
+    _c1st_same_exports() {
+        local plain packaged
+        plain="$(nm -D --defined-only "$1" | awk '{print $NF}' | LC_ALL=C sort)" || return 1
+        packaged="$(nm -D --defined-only "$2" | awk '{print $NF}' | LC_ALL=C sort)" || return 1
+        [[ -n "$plain" && "$plain" == "$packaged" ]] \
+            || { echo "  C1st FAIL: $2 does not export what $1 does"; return 1; }
+    }
     _c1st_declaration_file() {
         mkdir -p "$work/decl" && cp deploy/nodes/slot-answerer.toml "$work/decl/"
     }
@@ -17946,7 +17956,9 @@ layer_c1st_abi_stamp() {
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
     # drives its refusals and findings through files whose defect is known, with a clean control.
-    # The release profile is the one the loop above just built, so the package costs a copy.
+    # The package's library is built in the release form, in a target directory of its own
+    # (`wz_package.library_target_dir`), so the library the loop above built stays where the legs
+    # above read it, and the form's build is held to export what that one does.
     _runci_leg elf-facts.selftest -- python3 scripts/lib/elf_facts.py --selftest >/dev/null
     _runci_leg wz-package.selftest -- python3 scripts/lib/wz_package.py --selftest >/dev/null
     _runci_leg package-host --after elf-facts.selftest,wz-package.selftest,build-capi-pico-lib-nostd,build-wz-capi-c.release,build-wz-ap-demo.release -- \
@@ -17954,6 +17966,8 @@ layer_c1st_abi_stamp() {
     _runci_leg package-host-same-bytes --after package-host -- \
         _c1st_same_bytes a b "two packagings of one input wrote different manifests" "${pkg[@]}"
     _runci_leg package-host-verify --after package-host -- python3 scripts/lib/wz_package.py --verify "$work/a"
+    _runci_leg package-host-exports --after package-host,build-capi-pico-lib-nostd -- \
+        _c1st_same_exports "$t/$host/capi-nostd/libwz_capi_pico.so" "$work/a/lib/libwz_capi_pico.so"
     # The facility oracle (T9): run each packaged artifact that has scenarios under strace and hold
     # what the runs asked of the operating system to the manifest's own `requires` (every run asks
     # for it) and `may_require` (no run asks outside it), with nothing unclassified.

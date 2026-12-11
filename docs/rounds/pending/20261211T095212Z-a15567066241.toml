@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Linux pico package is built in the release form and can be linked by its own programs' trace; perf measures a profile's package as arm X.
+'''
+changes = '''
+- build(perf): Lay arm X's library out by a trace of its own run.
+- build(wz-package): Build the Linux pico library in the release form.
+- build(wz-package): Link the pico library by its own programs' trace.
+- build(wz-package): Keep the first link a trace is made on.
+- build(perf): Measure a profile's package as arm X by its own layout.
+'''
+verification = '''
+- bash -n, pico-compare selftest, perf_matrix --selftest 275/275 and wz_package --selftest pass; scripts and docs only, no crate, so no image moves.
+'''
+carry = '''
+- None.
+'''
