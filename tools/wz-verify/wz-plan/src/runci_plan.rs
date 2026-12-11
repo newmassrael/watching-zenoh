@@ -376,6 +376,16 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         &["python3", "scripts/lib/each_feature.py", "parts"],
     ),
     (
+        "FM",
+        "WZ_FM_PART",
+        &[
+            "python3",
+            "scripts/lib/runci_plan.py",
+            "--shard-parts",
+            "FM",
+        ],
+    ),
+    (
         "C1bnl",
         "WZ_C1BNL_PART",
         &[
@@ -1068,8 +1078,9 @@ pub fn read_parts(
     Ok(names)
 }
 
-/// `unit(lane, asks, part)`: one plan line, its keys in the Python's order.
-pub fn unit(lane: &str, asks: &Asks, part: Option<&str>) -> J {
+/// `unit(lane, asks, part, resources)`: one plan line, its keys in the Python's order;
+/// `resources` is the lane's declared (parallelism, mem_gb), which bx grants the unit.
+pub fn unit(lane: &str, asks: &Asks, part: Option<&str>, resources: Option<(i64, i64)>) -> J {
     let mut argv = vec![
         "python3".to_string(),
         "scripts/lib/runci_plan.py".into(),
@@ -1102,6 +1113,10 @@ pub fn unit(lane: &str, asks: &Asks, part: Option<&str>) -> J {
             u.set(key, J::strs(words.clone()));
         }
     }
+    if let Some((parallelism, mem_gb)) = resources {
+        u.set("parallelism", J::Int(parallelism));
+        u.set("mem_gb", J::Int(mem_gb));
+    }
     u
 }
 
@@ -1122,6 +1137,9 @@ pub struct LaneTables {
     pub tools: Table,
     pub modules: Table,
     pub parted: Parted,
+    /// `resources_by_lane`: the (parallelism, mem_gb) the tree's declaration gives each lane's
+    /// units; none in the planner's own tables, which hold no declaration.
+    pub resources: IndexMap<String, (i64, i64)>,
 }
 
 impl LaneTables {
@@ -1133,6 +1151,7 @@ impl LaneTables {
             tools: table(LANE_TOOLS),
             modules: table(LANE_MODULES),
             parted: parted_lanes(),
+            resources: IndexMap::new(),
         }
     }
 }
@@ -1154,6 +1173,7 @@ pub fn plan(
         tools: tools_by_lane,
         modules: modules_by_lane,
         parted,
+        resources,
     } = tables;
     let ids = lanes(text).map_err(Refused)?;
     let unwired: Vec<&String> = ids.iter().filter(|i| !hosted.contains_key(*i)).collect();
@@ -1201,13 +1221,13 @@ pub fn plan(
                 if !is_unit_name(&name) {
                     unnamed.push(name);
                 }
-                units.push(unit(i, &asks[i], Some(&part)));
+                units.push(unit(i, &asks[i], Some(&part), resources.get(i).copied()));
             }
         } else {
             if !is_unit_name(i) {
                 unnamed.push(i.clone());
             }
-            units.push(unit(i, &asks[i], None));
+            units.push(unit(i, &asks[i], None, resources.get(i).copied()));
         }
     }
     if !unnamed.is_empty() {
@@ -1222,10 +1242,11 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        doors_in, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane, parse_runci,
-        read_parts, unit, LaneTables, NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY,
-        UNIT_NAME_MAX,
+        doors_in, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane, parse_runci, plan,
+        read_parts, unit, Asks, Hosted, LaneTables, NetworkDoor, Table, KCONFIG_TOOL,
+        SANDBOX_CAPABILITY, UNIT_NAME_MAX,
     };
+    use indexmap::IndexMap;
     use std::path::Path;
     use wz_corpus::py::J;
 
@@ -1274,11 +1295,88 @@ mod tests {
         let by_table = lane_asks(text, &tools, &[]).expect("the asks");
         // Red if a lane that provisions by another way loses the tool its table row gives it.
         assert_eq!(by_table["M"].tools, vec![KCONFIG_TOOL]);
-        let unit = unit("M", &by_table["M"], None);
+        let unit = unit("M", &by_table["M"], None, None);
         // Red if a unit leaves out the tools it asks: bx would give it a machine without them.
         assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
         // Red if it leaves out the kernel modules: the lane fails on a machine without them.
         assert_eq!(unit.get("modules"), Some(&J::strs(["vsock_loopback"])));
+    }
+
+    /// Red if a unit loses the resources its lane declares, writes them under other names than
+    /// bx reads (`parallelism`, `mem_gb`) or out of the Python's order, or writes them for a lane
+    /// that declares none; or if a part of a sized lane is planned without them.
+    #[test]
+    fn runci_plan_a_unit_carries_the_resources_its_lane_declares() {
+        let asks = Asks {
+            needs: vec!["gh".to_string()],
+            ..Asks::default()
+        };
+        let sized = unit("A", &asks, Some("shard-1-of-3"), Some((8, 4)));
+        let J::Dict(fields) = &sized else {
+            panic!("a unit is a mapping");
+        };
+        let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "name",
+                "argv",
+                "exclusive",
+                "needs",
+                "parallelism",
+                "mem_gb"
+            ]
+        );
+        assert_eq!(sized.get("parallelism"), Some(&J::Int(8)));
+        assert_eq!(sized.get("mem_gb"), Some(&J::Int(4)));
+        let bare = unit("A", &Asks::default(), None, None);
+        assert_eq!((bare.get("parallelism"), bare.get("mem_gb")), (None, None));
+        let text = "layer_a() {\n    local part=\"${WZ_A_PART:-}\"\n}\nlayer_c() {\n    true\n}\nrun_layer A layer_a || overall=1\nrun_layer C layer_c || overall=1\n";
+        let hosted: IndexMap<String, Hosted> = ["A", "C"]
+            .into_iter()
+            .map(|lane| (lane.to_string(), Hosted::default()))
+            .collect();
+        let tables = LaneTables {
+            parted: IndexMap::from([(
+                "A".to_string(),
+                (
+                    "WZ_A_PART".to_string(),
+                    vec![
+                        "printf".to_string(),
+                        "shard-0-of-2\\nshard-1-of-2\\n".to_string(),
+                    ],
+                ),
+            )]),
+            resources: IndexMap::from([("A".to_string(), (8, 4))]),
+            ..LaneTables::default()
+        };
+        let units = plan(text, &hosted, &tables, Path::new("."), None, &[]).expect("the plan");
+        let sizes: Vec<(String, Option<J>, Option<J>)> = units
+            .iter()
+            .map(|u| {
+                (
+                    u.get("name").and_then(J::as_str).unwrap_or("").to_string(),
+                    u.get("parallelism").cloned(),
+                    u.get("mem_gb").cloned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![
+                (
+                    "A:shard-0-of-2".to_string(),
+                    Some(J::Int(8)),
+                    Some(J::Int(4))
+                ),
+                (
+                    "A:shard-1-of-2".to_string(),
+                    Some(J::Int(8)),
+                    Some(J::Int(4))
+                ),
+                ("C".to_string(), None, None),
+            ]
+        );
     }
 
     #[test]
@@ -1307,7 +1405,7 @@ mod tests {
             tools: word.clone(),
             modules: word,
         };
-        let J::Dict(fields) = unit("L", &asks, None) else {
+        let J::Dict(fields) = unit("L", &asks, None, None) else {
             panic!("a unit is a mapping");
         };
         let asked: Vec<&String> = fields[3..].iter().map(|(key, _)| key).collect();

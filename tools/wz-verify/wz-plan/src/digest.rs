@@ -1539,6 +1539,7 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
         parted: tables.parted.clone().unwrap_or(own.parted),
         tools: tables.tools.clone().unwrap_or(own.tools),
         modules: tables.modules.clone().unwrap_or(own.modules),
+        resources: own.resources,
     }
 }
 
@@ -2963,7 +2964,7 @@ impl Digester {
             let text = tree.text(&path)?.unwrap_or_default().to_string();
             // The unit runs the planner with its own argv: the modes that argv passes are its code.
             let mode: Runs = if kind == "code" {
-                let unit = runci_plan::unit(lane, &Asks::default(), part);
+                let unit = runci_plan::unit(lane, &Asks::default(), part, None);
                 let argv = match unit.get("argv") {
                     Some(J::List(words)) => words
                         .iter()
@@ -4231,8 +4232,15 @@ impl Digester {
         ]))
     }
 
-    /// `_unit`: the planner's unit for the lane (or one part of it).
-    fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
+    /// `_unit`: the planner's unit for the lane (or one part of it), given the resources the
+    /// lane's entry declares.
+    fn unit(
+        &mut self,
+        b: &Base,
+        lane: &str,
+        part: Option<&str>,
+        resources: Option<(i64, i64)>,
+    ) -> Result<J, Error> {
         if !self.asks.contains_key(commit_of(&b.tree)) {
             let doors = runci_plan::tree_doors(&b.tree).map_err(Error::Uncaught)?;
             let asks = runci_plan::lane_asks(&b.text, &runci_plan::LaneTables::planner(), &doors)
@@ -4243,7 +4251,7 @@ impl Digester {
             .get(lane)
             .cloned()
             .unwrap_or_default();
-        Ok(runci_plan::unit(lane, &asks, part))
+        Ok(runci_plan::unit(lane, &asks, part, resources))
     }
 
     /// `record`: what the digest hashes.
@@ -4288,7 +4296,7 @@ impl Digester {
         });
         let mut scripts: Vec<(&String, &String)> = a.scripts.iter().collect();
         scripts.sort();
-        let unit = self.unit(&b, &lane, part.as_deref())?;
+        let unit = self.unit(&b, &lane, part.as_deref(), entry.resources)?;
         let tools = lane_tools(&b.tree, &lane, &unit, a.scripts.keys())?;
         let spec = J::Dict(vec![
             ("lane".into(), J::s(lane.clone())),
@@ -4493,6 +4501,11 @@ impl Digester {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
         let mut planned = planner_tables(tables);
+        planned.resources = ctx
+            .decls
+            .iter()
+            .filter_map(|(lane, entry)| entry.resources.map(|r| (lane.clone(), r)))
+            .collect();
         if !judged {
             planned.parted = own_parting(&b.text, &planned.parted);
         }

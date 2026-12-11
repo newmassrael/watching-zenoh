@@ -32,6 +32,8 @@ its workers are forks of it, and share no lock a killed one could leave held.
 
     python3 scripts/lib/jobs.py --selftest
     python3 scripts/lib/jobs.py             the count this process would start
+    python3 scripts/lib/jobs.py --cores     the count by the cores alone (`cores`), for one program
+                                            that runs that many threads in the memory it sizes itself
 """
 
 from __future__ import annotations
@@ -203,17 +205,17 @@ def limits(env: Mapping[str, str] | None = None, proc_cgroup: Path = PROC_CGROUP
 
 
 def derive(asked: str | None, granted: str | None, given: Limits,
-           worker_mb: int = WORKER_MB) -> tuple[int, str, str]:
+           worker_mb: int = WORKER_MB, by_memory: bool = True) -> tuple[int, str, str]:
     """The count of `jobs`, the name of what bound it (JOBS_ENV where the caller asked, else
     MASK, QUOTA, GRANT_ENV or MEMORY), and the line `say` prints. A variable's value that is no
-    positive count is read as unset."""
-    fits = None if given.memory_mb is None else given.memory_mb // worker_mb
+    positive count is read as unset. Without `by_memory` the memory bounds nothing (`cores`)."""
+    fits = None if given.memory_mb is None or not by_memory else given.memory_mb // worker_mb
     bounds = [(given.cpus, MASK), (given.quota, QUOTA), (count(granted), GRANT_ENV), (fits, MEMORY)]
     held = [(n, name) for n, name in bounds if n is not None]
     least = min(n for n, _ in held)
     derived, bound = max(1, min(least, given.cpus)), next(name for n, name in held if n == least)
     memory = (f"memory {given.memory_mb} MB by {given.memory_from} / {worker_mb} MB a worker = {fits}"
-              if fits is not None else "memory unknown")
+              if fits is not None else "memory unknown" if by_memory else "memory not counted")
     detail = (f"bound by {bound}; cpus {given.cpus}, cpu.max {given.quota or 'none'}, "
               f"{GRANT_ENV} {count(granted) or 'none'}, {memory}")
     wanted = count(asked)
@@ -270,6 +272,21 @@ def jobs(env: Mapping[str, str] | None = None, given: Limits | None = None) -> i
         return _FIXED
     env = os.environ if env is None else env
     n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given)
+    if own:
+        say(line)
+    return n
+
+
+def cores(env: Mapping[str, str] | None = None, given: Limits | None = None) -> int:
+    """How many threads one program is given that sizes its own memory to what the run may hold (a
+    model checker's virtual machine): `jobs`'s rule with the memory left out, `WZ_JOBS` where the
+    caller asks, else the least of the CPU mask, the cgroup's quota and `BX_GRANT_CORES`. Its
+    workers share one heap, so the WORKER_MB a pool's process needs says nothing of them. Counted
+    from this process's own environment, it is said on stderr."""
+    own = env is None
+    env = os.environ if env is None else env
+    n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given,
+                             by_memory=False)
     if own:
         say(line)
     return n
@@ -463,6 +480,18 @@ def selftest() -> int:
            got == [32, 32, 4, 8, 8, 8, 8, 8, 8, 6, 8, 2, 6, 32], got)
     sources = [read("4", "6", 8)[1], read(None, "6", 8)[1], read("0", "x", 8)[1]]
     expect("each count names what bound it", sources == [JOBS_ENV, GRANT_ENV, MASK], sources)
+    # One program's threads share its memory: red if `cores` lets the memory a pool's workers
+    # need bound it, or loses a bound of the cores (the mask, the quota, the grant, WZ_JOBS).
+    starved = Limits(32, None, 1024, "MemAvailable")
+    expect("the cores of a run whose memory fits two pool workers",
+           [cores({}, starved), jobs({}, starved)] == [32, 2], [cores({}, starved), jobs({}, starved)])
+    by_core = [cores({GRANT_ENV: "8"}, starved), cores({}, Limits(32, 6, 1024, "x")), cores({}, Limits(4)),
+               cores({JOBS_ENV: "3", GRANT_ENV: "8"}, starved), cores({JOBS_ENV: "64"}, Limits(4))]
+    expect("the cores are the grant, the quota, the mask, or WZ_JOBS within the mask",
+           by_core == [8, 6, 4, 3, 4], by_core)
+    said = derive(None, "8", starved, by_memory=False)[2]
+    expect("a count by the cores says the memory was not counted",
+           "memory not counted" in said and "bound by BX_GRANT_CORES" in said, said)
     # What the run was given bounds the count: red if the memory is not read as workers of
     # WORKER_MB, a quota or a grant does not bound it, or WZ_JOBS does not override them all but
     # the mask.
@@ -644,5 +673,8 @@ if __name__ == "__main__":
     if not sys.argv[1:]:
         print(jobs())
         sys.exit(0)
-    print("usage: jobs.py --selftest | (no argument: the count)", file=sys.stderr)
+    if sys.argv[1:] == ["--cores"]:
+        print(cores())
+        sys.exit(0)
+    print("usage: jobs.py --selftest | --cores | (no argument: the count)", file=sys.stderr)
     sys.exit(2)

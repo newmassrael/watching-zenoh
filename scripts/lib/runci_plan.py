@@ -482,6 +482,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
+    "FM": ("WZ_FM_PART", ["python3", "scripts/lib/runci_plan.py", "--shard-parts", "FM"]),
     "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
                                 "--table", "scripts/lib/nondefault_test_legs.toml"]),
 }
@@ -964,9 +965,11 @@ def leg_slice(body: str, part: str) -> str:
     return "\n".join(line for n, line in enumerate(body.split("\n")) if n not in drop)
 
 
-def unit(lane: str, asks: Asks, part: str | None = None) -> dict:
+def unit(lane: str, asks: Asks, part: str | None = None, resources: tuple[int, int] | None = None) -> dict:
     """One plan line, of the whole lane or of one part of it. A requirement field is written
-    only when it names something: bx reads an absent field as nothing asked."""
+    only when it names something: bx reads an absent field as nothing asked. `resources` is the
+    lane's declared (parallelism, mem_gb) (`lane_decl`, `resources`), which bx grants the unit;
+    absent, bx gives it its defaults and what it learned."""
     argv = ["python3", "scripts/lib/runci_plan.py", "--layer", lane]
     if part is not None:
         argv += ["--part", part]
@@ -978,7 +981,44 @@ def unit(lane: str, asks: Asks, part: str | None = None) -> dict:
     for key in ("needs", "packages", "capabilities", "tools", "modules"):
         if getattr(asks, key):
             u[key] = list(getattr(asks, key))
+    if resources is not None:
+        u["parallelism"], u["mem_gb"] = resources
     return u
+
+
+def lane_resources(decl: str) -> dict[str, tuple[int, int]]:
+    """The (parallelism, mem_gb) each lane of the declaration text `decl` declares; a lane whose
+    entry does not read declares none."""
+    entries, _ = lane_decl.parse(decl)
+    return {e.id: e.resources for e in entries if e.resources is not None}
+
+
+#: The flag of this module that lists a sharded lane's parts (`PARTED_LANES`).
+SHARD_PARTS_FLAG = "--shard-parts"
+
+
+def shard_parts(decl: str, lane: str) -> list[str]:
+    """The parts of `lane`, cut into the shards its entry of the declaration text `decl` declares
+    (`lane_decl`, `shards`): `shard-K-of-N` for K from 0. ValueError for a lane whose entry does
+    not read or declares no shards."""
+    entries, _ = lane_decl.parse(decl)
+    entry = next((e for e in entries if e.id == lane), None)
+    if entry is None:
+        raise ValueError(f"lane {lane} has no entry of {lane_decl.DECL_PATH} that reads")
+    if entry.shards is None:
+        raise ValueError(f"lane {lane} declares no shards in {lane_decl.DECL_PATH}")
+    return [f"shard-{k}-of-{entry.shards}" for k in range(entry.shards)]
+
+
+def shard_findings(entries: list, parted: dict[str, tuple[str, list[str]]]) -> list[str]:
+    """Each lane whose declared shards no unit would carry: one that declares `shards` and is not
+    listed by `SHARD_PARTS_FLAG` in `parted`, and one so listed that declares none."""
+    sharded = {e.id for e in entries if e.shards is not None}
+    listed = {lane for lane, (_, argv) in parted.items() if argv[-2:] == [SHARD_PARTS_FLAG, lane]}
+    return ([f"SHARDS lane {lane} declares shards in {lane_decl.DECL_PATH} and no lister in PARTED_LANES "
+             f"lists them ({SHARD_PARTS_FLAG} {lane})" for lane in sorted(sharded - listed)]
+            + [f"SHARDS lane {lane} is listed by {SHARD_PARTS_FLAG} and declares no shards in "
+               f"{lane_decl.DECL_PATH}" for lane in sorted(listed - sharded)])
 
 
 def plan(
@@ -993,6 +1033,7 @@ def plan(
     *,
     doors: list,
     modules_by_lane: dict[str, list[str]] | None = None,
+    resources_by_lane: dict[str, tuple[int, int]] | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
@@ -1002,7 +1043,9 @@ def plan(
     above. `parts` holds
     the parts a caller already read (`read_parts`) for a lane of `parted`, which its lister then
     does not list again. `doors` are the network doors of the tree `text` is read from
-    (`tree_doors`, `doors_from`): no default, since a checkout's would plan another tree's lanes."""
+    (`tree_doors`, `doors_from`): no default, since a checkout's would plan another tree's lanes.
+    `resources_by_lane` is what the tree's declaration gives each lane's units (`lane_resources`);
+    none when it is not given."""
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
@@ -1035,9 +1078,9 @@ def plan(
         if i in parted:
             listed = (parts or {}).get(i)
             listed = read_parts(i, parted[i][1]) if listed is None else listed
-            units += [unit(i, asks[i], part) for part in listed]
+            units += [unit(i, asks[i], part, (resources_by_lane or {}).get(i)) for part in listed]
         else:
-            units.append(unit(i, asks[i]))
+            units.append(unit(i, asks[i], None, (resources_by_lane or {}).get(i)))
     unnamed = [u["name"] for u in units
                if len(u["name"]) > UNIT_NAME_MAX or not UNIT_NAME.fullmatch(u["name"])]
     if unnamed:
@@ -1619,8 +1662,62 @@ def selftest() -> int:
     assert "scripts/lib/runci_plan.py --check --tree ':'" in hooks[".githooks/pre-commit"]
     assert "scripts/lib/runci_plan.py --check --tree \"" in hooks[".githooks/pre-push"]
     cases += 1
+    cases += _selftest_resources_and_shards(table, hosted)
     print(f"runci_plan selftest: {cases} cases pass")
     return 0
+
+
+def _selftest_resources_and_shards(table: str, hosted: dict[str, Hosted]) -> int:
+    """The declared resources and shards of a lane, as the plan and `--check` read them; the
+    number of cases. `table` is a dispatch table of lanes A and C1, `hosted` their jobs."""
+    cases = 0
+    decl = ('schema = "wz-lanes/6"\n\n'
+            '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\nresources = { parallelism = 8, mem_gb = 4 }\n'
+            'shards = 3\n\n'
+            '[[lane]]\nid = "C1"\nfn = "layer_c1_y"\nclass = "D"\n')
+    # Red if the declared resources are dropped, or a lane that declares none is given any.
+    assert lane_resources(decl) == {"A": (8, 4)}, lane_resources(decl)
+    assert lane_resources("not a declaration") == {}
+    cases += 1
+    # Red if the plan line loses either, writes them under other names than bx reads
+    # (`parallelism`, `mem_gb`), or writes them for a lane that declares none.
+    sized = unit("A", Asks(needs=["gh"]), "shard-1-of-3", (8, 4))
+    assert sized == {"name": "A:shard-1-of-3",
+                     "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "A", "--part", "shard-1-of-3"],
+                     "exclusive": [EXCLUSIVE], "needs": ["gh"], "parallelism": 8, "mem_gb": 4}, sized
+    assert "parallelism" not in unit("A", Asks()) and "mem_gb" not in unit("A", Asks()), unit("A", Asks())
+    cases += 1
+    parted_a = {"A": ("WZ_A_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "A"])}
+    shard_table = table.replace("layer_a_x() {\n", 'layer_a_x() {\n    local part="${WZ_A_PART:-}"\n')
+    units = plan(shard_table, None, hosted, {}, {}, parted_a, {"A": shard_parts(decl, "A")}, tools_by_lane={},
+                 modules_by_lane={}, doors=(), resources_by_lane=lane_resources(decl))
+    # Red if a part of a sized lane is not given the lane's resources, or another lane is.
+    assert [(u["name"], u.get("parallelism"), u.get("mem_gb")) for u in units] == [
+        ("A:shard-0-of-3", 8, 4), ("A:shard-1-of-3", 8, 4), ("A:shard-2-of-3", 8, 4), ("C1", None, None)], units
+    cases += 1
+    # Red if the shards are not counted from 0 to N - 1, or a lane with no shards or no entry is
+    # listed instead of refused (its units would run the lane whole, each of them).
+    assert shard_parts(decl, "A") == ["shard-0-of-3", "shard-1-of-3", "shard-2-of-3"], shard_parts(decl, "A")
+    for lane in ("C1", "Gone"):
+        try:
+            shard_parts(decl, lane)
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"lane {lane} was listed shards it does not declare")
+    entries, _ = lane_decl.parse(decl)
+    # Red if a lane's declared shards may go without a lister, or a shard lister without shards.
+    assert shard_findings(entries, parted_a) == [], shard_findings(entries, parted_a)
+    unlisted = shard_findings(entries, {})
+    assert len(unlisted) == 1 and unlisted[0].startswith("SHARDS lane A declares shards"), unlisted
+    parted_c1 = {**parted_a, "C1": ("WZ_C1_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "C1"])}
+    unsharded = shard_findings(entries, parted_c1)
+    assert len(unsharded) == 1 and unsharded[0].startswith("SHARDS lane C1 is listed"), unsharded
+    cases += 1
+    # Red if Layer FM is not listed by its declared shards, under the key its function reads.
+    assert PARTED_LANES["FM"] == ("WZ_FM_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "FM"])
+    cases += 1
+    return cases
 
 
 def tier_findings(units: list[dict], entries: list[lane_decl.LaneDecl]
@@ -1658,14 +1755,15 @@ def check_texts(
     commands, packages, parted, tools, modules = tables if tables is not None else (None,) * 5
     try:
         units = plan(runci, only, hosted, commands, packages, parted, parts, tools, doors=doors,
-                     modules_by_lane=modules)
+                     modules_by_lane=modules, resources_by_lane=lane_resources(decl))
     except ValueError as e:
         return 1, [str(e)], ""
+    entries, _ = lane_decl.parse(decl)
     findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
     findings += asked_tool_findings(units, bx)
+    findings += shard_findings(entries, PARTED_LANES if parted is None else parted)
     if findings:
         return 1, [f"FAIL -- {line}" for line in findings], ""
-    entries, _ = lane_decl.parse(decl)
     found, counts = tier_findings(units, entries)
     if found:
         return 1, [*found, f"FAIL -- {len(found)} lane(s) of no tier"], ""
@@ -1759,6 +1857,8 @@ def main() -> int:
     ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
     ap.add_argument("--scope-parts", metavar="TABLE",
                     help="print the scope names of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
+    ap.add_argument(SHARD_PARTS_FLAG, metavar="LANE", dest="shard_parts",
+                    help="print the shards a lane's entry of lanes.toml declares, one per line (its lister in PARTED_LANES)")
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
@@ -1777,6 +1877,16 @@ def main() -> int:
             names = scope_parts(Path(args.scope_parts).read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             print(f"runci_plan: {args.scope_parts}: {e}", file=sys.stderr)
+            return 2
+        for name in names:
+            print(name)
+        return 0
+    if args.shard_parts is not None:
+        decl = Path(lane_decl.DECL_PATH)
+        try:
+            names = shard_parts(decl.read_text(encoding="utf-8"), args.shard_parts)
+        except (OSError, ValueError) as e:
+            print(f"runci_plan: {e}", file=sys.stderr)
             return 2
         for name in names:
             print(name)
@@ -1821,8 +1931,10 @@ def main() -> int:
     if args.layer is not None:
         return run_lane(args.layer, hosted, args.part, args.tests)
     only = [o for o in args.only.split(",") if o] if args.only is not None else None
+    decl = Path(lane_decl.DECL_PATH)
     try:
-        units = plan(RUNCI.read_text(encoding="utf-8"), only, hosted, doors=checkout_doors())
+        units = plan(RUNCI.read_text(encoding="utf-8"), only, hosted, doors=checkout_doors(),
+                     resources_by_lane=lane_resources(decl.read_text(encoding="utf-8") if decl.is_file() else ""))
     except ValueError as e:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2

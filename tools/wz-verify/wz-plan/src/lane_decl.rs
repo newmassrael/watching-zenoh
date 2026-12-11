@@ -11,7 +11,7 @@ use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
 /// Every schema word of the declaration, oldest first, and the keys each one added.
-const ADDED: [(&str, &[&str]); 5] = [
+const ADDED: [(&str, &[&str]); 6] = [
     (
         "wz-lanes/1",
         &[
@@ -22,6 +22,7 @@ const ADDED: [(&str, &[&str]); 5] = [
     ("wz-lanes/3", &["sample", "sample_reason"]),
     ("wz-lanes/4", &["cadence"]),
     ("wz-lanes/5", &["cadence_reason"]),
+    ("wz-lanes/6", &["resources", "shards"]),
 ];
 pub const SCHEMA: &str = ADDED[ADDED.len() - 1].0;
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
@@ -42,6 +43,11 @@ pub const NONDET: [&str; 5] = [
 pub const DEFAULT_SAMPLE: (i64, i64) = (5, 5);
 /// The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
 pub const MAX_SAMPLE_RUNS: i64 = 60;
+/// The most processes and GiB one unit may ask: a whole machine of the fleet's largest.
+pub const MAX_PARALLELISM: i64 = 64;
+pub const MAX_MEM_GB: i64 = 128;
+/// The most shards a lane may be cut into.
+pub const MAX_SHARDS: i64 = 32;
 
 /// `lane_decl._rules`: the keys, the cadences and whether a nightly lane must say why, of the
 /// schema word `schema`; the newest word's for a word this reader does not know.
@@ -79,6 +85,10 @@ pub struct LaneDecl {
     pub cadence: String,
     /// Why no change run can judge a nightly lane; "" for any other.
     pub cadence_reason: String,
+    /// (parallelism, mem_gb) as the entry declares them; None when it declares none.
+    pub resources: Option<(i64, i64)>,
+    /// The count of shards the entry declares; None when it declares none.
+    pub shards: Option<i64>,
 }
 
 /// `lane_decl.sample_rule`: the sample an S lane is judged by, what it declares or
@@ -100,6 +110,24 @@ fn sample_pair(value: &J) -> Option<(i64, i64)> {
         _ => None,
     };
     Some((int("runs")?, int("passes")?))
+}
+
+/// `lane_decl._resources`: `{ parallelism = <n>, mem_gb = <n> }` and nothing else, each a count
+/// in its bound, as (parallelism, mem_gb).
+fn resources_pair(value: &J) -> Option<(i64, i64)> {
+    let J::Dict(items) = value else {
+        return None;
+    };
+    if items.len() != 2 {
+        return None;
+    }
+    let int = |key: &str| match value.get(key) {
+        Some(J::Int(n)) => Some(*n),
+        _ => None,
+    };
+    let (parallelism, mem_gb) = (int("parallelism")?, int("mem_gb")?);
+    ((1..=MAX_PARALLELISM).contains(&parallelism) && (1..=MAX_MEM_GB).contains(&mem_gb))
+        .then_some((parallelism, mem_gb))
 }
 
 const HEADER_KEY: &str = r#"[A-Za-z0-9_-]+|'[^'\n]*'|"[^"\\\n]*""#;
@@ -640,6 +668,24 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
                 }
             },
         };
+        let resources = match get("resources") {
+            None => None,
+            Some(v) => {
+                let pair = resources_pair(v);
+                if pair.is_none() {
+                    bad = true;
+                }
+                pair
+            }
+        };
+        let shards = match get("shards") {
+            None => None,
+            Some(J::Int(n)) if (2..=MAX_SHARDS).contains(n) => Some(*n),
+            Some(_) => {
+                bad = true;
+                None
+            }
+        };
         if seen.contains(&lane) {
             findings.push(format!("DUPLICATE {DECL_PATH}: lane {lane}"));
             continue;
@@ -663,6 +709,8 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             sample_reason,
             cadence,
             cadence_reason,
+            resources,
+            shards,
         });
     }
     (out, findings)
@@ -670,6 +718,7 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
 
 /// `lane_decl.canonical`: the entry as a lane's key holds it. The tier and the cadence are left
 /// out: they say when a lane runs, not what it judges. So is the sample: an S lane's receipts are never reused.
+/// So are the resources, which the lane's unit holds, and the shards, each a unit of its own name.
 pub fn canonical(entry: &LaneDecl) -> J {
     J::Dict(vec![
         ("id".into(), J::s(&entry.id)),
@@ -719,10 +768,10 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/5\"\n\n",
+        "schema = \"wz-lanes/6\"\n\n",
         "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
-        "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
+        "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\nresources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n\n",
         "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
         "sample = { runs = 5, passes = 5 }\ncadence = \"nightly\"\ncadence_reason = \"one run is 5 h (run 1)\"\n",
     );
@@ -775,7 +824,38 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/4\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/4\""), "FIELD"),
+            (
+                GOOD.replace("mem_gb = 8 }", "mem_gb = 8, disk_gb = 1 }"),
+                "FIELD",
+            ),
+            (GOOD.replace("parallelism = 8, ", ""), "FIELD"),
+            (GOOD.replace("parallelism = 8", "parallelism = 0"), "FIELD"),
+            (
+                GOOD.replace("mem_gb = 8", &format!("mem_gb = {}", MAX_MEM_GB + 1)),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "parallelism = 8",
+                    &format!("parallelism = {}", MAX_PARALLELISM + 1),
+                ),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "resources = { parallelism = 8, mem_gb = 8 }",
+                    "resources = 8",
+                ),
+                "FIELD",
+            ),
+            (GOOD.replace("shards = 3", "shards = 1"), "FIELD"),
+            (
+                GOOD.replace("shards = 3", &format!("shards = {}", MAX_SHARDS + 1)),
+                "FIELD",
+            ),
+            (GOOD.replace("shards = 3", "shards = \"3\""), "FIELD"),
+            (GOOD.replace("shards = 3", "shards = true"), "FIELD"),
             (
                 GOOD.replace("cadence_reason = \"one run is 5 h (run 1)\"\n", ""),
                 "FIELD",
@@ -888,6 +968,19 @@ mod tests {
         let mut unexplained = entries[2].clone();
         unexplained.cadence_reason = String::new();
         assert_eq!(canonical(&entries[2]), canonical(&unexplained));
+        // Red if the declared resources or shards are dropped, or an entry that declares none
+        // is given any.
+        let sized: Vec<(Option<(i64, i64)>, Option<i64>)> =
+            entries.iter().map(|e| (e.resources, e.shards)).collect();
+        assert_eq!(
+            sized,
+            vec![(None, None), (Some((8, 8)), Some(3)), (None, None)]
+        );
+        // Red if `canonical` puts either in the key.
+        let mut whole = entries[1].clone();
+        whole.resources = None;
+        whole.shards = None;
+        assert_eq!(canonical(&entries[1]), canonical(&whole));
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]
@@ -905,12 +998,16 @@ mod tests {
     #[test]
     fn lane_decl_reads_an_older_word_by_its_own_rules() {
         let old4 = GOOD
-            .replace("\"wz-lanes/5\"", "\"wz-lanes/4\"")
-            .replace("cadence_reason = \"one run is 5 h (run 1)\"\n", "");
+            .replace("\"wz-lanes/6\"", "\"wz-lanes/4\"")
+            .replace("cadence_reason = \"one run is 5 h (run 1)\"\n", "")
+            .replace(
+                "resources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n",
+                "",
+            );
         let (past, found) = parse(&old4);
         assert_eq!(
             found,
-            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/6"]
         );
         assert_eq!(ids(&old4), vec!["C1", "E", "M"]);
         assert_eq!(past[2].cadence, "nightly");
@@ -949,12 +1046,26 @@ mod tests {
         assert_eq!(read, vec![("C1", "", "push"), ("M", "", "push")]);
         assert_eq!(found.len(), 1);
         // A word this reader does not know is read by the newest rules, and refused.
-        let (got, found) = parse(&GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/9\""));
+        let (got, found) = parse(&GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/9\""));
         assert_eq!(got.len(), 3);
         assert_eq!(
             found,
-            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/6"]
         );
+        // Red if a wz-lanes/5 tree is read by the newest rules: its lane E would be given keys
+        // that word never had.
+        let old5 = GOOD.replace("\"wz-lanes/6\"", "\"wz-lanes/5\"");
+        let (_, found) = parse(&old5);
+        assert_eq!(ids(&old5), vec!["C1", "M"]);
+        assert!(
+            found.contains(&"FIELD scripts/lib/lanes.toml: lane E".to_string()),
+            "{found:?}"
+        );
+        let bare5 = old5.replace(
+            "resources = { parallelism = 8, mem_gb = 8 }\nshards = 3\n",
+            "",
+        );
+        assert_eq!(ids(&bare5), vec!["C1", "E", "M"]);
     }
 
     /// The legs a tree from before the row tables names are a shell `LEGS=( ... )` table. Red

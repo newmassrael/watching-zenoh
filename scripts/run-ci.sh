@@ -6510,7 +6510,16 @@ layer_c1mc_model_checked_sessions() {
 # Hosted, once a night (nightly.yml, `formal-models`). `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
 # (0 <= K < N), as each job of the matrix sets, takes the parts in rounds of N, the K-th of each
 # round counted forward in even rounds and back in odd ones, so the N jobs take every run once and
-# each takes one of every N from the heaviest down. The judge weighs every run that ends in a
+# each takes one of every N from the heaviest down. A unit of the fleet names the same shard as its
+# part, `WZ_FM_PART=shard-K-of-N`, one of the shards the lane's entry of scripts/lib/lanes.toml
+# declares (`runci_plan.py --shard-parts FM`), and is granted the cores and memory that entry's
+# `resources` say.
+#
+# THE WORKERS AND THE OUTPUT. TLC is given as many workers as the run has cores (`jobs.py --cores`:
+# `WZ_JOBS`, else the CPU mask, the cgroup's quota and bx's grant), not the judge's `auto`, which
+# reads no grant bx makes by weight. The judge prints a line as each run of TLC starts and each line
+# in which TLC says how far its search has gone; the lane passes them on as they come, so a long
+# search is never a silent one, and keeps a copy to read the count of runs of each call from. The judge weighs every run that ends in a
 # violation as one, though some search the whole graph to find theirs, and deals those by the order
 # of their names; a plan of N parts put docs/formal/conn-events' together in one job, which ran out
 # of its 60 minutes (runs 48069693628 and 48298372495).
@@ -6524,13 +6533,32 @@ layer_fm_formal_models() {
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
     local bin manifest name fm_parts=120 fm_shards="${WZ_FM_SHARDS:-1}" fm_shard="${WZ_FM_SHARD:-0}"
+    local fm_unit_part="${WZ_FM_PART:-}" fm_workers
+    if [[ -n "$fm_unit_part" ]]; then
+        if [[ -n "${WZ_FM_SHARD:-}${WZ_FM_SHARDS:-}" ]]; then
+            echo "Layer FM FAIL: WZ_FM_PART ($fm_unit_part) and WZ_FM_SHARD/WZ_FM_SHARDS both name the" \
+                "shard to run" >&2
+            return 1
+        fi
+        if [[ ! "$fm_unit_part" =~ ^shard-(0|[1-9][0-9]*)-of-([1-9][0-9]*)$ ]]; then
+            echo "Layer FM FAIL: WZ_FM_PART=$fm_unit_part is no part of the lane, which is shard-K-of-N" >&2
+            return 1
+        fi
+        fm_shard="${BASH_REMATCH[1]}"
+        fm_shards="${BASH_REMATCH[2]}"
+    fi
     if ! [[ "$fm_shards" =~ ^[1-9][0-9]*$ && "$fm_shard" =~ ^[0-9]+$ ]] ||
         (( fm_shard >= fm_shards || fm_parts % fm_shards != 0 )); then
-        echo "Layer FM FAIL: WZ_FM_SHARD=$fm_shard is no shard of WZ_FM_SHARDS=$fm_shards, a count that" \
-            "divides the $fm_parts parts of each manifest's plan" >&2
+        echo "Layer FM FAIL: shard $fm_shard of $fm_shards (WZ_FM_PART, or WZ_FM_SHARD of WZ_FM_SHARDS) is" \
+            "no shard of a count that divides the $fm_parts parts of each manifest's plan" >&2
         return 1
     fi
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+    if ! fm_workers="$(python3 scripts/lib/jobs.py --cores)"; then
+        echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
+        return 1
+    fi
+    echo "Layer FM: shard $fm_shard of $fm_shards, TLC given $fm_workers worker(s)"
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
     # with the TLC the judge installed (formal_tools.py reads the same place). Exit 2 is "a tool is
     # missing", read as 15 is below.
@@ -6550,6 +6578,7 @@ layer_fm_formal_models() {
     # part checks alike.
     _fm_models() {
         local manifest="$1" fm_round fm_part fm_out fm_runs fm_started rc fm_failed=0
+        local -a fm_status
         fm_out="$(_runci_lane_mktemp)" || return 1
         for ((fm_round = 0; fm_round < fm_parts / fm_shards; fm_round++)); do
             if (( fm_round % 2 == 0 )); then
@@ -6558,13 +6587,19 @@ layer_fm_formal_models() {
                 fm_part=$(( (fm_round + 1) * fm_shards - fm_shard ))
             fi
             fm_started=$SECONDS
-            rc=0
-            "$bin" formal models --manifest "$manifest" --shard "$fm_part/$fm_parts" >"$fm_out" 2>&1 || rc=$?
+            "$bin" formal models --manifest "$manifest" --shard "$fm_part/$fm_parts" --workers "$fm_workers" \
+                2>&1 | tee "$fm_out"
+            fm_status=("${PIPESTATUS[@]}")
+            rc="${fm_status[0]}"
+            if [[ "${fm_status[1]}" != 0 ]]; then
+                echo "Layer FM FAIL: $manifest part $fm_part of $fm_parts: its output could not be kept" \
+                    "in $fm_out (tee exit ${fm_status[1]})" >&2
+                return 1
+            fi
             fm_runs="$(sed -n "s|^shard $fm_part of $fm_parts, \([0-9]*\) run(s)\$|\1|p" "$fm_out")"
             if [[ "$rc" == 0 && "$fm_runs" == 0 ]]; then
                 break
             fi
-            cat "$fm_out"
             echo "Layer FM: $manifest part $fm_part of $fm_parts, ${fm_runs:-?} run(s), $(( SECONDS - fm_started ))s"
             case $rc in
                 0) ;;

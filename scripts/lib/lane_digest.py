@@ -5017,7 +5017,9 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
         kept = _kept("decls", (decl,))
         try:
             _DECLS[decl] = {e[0]: lane_decl.LaneDecl(e[0], e[1], e[2], e[3], tuple(e[4]), tuple(e[5]), tuple(e[6]), e[7],
-                                                      e[8], None if e[9] is None else (e[9][0], e[9][1]), e[10])
+                                                      e[8], None if e[9] is None else (e[9][0], e[9][1]), e[10],
+                                                      e[11], e[12], None if e[13] is None else (e[13][0], e[13][1]),
+                                                      e[14])
                             for e in kept}
         except (KeyError, TypeError, ValueError, IndexError):
             entries, _findings = lane_decl.parse(decl)
@@ -7077,7 +7079,9 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
     if ctx.tree.tree not in _ASKS:
         _ASKS[ctx.tree.tree] = runci_plan.planner_asks(ctx.text, doors=_doors(ctx))
-    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
+    entry = ctx.decls.get(lane)
+    return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part,
+                           None if entry is None else entry.resources)
 
 
 class _Record(dict):
@@ -7365,7 +7369,9 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
                                     tables.get("packages"), parted, listed, tables.get("tools"),
-                                    doors=_doors(ctx), modules_by_lane=tables.get("modules"))
+                                    doors=_doors(ctx), modules_by_lane=tables.get("modules"),
+                                    resources_by_lane={lane: e.resources for lane, e in ctx.decls.items()
+                                                       if e.resources is not None})
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -8394,7 +8400,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/5"
+_DECL_FIXTURE = """schema = "wz-lanes/6"
 
 [[lane]]
 id = "C"
