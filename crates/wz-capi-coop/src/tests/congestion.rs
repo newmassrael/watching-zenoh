@@ -3567,8 +3567,9 @@ mod stalled_link {
                 "a put by options is told"
             );
             // Where a droppable put is passed over at the face the blocking put waits on after
-            // its take of the session (each face keeping its own send place, or every face under
-            // the session's one lock), the put takes the session, which is free, and that take
+            // its take of the session (each face keeping its own send place, every face under the
+            // session's send lock, or every face under the session's one lock), the put takes the
+            // session, which is free, and that take
             // answers a bare put the session's own subscriber wants not plain; its caller's put by
             // options is then the one dropped at that face. Where the dial role's face alone is
             // passed over before any take, the bare put is dropped there and answered once.
@@ -3576,7 +3577,7 @@ mod stalled_link {
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(any(wz_face_places, wz_one_lock))
+                    cfg!(any(wz_face_places, wz_send_lock, wz_one_lock))
                 ),
                 "a declared publisher's bare put is told"
             );
