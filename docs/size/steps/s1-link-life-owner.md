@@ -467,10 +467,10 @@ What of 8.9's S1R-4 and S1R-5 rows the code bears out, and what it does not:
    role's face opened or, with `listen`, settled with no link.
 2. `open_links` keeps its two takes of the lock up to `rest_or_require`, lets the lock go, and
    looks at the dial role's face with `LookOf::Open` and a `LinkTurn::unset()` of its own,
-   holding the read slot it holds now. A look that ended the session (`turn.ended`) and the read
-   loop after it end the open by one body, `Session::open_ended(partial)`: why the session ended
-   (`ended_by`) as the open's refusal (`dial_refusal`), `OpenError::NoEndpoint` where none was
-   kept.
+   holding the read slot it holds now. A look that ended the session (`turn.ended`) and a read
+   of the loop after it that found it ended set one flag, and the open reads why once after the
+   loop: why the session ended (`ended_by`) as the open's refusal (`dial_refusal`),
+   `OpenError::NoEndpoint` where none was kept.
 3. Deleted: the open's `DirectIo`, its `placing` and `lost_joined` locals, its calls of
    `dial_answered_between_steps` and `after_look`, its settled reading and its `arm_life`; the
    loop's own mapping of `ended_by`; `after_look` as a body of its own (one caller left, inlined).
@@ -500,6 +500,12 @@ refusal and leaves the session closed (red where the open maps no `turn.ended` a
 Estimate: 300 to 800 B in each image (the open's copy of the look about 150 to 350, the look's
 four reaches 100 to 300, `face_pass`'s call where it is a body 20 to 60). The 1,500 to 3,000 B
 of 8.9 counted the pass's own bodies, which hold no copy (above).
+
+Measured at `6f784c65fd` against `40ec2df858` (`scripts/size-verdict.sh`): nostd -48 B, pdef
+-340 B, api -235 B. By body, pdef: `open_links` -317, `face_pass` -191 (its body gone, `pump`
++61 where the walk holds its lines), `after_look` -79 and `settled_without_link` -40 (inlined
+into their one caller), `Session::look` +206 (what the open's look and the one reach add to it).
+The look's growth is what keeps the step below its estimate in the images with `listen`.
 
 #### S1R-5: a face's next look is read once, as its row's due
 
