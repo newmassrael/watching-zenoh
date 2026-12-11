@@ -5496,8 +5496,14 @@ def _units(ctx: Ctx, lane: str) -> list[formal_units.Unit]:
     action = runci_plan.PRODUCT_PARTED[lane]
     if action != formal_units.PRODUCT_ACTION:
         raise DigestError(f"lane {lane}: no reader here of the product of action {action}")
+    root, commit = Path(ctx.tree.root), ctx.tree.commit
     try:
-        return formal_units.units_at(Path(ctx.tree.root), ctx.tree.commit)
+        # Listed by this module's git, which reads the objects of a plan's own commits.
+        listed = git(root, "ls-tree", "--full-tree", commit, "--", *formal_units.PRODUCT_INPUTS)
+    except GitError as err:
+        raise DigestError(f"lane {lane} at {commit[:12]}: its units: {err}") from err
+    try:
+        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"))
     except formal_units.Refused as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: its units: {err}") from err
 

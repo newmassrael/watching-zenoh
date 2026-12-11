@@ -310,10 +310,11 @@ def _git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
 
 
-def units_at(root: Path, commit: str) -> list[Unit]:
+def units_at(root: Path, commit: str, key: str | None = None) -> list[Unit]:
     """The units of `commit` of the repository at `root`, from its product (`LAY`), once a
-    process for each product (`product_key`)."""
-    key = product_key(root, commit)
+    process for each product: `key`, its `product_key` as a caller's git lists it (one that
+    reads objects of its own, as a plan of a changed tree does), else as this module's does."""
+    key = product_key(root, commit) if key is None else key
     if key not in _AT:
         with tempfile.TemporaryDirectory(prefix="wz-formal-units-") as tmp:
             laid = LAY(Path(root), commit, Path(tmp))
@@ -549,6 +550,9 @@ def selftest() -> int:
             got = [units_at(here, c) for c in (first, elsewhere, model, model)]
             expect("a product is laid once for every commit that shares it",
                    all(g == units for g in got) and laid == [first, model], laid)
+            # Red if a caller's own listing of a commit git here cannot read is not taken.
+            expect("a key the caller lists names the product",
+                   units_at(here, "e" * 40, product_key(here, model)) == units and laid == [first, model], laid)
             expect("a model moves the product's name, a file elsewhere does not",
                    product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
             LAY = lambda at, c, into: into / "none"  # noqa: E731
