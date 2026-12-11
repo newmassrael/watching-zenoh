@@ -1068,6 +1068,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # rest is the table's private `grows` field and the claim's room.
                 "growing-chains",
                 "declare-interest",
+                # `keyexpr-declare-on-use` keeps what a link under `on-use` was told. What it gates
+                # in public is METHODS under a simple cfg: `LinkKeys::declares_on_use`,
+                # `was_told`, `note_told` and `retracts`, and
+                # `SessionLinkActions::declares_on_use`.
+                "keyexpr-declare-on-use",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's
                 # count, `LinkTx::lost_frames`, and the session's reading of it at a link,
