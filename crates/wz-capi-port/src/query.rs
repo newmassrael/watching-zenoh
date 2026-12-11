@@ -16,8 +16,10 @@
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
-use wz_session_core::query_sink::QueryRef;
+use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_sink::ReplyRef;
+
+use crate::SessionApi;
 
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
 /// the same reason; what an ABI's object of the queryable keeps is its row ([`crate::EntityRow`]).
@@ -28,6 +30,26 @@ pub type QblId = wz_session_core::wire_id::EntityId;
 /// callback ([`crate::SessionApi::keep_query`]), by the row the keep answers. The session's
 /// tables name it, so a callback set types its queryable's callback by it.
 pub use wz_session_core::query_sink::{QueryRow, CALL_ROWS};
+
+/// Answer the query `row` names on `engine` as the queryable declared under `queryable`
+/// ([`SessionApi::answer_query`]): each answer `write` writes, a sample, a delete and an error
+/// alike, names the session's zid and that id in its Response's responder extension, as zenoh's
+/// queryable names itself (`zenoh/src/api/queryable.rs` @ `eid: self.eid,`, for an error
+/// `zenoh/src/api/builders/reply.rs` @ `eid: self.query.eid,`). A querier reads it back as the
+/// reply's replier.
+pub fn answer_as<E: SessionApi + ?Sized>(
+    engine: &E,
+    row: QueryRow,
+    query_key: &str,
+    queryable: QblId,
+    write: &mut dyn FnMut(&mut dyn ReplyOut),
+) -> Result<(), ReplyError> {
+    let zid = engine.session_zid();
+    engine.answer_query(row, query_key, &mut |out| {
+        out.with_responder(zid.as_slice(), queryable);
+        write(out);
+    })
+}
 
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the
 /// queryable's row and called through a shared borrow with the query and its row, by which the

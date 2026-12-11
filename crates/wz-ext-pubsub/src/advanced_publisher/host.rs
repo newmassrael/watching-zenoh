@@ -112,7 +112,9 @@ impl<H: EngineHolder> Drop for PublisherEntities<H> {
 
 /// The cache's queryable on `keyexpr`, answering out of `store`. INCOMPLETE, which is upstream's
 /// default and the only honest answer a bounded ring can give, and kept in a row for history
-/// caches where the engine keeps any.
+/// caches where the engine keeps any. Every reply names the queryable, as the reference library's
+/// cache answers through the queryable it declared (`zenoh-ext/src/advanced_cache.rs` @
+/// `.declare_queryable(&queryable_key_expr)`).
 fn declare_cache_queryable<H>(
     engine: &H,
     keyexpr: &str,
@@ -128,10 +130,13 @@ where
     let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
     let reach = H::downgrade(engine);
     let sink = QueryableSink::shared(
-        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+        move |query: &QueryRef<'_>, row: QueryRow, queryable: wz_capi_port::QblId| {
             // An engine that is gone answers nothing.
             if let Some(engine) = H::upgrade(&reach) {
-                let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
+                let _ =
+                    wz_capi_port::answer_as(&*engine, row, query.keyexpr, queryable, &mut |out| {
+                        answer(query, out)
+                    });
             }
         },
     );
