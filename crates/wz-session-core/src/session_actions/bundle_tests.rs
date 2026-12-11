@@ -12426,7 +12426,7 @@ mod handshake_axes {
     }
 }
 
-/// A frame sent whole through one call of a link's lender (`PlaceLend`'s `send_whole`): written in
+/// A frame sent whole through one call of a link's lender (`LinkLend`'s `send_whole`): written in
 /// the slot its link lends with its room and handed over in the same call, nothing recorded.
 #[cfg(all(
     feature = "codec-push",
@@ -12450,7 +12450,7 @@ mod sent_whole_lend {
     use crate::reliability::Reliability;
     use crate::send_place::{BatchLend, WholeFrame};
     use crate::session_init_params::TxQueueConf;
-    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkWire, PlaceLend};
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
     use crate::tx_deadline::PushDeadline;
 
     /// A link with room whose one slot of `width` bytes it lends with its room where `lends` is
@@ -12557,7 +12557,7 @@ mod sent_whole_lend {
     /// of the bytes `frame` was handed, where it was called.
     fn send(
         link: &Arc<Lender>,
-        lend: &mut PlaceLend,
+        lend: &mut LinkLend,
         want: usize,
         mut frame: impl FnMut(&mut [u8]) -> Result<usize, CodecError>,
     ) -> (WholeFrame, Option<usize>) {
@@ -12596,7 +12596,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_leaves_from_the_slot_lent_with_its_room() {
         let link = Lender::new(64, true);
-        let mut lend = PlaceLend::new();
+        let mut lend = LinkLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
         assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
         assert_eq!(handed, Some(8), "the slot held to the ask");
@@ -12611,7 +12611,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_with_no_slot_lent_is_claimed() {
         let link = Lender::new(64, false);
-        let mut lend = PlaceLend::new();
+        let mut lend = LinkLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
         assert_eq!(answer, WholeFrame::Claim { room_asked: true });
         assert_eq!(handed, None);
@@ -12624,7 +12624,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_not_written_gives_its_slot_back() {
         let link = Lender::new(2, true);
-        let mut lend = PlaceLend::new();
+        let mut lend = LinkLend::new();
         assert_eq!(send(&link, &mut lend, 8, four).0, WholeFrame::Past);
         let link_refusing = Lender::new(64, true);
         assert_eq!(
@@ -12643,8 +12643,8 @@ mod sent_whole_lend {
 }
 
 /// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room and
-/// recorded on the link, written through the link at each write, committed whole, and lost where
-/// the link no longer records it.
+/// recorded on the link, written where it lies, committed whole, and lost where the link no longer
+/// records it.
 #[cfg(all(
     feature = "codec-push",
     feature = "codec-frame",
@@ -12846,6 +12846,42 @@ mod ring_lend {
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
         assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
         assert!(link.committed().is_empty());
+    }
+
+    /// A frame outside a window is claimed in what its link reserves, the whole of it where that
+    /// is less than the frame budget, as the place claims every frame of a ring's build; a window's
+    /// batch shorter than its ask is refused for want of a slot and its record given back. Turned
+    /// red by a frame refused for a record shorter than the budget, or a batch written in one.
+    #[test]
+    fn a_frame_is_claimed_in_what_its_link_reserves_and_a_short_batch_is_refused() {
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = RingLend::new();
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let frame = BatchFor {
+            kind: BatchKind::Frame,
+            ..batch()
+        };
+        assert_eq!(
+            lend.reserve(&wire, 1024, frame, &mut deadline),
+            Reserved::Claimed
+        );
+        assert_eq!(
+            lend.bytes().len(),
+            30,
+            "the record past the link's headroom"
+        );
+        lend.release(&wire);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            lend.reserve(&wire, 1024, batch(), &mut deadline),
+            Reserved::Unlent
+        );
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
+        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(lend.bytes().is_empty(), "nothing claimed");
     }
 
     /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;

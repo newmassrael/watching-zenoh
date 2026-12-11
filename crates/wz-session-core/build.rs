@@ -249,19 +249,23 @@ fn main() {
         println!("cargo:rustc-cfg=wz_one_record");
     }
 
-    println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
-    let whole_frames =
-        lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
-    if whole_frames {
-        println!("cargo:rustc-cfg=wz_whole_frames");
-    }
-
     // Whether a link's send place writes its batch in its link's one ring record
     // (`transport_tx::RingLend`): a build of one record whose conduits each route to the binding's
     // one link, so the record a batch is written in is always that link's.
+    let one_link =
+        lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
+    let ring_place = one_record && one_link;
     println!("cargo:rustc-check-cfg=cfg(wz_ring_place)");
-    if one_record && whole_frames {
+    if ring_place {
         println!("cargo:rustc-cfg=wz_ring_place");
+    }
+
+    // A frame sent whole is written and handed over in one call of its lender, so a lent slot needs
+    // no record that outlives the call. A ring's record is recorded with one store, so there a frame
+    // is claimed as a batch is and the place has one way to send.
+    println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
+    if one_link && !ring_place {
+        println!("cargo:rustc-cfg=wz_whole_frames");
     }
 
     // Whether a sender hands its link a frame to wait behind what the link holds

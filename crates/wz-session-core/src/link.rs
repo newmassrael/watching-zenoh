@@ -1683,14 +1683,10 @@ pub trait BoxedLinkDriver {
         priority: crate::qos::Priority,
         wait: Option<RoomWait>,
     ) -> (RoomAnswer, Option<RingRecord>) {
-        let Some(wait) = wait else {
-            let record = self.tx_lend(want, priority).map(|lent| {
-                // SAFETY: this driver lent the slot just now, and it is neither sent nor aborted.
-                unsafe { RingRecord::of(lent) }
-            });
-            return (RoomAnswer::at_once(LinkRoom::Free), record);
+        let (answer, lent) = match wait {
+            Some(wait) => self.wait_for_room_lent(reliability, priority, wait),
+            None => (RoomAnswer::at_once(LinkRoom::Free), None),
         };
-        let (answer, lent) = self.wait_for_room_lent(reliability, priority, wait);
         if answer.room != LinkRoom::Free {
             if let Some(lent) = lent {
                 self.tx_slot_abort(lent.grant.slot);
@@ -1699,7 +1695,7 @@ pub trait BoxedLinkDriver {
         }
         let lent = lent.or_else(|| self.tx_lend(want, priority));
         // SAFETY: this driver lent the slot with its room or just now, and it is neither sent nor
-        // aborted.
+        // aborted; a driver's lend names memory its headroom lies in (`BoxedLinkDriver::tx_lend`).
         (answer, lent.map(|lent| unsafe { RingRecord::of(lent) }))
     }
 
@@ -1794,7 +1790,8 @@ impl RingRecord {
     /// The driver the record goes back to lent `lent` ([`BoxedLinkDriver::tx_lend`] or
     /// [`BoxedLinkDriver::wait_for_room_lent`]), and the slot has been neither sent nor aborted
     /// since: its `len` bytes from `base` are then the session's alone until the record is
-    /// committed or given back, as a lent slot's are (`crate::tx_lease::TxLease::lent`).
+    /// committed or given back, as a lent slot's are (`crate::tx_lease::TxLease::lent`), and its
+    /// headroom lies within them.
     pub const unsafe fn of(lent: TxLent) -> Self {
         Self { lent }
     }
@@ -1817,19 +1814,17 @@ impl RingRecord {
     /// The bytes a batch may take in the record, past the link's headroom: [`Self::room`] of them.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         let lent = self.lent;
-        let start = core::cmp::min(lent.grant.headroom, lent.len);
         // SAFETY: the slot's `len` bytes from `base` are the record's alone until it is committed
-        // or given back, both of which take it by value (`Self::of`), and the borrow of the one
-        // value ends first; `start` and the room past it lie within them.
-        unsafe { core::slice::from_raw_parts_mut(lent.base.add(start), self.room()) }
+        // or given back, both of which take it by value, and the borrow of the one value ends
+        // first; the headroom and the room past it lie within them (`Self::of`).
+        unsafe { core::slice::from_raw_parts_mut(lent.base.add(lent.grant.headroom), self.room()) }
     }
 
     /// The bytes of [`Self::bytes_mut`], read.
     pub fn bytes(&self) -> &[u8] {
         let lent = self.lent;
-        let start = core::cmp::min(lent.grant.headroom, lent.len);
         // SAFETY: as `Self::bytes_mut`.
-        unsafe { core::slice::from_raw_parts(lent.base.add(start), self.room()) }
+        unsafe { core::slice::from_raw_parts(lent.base.add(lent.grant.headroom), self.room()) }
     }
 
     /// The record held to `room` bytes past the headroom, where it is longer: a batch asked of

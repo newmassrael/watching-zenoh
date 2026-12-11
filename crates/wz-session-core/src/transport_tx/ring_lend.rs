@@ -9,13 +9,10 @@
 //! a lent slot, so a batch held open across the calls of a window finds out whether its link
 //! still holds it, and a link that leaves gives it back ([`RingLend::move_off`]).
 
-use sce_forge_runtime::codec::CodecError;
-
 use crate::link::SessionRuntime;
 use crate::link::{BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RingRecord};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
-use crate::send_place::WholeFrame;
 use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
 use crate::send_wire_error::SendWireError;
 use crate::tx_deadline::{PushDeadline, PushOutcome};
@@ -27,33 +24,6 @@ use super::{Handover, LentFrame, TxConduits};
 /// batch's record.
 fn conduit_of<R: SessionRuntime>(priority: Priority) -> usize {
     TxConduits::<R>::conduit_index(priority)
-}
-
-/// The record `driver`'s link reserves for up to `want` bytes of a frame of `reliability` on
-/// `priority`, its room waited for within `room` where that holds a deadline, which the wait
-/// spends: `Ok` with the record, none where the link lends none, and the room the link has
-/// otherwise, with no record kept.
-// Out of line: a batch's claim and a frame sent whole reserve through this one body.
-#[inline(never)]
-fn reserved<D: BoxedLinkDriver + ?Sized>(
-    driver: &D,
-    want: usize,
-    reliability: Reliability,
-    priority: Priority,
-    room: Option<&mut PushDeadline>,
-) -> Result<Option<RingRecord>, LinkRoom> {
-    let wait = room.as_deref().map(PushDeadline::ask);
-    let (answer, record) = driver.ring_reserve(want, reliability, priority, wait);
-    if let Some(deadline) = room {
-        deadline.spend(answer.waited_us);
-    }
-    if answer.room == LinkRoom::Free {
-        return Ok(record);
-    }
-    if let Some(record) = record {
-        driver.ring_abort(record);
-    }
-    Err(answer.room)
 }
 
 /// The batch of one conduit in its link's ring record: the record while a batch is claimed, with
@@ -112,7 +82,7 @@ impl RingLend {
         self.fragments
     }
 
-    /// Where frames sent whole were written.
+    /// Where frames sent outside a window were written.
     pub fn frame_counts(&self) -> super::FrameLendCounts {
         self.frames
     }
@@ -210,16 +180,21 @@ impl RingLend {
             let _ = route.writer_gone(reliability, what.priority);
             return Reserved::NoRoom(LinkRoom::Gone);
         };
-        let record = match reserved(&*driver, want, reliability, what.priority, room) {
-            Ok(Some(record)) => record,
-            Ok(None) => return unlent(),
-            Err(room) => {
-                drop(driver);
-                if room == LinkRoom::Gone {
-                    let _ = route.writer_gone(reliability, what.priority);
-                }
-                return Reserved::NoRoom(room);
+        let wait = room.as_deref().map(PushDeadline::ask);
+        let (answer, record) =
+            BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
+        if let Some(deadline) = room {
+            deadline.spend(answer.waited_us);
+        }
+        if answer.room != LinkRoom::Free {
+            drop(driver);
+            if answer.room == LinkRoom::Gone {
+                let _ = route.writer_gone(reliability, what.priority);
             }
+            return Reserved::NoRoom(answer.room);
+        }
+        let Some(record) = record else {
+            return unlent();
         };
         let want = if what.kind == BatchKind::Frame {
             core::cmp::min(want, record.room())
@@ -419,69 +394,6 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         self.claim = None;
         self.count_lost();
         false
-    }
-
-    /// The frame written in the record the binding's link reserves with its room and committed
-    /// in the same call, nothing recorded: the frame leaves before the conduit's lock is let go,
-    /// and the held driver keeps the link from being retired with the record meanwhile. A link
-    /// that lends no record with its room has the frame claimed, the room answered; a frame past
-    /// the record, or refused, gives it back.
-    fn send_whole(
-        &mut self,
-        wire: &LinkWire<'r, 'a, R>,
-        priority: Priority,
-        reliable: bool,
-        want: usize,
-        deadline: &mut PushDeadline,
-        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-    ) -> WholeFrame {
-        let route = wire.route;
-        let link = route.own;
-        let reliability = Reliability::from_reliable_bool(reliable);
-        let Some(driver) = link.hold() else {
-            let _ = route.writer_gone(reliability, priority);
-            return WholeFrame::NoRoom(LinkRoom::Gone);
-        };
-        let record = match reserved(&*driver, want, reliability, priority, Some(deadline)) {
-            Ok(Some(record)) => record,
-            Ok(None) => return WholeFrame::Claim { room_asked: true },
-            Err(room) => {
-                drop(driver);
-                if room == LinkRoom::Gone {
-                    let _ = route.writer_gone(reliability, priority);
-                }
-                return WholeFrame::NoRoom(room);
-            }
-        };
-        let mut record = record.held_to(want);
-        let len = match frame(record.bytes_mut()) {
-            Ok(len) => len,
-            Err(error) => {
-                BoxedLinkDriver::ring_abort(&*driver, record);
-                return match error {
-                    CodecError::BufferOverflow => WholeFrame::Past,
-                    error => WholeFrame::Refused(error),
-                };
-            }
-        };
-        let mut lent = RingFrame {
-            driver: &*driver,
-            record: Some(record),
-            len,
-        };
-        let sent = route.tx.emit_on_link(
-            link,
-            &[],
-            Some(&mut lent as &mut dyn LentFrame),
-            reliability,
-            priority,
-            Handover::Queued,
-        );
-        self.frames.slot_frames = self.frames.slot_frames.wrapping_add(1);
-        WholeFrame::Handed {
-            sent: sent == Some(true),
-            len,
-        }
     }
 
     /// A lend-only build has no buffer of its own: a batch its link lends no record for is
