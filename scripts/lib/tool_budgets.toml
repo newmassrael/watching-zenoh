@@ -462,6 +462,24 @@ where = "local"
 mem_mb = 4096
 where = "bx"
 
+# 26 MB its own (the census above): what reads a commit's lanes is a process of its own, the tool's
+# own table; this one waits for it, and hours for the fleet.
+[tool."dll_lanes.py --follow"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --judge"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --pick"]
+mem_mb = 512
+where = "local"
+
+[tool."dll_lanes.py --reds"]
+mem_mb = 512
+where = "local"
+
 [tool."dll_lanes.py --selftest"]
 mem_mb = 128
 where = "local"
