@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The throughput programs turn their engine on the thread that asks, and the matrix reads them so.
+'''
+changes = '''
+- docs(design): Read the Rust API preset's throughput by stage.
+- refactor(capi-port): Decide the turns beside a read in the port.
+- fix(driver-tokio): Pace the windows from a driven session's turns.
+- build(bench): Name the API throughput profile and call count runs.
+- build(bench): Build the AP matrix's programs with no verdict.
+- docs(api-thr): Read the call count against the put-a-write reading.
+- docs(design): Keep an owner's set registered for its life.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
