@@ -172,7 +172,7 @@ impl KeptWaits {
     }
 
     /// The held set, taken out. Its mark stays, and says nothing while no set is held: a set held
-    /// anew clears it (`Self::hold`, `Self::keep`).
+    /// anew clears it (`Self::fresh`).
     pub(super) fn take_set(&mut self) -> Option<IdleWait> {
         self.set.take()
     }
@@ -180,16 +180,20 @@ impl KeptWaits {
     /// Hold `set`, a wait nothing is known of, where no set is held: judged at the end of the pass
     /// that holds it (`Self::settle`), and waited on by no pass before. Handed back where a set is
     /// held.
-    #[cfg(any(test, wz_leaders, feature = "driven-reader"))]
     pub(super) fn hold(&mut self, set: Option<IdleWait>) -> Option<IdleWait> {
         match set {
             Some(set) if self.set.is_none() => {
-                self.mark = Mark::Unchecked;
-                self.set = Some(set);
+                self.fresh(set);
                 None
             }
             set => set,
         }
+    }
+
+    /// Hold `set` where none is, with no mark: what was known of the set held before is not of it.
+    fn fresh(&mut self, set: IdleWait) {
+        self.mark = Mark::Unchecked;
+        self.set = Some(set);
     }
 
     /// A pass on the held set begins (`Session::pass_on_kept`): `None` where no set is held that
@@ -244,52 +248,43 @@ impl KeptWaits {
         (!owned_alone(set.found(), &self.owns)).then_some(set)
     }
 
-    /// The end of a pass: whether the next pass may wait on a set of waits, which is handed back
-    /// where it may not. The set judged is the one held, or else `wait`, the wait the pass
-    /// gathered whole; a pass the held set served gathered none, and a wait gathered beside a set
-    /// held is handed back unjudged. The next pass may wait on it where this pass, made at
-    /// `now_us`, the pass's reading, stepped a face with no look, turned nothing whole, the
-    /// session stays `open`, and the set names the entry of each face the pass stepped and asks
-    /// for room on none (`names`), which a mark of the set held says with no walk of its entries.
-    /// A wait not kept is handed back, for the pass's end to tell and put back.
+    /// The end of a pass: `wait`, the wait it gathered whole, held where no set is, then the held
+    /// set judged (`Self::settle`). A pass the held set served gathered none. What is not kept is
+    /// handed back, for the pass's end to tell and put back.
+    #[cfg(any(test, not(wz_leaders)))]
     pub(super) fn keep(
         &mut self,
         now_us: Option<u64>,
         wait: Option<IdleWait>,
         open: bool,
     ) -> Option<IdleWait> {
-        if self.set.is_some() && wait.is_some() {
-            return wait;
+        if let Some(back) = self.hold(wait) {
+            return Some(back);
         }
+        self.settle(now_us, open)
+    }
+
+    /// Whether the next pass may wait on the held set, which is handed back where it may not:
+    /// this pass, made at `now_us`, the pass's reading, stepped a face with no look, turned
+    /// nothing whole, the session stays `open`, and the set names the entry of each face the pass
+    /// stepped and asks for room on none (`names`), which a mark of the set says with no walk of
+    /// its entries.
+    pub(super) fn settle(&mut self, now_us: Option<u64>, open: bool) -> Option<IdleWait> {
         if let Some(now_us) = now_us {
             self.now_us = now_us;
             self.resumed = false;
         }
         let steady = now_us.is_some() && open && !self.turned_whole && !self.owns.is_empty();
-        let held = self.set.is_some();
-        let kept = match self.set.as_ref().or(wait.as_ref()) {
-            Some(set) => {
-                steady && ((held && self.mark != Mark::Unchecked) || names(set, &self.owns))
+        if let Some(set) = self.set.as_ref().filter(|_| steady) {
+            if self.mark != Mark::Unchecked {
+                return None;
             }
-            None => return None,
-        };
-        if !kept {
-            return self.set.take().or(wait);
+            if names(set, &self.owns) {
+                self.mark = Mark::Steady;
+                return None;
+            }
         }
-        if !held {
-            self.set = wait;
-            self.mark = Mark::Steady;
-        } else if self.mark == Mark::Unchecked {
-            self.mark = Mark::Steady;
-        }
-        None
-    }
-
-    /// The end of a pass that gathered no wait of its own (`Self::keep`): the held set kept for
-    /// the next pass, or handed back.
-    #[cfg(any(test, wz_leaders))]
-    pub(super) fn settle(&mut self, now_us: Option<u64>, open: bool) -> Option<IdleWait> {
-        self.keep(now_us, None, open)
+        self.take_set()
     }
 }
 
@@ -428,7 +423,7 @@ mod tests {
     /// # Control
     ///
     /// The kept case. A `names` that read no entry reds the second and third refusals; a
-    /// `keep` that kept with no reading reds the last.
+    /// `settle` that kept with no reading reds the last.
     #[test]
     fn a_whole_pass_keeps_a_wait_that_names_its_faces_and_asks_no_room() {
         let mut kept = owning();
@@ -586,7 +581,7 @@ mod tests {
     /// # Control
     ///
     /// A set judged steady is waited on. A `begin_wait` that took a set with no mark reds the
-    /// first and last refusals; a `hold` that kept the mark reds the assertion after the set is
+    /// first and last refusals; a `fresh` that kept the marks reds the assertion after the set is
     /// taken out; a `hold` that replaced the set held reds the last assertion.
     #[test]
     fn a_loose_set_is_judged_before_a_wait_on_it() {
