@@ -8703,6 +8703,364 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5219": {
+      "decision_summary": "Repair the reds of the tools and of the session core's import, and judge a ported gate's kept script before it lands.",
+      "changes_bullets": [
+        "fix(ap-demo): Keep the max-links tests below the flag sites.",
+        "fix(capi-pico): State the build's region bytes without a panic.",
+        "fix(layers): Drop the host-interop peer row no edge needs.",
+        "fix(fact-owner): Register StaticBlocks and the paid interface fact.",
+        "fix(limit-read): Name the five new reads of a build constant.",
+        "test(test-sets): Read run_layer's reading as it is written now.",
+        "fix(wz-verify): Record the retired scripts' memory hold lines.",
+        "fix(freshness-lint): Read the resolver that names demo features.",
+        "fix(toolchain): Follow rust 1.100's names outside the pin file.",
+        "fix(pinned-library): Build the example with rust 1.100.",
+        "fix(script-census): Drop land.sh's row, now that a module runs it.",
+        "fix(oracle-provenance): Judge a root a keyed fixture makes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. The tip is re-picked onto main without its merges; the split of the tool memory module lands with the tool lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5220": {
+      "decision_summary": "Read and write a message by one table of places, and describe a large transfer as a transfer protocol apart from segment profiles.",
+      "changes_bullets": [
+        "feat(frame): Read and write a message by one table of places.",
+        "docs(census): Place the message layout's files.",
+        "feat(frame): Describe a large transfer as a transfer protocol.",
+        "refactor(frame): Join placed parts apart from segment profiles."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5221": {
+      "decision_summary": "A test reads a sink of the library's log for heap after the open.",
+      "changes_bullets": [
+        "test(capi-pico): Read a sink of the library's log for heap after open."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5222": {
+      "decision_summary": "A round trip's median is read below the microsecond its samples are printed in, and the engine swap cells hold the new reading.",
+      "changes_bullets": [
+        "test(host-bench): Read a round trip's median below a microsecond."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5223": {
+      "decision_summary": "A session's handle goes where its place keeps it: the client image is unchanged and the api image shrinks by 89 bytes.",
+      "changes_bullets": [
+        "refactor(capi-pico): Let a session's handle go where its place keeps it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5224": {
+      "decision_summary": "Fold the D3-left rows into the rows their last cells are written by.",
+      "changes_bullets": [
+        "docs(size): Fold D3-left into the rows its last cells are written by."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5225": {
+      "decision_summary": "A node loads the plugins its own section names from libraries; the tokio storage host's plugin side ends.",
+      "changes_bullets": [
+        "feat(zenoh): load the plugins a node's section names from libraries.",
+        "test(plugins): run the plugin legs on the cooperative storage host.",
+        "docs(tokio-exit): record the plugins manager on the zenoh node.",
+        "docs(census): place the zenoh plugins manager in the logic census.",
+        "test(zenoh): read a refused open with expect_err.",
+        "build(plugins): Name the loader's unstable features at its users."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5226": {
+      "decision_summary": "Compile and hold the resolution lane's forms on each runtime.",
+      "changes_bullets": [
+        "test(links): Hold a TCP link's batch to its connection's MTU rule.",
+        "fix(links): Bound a TCP link's batch by its connection's MTU rule.",
+        "test(links): Hold a tokio TCP link to naming its connection.",
+        "fix(links): Bound a tokio TCP link's batch in its session alone.",
+        "test(links): Hold lwIP and Zephyr streams to naming their connection.",
+        "fix(links): Name an lwIP or Zephyr stream's TCP connection.",
+        "test(capi): Hold the cooperative library to an endpoint's QoS band.",
+        "fix(capi): Carry an endpoint's QoS band in the cooperative library."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5227": {
+      "decision_summary": "A session of datagram links keeps no Request, so a sink leaves a Request in its datagram.",
+      "changes_bullets": [
+        "docs(design): Keep no Request in a session of datagram links.",
+        "feat(session-core): Let a sink leave a Request in its datagram.",
+        "refactor(capi-coop): Lay the kept Requests out for stream sessions only.",
+        "test(capi-coop): Read the arena by the links its session may open.",
+        "test(session-core): Run the left Request in a leg of its own.",
+        "docs(size): State the image of arm W and its first rows derived.",
+        "test(capi-coop): Open one face over the static block a test holds."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5228": {
+      "decision_summary": "A declaration line states a described transfer, a key table and the channel a key travels on.",
+      "changes_bullets": [
+        "feat(frame): Read and write a message by one table of places.",
+        "docs(census): Place the message layout's files.",
+        "feat(frame): Describe a large transfer as a transfer protocol.",
+        "refactor(frame): Join placed parts apart from segment profiles.",
+        "feat(capture): Declare a described transfer and its channels."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The declared transfer is not joined yet; the ledger of open transfers lands next."
+      ]
+    },
+    "Round 5229": {
+      "decision_summary": "A session in the router role owes a face nothing the router itself tells it, so a liveliness subscription no longer leaves its faces waiting for room.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe a face nothing the router tells it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. The named router role test failed on main and passes here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5230": {
+      "decision_summary": "Land the session task doors and the link activation statement.",
+      "changes_bullets": [
+        "docs(design): State four small zext doors a surface check asked for.",
+        "feat(capi-pico): Tell a named locality from any other value.",
+        "feat(capi-pico): Read the registered clock's time with no session.",
+        "feat(capi-pico): Read an encoding back as the text it was made from.",
+        "feat(capi-pico): Read the id of the REQUEST a query came in.",
+        "fix(capi-pico): Adapt the doors of this branch to main.",
+        "docs(design): Name a peer by its zid in an entity's set of links.",
+        "feat(capi-pico): Give a node a slot of links by its zid.",
+        "feat(policy): Declare link-activation and test each value.",
+        "feat(open): Hold a session's links to its read task's first run.",
+        "docs(design): Describe link-activation and the TLS memory pair.",
+        "feat(open): Start a prepared session in a second step."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5231": {
+      "decision_summary": "Build the record walk of a form with no Request codec.",
+      "changes_bullets": [
+        "docs(design): Keep no Request in a session of datagram links.",
+        "feat(session-core): Let a sink leave a Request in its datagram.",
+        "refactor(capi-coop): Lay the kept Requests out for stream sessions only.",
+        "test(capi-coop): Read the arena by the links its session may open.",
+        "test(session-core): Run the left Request in a leg of its own.",
+        "docs(size): State the image of arm W and its first rows derived.",
+        "test(capi-coop): Open one face over the static block a test holds.",
+        "fix(session-core): Build the record walk of no Request codec."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5232": {
+      "decision_summary": "Run z_scout's window on the lookup's stepped scout, and read who owns and steps each part of a face's life; nostd is unchanged and the api image is 815 bytes smaller on the base it was measured at.",
+      "changes_bullets": [
+        "refactor(runtime-coop): Keep the read's wait in a module of its own.",
+        "fix(size): Count a session's set of links as unicast work.",
+        "docs(census): Place the read's wait module in the S5 faces row.",
+        "feat(size): Say which runtime code an area's wz functions inline.",
+        "feat(size): Mark a line's inlined runtime code in --lines.",
+        "feat(size): Restate the area rows when a boundary moves.",
+        "feat(size): Count each work in the area pico counts it in.",
+        "feat(size): Restate the area rows on the moved boundary.",
+        "refactor(faces): Keep the ports in rows of the session's storage.",
+        "refactor(faces): Name the ports' storage beside the face records.",
+        "refactor(faces): Keep each port at its row of one table.",
+        "refactor(size): Make each read-turn piece in one body."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5233": {
+      "decision_summary": "The host model checker orders threads only by the lock word they share, every remaining row of runtime-coop is a search test, and a face left as its place is let go closes on one of the two threads on every memory order.",
+      "changes_bullets": [
+        "feat(host-sync): Scope the model checker's threads.",
+        "feat(session-core): Hold a session's cells in modelled atomics.",
+        "test(runtime-coop): Search the threads of the engine's tests.",
+        "feat(host-sync): Order the model's locks by their own words.",
+        "fix(runtime-coop): Fence a change left to a held face's place.",
+        "feat(host-sync): Count a stale read as a preemption.",
+        "test(session-core): Make a racing call's count a step of the search.",
+        "docs: Name the model's two atomics files in the logic census.",
+        "docs: Say what order the model checker gives a lock."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5234": {
+      "decision_summary": "Under Zenoh's rule a group member stays as its JOIN admitted it: the same JOIN again only says it is heard, a JOIN with other terms is refused and counted, and another node's JOIN from the same address takes the old member's place.",
+      "changes_bullets": [
+        "refactor(session-core): Judge a head with no chain in line.",
+        "fix(session-core): Keep a zenoh group member as its JOIN admitted it.",
+        "fix(session-core): Let another node take a group member's address."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5235": {
+      "decision_summary": "A group member's declarations are recorded once, under the tag of its row, and its departure or its link's loss retracts them by that tag; nostd is unchanged and the api image is 2,206 bytes smaller on the base it was measured at.",
+      "changes_bullets": [
+        "docs(d2-multicast): Start MP11 and correct the steps left.",
+        "refactor(group): Keep a member's declarations in the session's rows.",
+        "docs(group): Cite the member rows that retract a departed member."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5236": {
+      "decision_summary": "A tree's analyses hold what they share once and run within a memory budget of 3 GB, a plan's key no longer reads the whole environment, and the DLL pin is judged by this clone's own receipts.",
+      "changes_bullets": [
+        "refactor(tool-memory): Measure budgets in a module of its own.",
+        "refactor(tool-memory): Drop an import the gate no longer reads.",
+        "feat(tools): Judge the DLL lanes by this clone's own receipts.",
+        "feat(tools): Say the memory a traced derivation holds as it says it.",
+        "fix(oracles): Do not copy the zenoh source into each checkout.",
+        "feat(tools): Trace a tool's forks too, and do not hold a traced run.",
+        "fix(tools): Do not read a cgroup's file cache as memory held.",
+        "fix(tools): Hold what the analyses of a tree share once.",
+        "fix(dll-lanes): Record what a fork of the derivation asks.",
+        "fix(tools): Bound a tree's analyses to the memory they measure at.",
+        "fix(tools): Read the environment by name in a held tool.",
+        "fix(lane-digest): Key no program by what bounds its run."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check stays red on C2 reading the whole deploy folder; the plan lane's tip repairs it."
+      ]
     }
   },
   "inventory_entries": {

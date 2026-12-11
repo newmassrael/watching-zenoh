@@ -889,6 +889,17 @@ answers ZEXT_ERR_NOT_FOUND for a query the session asked of itself. Off, as in t
 preset, the door is not in the library.
 '''
 
+[[revision]]
+revision = 54
+major = 1
+records = ["open-start-later"]
+summary = '''
+A start in two steps (the open-declared capability): zext_open_options_t gains start, and with
+ZEXT_OPEN_START_LATER zext_open leaves the session prepared, its declarations taken and no link
+opened, no socket bound and no read task started; zext_session_start opens its links and starts
+its read task; ZEXT_ERR_SESSION_NOT_STARTED (-24) refuses a read task asked before the start.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
