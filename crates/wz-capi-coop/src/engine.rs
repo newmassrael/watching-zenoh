@@ -17698,6 +17698,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bare put that may be dropped is dropped as one by options is, before anything it would
         // wait for is taken. A session that drops nothing for room sends it as one that may not be
         // dropped (`Self::drops_for_room`).
+        let droppable = put.by.droppable() && self.drops_for_room();
+        // A bare put whose plan a take found standing is sent as that take prepared it, under
+        // each face's own place or the send lock alone (`Self::put_prepared`), asked for before
+        // the put's way: one its filter holds back, or that is not plain, has no prepared put. A
+        // plain put is the links' alone: one a subscriber of the session wants is not plain.
+        // Where the faces share the send lock, the passes after that one, for a face that had no
+        // room for it, are the ones every put's leg makes, told of it in place, never carried.
+        #[cfg(wz_face_places)]
+        if let Some((_, sent)) = self.put_prepared(put) {
+            return FilteredPut::Sent(sent);
+        }
+        #[cfg(not(any(wz_face_places, wz_dial_alone)))]
+        let mut passes = Passes::fresh(droppable);
+        #[cfg(wz_send_lock)]
+        let prepared = self.put_prepared(put, &mut passes);
+        #[cfg(wz_send_lock)]
+        if let (Some((_, sent)), None) = (&prepared, &passes.first) {
+            return FilteredPut::Sent(*sent);
+        }
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
@@ -17706,7 +17725,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
-        let droppable = put.by.droppable() && self.drops_for_room();
         let remote = match put.by {
             PutBy::Options(opts) => opts.allowed_destination.allows_remote(),
             PutBy::Plain { given, .. } => {
@@ -17733,33 +17751,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_face_places))]
         let (answer, sent) = {
             let asked = Asked::new();
-            // The passes that put each leg where its face had room, in this frame alone: a pass
-            // that went before the take's is told to them in place, never carried.
-            #[cfg(not(wz_dial_alone))]
-            let mut passes = Passes::fresh(droppable);
-            // A bare put whose plan a take found standing is sent as that take prepared it, under
-            // the send lock alone (`Self::put_prepared`), and the passes after that one, where a
-            // face had no room for it, are the ones every put's leg makes.
             #[cfg(wz_send_lock)]
-            let done = remote
-                .then(|| self.put_prepared(put, &mut passes))
-                .flatten()
-                .and_then(|(answer, sent)| {
-                    asked.answer_first(answer);
-                    passes.first.is_none().then_some(sent)
-                });
-            #[cfg(not(wz_send_lock))]
-            let done = None;
-            let sent = match done {
-                Some(sent) => sent,
-                None if remote => self.put_legs(
+            if let Some((answer, _)) = prepared {
+                asked.answer_first(answer);
+            }
+            let sent = if remote {
+                self.put_legs(
                     put,
                     &asked,
                     droppable,
                     #[cfg(not(wz_dial_alone))]
                     &mut passes,
-                ),
-                None => Ok(0),
+                )
+            } else {
+                Ok(0)
             };
             (asked.answer_or(|| self.decide_alone(put)), sent)
         };
@@ -18613,13 +18618,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !reaches_rows {
             return (None, Ok(0));
         }
-        // A bare put whose plan a take found standing is sent as that take prepared it, with
-        // nothing of the session taken: to the faces, or, where they rest, to the groups.
-        if faces_awake {
-            if let Some((answer, sent)) = self.put_prepared(put) {
-                return (Some(answer), sent);
-            }
-        }
+        // A bare put whose faces rest and whose plan a take found standing for its groups is sent
+        // to them as that take prepared it, with nothing of the session taken; one prepared for
+        // its faces was sent before this (`Self::put_on_links`).
         #[cfg(feature = "group")]
         if !faces_awake {
             if let Some(sent) = self.put_prepared_group(put, droppable) {
