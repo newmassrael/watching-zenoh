@@ -12,8 +12,9 @@
   evicting a peer's entry would let a retransmission of its reset close the session once more.
 
   The table is the caller's, lent `inout` and written where it stands; its bound is the caller's
-  too, at most `reset_peers`, the bound a heap node's table states. The algorithm declares no may-fail: the put names its outcome, and the value at the peer's
-  key is read where `has` proves the key present.
+  too, at most `reset_peers`, more than any table is built for. The algorithm declares no
+  may-fail: the put names its outcome, and the value at the peer's key is read where `has` proves
+  the key present.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

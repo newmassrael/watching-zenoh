@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8f2166b1a54fc5c5eb48794223491741bab4f6561d6c5305e38847a7d3c1b8bc
+// source-hash: 065f9699b846137af74a7dd6f079fe1f491be1150a6684fc2a49261f0e11fffe
 // source: take_generation.scxml
-// SCE-MAP: take_generation.scxml:18 :: _forge_body
+// SCE-MAP: take_generation.scxml:19 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -19,7 +19,7 @@ use super::put_outcome;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8f2166b1a54fc5c5;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x065f9699b846137a;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
