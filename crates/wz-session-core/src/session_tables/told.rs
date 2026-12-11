@@ -706,15 +706,6 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
             .get(place)
             .filter(|told| told.generation == generation && told.went != 0)
     }
-
-    /// Let go of the rows marked owed once no face may be owed anything.
-    // Out of line: every write that finds a face owed nothing reaches it.
-    #[inline(never)]
-    fn owed_by_none(&mut self) {
-        if self.owes.is_empty() {
-            self.owed = RowPlaces::default();
-        }
-    }
 }
 
 // SAFETY: as `ZeroEmpty`'s, the zero state tells, owes and holds nothing.
@@ -776,7 +767,9 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn owe_row(&mut self, table: ToldTable, place: usize) {
-        self.owed.mark(table, place, true);
+        // By the place in the order of every table's: a place past its table's words would mark
+        // one of the next table's, which a walk only starts at, so no bound of the table is read.
+        set_bit(&mut self.owed.0, places_before(table).saturating_add(place));
     }
 
     fn owed_from(&self, from: usize) -> Option<usize> {
@@ -785,12 +778,16 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn settled(&mut self, at: usize) {
         self.owes.clear(at);
-        self.owed_by_none();
+        if self.owes.is_empty() {
+            self.owed = RowPlaces::default();
+        }
     }
 
     fn settled_from(&mut self, at: usize) {
         self.owes.meet(&FaceBits::below(at));
-        self.owed_by_none();
+        if self.owes.is_empty() {
+            self.owed = RowPlaces::default();
+        }
     }
 
     fn forget(&mut self, at: usize) -> RowPlaces {
@@ -1079,6 +1076,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// while a write tells a face what it took, so what the write passed is not owed again. Each
     /// step starts at the next place marked owed: a row a face was not told is marked from its
     /// declaration, or its face's forget, until no face may be owed anything.
+    // Out of line: the walk of the rows is one body, called once for each thing a write hands.
+    #[inline(never)]
     pub fn next_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
@@ -1264,8 +1263,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         if let Some((table, place, generation)) = told_slot(row) {
             self.told.untell_all(table, place, generation);
-            self.told.owe_row(table, place);
-            self.told.owe_every();
+            self.owe_declared(row);
             self.hold_told_slot(table, place, generation);
         }
     }
