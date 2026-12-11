@@ -12439,7 +12439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
-        self.announce(DeclaredRow::of(handle), None, legs);
+        self.announce(DeclaredRow::of(handle), None, false, legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -22623,9 +22623,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // by each face as it is declared, so the places after it stay where the faces count
             // them; then a listener on a key asks its own Interest of each link from its row, and
             // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), None, legs);
+            core.announce(DeclaredRow::of(watching.handle), None, false, legs);
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened.handle), None, legs);
+                core.announce(DeclaredRow::of(opened.handle), None, false, legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
