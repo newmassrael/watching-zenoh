@@ -14,4 +14,3 @@ capability of their own. Every profile that built publisher-settings builds publ
 so the functions such a library exports are the same.
 '''
 approved_by = "the owner's delegate, 2026-12-11"
-adds = ["publisher-metadata"]
