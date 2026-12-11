@@ -383,8 +383,22 @@ bool zext_locality_allows_remote(z_locality_t locality);
 Exactly zenoh-pico's two predicates, the same `default` arm included, in every engine (they read no
 session). No heap.
 
+A third door answers the question the two cannot: whether a value is a locality at all.
+
+```c
+bool zext_locality_is_valid(z_locality_t locality);
+```
+
+True for the three values zenoh-pico names (`Z_LOCALITY_ANY`, `Z_LOCALITY_SESSION_LOCAL`,
+`Z_LOCALITY_REMOTE`), false for every other. The two predicates read an unnamed value as admitting
+both, as zenoh-pico's `default` arms do, so a program that takes a locality from outside (a
+configuration file, a message) cannot tell from them a value it mistyped; this door tells it before
+the value reaches an option. It is in the same capability, `locality-check`, since it reads the
+same table. No heap, no session.
+
 **Why this shape.** The two answers are the two questions every reader of a locality asks; a
-locality added later is a value of `z_locality_t` the two answer, with no new door.
+locality added later is a value of `z_locality_t` the two answer, with no new door, and that
+`zext_locality_is_valid` names from then on.
 
 ## 5. An encoding's parts, with no heap
 
@@ -415,6 +429,30 @@ library renders encodings from, the schema the bytes the encoding holds.
 **Why this shape.** A view, not a copy: the reader decides whether to keep the bytes. The id is
 written beside the text so an id the table does not name is still read, and a library whose table
 grows names more ids through the same member.
+
+**The encoding as the text it was made from.** zenoh-pico makes an encoding from a text whose MIME
+its table does not name as the default id with the whole text for its schema
+(`vendor/zenoh-pico/src/api/encoding.c` @ `// By default store the string as schema`), so
+`custom/x;v1` is id 0 with the schema `custom/x;v1`, and the parts above read it as `zenoh/bytes`
+with that schema. A program that names its own MIME types wants them back as MIME and schema. Four
+members are appended past the base (the SIZED STRUCTS rule: a program built before them hands a
+struct that ends at `schema_len` and is written no further):
+
+```c
+  const char *text_mime;      /* the MIME of the text the encoding was made from */
+  size_t text_mime_len;
+  const uint8_t *text_schema; /* its schema; NULL for none */
+  size_t text_schema_len;
+```
+
+For an id the table names they are `mime` and `schema` again. For the default id with a schema,
+the schema is the text: `text_mime` is its bytes before its first `;` and `text_schema` those
+after it, each NULL when it is empty (no `;`, or nothing after it, leaves no schema). For the default id with no schema they are
+the table's `zenoh/bytes` and NULL. Both point into what `mime` and `schema` point into, so
+nothing is copied. The reading is zenoh-pico's own split (`_z_encoding_convert_from_substr`, the
+first separator), applied to the one place zenoh-pico leaves the text whole; an encoding of the
+default id whose schema was set apart (`z_encoding_set_schema_from_str` on `zenoh/bytes`) holds
+the same bytes and reads the same way, as zenoh-pico itself cannot tell the two apart.
 
 ## 6. Rulings
 
@@ -460,8 +498,11 @@ sampled with it while the publisher's next plain put is sampled with its own; a 
 node no link reaches reports `ZEXT_SEND_NO_ROUTE` and reaches no subscriber; a short options struct
 and a short report are refused before anything is sent; a publisher's settings read back what it was
 declared with and, once changed, what the next put is sampled with; the locality predicates answer
-zenoh-pico's table, an unnamed value included; an encoding's parts are its id, its table text and its
-schema, read where they lie, and an id past the table reads with a NULL text. A publisher declared
+zenoh-pico's table, an unnamed value included, and `zext_locality_is_valid` names the three values
+alone; an encoding's parts are its id, its table text and its
+schema, read where they lie, and an id past the table reads with a NULL text; a text whose MIME the
+table does not name reads back as its MIME and schema split at the first `;`, a struct that ends
+at `schema_len` is written no further, and a table id reads its text members as its parts. A publisher declared
 for one of two nodes that dialled its session writes to that node and not to the other, which hears
 a plain put made after it; its matching status reads nothing on a key only the other node
 subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key

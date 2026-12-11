@@ -12,6 +12,11 @@
 //! schema in the encoding itself, valid while the encoding is. Nothing is allocated or copied.
 //! A door wz has and zenoh-pico does not, so it is `zext_*`, declared in `zext.h`, in a build with
 //! the `encoding-parts` capability.
+//!
+//! Past the base the door also reads the encoding as the text it was made from: zenoh-pico keeps a
+//! text whose MIME its table does not name whole, as the default id's schema
+//! (`vendor/zenoh-pico/src/api/encoding.c` @ `// By default store the string as schema`), so the
+//! default id's schema is split at its first `;` as zenoh-pico splits a text it does name.
 
 use core::ffi::c_char;
 
@@ -40,6 +45,16 @@ pub struct zext_encoding_parts_t {
     pub schema: *const u8,
     /// The bytes of `schema`; 0 when it is null.
     pub schema_len: usize,
+    /// The MIME of the text the encoding was made from: the default id's schema up to its first
+    /// `;`, `mime` for every other encoding; null when empty.
+    pub text_mime: *const c_char,
+    /// The bytes of `text_mime`; 0 when it is null.
+    pub text_mime_len: usize,
+    /// That text's schema: the default id's schema past its first `;`, `schema` for every other
+    /// encoding; null when empty.
+    pub text_schema: *const u8,
+    /// The bytes of `text_schema`; 0 when it is null.
+    pub text_schema_len: usize,
 }
 
 // No byte the C struct leaves to padding, on a target of either word.
@@ -50,13 +65,23 @@ const _: () = {
     assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
     assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
     assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
-    assert!(size_of::<zext_encoding_parts_t>() == if wide { 48 } else { 28 });
+    assert!(offset_of!(zext_encoding_parts_t, text_mime) == if wide { 48 } else { 28 });
+    assert!(size_of::<zext_encoding_parts_t>() == if wide { 80 } else { 44 });
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, so its base
-// is the whole of it.
+// SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, and the text
+// members were added past it.
 unsafe impl SizedOut for zext_encoding_parts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, text_mime);
+}
+
+/// A run of bytes as the door writes it: its start and length, null and 0 when empty.
+fn run(bytes: &[u8]) -> (*const u8, usize) {
+    if bytes.is_empty() {
+        (core::ptr::null(), 0)
+    } else {
+        (bytes.as_ptr(), bytes.len())
+    }
 }
 
 /// The parts of the encoding whose packed wire word is `packed_id` (`(id << 1) | has_schema`) and
@@ -69,11 +94,20 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
         .map_or((core::ptr::null(), 0), |text| {
             (text.as_ptr().cast::<c_char>(), text.len())
         });
-    let (schema, schema_len) = schema
-        .filter(|schema| !schema.is_empty())
-        .map_or((core::ptr::null(), 0), |schema| {
-            (schema.as_ptr(), schema.len())
-        });
+    let held = schema.unwrap_or_default();
+    let (schema, schema_len) = run(held);
+    // The default id with a schema holds a text whose MIME the table does not name, whole; any other
+    // encoding is its own text's parts already.
+    let ((text_mime, text_mime_len), (text_schema, text_schema_len)) =
+        if id == ENCODING_ID_DEFAULT && !held.is_empty() {
+            let mut halves = held.splitn(2, |byte| *byte == b';');
+            let before = halves.next().unwrap_or_default();
+            let after = halves.next().unwrap_or_default();
+            let (at, len) = run(before);
+            ((at.cast::<c_char>(), len), run(after))
+        } else {
+            ((mime, mime_len), (schema, schema_len))
+        };
     zext_encoding_parts_t {
         struct_size: 0,
         id,
@@ -82,6 +116,10 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
         mime_len,
         schema,
         schema_len,
+        text_mime,
+        text_mime_len,
+        text_schema,
+        text_schema_len,
     }
 }
 
@@ -140,6 +178,10 @@ mod tests {
             mime_len: 0,
             schema: core::ptr::null(),
             schema_len: 0,
+            text_mime: core::ptr::null(),
+            text_mime_len: 0xA5,
+            text_schema: core::ptr::null(),
+            text_schema_len: 0xA5,
         }
     }
 
@@ -227,6 +269,102 @@ mod tests {
         let parts = parts_of((3 << 1) | 1, Some(&[]));
         assert!(parts.schema.is_null(), "an empty schema is none");
         assert_eq!(parts.schema_len, 0);
+    }
+
+    /// A text whose MIME the table does not name is kept whole as the default id's schema, and
+    /// reads back as its MIME and its schema split at the first `;`, in place; a text with no `;`
+    /// is all MIME. Turned red by a split at the last `;`, or by text members copied off the
+    /// schema rather than pointing into it.
+    #[test]
+    fn a_text_the_table_does_not_name_reads_back_as_its_mime_and_schema() {
+        for (made, mime, schema) in [
+            (
+                c"custom/x;v1;extra",
+                &b"custom/x"[..],
+                Some(&b"v1;extra"[..]),
+            ),
+            (c"custom/x", &b"custom/x"[..], None),
+            (c"custom/x;", &b"custom/x"[..], None),
+        ] {
+            let mut owned = z_owned_encoding_t::null_value();
+            let mut out = empty();
+            // SAFETY: live locals, the encoding dropped once below.
+            unsafe {
+                assert_eq!(z_encoding_from_str(&mut owned, made.as_ptr()), Z_OK);
+                assert_eq!(
+                    zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                    Z_OK
+                );
+                assert_eq!(
+                    out.id, ENCODING_ID_DEFAULT,
+                    "{made:?} is kept as the default id"
+                );
+                assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
+                assert_eq!(text(out.text_mime, out.text_mime_len), mime, "{made:?}");
+                assert_eq!(out.text_mime.cast::<u8>(), out.schema, "{made:?} in place");
+                match schema {
+                    Some(schema) => {
+                        assert_eq!(text(out.text_schema.cast(), out.text_schema_len), schema)
+                    }
+                    None => {
+                        assert!(out.text_schema.is_null(), "{made:?}");
+                        assert_eq!(out.text_schema_len, 0);
+                    }
+                }
+                z_encoding_drop(z_encoding_move(&mut owned));
+            }
+        }
+    }
+
+    /// An encoding whose id the table names reads its text members as its parts. Turned red by a
+    /// split applied to every schema.
+    #[test]
+    fn a_named_encoding_reads_its_text_members_as_its_parts() {
+        let mut owned = z_owned_encoding_t::null_value();
+        let mut out = empty();
+        // SAFETY: live locals, the encoding dropped once below.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_str(&mut owned, c"text/plain;a;b".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
+            assert_eq!(text(out.text_mime, out.text_mime_len), b"text/plain");
+            assert_eq!(
+                (out.text_schema, out.text_schema_len),
+                (out.schema, out.schema_len)
+            );
+            assert_eq!(text(out.text_schema.cast(), out.text_schema_len), b"a;b");
+            z_encoding_drop(z_encoding_move(&mut owned));
+        }
+        // SAFETY: a null encoding and a live local.
+        unsafe {
+            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
+        }
+        assert_eq!(text(out.text_mime, out.text_mime_len), b"zenoh/bytes");
+        assert!(out.text_schema.is_null());
+    }
+
+    /// A program built before the text members hands a struct that ends at `schema_len`, and is
+    /// written no further. Turned red by a base that counts the text members.
+    #[test]
+    fn a_struct_that_ends_at_the_schema_is_written_no_further() {
+        let mut out = empty();
+        out.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime);
+        // SAFETY: a null encoding and a live local of more bytes than its size.
+        unsafe {
+            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
+        }
+        assert_eq!(
+            out.struct_size,
+            core::mem::offset_of!(zext_encoding_parts_t, text_mime)
+        );
+        assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
+        assert!(out.text_mime.is_null());
+        assert_eq!((out.text_mime_len, out.text_schema_len), (0xA5, 0xA5));
     }
 
     /// A struct a byte short of its base is refused untouched. Turned red by a door that writes

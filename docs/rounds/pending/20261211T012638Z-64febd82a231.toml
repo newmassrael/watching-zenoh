@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four small zext doors, the REQUEST's id, and an entity's set of links naming a peer by its zid.
+'''
+changes = '''
+- docs(design): State four small zext doors a surface check asked for.
+- feat(capi-pico): Tell a named locality from any other value.
+- feat(capi-pico): Read the registered clock's time with no session.
+- feat(capi-pico): Read an encoding back as the text it was made from.
+- feat(capi-pico): Read the id of the REQUEST a query came in.
+- fix(capi-pico): Adapt the doors of this branch to main.
+- docs(design): Name a peer by its zid in an entity's set of links.
+- feat(capi-pico): Give a node a slot of links by its zid.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

@@ -201,6 +201,8 @@ use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen"))]
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
+#[cfg(feature = "link-sets")]
+use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::named_key::NamedKey;
@@ -1832,6 +1834,10 @@ pub enum OpenError {
     /// whose group would carry its keys outside the namespace.
     #[cfg(feature = "routing-namespace")]
     GroupNamespace,
+    /// A table of peers ([`Session::name_peers`]) that gives a node a slot the session numbers a
+    /// link of its own by, or names one node twice: the slot would name two kinds of link.
+    #[cfg(feature = "link-sets")]
+    PeerSlots(PeerSlotError),
     /// A routing namespace on a session handed key ids every node of the deployment shares
     /// ([`OpenKeyIds`]). Upstream's decorator leaves a key named by an id as it is, since the
     /// declaration that defined the id went out under the namespace; a dictionary's id is defined
@@ -7102,6 +7108,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`Session::hold_key_set`]); written once, so a gate that borrows it never sees it move.
     #[cfg(feature = "key-set-closed")]
     key_set: Option<KeyCatalogue<'static>>,
+    /// The table that gives a node, by its zid, a slot besides the one its face is numbered by
+    /// ([`Session::name_peers`]): none until the ABI hands one, read as each face comes up.
+    #[cfg(feature = "link-sets")]
+    peer_slots: &'static [PeerSlotRow],
     /// The aggregates the session declares its subscribers and publishers under, which the ABI
     /// hands after the open ([`Session::set_declaration_aggregation`]), and those whose
     /// declaration stands.
@@ -13379,6 +13389,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .put_link(&mut self.faces, at, Link::Idle);
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         tables_mut(&mut self.app).forget_told(at);
+        // The node the lost link reached named the face; the next link's names its own.
+        #[cfg(feature = "link-sets")]
+        if let Some(place) = self.faces.get_mut(at) {
+            let unnamed = link_sets::face_link(&place.row).with_peer(None);
+            link_sets::set_face_link(&mut place.row, unnamed);
+        }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.replay.discard();
             face.up.facts = None;
@@ -13418,11 +13434,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .gossip
             .as_ref()
             .and_then(|_| facts.gossip_identity());
+        #[cfg(feature = "link-sets")]
+        let peer = facts.peer;
         if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
             let facts = facts.names_into(&mut place.up.names);
             place.face.up.facts = Some(facts);
+        }
+        // The face is named by its peer's slot before anything is told or sent over it, so no row
+        // meets it under the slot of its making alone first.
+        #[cfg(feature = "link-sets")]
+        if let Some(place) = self.faces.get_mut(at) {
+            let named = link_sets::named_by_peer(
+                link_sets::face_link(&place.row),
+                self.engine.peer_slots,
+                peer.as_deref(),
+            );
+            link_sets::set_face_link(&mut place.row, named);
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
@@ -14575,6 +14604,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
+            #[cfg(feature = "link-sets")]
+            addr_of_mut!((*at).engine.peer_slots).write(&[]);
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
@@ -14725,6 +14756,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         policy: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,
+                        #[cfg(feature = "link-sets")]
+                            peer_slots: _,
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
@@ -26164,6 +26197,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .gossip
             .as_ref()
             .map(gossip::SessionGossip::counts)
+    }
+
+    /// Give each node `rows` names by its zid the slot of its row, besides the slot its face is
+    /// numbered by (`FaceLink::with_peer`): a set naming that slot reaches that node's face alone,
+    /// on whichever port its link came in and whichever end dialled. Handed to an assembled engine
+    /// before its open, so each face is named as it comes up; the rows stay readable and unchanged
+    /// while the session stands. Refused, the table it held kept, for rows `judge_peer_slots`
+    /// refuses against the slots this session numbers its own links by; `Ok(false)` for a closed
+    /// session.
+    #[cfg(feature = "link-sets")]
+    pub fn name_peers(&self, rows: &'static [PeerSlotRow]) -> Result<bool, PeerSlotError> {
+        let Some(mut core) = self.live() else {
+            return Ok(false);
+        };
+        let ports = core.0.engine.config.listen.count;
+        let groups = core.0.engine.config.groups.len();
+        judge_peer_slots(rows, |slot| {
+            link_sets::numbered_by_session(slot, ports, groups)
+        })?;
+        core.0.engine.peer_slots = rows;
+        Ok(true)
     }
 
     /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
