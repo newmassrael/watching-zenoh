@@ -611,6 +611,11 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an entry that bears the other mark is of no known identity). Each chain cites its
   declarations, `zextunit!`, `zextz64!` and `zextzbuf!` of `commons/zenoh-protocol`; the
   sixty-five identities were checked against them and none differed.
+- **The Query's chain states no admission** (SR18, to ask). Its value entry is read by whether the
+  entry before it was the shared-memory marker (`<sce:entry-flag-bind>`), and SCE judges an
+  admission by a scan table alone, which carries nothing from one entry to the next
+  (`ChainScanByType::CarriesATest`). The hand rule judges that chain until it can, so C9b deletes
+  what the other carriers alone use.
 - **What a codec cannot say stays in the hook's `entry`** (SR16): under every set the target of a
   Request past 2, which both presets refuse; under `ext-body-rules` alone (C33) a zid that is all
   zero, a suffix of an undeclaration that is not UTF-8, and a timestamp stack whose flags are zero
