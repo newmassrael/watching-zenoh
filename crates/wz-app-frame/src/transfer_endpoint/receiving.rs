@@ -137,6 +137,9 @@ pub struct PlaceSlot {
     reason: u64,
     /// The reason its sender gave it up for.
     said: Option<u64>,
+    /// When its transfer failed. The failure is told with no clock, so the time it is remembered
+    /// for is counted from then.
+    failed_ms: u64,
     /// Whether the program was told of what it holds.
     told: bool,
     /// Whether the program is still to be told of a transfer that opened with its first piece.
@@ -171,6 +174,7 @@ impl PlaceSlot {
             why: Failure::Broken,
             reason: 0,
             said: None,
+            failed_ms: 0,
             told: false,
             opened: false,
             refusal: Refusal::Busy,
@@ -355,6 +359,9 @@ impl Endpoint<'_, '_> {
         let before = place.state();
         let asked = place.receiving.drive(event);
         let state = place.state();
+        if state == ReceivingState::Failed && before != ReceivingState::Failed {
+            place.failed_ms = now_ms;
+        }
         // The time counted is its state's clock's: a move that keeps the clock keeps the time.
         if clock_of(state) != clock_of(before) || asked.has(Receiving::COUNT_TIME) {
             place.due = None;
@@ -496,7 +503,12 @@ impl Endpoint<'_, '_> {
             // What has no id and is whole is not what is offered now.
             _ if held && (!same || self.plan.id_count.is_none()) => return Again::Other,
             ReceivingState::Receiving if !same => return Again::Other,
-            ReceivingState::Lingering if !same || self.plan.id_count.is_none() => {
+            ReceivingState::Returned if !same || self.plan.id_count.is_none() => {
+                self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
+                return Again::Over;
+            }
+            // What failed is not taken up again: offered again, it is another message.
+            ReceivingState::Lost => {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
                 return Again::Over;
             }
@@ -530,7 +542,17 @@ impl Endpoint<'_, '_> {
             return Err(Refusal::InvalidSize);
         }
         let at = self.place_in(ReceivingState::Free);
-        let at = at.or_else(|| self.place_in(ReceivingState::Lingering));
+        // A place that remembers a message returned is taken before one that remembers a message
+        // not held: a late end of the first, once forgotten, is answered done as it was.
+        let remembers = |slot: &Option<PlaceSlot>, not_held: bool| {
+            slot.as_ref().is_some_and(|place| match place.state() {
+                ReceivingState::Returned => place.renamed == not_held,
+                ReceivingState::Lost => not_held,
+                _ => false,
+            })
+        };
+        let at = at.or_else(|| self.places.iter().position(|slot| remembers(slot, false)));
+        let at = at.or_else(|| self.places.iter().position(|slot| remembers(slot, true)));
         let at = at.ok_or(Refusal::Busy)?;
         let lease_ms = message.role(Role::LeaseMs).filter(|ms| *ms != 0);
         let terms = Terms {
@@ -656,11 +678,15 @@ impl Endpoint<'_, '_> {
             | ReceivingState::Judging
             | ReceivingState::Quiet
             | ReceivingState::EndAsked => place.renamed = true,
-            ReceivingState::Lingering if offered => {
+            ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost
+                if offered =>
+            {
                 let terms = place.terms;
                 self.take(at, terms, ReceivingEvent::OfferTaken, now_ms);
             }
-            ReceivingState::Lingering => self.drive_place(at, ReceivingEvent::LingerOver, now_ms),
+            ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost => {
+                self.drive_place(at, ReceivingEvent::LingerOver, now_ms)
+            }
             ReceivingState::Free | ReceivingState::Deciding | ReceivingState::Failed => {}
         }
     }
@@ -951,8 +977,12 @@ impl Endpoint<'_, '_> {
                     reason: place.said,
                     bytes: place.arrived.bytes() as u64,
                 };
-                // What it comes to is told, not timed.
-                self.drive_place(at, ReceivingEvent::FailureTold, 0);
+                // It is remembered from when it failed, for as long as one returned is.
+                let failed_ms = place.failed_ms;
+                self.drive_place(at, ReceivingEvent::FailureTold, failed_ms);
+                if self.options.linger_ms == 0 {
+                    self.drive_place(at, ReceivingEvent::LingerOver, failed_ms);
+                }
                 Some(event)
             }
             _ => None,
@@ -979,8 +1009,9 @@ impl Endpoint<'_, '_> {
             return false;
         }
         self.drive_place(place, ReceivingEvent::MessageReturned, now_ms);
-        let renamed = self.places[place].as_ref().is_some_and(|p| p.renamed);
-        if renamed || self.options.linger_ms == 0 {
+        // A place renamed lingers too: the transfer that took its name is not there, and is
+        // answered so while it lingers rather than as a stranger.
+        if self.options.linger_ms == 0 {
             self.drive_place(place, ReceivingEvent::LingerOver, now_ms);
         }
         true
@@ -1084,8 +1115,9 @@ pub(super) const fn offer_word_of(state: ReceivingState) -> Option<OfferWord> {
         | ReceivingState::Judging
         | ReceivingState::Quiet
         | ReceivingState::EndAsked
-        | ReceivingState::Lingering => Some(OfferWord::Taken),
-        ReceivingState::Deciding | ReceivingState::Failed => None,
+        | ReceivingState::Lingering
+        | ReceivingState::Returned => Some(OfferWord::Taken),
+        ReceivingState::Deciding | ReceivingState::Failed | ReceivingState::Lost => None,
     }
 }
 
@@ -1098,7 +1130,7 @@ pub(super) enum Clock {
     Lease,
     /// The program's time to judge the message received whole.
     Judgement,
-    /// The time the place still names the transfer of a message given back.
+    /// The time the place still names a transfer that is over.
     Linger,
 }
 
@@ -1110,7 +1142,9 @@ pub(super) const fn clock_of(state: ReceivingState) -> Option<Clock> {
         ReceivingState::Judging | ReceivingState::Quiet | ReceivingState::EndAsked => {
             Some(Clock::Judgement)
         }
-        ReceivingState::Lingering => Some(Clock::Linger),
+        ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost => {
+            Some(Clock::Linger)
+        }
         ReceivingState::Free
         | ReceivingState::Held
         | ReceivingState::Kept
@@ -1139,7 +1173,11 @@ pub(super) const fn told_of(state: ReceivingState) -> Option<Told> {
         | ReceivingState::Quiet
         | ReceivingState::EndAsked => Some(Told::Message),
         ReceivingState::Failed => Some(Told::Failure),
-        ReceivingState::Free | ReceivingState::Receiving | ReceivingState::Lingering => None,
+        ReceivingState::Free
+        | ReceivingState::Receiving
+        | ReceivingState::Lingering
+        | ReceivingState::Returned
+        | ReceivingState::Lost => None,
     }
 }
 
@@ -1155,10 +1193,11 @@ pub(super) enum EndWord {
 /// What `answer_end` answers in `state`; `None` where it means nothing.
 pub(super) const fn end_word_of(state: ReceivingState) -> Option<EndWord> {
     match state {
-        ReceivingState::Held | ReceivingState::Kept | ReceivingState::Lingering => {
-            Some(EndWord::There)
-        }
-        ReceivingState::Failed => Some(EndWord::NotThere),
+        ReceivingState::Held
+        | ReceivingState::Kept
+        | ReceivingState::Lingering
+        | ReceivingState::Returned => Some(EndWord::There),
+        ReceivingState::Failed | ReceivingState::Lost => Some(EndWord::NotThere),
         // Not yet there: the question is kept in the state, and answered once the program takes it.
         ReceivingState::Free
         | ReceivingState::Deciding
@@ -1190,6 +1229,8 @@ pub(super) const fn holding_of(state: ReceivingState) -> Option<Holding> {
         | ReceivingState::Deciding
         | ReceivingState::Receiving
         | ReceivingState::Lingering
+        | ReceivingState::Returned
+        | ReceivingState::Lost
         | ReceivingState::Failed => None,
     }
 }

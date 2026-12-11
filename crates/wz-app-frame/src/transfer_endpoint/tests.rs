@@ -756,6 +756,47 @@ fn a_receiver_no_link_reaches_is_gone() {
     assert_eq!(net.member(2).received, [whole(60)]);
 }
 
+/// A failed transfer is remembered while it lingers: its sender, whose first end was answered and
+/// lost, asks again after the program was told, and is answered `not_held` again rather than done.
+/// Turned red by `failure.told` freeing the place at once, which a stranger's answer then confirms.
+#[test]
+fn a_failed_transfer_is_not_there_however_late_its_end_is_asked() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1), (2, Class::EndAnswer, 0, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert!(net.ends().is_empty(), "its first answer was lost");
+    net.run(10_000);
+    assert_eq!(net.ids(Class::EndAnswer).len(), 2);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+}
+
+/// A sender that starts over under the id of a transfer that failed sends another message: the
+/// place that remembers the failure takes it as new, and nothing of the first is joined to it.
+/// Turned red by an offer again of a lost transfer being answered as the old one, or joined to
+/// what arrived of it.
+#[test]
+fn a_transfer_started_over_after_a_failure_is_another() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
+    net.lost.clear();
+    net.members[0].events.clear();
+    net.members[0].endpoint = endpoint(plan(any), options(1), 2, (0, 0));
+    net.send(50, &[2]);
+    net.settle();
+    assert_eq!(net.ids(Class::Offer), [1, 1]);
+    assert_eq!(net.member(2).received, [whole(50)]);
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
 /// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
 /// end a receiver is asked, and an abort of either side; one for another node is answered by none.
 /// An end under the name of a message a place holds, whose pieces it did not keep, is not done
@@ -880,6 +921,29 @@ fn a_message_under_an_id_used_before_is_another() {
         assert_eq!(net.member(2).received.len(), received, "{end:?}");
         assert_eq!(net.ends().first().map(|e| e.1), Some(end));
     }
+}
+
+/// The place a sender's earlier message is kept in, renamed by the pieces of the message it sent
+/// after starting over, still says that later one is not there once the earlier one is given
+/// back, however late its end is asked. Turned red by `give_back` freeing a renamed place at once,
+/// so that a stranger's answer says the later message is there.
+#[test]
+fn a_message_under_an_id_used_before_is_not_there_after_the_first_is_given_back() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).keeps = true;
+    net.send(30, &[2]);
+    net.settle();
+    net.members[0].events.clear();
+    net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
+    net.lost = vec![(2, Class::EndAnswer, 0, 1)];
+    net.send(30, &[2]);
+    net.settle();
+    assert!(net.ends().is_empty(), "its first answer was lost");
+    let now = net.now;
+    assert!(net.member(2).endpoint.give_back(0, now));
+    net.run(10_000);
+    assert_eq!(net.member(2).received.len(), 1);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(9))]);
 }
 
 /// So is one a sender starts over in the middle of.
@@ -2094,15 +2158,25 @@ fn every_duty_of_a_place_means_something_where_it_is_asked() {
         }
     }
     // A state with children is never the one the machine is in: it stands as its first child.
-    assert_eq!(reached.len(), 8, "every state is reached: {reached:?}");
-    assert!(!reached.contains(&St::Held) && !reached.contains(&St::Judging));
-    for (parent, child) in [(St::Held, St::Kept), (St::Judging, St::Quiet)] {
+    assert_eq!(reached.len(), 9, "every state is reached: {reached:?}");
+    let parents = [St::Held, St::Judging, St::Lingering];
+    assert!(parents.iter().all(|parent| !reached.contains(parent)));
+    let first = [
+        (St::Held, St::Kept),
+        (St::Judging, St::Quiet),
+        (St::Lingering, St::Returned),
+    ];
+    for (parent, child) in first {
         assert_eq!(receiving::holding_of(parent), receiving::holding_of(child));
         assert_eq!(receiving::clock_of(parent), receiving::clock_of(child));
         assert_eq!(receiving::told_of(parent), receiving::told_of(child));
         assert_eq!(
             receiving::offer_word_of(parent),
             receiving::offer_word_of(child)
+        );
+        assert_eq!(
+            receiving::end_word_of(parent),
+            receiving::end_word_of(child)
         );
     }
 }

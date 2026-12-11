@@ -24,10 +24,11 @@
 //! # A transfer let go of
 //!
 //! An end or an abort of a transfer the node holds no place for, or sends no more, is answered as
-//! done: the node has nothing more to say of it. An end under the name of a message a place holds
-//! whose pieces were another's is answered `not_held`; once that place is given back the name is
-//! forgotten, so a sender that starts over under an id used before may be told a message is there
-//! that only its earlier namesake reached.
+//! done: the node has nothing more to say of it. So a transfer is remembered as it ended while its
+//! place lingers, a failed one as not held, and an end under the name of a message a place holds
+//! or held, whose pieces were another's, is answered `not_held`. Once a place stops lingering the
+//! name is forgotten: a sender still asking then is told the transfer is done, so a place lingers
+//! for longer than a sender asks its end (`Options::linger_ms` past `end_ms` times `ends`).
 //!
 //! # What it does not do
 //!
