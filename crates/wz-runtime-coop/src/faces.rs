@@ -4010,12 +4010,6 @@ impl<
                 input: LinkInput::Tick,
             };
         };
-        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
-        if dials.is_some() {
-            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
-                return FaceRead { role, input };
-            }
-        }
         #[cfg(not(feature = "connectivity"))]
         let _ = told;
         let Some(life) = face.life(face_row) else {
@@ -4032,8 +4026,19 @@ impl<
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
-        let LinkRead { input, over } = match face.link().wire() {
-            Some(wire) => life.read_link(now_us, || wire.established(), || wire.over()),
+        let read = face
+            .link()
+            .wire()
+            .map(|wire| life.read_link(now_us, || wire.established(), || wire.over()));
+        // A place's row holds a dial only while its face's link is that dial, which has no wire
+        // (`Self::put_dial`).
+        if read.is_none() {
+            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
+                return FaceRead { role, input };
+            }
+        }
+        let LinkRead { input, over } = match read {
+            Some(read) => read,
             #[cfg(feature = "connectivity")]
             None => LinkRead {
                 input: face.read_departure(face_row, told),
