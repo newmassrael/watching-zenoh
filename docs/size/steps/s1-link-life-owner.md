@@ -304,7 +304,7 @@ language's library); every name is deleted in the same branch, no old path left 
 
 | step | the structure | deletes | API bytes of what it deletes |
 |---|---|---|---:|
-| S1R-1 | one value for a face's link: `Link` holds the dial under way and the made link in variants of their own, so the place's row of dials and the record's `opened` go, and every reach of a place reaches one value | `DialRow`, `DialPlace`, `TablePlace::face_and_row`, `TablePlace::face_and_row_mut`, `PlaceRef::dials`, `PlaceMut::dials`, `LinkSupervisor::relink`, `LinkSupervisor::face_dial`, `Link::end_dialing`, `Dial::end_in`, `Dial::let_go_in`, the engine's `Face::opened` and `Face::let_go_opened` | 592 |
+| S1R-1 | withdrawn before code: a dial lies beside the face and not in its link so that a link is as large as a handle whatever its dial (`a_link_is_as_large_whatever_its_dial`); held in the link, every link written and every frame that holds one grows by the dial | none | 0 |
 | S1R-2 | one reader and one dialler of a face's link, the supervisor's: the engine's look reads its face through `LinkSupervisor::read_face` and dials through `LinkSupervisor::ask_dial`; `read_face` reads a link's end as the engine does (`LinkEnd::over`) | `DirectFace::next_input`, `DirectFace::take_dial_answer`, `DirectFace::departure_of`, `DirectFace::read_node`, `DirectFace::dial_endpoint`, `LinkSupervisor::read_dial_node`, `TransportState::face_step` and its `FaceStep` | 653 |
 | S1R-3 | one trait between the life and its I/O: `carry` over `FaceIo` with the state and the place handed in, the refusal kept and the bring-up noted by `carry` itself | `LinkIo`, `StateLook`, `link_life::look`, the `Recording` double of `LinkIo` (its tests move onto `FaceIo`) | 1,134 (`carry` and `look`, held once; what goes is the adaptor's reaches) |
 
@@ -318,8 +318,8 @@ adaptor's reach per effect.
 
 The target is zenoh-pico's same job plus what wz does that zenoh-pico does not, each with its
 ground (8.8): 20,821 B in the peer case against 30,637 today, so 9,816 B of structure to take back.
-S1R-1 to S1R-3 take back what is written twice (300 to 950 B); S1R-4 to S1R-9 (8.9) take back the
-rest by part. At the tip, each of nostd, api and pdef at or below the base, and the `session`,
+S1R-2 and S1R-3 take back what is written twice (150 to 550 B; S1R-1 is withdrawn, 8.4);
+S1R-4 to S1R-9 (8.9) take back the rest by part. At the tip, each of nostd, api and pdef at or below the base, and the `session`,
 `tasks` and `unicast` jobs at or below their ceilings. A step that does not shrink at its tip is
 reverted there, not kept for its shape.
 
@@ -330,9 +330,6 @@ Every test of the behaviour replaced keeps passing, run by name: wz-session-core
 tests), wz-capi-coop `one_face`, `redial_wait`, `dial_in_flight`, `node_dial`,
 `walk_lookup`, `listen`, `faces`, `ended_session`. New, each red on the line named:
 
-- S1R-1: a face's link holds a dial under way, then the made link, then the placed link, each
-  where the last was, and a face taken out drops the dial it held (red where the dial is kept
-  apart from the link and outlives the face);
 - S1R-2: a link the session asked to end is read as over before its pump ends (red where the
   reading asks `LinkEnd::finished` alone, as the runtime's did);
 - S1R-3: an endpoint refused at the session's end is kept and handed out once by `carry` over
@@ -346,8 +343,8 @@ rejoin of a face's links (features with cells of their own: `docs/size/steps/han
 
 ### 8.8 The life's bytes by body: capability or structure
 
-Read from the peer case's explain frames of 2026-12-11 (`pico-peer-coop`, the landing tree's
-`frames-pico-peer-coop.json.gz`), each byte to the innermost frame outside the language's
+Read from the peer case's explain frames at `d18e3baac2` (`size_ledger_gate.py --explain
+pico-peer-coop pico-client-coop-nostd pico-api-coop-nostd --lines .`, `frames-pico-peer-coop.json.gz`), each byte to the innermost frame outside the language's
 library, so an inlined copy is counted where its source is. The files are section 1's; a body of
 them that receives, sends or encodes (`face_rejoin::fragment`, `handshake_encode`, the read's
 `live_on_link`, `note_owing`, `on_record`, the send place's `write`, 4208 B in all) is the
@@ -395,16 +392,16 @@ removed, before measurement.
 
 | step | the structure | deletes | part | estimate |
 |---|---|---|---|---:|
-| S1R-1 to S1R-3 | 8.4 | 8.4 | dial, turn | 300 to 950 |
+| S1R-2, S1R-3 | 8.4 | 8.4 | dial, turn | 150 to 550 |
 | S1R-4 | one walk of the faces per turn: each held place is reached once, its life looked at and its read pumped in the one pass, as zenoh-pico's read task loops over its peers, and the place lent down rather than reached again by number | `LinkTurn::open_links`, `turn_rows`, `session_turn`, `walk`, `end_pass`, `face_pass`; the re-reaches `FacePlaces::place`, `place_mut`, `face`, `face_mut`, `LinkSupervisor::of`, `moved` in the look's path | turn | 1,500 to 3,000 |
 | S1R-5 | one wait: the wait set and its bound read off the one due word (S1-4) and the faces' sockets, as zenoh-pico's wait iterator walks its peers' sockets | `LinkSupervisor::idle_wait` and its `seen`, `wait`, `put_back`, `put_wait`, `reserved`; the engine's `link_wait`, `pump_wait`, `end_wait`, `Timing::idle_wait`, `dues` | turn | 800 to 1,500 |
 | S1R-6 | a port is a place of the face table whose life listens: its pace the life's `RetryPace`, a connection it takes its input, so a port's again and a dial's again are one body | `PortRow`, `keep_listener`, `accept_at`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`, `listen_again_at`; the engine's `open_ports`, `listen_retrying`, `listen_again`, `listen_again_pace`, `port_refused_at`; `TransportState::listen_row` | accept | 1,000 to 2,000 |
 | S1R-7 | the faces dialled beside the dial role's are rows of the one walk, as zenoh-pico's pending peers are one list its add-peers task walks; the endpoints' texts read once into the walk's rows | `faces_added::dial_added`, `dial_besides`, `besides_pending`, `note_besides_up`, `besides_short`, `besides_due`; `open_source::write_into`, `write_text` | dial | 600 to 1,200 |
 | S1R-8 | the session's end is the life's `Close` to each face, carried by `carry` as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
 | S1R-9 | the dues of a link (lease, keep-alive, the life's deadlines) one word per row, read by the life | `TransportTimers::check_link_deadlines`, `fire_due`, `next_due_ms`, `earlier`; `session_drive::due_ms`, `wake_budget_ms`, `wait_ms` | machine | 300 to 600 |
-| sum | | | | 4,900 to 10,050 |
+| sum | | | | 4,750 to 9,650 |
 
 S1R-4 and S1R-5 meet the read turn's lane (`docs/size/steps/b1-read-turn.md`) and the group
 lane's turn (lane `group1-1212`, which keeps `row_turn`'s kind branch): each
-is written after S1R-1 to S1R-3 land and the group lane says where its rows end. The rest are clear
+is written after S1R-2 and S1R-3 land and the group lane says where its rows end. The rest are clear
 of both.
