@@ -651,12 +651,15 @@ fi
 # and Layer C0, which reads the list after the landing, named it among two dozen
 # other red legs. The STAGED manifest is read (`':'`), in well under a second;
 # a commit that stages neither it nor the reader pays nothing.
-staged_pinning=$(_staged_matching '^(crates/wz-capi-pico/Cargo\.toml|scripts/lib/capi_library_build\.py)$') || exit 1
+# The same check holds each image's level to the one table of them (IMAGES of
+# capi_library_build.py): the C library's profiles, a workspace's own release
+# profile under deploy/ and the build declaration's library, read off the index.
+staged_pinning=$(_staged_matching '^(crates/wz-capi-pico/Cargo\.toml|scripts/lib/capi_library_build\.py|crates/\.cargo/capi-nostd\.toml|deploy/.*Cargo\.toml|deploy/wz-config\.toml)$') || exit 1
 if [[ -n "$staged_pinning" ]]; then
     pinning_rc=0
     python3 -I -B scripts/lib/capi_library_build.py --check ':' || pinning_rc=$?
     if (( pinning_rc )); then
-        echo "  Hold pinning-lock in crates/wz-capi-pico/Cargo.toml to the features named above." >&2
+        echo "  Hold pinning-lock in crates/wz-capi-pico/Cargo.toml, and each image's level, to what is named above." >&2
         exit 1
     fi
 fi
