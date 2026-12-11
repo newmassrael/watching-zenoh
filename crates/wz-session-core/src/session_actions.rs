@@ -960,7 +960,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
     /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
     /// is.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-kept-chain")]
     chain_sender: R::Word,
     /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
     /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
@@ -4282,7 +4282,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-                #[cfg(feature = "alloc")]
+                #[cfg(feature = "tx-kept-chain")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
@@ -6371,9 +6371,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
-        let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
-        crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
-        before
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
+            crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+            before
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            0
+        }
     }
 
     /// Have a message of this session that may be dropped be dropped where its link has no room,
@@ -6395,10 +6403,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// no sender, is kept none.
     #[cfg(feature = "alloc")]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
-        if sender == 0 {
-            return false;
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            if sender == 0 {
+                return false;
+            }
+            self.tx.conduits.keeps_chain_for(sender)
         }
-        self.tx.conduits.keeps_chain_for(sender)
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            false
+        }
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -6407,15 +6423,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
     #[cfg(feature = "alloc")]
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
-        if sender == 0 {
-            return None;
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            if sender == 0 {
+                return None;
+            }
+            self.tx.conduits.kept_chain_sent(sender)
         }
-        self.tx.conduits.kept_chain_sent(sender)
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            None
+        }
     }
 
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
     /// the network dispatch, so compiled where it is.
-    #[cfg(all(feature = "alloc", wz_data_send))]
+    #[cfg(all(feature = "tx-kept-chain", wz_data_send))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
@@ -10977,8 +11001,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        }
-        .of_sender(self.chain_sender());
+        };
+        #[cfg(feature = "tx-kept-chain")]
+        let deadline = deadline.of_sender(self.chain_sender());
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -12253,7 +12278,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let answer = self
             .route()
             .with_conduit_link(reliability, priority, |link| match link.hold() {
-                Some(driver) => driver.wait_for_room_for(reliability, priority, deadline.ask()),
+                Some(driver) => driver.wait_for_room_for(
+                    reliability,
+                    priority,
+                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                ),
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
             });
         if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {

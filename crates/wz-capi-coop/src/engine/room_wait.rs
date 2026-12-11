@@ -11,10 +11,12 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
+#[cfg(not(wz_one_link))]
 use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
+#[cfg(not(wz_one_link))]
 const NAMED_SENDER: u64 = 1 << 63;
 
 /// The one name of every send of a session its program drives (`Session::program_sender`):
@@ -53,7 +55,9 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
 /// want of room. The wait is spent once over the faces it is made for, so the face whose chain
-/// went furthest names the extension.
+/// went furthest names the extension. Where one thread runs one link, the link waits in place
+/// within the message's own deadline instead (`Session::on_dial_unheld`).
+#[cfg(not(wz_one_link))]
 pub(super) struct SendWait {
     droppable: bool,
     /// The most fragments that left of a chain a face's link keeps for the send.
@@ -62,6 +66,7 @@ pub(super) struct SendWait {
     left: core::cell::Cell<bool>,
 }
 
+#[cfg(not(wz_one_link))]
 impl SendWait {
     /// The wait of a message that may be dropped when `droppable`.
     pub(super) const fn of(droppable: bool) -> Self {
@@ -73,7 +78,6 @@ impl SendWait {
     }
 
     /// Whether the message may be dropped.
-    #[cfg(not(wz_one_link))]
     pub(super) const fn droppable(&self) -> bool {
         self.droppable
     }
@@ -162,12 +166,14 @@ impl Passes {
 /// session's clock up to `at_us`, extended by the fragments of the furthest chain kept for the
 /// send up to `counted` of them, and its window whole again after a pass in which something of
 /// the message left.
+#[cfg(not(wz_one_link))]
 pub(super) struct Spending {
     deadline: PushDeadline,
     at_us: u64,
     counted: usize,
 }
 
+#[cfg(not(wz_one_link))]
 impl Spending {
     /// The message's deadline (`SendWait::deadline`) at `now_us`, nothing of it spent.
     const fn new(deadline: PushDeadline, now_us: u64) -> Self {
@@ -355,48 +361,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(spending.left_us())
     }
 
-    /// Wait for room on the link of the dial role's face, the one face of a session one thread
-    /// runs, for a send the link had none for: within what is left of the send's deadline
-    /// (`SendWait::deadline`), which `spending` holds from the send's first wait on and `wait`'s
-    /// reading moves, as a pass of `Self::until_room` moves it. On the stack's own wait for the link
-    /// to take what it owes; a link that names none is waited on for a tick. Whether the wait is
-    /// spent, the send's next ask its last.
-    #[cfg(wz_one_link)]
-    #[inline(never)]
-    pub(super) fn wait_on_dial(&self, wait: &SendWait, spending: &mut Option<Spending>) -> bool {
-        use wz_runtime_coop::faces::FaceWire;
-
-        let Some(core) = self.live() else {
-            return true;
-        };
-        let engine = &core.0.engine;
-        let now_us = engine.now_us();
-        let spending = spending.get_or_insert_with(|| {
-            let deadline = wait.deadline(&engine.config.tx_queue, engine.config.lease_ms);
-            Spending::new(deadline, now_us)
-        });
-        spending.after_pass(now_us, wait);
-        let left_us = spending.left_us();
-        if left_us == 0 {
-            return true;
-        }
-        let on = (core.0.faces.face(0))
-            .and_then(|face| face.link().wire())
-            .filter(|wire| wire.owes_write())
-            .and_then(|wire| wire.input_wait());
-        let clock = engine.clock.clone();
-        drop(core);
-        match on {
-            Some(on) => {
-                let on = [wz_runtime_coop::session_drive::LinkWait::room(on)];
-                self.rooms.waits().wait(&on, left_us);
-            }
-            None => sleep_us(wz_runtime_coop::session_drive::LOOK_US),
-        }
-        spending.spend_to(clock.now_us());
-        spending.left_us() == 0
-    }
-
     /// Stand behind the sends that wait for their room on the session's faces now, before an
     /// operation of the one-lock form takes the session's lock: such an operation makes its sends
     /// at once under that lock (`Self::live_on_link`), so one made while a blocking send waits
@@ -522,6 +486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
     /// come back, names none; a session its program drives names every send alike
     /// (`Self::program_sender`).
+    #[cfg(not(wz_one_link))]
     pub(super) fn chain_sender(&self) -> u64 {
         if let Some(program) = self.program_sender() {
             return program;
@@ -646,7 +611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(wz_one_link)))]
 mod tests {
     use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;

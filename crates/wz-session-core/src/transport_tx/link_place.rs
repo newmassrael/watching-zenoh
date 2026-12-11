@@ -152,9 +152,12 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         let answer =
             self.route
                 .with_conduit_link(reliability, priority, |link| match link.hold() {
-                    Some(driver) => {
-                        BoxedLinkDriver::wait_for_room_for(&*driver, reliability, priority, wait)
-                    }
+                    Some(driver) => BoxedLinkDriver::wait_for_room_for(
+                        &*driver,
+                        reliability,
+                        priority,
+                        wait.for_links(R::LINKS_WAIT_FOR_ROOM),
+                    ),
                     None => RoomAnswer::at_once(LinkRoom::Gone),
                 });
         if answer.room == LinkRoom::Gone {
@@ -832,13 +835,14 @@ enum SlotAnswer {
 // Out of line: a frame sent whole and a batch's claim ask their room through this one body.
 #[cfg(feature = "transport-tx-lend")]
 #[inline(never)]
-fn room_lent<D: BoxedLinkDriver + ?Sized>(
+fn room_lent<R: SessionRuntime, D: BoxedLinkDriver + ?Sized>(
     driver: &D,
     reliability: Reliability,
     priority: Priority,
     deadline: &mut PushDeadline,
 ) -> Result<Option<crate::link::TxLent>, LinkRoom> {
-    let (answer, lent) = driver.wait_for_room_lent(reliability, priority, deadline.ask());
+    let wait = deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM);
+    let (answer, lent) = driver.wait_for_room_lent(reliability, priority, wait);
     deadline.spend(answer.waited_us);
     if answer.room == LinkRoom::Free {
         return Ok(lent);
@@ -887,16 +891,18 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             return SlotAnswer::NoRoom(LinkRoom::Gone);
         };
         let lent = match room {
-            Some(deadline) => match room_lent(&*driver, reliability, what.priority, deadline) {
-                Ok(lent) => lent,
-                Err(room) => {
-                    drop(driver);
-                    if room == LinkRoom::Gone {
-                        let _ = self.route.writer_gone(reliability, what.priority);
+            Some(deadline) => {
+                match room_lent::<R, _>(&*driver, reliability, what.priority, deadline) {
+                    Ok(lent) => lent,
+                    Err(room) => {
+                        drop(driver);
+                        if room == LinkRoom::Gone {
+                            let _ = self.route.writer_gone(reliability, what.priority);
+                        }
+                        return SlotAnswer::NoRoom(room);
                     }
-                    return SlotAnswer::NoRoom(room);
                 }
-            },
+            }
             None => None,
         };
         // A slot lent with the room and not taken goes back with the lease's drop.
@@ -1046,7 +1052,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             let _ = self.route.writer_gone(reliability, priority);
             return WholeFrame::NoRoom(LinkRoom::Gone);
         };
-        let lent = match room_lent(&*driver, reliability, priority, deadline) {
+        let lent = match room_lent::<R, _>(&*driver, reliability, priority, deadline) {
             Ok(lent) => lent,
             Err(room) => {
                 drop(driver);

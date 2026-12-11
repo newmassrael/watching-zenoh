@@ -180,7 +180,9 @@ impl RingLend {
             let _ = route.writer_gone(reliability, what.priority);
             return Reserved::NoRoom(LinkRoom::Gone);
         };
-        let wait = room.as_deref().map(PushDeadline::ask);
+        let wait = room
+            .as_deref()
+            .map(|deadline| deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM));
         let (answer, record) =
             BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
         if let Some(deadline) = room {

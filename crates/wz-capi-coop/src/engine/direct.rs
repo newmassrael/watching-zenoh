@@ -13873,78 +13873,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A publish's leg on the dial role's face, the one face of a session one thread runs: `leg`
-    /// under a hold of the face's send place, its link asked for room once with no wait, and where
-    /// it has none, made again once the link was waited on (`Self::wait_on_dial`), until it has
-    /// room or the put's own wait (`SendWait`) is spent, the link then asked as one whose wait was
-    /// spent. Nothing runs beside the send while it waits, so there is no line to stand in and no
-    /// face to go on to. `leg` is told whether its pass is the first. A refusal for want of room is
-    /// no outcome of the leg's, which the next ask makes; a sender that waits for no room
-    /// (`Self::waits_for_no_room`) is refused a put that may not be dropped
-    /// (`FanoutError::NoRoom`). What the last leg came to. A place that holds no link sends
-    /// nothing, and no other send holds one, so no put is answered as `_dropped` behind it.
+    /// under a hold of the face's send place, sent once. Nothing runs beside the send, so its link
+    /// waits for its room in place within the put's deadline (`SessionRuntime::LINKS_WAIT_FOR_ROOM`),
+    /// asked as one that waits (`RoomAsk::Waits`), and the session settles the put's congestion
+    /// once that wait is spent: a chain goes on within it fragment by fragment, nothing kept for
+    /// the sender to come back for. A sender that waits for no room (`Self::waits_for_no_room`)
+    /// asks once (`RoomAsk::Tries`) and is refused a put that may not be dropped
+    /// (`FanoutError::NoRoom`). What the leg came to; `leg` is told its pass is the first. A
+    /// place that holds no link sends nothing, and no other send holds one, so no put is answered
+    /// as `_dropped` behind it.
     #[cfg(wz_one_link)]
     #[inline(always)]
     pub(super) fn on_dial_unheld(
         &self,
         droppable: bool,
-        mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
+        leg: impl FnOnce(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         _dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         use wz_session_core::session_actions::RoomAsk;
 
-        let sender = self.chain_sender();
-        let wait = SendWait::of(droppable);
-        let mut spending = None;
-        let mut spent = false;
-        loop {
-            {
-                // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
-                let mut held = unsafe { self.direct.dial().site.hold_send() };
-                let Some(held) = held.as_mut() else {
-                    return Ok(0);
-                };
-                let tx = FaceTx {
-                    wire: held.tx().and_then(|tx| tx.wire()),
-                };
-                let first_pass = spending.is_none();
-                let Some(alone) = tx.alone_wire() else {
-                    return leg(tx, first_pass);
-                };
-                // The way is named under the face's place, which every send on the link takes,
-                // and named back before the place is let go of.
-                let actions = &alone.actions;
-                let before = actions.set_room_ask(if spent {
-                    RoomAsk::Spent
-                } else {
-                    RoomAsk::Tries
-                });
-                let named = actions.set_chain_sender(sender);
-                // A refusal before this leg was another send's.
-                let _ = actions.take_room_refused();
-                let kept = actions.kept_chain_sent(sender);
-                let sent = leg(tx, first_pass);
-                let refused = actions.take_room_refused();
-                if refused {
-                    wait.kept(kept, actions.kept_chain_sent(sender));
-                }
-                actions.set_chain_sender(named);
-                actions.set_room_ask(before);
-                if !refused {
-                    return sent;
-                }
-            }
-            if spent {
-                return Ok(0);
-            }
-            if self.waits_for_no_room() {
-                self.count_unsent_drop();
-                return if droppable {
-                    Ok(0)
-                } else {
-                    Err(FanoutError::NoRoom)
-                };
-            }
-            spent = self.wait_on_dial(&wait, &mut spending);
+        // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
+        let mut held = unsafe { self.direct.dial().site.hold_send() };
+        let Some(held) = held.as_mut() else {
+            return Ok(0);
+        };
+        let tx = FaceTx {
+            wire: held.tx().and_then(|tx| tx.wire()),
+        };
+        let Some(alone) = tx.alone_wire() else {
+            return leg(tx, true);
+        };
+        // The way is named under the face's place, which every send on the link takes, and named
+        // back before the place is let go of.
+        let actions = &alone.actions;
+        let tries = self.waits_for_no_room();
+        let before = actions.set_room_ask(if tries {
+            RoomAsk::Tries
+        } else {
+            RoomAsk::Waits
+        });
+        // A refusal before this leg was another send's.
+        let _ = actions.take_room_refused();
+        let sent = leg(tx, true);
+        let refused = actions.take_room_refused();
+        actions.set_room_ask(before);
+        if !refused {
+            return sent;
+        }
+        self.count_unsent_drop();
+        if droppable {
+            Ok(0)
+        } else {
+            Err(FanoutError::NoRoom)
         }
     }
 

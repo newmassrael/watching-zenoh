@@ -262,10 +262,11 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         }
     }
 
-    // A cooperative link answers its room at once: a wait for it under the holds a send is made
-    // under would stop the read that makes it, so the engine that owns the session waits with
-    // nothing held, or keeps what it could not send.
-    const LINKS_WAIT_FOR_ROOM: bool = false;
+    // A cooperative link answers its room at once where a wait for it under the holds a send is
+    // made under would stop the read that makes it or another thread's send: the engine that owns
+    // the session waits with nothing held, or keeps what it could not send. Where the lock kind
+    // says one thread runs one link, nothing runs beside the send, and the link waits in place.
+    const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
 }
 
 /// The sink a cooperative session is never handed as a value ([`SessionRuntime::LinkSink`]): every
@@ -802,6 +803,43 @@ mod cookie_nonce_draw_tests {
             actions.room_ask(),
             RoomAsk::Tries,
             "a link that cannot wait is never asked to"
+        );
+    }
+
+    /// A cooperative session's links wait for room in place exactly where its lock kind says one
+    /// thread runs one link, through the kinds that place its links' parts; a kind that says
+    /// nothing of its engine's threads keeps them answering at once. Turned red by a runtime that
+    /// answers its own constant rather than its kind's, or by a placing kind that forgets the kind
+    /// it wraps.
+    #[test]
+    fn a_session_waits_on_its_link_where_its_kind_runs_one_link() {
+        enum OneLink {}
+        // SAFETY: nothing of this owner is made or reached: its kind is only named.
+        unsafe impl crate::sync::ConfinedOwner for OneLink {
+            const LINKS_WAIT_FOR_ROOM: bool = true;
+            type PlaceLock = wz_host_sync::Flag;
+            type Holders = crate::sync::HeldByOneTask;
+        }
+        enum Unsaid {}
+        // SAFETY: as `OneLink`.
+        unsafe impl crate::sync::ConfinedOwner for Unsaid {
+            type PlaceLock = wz_host_sync::Flag;
+            type Holders = crate::sync::HeldByOneTask;
+        }
+        type Of<K> = CoopRuntime<StoppedClock, crate::runtime_impl::DefaultDriver, K>;
+        type OneLinkKind = crate::sync::Confined<OneLink>;
+        type Lent = crate::sync::LinksLent<OneLinkKind>;
+        type OnHeap = crate::sync::LinksOnHeap<OneLinkKind>;
+        assert_eq!(
+            [
+                <Of<OneLinkKind> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
+                <Of<Lent> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
+                <Of<OnHeap> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
+                <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
+                <Of<crate::sync::Shared> as SessionRuntime>::LINKS_WAIT_FOR_ROOM,
+            ],
+            [true, true, true, false, false],
+            "one link's kind, placed lent and on the heap, waits; an unsaid kind and the shared one do not"
         );
     }
 

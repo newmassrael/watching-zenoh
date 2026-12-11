@@ -2992,9 +2992,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx.region().discard();
     }
 
-    // The question never waits: it is asked under the session's lock of the conduit, which the
-    // read that steps the link takes too to answer its peer, so a wait for the stream here would
-    // keep the stream's peer from being read. The link writes what its ring has published as far
+    // The question of room now (`Self::room_for` waits on it): the link writes what its ring has
+    // published as far
     // as the stream takes it now, and has room while its ring has room for a frame as long as the
     // longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
     // is held only by the frames the session holds lent, which the session's own sends settle (a
@@ -3007,7 +3006,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
     // has ended answers room, so the send that follows reports the end. With `lend` the room is
     // taken as it is found, lent under the same hold that found it.
-    fn room_for(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
+    fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
         // One take of the ring answers whether it owes the stream and lends, where the framing owes
@@ -3056,12 +3055,37 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), a question that never waits. Out of
+    // Room the ring lacks waited for on the stream within `wait_us`, which only a session whose one
+    // thread runs this one link asks (`SessionRuntime::LINKS_WAIT_FOR_ROOM`): with nothing beside
+    // the send, the wait holds up no read and no other send, and the stream takes what the link
+    // owes as its peer reads, as zenoh-pico's send waits in its socket's write. The ring is let go
+    // of across the wait. Each wait counts at least a tick of the link's service, so a stream whose
+    // answer of room its writes do not bear out still spends the wait, and no more than is left of
+    // it. Every other session asks
+    // with no wait, its owner waiting with the session's holds let go of.
+    fn room_for(&self, lend: bool, lane: TxLane, wait_us: u64) -> (RoomAnswer, Option<TxLent>) {
+        let mut waited_us = 0u64;
+        loop {
+            let (answer, lent) = self.room_now(lend, lane);
+            let left_us = wait_us.saturating_sub(waited_us);
+            if answer.room != LinkRoom::Congested || left_us == 0 {
+                let answer = RoomAnswer {
+                    room: answer.room,
+                    waited_us,
+                };
+                return (answer, lent);
+            }
+            let (_, took_us) = self.socket.wait_writable(left_us);
+            waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
+        }
+    }
+
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of
     // line where the link is reached through its table, which the session asks through the
     // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        self.room_for(false, TxLane::of(priority)).0
+    pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
+        self.room_for(false, TxLane::of(priority), wait.wait_us()).0
     }
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
@@ -3071,7 +3095,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         &self,
         class: Reliability,
         priority: Priority,
-        _wait: RoomWait,
+        wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
@@ -3079,7 +3103,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         #[cfg(not(feature = "quic"))]
         let _ = class;
-        self.room_for(true, TxLane::of(priority))
+        self.room_for(true, TxLane::of(priority), wait.wait_us())
     }
 
     // A frame carried apart asks for the room of its own carriage, not the streams'.
@@ -3089,12 +3113,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         &self,
         class: Reliability,
         priority: Priority,
-        _wait: RoomWait,
+        wait: RoomWait,
     ) -> RoomAnswer {
         if self.carries_apart(class) {
             self.room_apart(false).0
         } else {
-            self.room_for(false, TxLane::of(priority)).0
+            self.room_for(false, TxLane::of(priority), wait.wait_us()).0
         }
     }
 
@@ -6794,19 +6818,19 @@ mod tests {
         free
     }
 
-    /// A question of room never waits for the stream: a link whose stream takes no bytes has room
-    /// while its ring has room for a frame of the longest, and a frame sent then is owed whole,
-    /// nothing written. Once the frames owed fill the ring there is no room, whatever the message
-    /// may wait, and a frame of bytes is refused. Every ask of the stream is for no wait, and a
-    /// link that has ended has room at once, so the send that follows reports the end. Turned red
-    /// by a question that waits for the stream (a `wait_writable` of the message's wait), or one
-    /// that answers room over a ring the frames owed fill.
+    /// A question of room asked with no wait never waits for the stream: a link whose stream
+    /// takes no bytes has room while its ring has room for a frame of the longest, and a frame
+    /// sent then is owed whole, nothing written. Once the frames owed fill the ring there is no
+    /// room, and a frame of bytes is refused. Every ask of the stream is for no wait, and a link
+    /// that has ended has room at once, so the send that follows reports the end. Turned red by a
+    /// question with no wait that waits for the stream, or one that answers room over a ring the
+    /// frames owed fill.
     #[test]
-    fn a_question_of_room_never_waits_for_the_stream() {
+    fn a_question_of_room_with_no_wait_never_waits_for_the_stream() {
         let link = link();
         link.pipe().full.set(true);
-        let drop = RoomWait::Drop { wait_us: 1_000 };
-        let block = RoomWait::Block { wait_us: 5_000_000 };
+        let drop = RoomWait::Drop { wait_us: 0 };
+        let block = RoomWait::Block { wait_us: 0 };
         let longest = [b'l'; 30];
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, drop),
@@ -6853,8 +6877,62 @@ mod tests {
         assert_eq!(link.pipe().waited_writes.get(), 0, "no write waited");
         link.end(LostCause::PeerClosed);
         assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
+            RoomAnswer::at_once(LinkRoom::Free),
+            "an ended link waits for nothing"
+        );
+    }
+
+    /// A question of room asked with a wait, where the frames owed fill the ring, waits on the
+    /// stream for room within it: a stream that takes nothing in the wait spends it whole and the
+    /// link answers no room with what it waited; one that has room after its wait is written what
+    /// the link owes, and the link answers room with the wait it took, a tick of its service.
+    /// CONTROL: no room before the wait. Turned red by a question that ignores its wait (answered
+    /// at once), or one that answers no room once the stream took what the link owed.
+    #[test]
+    fn a_question_of_room_waits_for_the_stream_within_its_wait() {
+        let link = trying();
+        link.pipe().takes.set(Some(0));
+        let longest = [b'l'; 30];
+        for _ in 0..2 {
+            assert_eq!(
+                link.send_blocking(&longest, Reliability::Reliable),
+                LinkSendOutcome::Sent,
+                "CONTROL: owed, nothing taken"
+            );
+        }
+        let block = RoomWait::Block { wait_us: 5_000 };
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 0 }),
+            RoomAnswer::at_once(LinkRoom::Congested),
+            "CONTROL: the frames owed fill the ring"
+        );
+        assert_eq!(
             link.wait_for_room(Priority::DEFAULT, block),
-            RoomAnswer::at_once(LinkRoom::Free)
+            RoomAnswer {
+                room: LinkRoom::Congested,
+                waited_us: 5_000
+            },
+            "a stream that takes nothing spends the wait"
+        );
+        assert_eq!(
+            *link.pipe().room_waits.borrow(),
+            [5_000],
+            "one wait, the whole"
+        );
+        link.pipe().room_after_wait.set(Some(usize::MAX));
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, block),
+            RoomAnswer {
+                room: LinkRoom::Free,
+                waited_us: SERVICE_WAIT_US.min(5_000)
+            },
+            "room once the stream takes what the link owes"
+        );
+        assert!(!link.owes(), "what the link owed was written");
+        assert!(
+            !link.pipe().writes.borrow().is_empty(),
+            "the frames were written"
         );
     }
 

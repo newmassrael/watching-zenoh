@@ -105,6 +105,7 @@ default = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
+    "tx-kept-chain",
     "multicast-locator-keys",
     "link-wire-reports",
     "query-replies-with-final",
@@ -1763,6 +1764,14 @@ tx-fragment-credit = []
 # message is dropped at once and the sender told (`HeldDrop::DropAtOnce`), whatever the queue
 # profile, as zenoh-pico's dropping send fails on a transmit lock another send holds.
 tx-held-wait = []
+# `tx-kept-chain`: a send place keeps the chain of a sender that names itself
+# (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
+# goes on with it when that sender comes back with the same message, so a sender that may not wait
+# under the place sends a chain the link takes a fragment at a time. Where the one thread of the
+# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
+# a sender that may not wait has a chain its link cannot take whole sent as one that waits.
+tx-kept-chain = ["alloc"]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in their conduits'
 # open frames while the face's read holds them (`SessionLinkActions::hold_replies`), and leave
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,
