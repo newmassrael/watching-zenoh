@@ -1436,7 +1436,9 @@ pub enum FanoutError {
     /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
     /// and its caller is told, as the policy states. The face is up, so this is not the skip of
     /// a face that is down: a publish answered as sent there would never reach its peer. Under
-    /// upstream's behaviour the expiry closes the session and this is never answered.
+    /// upstream's behaviour the expiry closes the session and this is never answered. A publish
+    /// addressed to a set of nodes whose wait for every face's room is spent is answered so under
+    /// either: it was sent to no face, and the session is kept.
     Expired,
     /// The publish may not be dropped, a face's link had no room for it, and its sender may not
     /// wait for room: the session's reader, a callback's put on it among them, as the room its

@@ -1180,6 +1180,30 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// End the stream whose end is bound at `at` both ways on this thread's world, as
+/// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
+/// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
+/// sender waits for room on another.
+#[cfg(all(
+    feature = "publish-targets",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(super) fn end_stream_beside(at: SocketAddr) {
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let bound = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, _)| id);
+    if let Some(id) = bound {
+        net.end_stream(id);
+    }
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it

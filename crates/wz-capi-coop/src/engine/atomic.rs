@@ -4,7 +4,9 @@
 //! A publish carried to all of the faces it reaches or to none (policy `multi-route-atomic-tx`):
 //! the passes this engine makes of the two phases `wz_session_core::atomic_tx` decides, apart
 //! from the faces they ask, so that the order of the asking, the sending and the giving back is
-//! one function a test drives without a link.
+//! one function a test drives without a link. A publish to a set of nodes (`publish-targets`) is
+//! sent under the same promises, every face of the set or none, and judged here too
+//! ([`nodes_decide`]).
 //!
 //! Upstream has no such form: its router sends a publish to each face on its own terms. The
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
@@ -12,8 +14,11 @@
 use alloc::vec::Vec;
 
 use wz_capi_port::FanoutError;
+#[cfg(wz_atomic_tx)]
 use wz_session_core::admission_retry::AdmissionRetry;
-use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
+use wz_session_core::atomic_tx::LegRoom;
+#[cfg(wz_atomic_tx)]
+use wz_session_core::atomic_tx::{decide, AllOrNone};
 use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
@@ -115,6 +120,7 @@ impl<H> Default for Asked<H> {
 
 impl<H> Asked<H> {
     /// Whether a face had too little room: the pass ends there, and no further face is asked.
+    #[cfg(wz_atomic_tx)]
     pub(super) fn short(&self) -> bool {
         self.rooms.last() == Some(&LegRoom::NoRoom)
     }
@@ -127,6 +133,7 @@ impl<H> Asked<H> {
 /// anything else, and ends the publish as `None`, sent to no face, unless `retry` states further
 /// passes: `wait` is then asked for its delay and the faces are asked again. A refusal from
 /// `ask` or `send` ends the publish with it.
+#[cfg(wz_atomic_tx)]
 pub(super) fn passes<H>(
     retry: Option<AdmissionRetry>,
     mut ask: impl FnMut() -> Result<Asked<H>, FanoutError>,
@@ -151,7 +158,95 @@ pub(super) fn passes<H>(
     }
 }
 
-#[cfg(test)]
+/// What one pass of a publish to a set of nodes found of the faces of the set, by
+/// [`nodes_decide`].
+#[cfg(feature = "publish-targets")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodesVerdict {
+    /// Every face of the set promised room: each is sent its Push under its promise.
+    Commit,
+    /// A face had too little room: every promise is given back, and the faces are asked again
+    /// once there is room, within the publish's wait.
+    Short,
+    /// A face of the set took no part (its link down, or its egress gate refusing the Push), or
+    /// was not asked: nothing is sent, whatever room the others had.
+    Missing,
+}
+
+/// The verdict of a pass of a publish to a set of nodes over `rooms`, each asked face's answer,
+/// `expected` the faces the take that judged the set found: committed only where every one of
+/// them was asked and promised room. A face that takes no part, or one fewer face asked than the
+/// take found, leaves the set short of a node for good, which no wait mends, so it is read before
+/// a face short of room.
+#[cfg(feature = "publish-targets")]
+pub(super) fn nodes_decide(rooms: &[LegRoom], expected: usize) -> NodesVerdict {
+    if rooms.len() < expected || rooms.contains(&LegRoom::Absent) {
+        return NodesVerdict::Missing;
+    }
+    if rooms.contains(&LegRoom::NoRoom) {
+        return NodesVerdict::Short;
+    }
+    NodesVerdict::Commit
+}
+
+/// What a publish to a set of nodes came to over its passes (`Session::nodes_on_faces`,
+/// `Session::nodes_on_links`).
+#[cfg(feature = "publish-targets")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodesPass {
+    /// Every face of the set was sent its Push under its promise, or a refusal ended the publish
+    /// before any was sent (a Push no face could carry): what the sends came to.
+    Ended(Result<usize, FanoutError>),
+    /// A face had too little room on the last pass the publish's wait allowed: nothing was sent.
+    Short,
+    /// A droppable publish found another sender holding a face's place on its first pass, and
+    /// was dropped on every face: whether its caller is told (`FanoutError::HeldConduit`). Where
+    /// the faces share one send place a droppable put is dropped behind its holder whole, before
+    /// any face is asked.
+    #[cfg(wz_face_places)]
+    Held(bool),
+    /// A face of a node of the set was lost since the take that judged it, or its link's egress
+    /// gate refused the Push: nothing was sent.
+    Lost,
+}
+
+#[cfg(all(test, feature = "publish-targets"))]
+mod nodes_tests {
+    use super::*;
+
+    /// Every face of the set promised room: committed; one fewer face asked than the take found,
+    /// or a face that takes no part, is missing whatever room the rest had, before a face short
+    /// of room is read; a face short of room alone is short; a set the take found no face for
+    /// commits with nothing to send. Turned red by a verdict that commits with a face missing
+    /// (`rooms.len() < expected` dropped), or reads a missing face as short, which would wait
+    /// for room a lost link never makes.
+    #[test]
+    fn a_set_commits_only_with_every_face_of_it_promising_room() {
+        use LegRoom::{Absent, Granted, NoRoom};
+        assert_eq!(nodes_decide(&[Granted, Granted], 2), NodesVerdict::Commit);
+        assert_eq!(nodes_decide(&[Granted], 2), NodesVerdict::Missing);
+        assert_eq!(nodes_decide(&[Granted, Absent], 2), NodesVerdict::Missing);
+        assert_eq!(
+            nodes_decide(&[NoRoom, Absent], 2),
+            NodesVerdict::Missing,
+            "a lost face is read before a short one"
+        );
+        assert_eq!(
+            nodes_decide(&[NoRoom], 2),
+            NodesVerdict::Missing,
+            "a face not asked is missing though another is short"
+        );
+        assert_eq!(nodes_decide(&[Granted, NoRoom], 2), NodesVerdict::Short);
+        assert_eq!(
+            nodes_decide(&[Granted, Granted, Granted], 2),
+            NodesVerdict::Commit,
+            "a node reached by a face come up since"
+        );
+        assert_eq!(nodes_decide(&[], 0), NodesVerdict::Commit);
+    }
+}
+
+#[cfg(all(test, wz_atomic_tx))]
 mod tests {
     use super::*;
     use core::cell::{Cell, RefCell};

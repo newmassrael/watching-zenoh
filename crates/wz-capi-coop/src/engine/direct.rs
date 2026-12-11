@@ -13252,6 +13252,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
+    /// How many of the faces the take that read `reached` found up hold the link it found still:
+    /// what tells a face a publish's pass passed over at a place another sender held from one
+    /// lost since (`Session::nodes_on_faces`).
+    #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
+    pub(super) fn faces_still_reached(&self, reached: &DroppedOn) -> usize {
+        self.direct
+            .walked_at()
+            .filter(|(at, face)| face.reached_by(reached, *at))
+            .count()
+    }
+
     /// One pass of the faces' legs of a publish that states an admission retry, whose take read
     /// `reached` (`Self::retry_on_faces`): `offer` on each face that take found up and,
     /// after the first pass, `again` names, its send place held or tried as

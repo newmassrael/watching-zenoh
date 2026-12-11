@@ -655,13 +655,23 @@ local delivery every put takes. A publisher's write goes through its write filte
 any write of it does. The router node refuses a set by name (`StatementNotHonoured::TargetNodes`),
 as it refuses every statement of a publish, and so does an engine built without the feature.
 
-**Residue.** The judgement covers policy, locality, links and routes; congestion is met link by
-link as by a write to every node. A dropping write a congested link drops is `ZEXT_SEND_DROPPED`
-with the other links sent it, and a blocking write waits for room on each link in turn, so one whose
-wait ends on a link (its expiry, or the link lost) is sent to the links that had room. A set made
-atomic against congestion too asks for a probe of every link's room under the take before any send,
-registered as a debt of its own. A set does not compose with the all-or-none form of a publish at
-the door (`atomic-tx`); the engine reads both, the door states one.
+**Congestion.** The write is atomic against congestion too: no face is sent it before every face
+of the set has promised room for the whole of it. Each pass asks every face of the set, under that
+face's send place (or the session's lock where the faces share it), for room for the whole frame
+chain of its own Push, without waiting, as the all-or-none form asks (`LinkLeg::promise_on`), and
+sends each its Push under its promise only once every one of them promised
+(`atomic::nodes_decide`). A face short of room gives every promise back, and the write waits for
+that room with nothing held, within its own wait (`wait_before_drop` for a dropping write,
+`wait_before_close` for a blocking one), then asks every face again. A wait that is spent sends the
+write to no face: a dropping write is answered as any write a congested link drops, a blocking one
+is refused as expired (`FanoutError::Expired`, `Z_ERR_TRANSPORT_TX_FAILED`) whatever the session's
+expiry policy, the session kept. A dropping write that finds another sender holding a face's place
+on its first pass is dropped on every face and told as its queue profile tells a drop on that one
+(`ZEXT_SEND_DROPPED` under pico's). A face of the set lost during the wait, or whose link's egress
+gate refuses the Push, sends it to no face, `ZEXT_SEND_NO_ROUTE` as an unreached node. A link lost
+after every promise was made is lost after the send, as for any write. A set does not compose with
+the all-or-none form of a publish at the door (`atomic-tx`); the engine reads both, and a set is
+sent by its own passes, which the all-or-none form's would add nothing to.
 
 **Tests.** A hub's put to the two nodes that dialled it reaches each once; to one of them, that one
 and not the other, which hears a plain put made after it; to a set one node of which no link
@@ -670,4 +680,8 @@ repeated id is `Z_EINVAL`; a publisher's write to a set reaches only the set; a 
 for one node, or of a session whose policy is off, is refused a set. In the engine, a set naming the
 session's own node beside a client is heard once by its own subscriber and once by that client, and
 not by the other; a set of its own node alone is heard by its own subscriber alone and sends nothing
-on a link.
+on a link. Against congestion: a dropping write to both clients while another sender holds one
+client's send place is dropped on every face and told, the other client hearing nothing; blocking
+writes while one client reads nothing are heard by both up to the one that found no room, which is
+refused as expired and heard by neither; and a blocking write whose wait sees the other client's
+connection lost and the stalled client read again is unreached and heard by neither.

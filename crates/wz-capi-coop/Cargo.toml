@@ -575,7 +575,10 @@ publish-target = ["wz-session-core/publish-statements"]
 # `target_nodes`, `wz-capi-port`'s `publish-targets`, which turns on the session core's), judged once under the take that decides
 # it: sent to the face of each node it names and to no other face, to no group, and to the
 # session's own subscribers once where it names the session; a named node no face it may use
-# reaches leaves every node unsent. Beside `publish-target`, whose reach of one node it widens.
+# reaches leaves every node unsent. Each face of the set is promised room for the whole publish
+# before any is sent it, as the all-or-none form promises it: a face short of room is waited for
+# within the publish's wait, and a wait spent, a droppable publish's place held, or a face of the set
+# lost leaves every node unsent. Beside `publish-target`, whose reach of one node it widens.
 # Without it the engine refuses such a publish by name; off by default.
 publish-targets = ["publish-target", "wz-capi-port/publish-targets"]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
