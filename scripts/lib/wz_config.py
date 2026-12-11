@@ -389,6 +389,71 @@ def _header_key(written: str) -> str:
     return written[1:-1] if written[:1] in ("'", '"') else written
 
 
+_INLINE_KEY = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=\s*")
+_INLINE_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+_INLINE_INTEGER = re.compile(r"-?[0-9]+(?![0-9A-Za-z_.:+-])")
+_INLINE_BOOLEAN = re.compile(r"(?:true|false)(?![A-Za-z0-9_-])")
+
+
+def _inline_value(text: str, at: int, number: int) -> tuple[object, int]:
+    """The value of `text` that starts at `at` past any blank, of the shapes an inline table holds
+    (`read_decl_toml`), and where it ends: a basic string, an integer, a boolean, an inline table
+    of bare keys, each once, to such values, or an array of such values, the last comma there or
+    not."""
+    at = len(text) - len(text[at:].lstrip())
+    if text.startswith("{", at):
+        table: dict = {}
+        at = len(text) - len(text[at + 1:].lstrip())
+        if text.startswith("}", at):
+            return table, at + 1
+        while True:
+            key = _INLINE_KEY.match(text, at)
+            if key is None:
+                raise ValueError(f"line {number}: an inline table's key is bare: {text[at:]!r}")
+            if key.group(1) in table:
+                raise ValueError(f"line {number}: key `{key.group(1)}` of an inline table is set twice")
+            table[key.group(1)], at = _inline_value(text, key.end(), number)
+            at = len(text) - len(text[at:].lstrip())
+            if text.startswith(",", at):
+                at += 1
+                continue
+            if text.startswith("}", at):
+                return table, at + 1
+            raise ValueError(f"line {number}: an inline table's entries are parted by commas and it "
+                             f"closes on its line: {text[at:]!r}")
+    if text.startswith("[", at):
+        items: list = []
+        at += 1
+        while True:
+            at = len(text) - len(text[at:].lstrip())
+            if text.startswith("]", at):
+                return items, at + 1
+            item, at = _inline_value(text, at, number)
+            items.append(item)
+            at = len(text) - len(text[at:].lstrip())
+            if text.startswith(",", at):
+                at += 1
+            elif not text.startswith("]", at):
+                raise ValueError(f"line {number}: an array's elements are parted by commas and it "
+                                 f"closes on its line: {text[at:]!r}")
+    for shape, read in ((_INLINE_STRING, json.loads), (_INLINE_INTEGER, int),
+                        (_INLINE_BOOLEAN, lambda word: word == "true")):
+        found = shape.match(text, at)
+        if found:
+            return read(found.group(0)), found.end()
+    raise ValueError(f"line {number}: not a string, an integer, a boolean, an inline table or an "
+                     f"array: {text[at:]!r}")
+
+
+def _inline_line(rest: str, number: int) -> object:
+    """The value `rest`, the whole of what follows a key's `=` on line `number`: an inline table
+    or an array of inline tables (`_inline_value`), nothing after it."""
+    value, end = _inline_value(rest, 0, number)
+    if rest[end:].strip():
+        raise ValueError(f"line {number}: something follows an inline value: {rest[end:].strip()!r}")
+    return value
+
+
 def read_decl_toml(text: str) -> dict:
     """The declaration file's TOML, read without `tomllib`.
 
@@ -402,7 +467,9 @@ def read_decl_toml(text: str) -> dict:
     `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); an
+    integers (a limit's `range`), or an inline table of bare keys, each once, to strings, integers,
+    booleans, inline tables and arrays of them (a policy's `wire_codes`), or an array of such tables
+    (an action's `sources` in bx.toml), each on its line; an
     array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
     hold, the last comma there or not, whether its first string is on the line of its `[` or after it
     (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
@@ -482,21 +549,10 @@ def read_decl_toml(text: str) -> dict:
             raise ValueError(f"line {number}: a ''' string opens a line of its own")
         elif re.fullmatch(r"'[^'\n]*'", rest):
             value = rest[1:-1]
-        elif rest.startswith("{"):
-            # An inline table of bare keys to integers on one line (a policy's `wire_codes`).
-            body_m = re.fullmatch(r"\{\s*(.*?)\s*\}", rest)
-            entries = [] if body_m is None or not body_m.group(1) else body_m.group(1).split(",")
-            inline: dict = {}
-            for entry in entries:
-                kv = re.fullmatch(r"\s*([A-Za-z0-9_-]+)\s*=\s*(-?[0-9]+)\s*", entry)
-                if body_m is None or kv is None or kv.group(1) in inline:
-                    raise ValueError(f"line {number}: an inline table is bare keys to integers, "
-                                     "each once, on one line")
-                inline[kv.group(1)] = int(kv.group(2))
-            if body_m is None:
-                raise ValueError(f"line {number}: an inline table is bare keys to integers, "
-                                 "each once, on one line")
-            value = inline
+        elif rest.startswith("{") or re.match(r"\[\s*\{", rest):
+            # An inline table on one line (a policy's `wire_codes`), or an array of them (bx.toml's
+            # `sources` of an action).
+            value = _inline_line(rest, number)
         else:
             try:
                 value = json.loads(rest)
@@ -11035,6 +11091,25 @@ Close early.
            read_decl_toml('[a.b]\nk = 1\n[a.b.c.d]\nm = "s"\n[a.b.c.e]\n[a.\'x.y\'.z]\n')
            == {"a": {"b": {"k": 1, "c": {"d": {"m": "s"}, "e": {}}}, "x.y": {"z": {}}}}
            and _refuses_toml('[a.b.c]\n[a.b.c]\n') and _refuses_toml('[a]\nb = 1\n[a.b.c]\n'))
+    sources = ('[a]\nsources = [{ name = "head", git = "self", at = "p/s", submodules = true }, '
+               '{ name = "b", n = -2, tags = ["x", "y"], m = {} },]\n'
+               'codes = { put = 1, del = 2 }\nnone = []\n')
+    try:
+        toml_now = importlib.import_module("tomllib")
+    except ImportError:
+        toml_now = None
+    expect("an inline table of strings, integers, booleans, arrays and tables, an array of them and "
+           "the integers of a policy's codes are read as TOML reads them",
+           read_decl_toml(sources) == {"a": {
+               "sources": [{"name": "head", "git": "self", "at": "p/s", "submodules": True},
+                           {"name": "b", "n": -2, "tags": ["x", "y"], "m": {}}],
+               "codes": {"put": 1, "del": 2}, "none": []}}
+           and (toml_now is None or read_decl_toml(sources) == toml_now.loads(sources)))
+    expect("an inline table with a key twice, a quoted key, a trailing comma, a value of another "
+           "shape or anything after it is refused, as is an array of tables left open on its line",
+           _refuses_toml('t = { a = 1, a = 2 }\n') and _refuses_toml('t = { "a" = 1 }\n')
+           and _refuses_toml('t = { a = 1, }\n') and _refuses_toml('t = { a = 1.5 }\n')
+           and _refuses_toml('t = { a = 1 } x\n') and _refuses_toml('t = [{ a = 1 },\n]\n'))
     expect("a `[a.b]` table set twice on one element is refused",
            _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[p.q]\n')
            and not _refuses_toml('[[p]]\n[p.q]\nk = "v"\n[[p]]\n[p.q]\nk = "w"\n'))
@@ -12625,7 +12700,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     if bx_text is not None:
         expect("bx.toml is read whole, so every table a script reads of it is read",
                refuses(bx_text))
-    expect("an inline table is refused", not refuses('a = { b = "c" }\n'))
+    expect("an inline table of strings is read (an action's sources)",
+           read_decl_toml('a = { b = "c" }\n') == {"a": {"b": "c"}})
     expect("a float is refused", not refuses("a = 1.5\n"))
     expect("an integer array is read (a limit's range)",
            read_decl_toml("a = [1, 2]\n") == {"a": [1, 2]})

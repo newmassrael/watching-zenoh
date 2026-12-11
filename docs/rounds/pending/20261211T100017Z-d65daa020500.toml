@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The declaration reader reads one-line inline tables and arrays of them, so the wz-config selftest reads bx.toml whole again.
+'''
+changes = '''
+- fix(wz-config): Read an inline table of any value and an array of them.
+'''
+verification = '''
+- wz_config --selftest 867/867 (bx.toml is read whole passes again), --check 0; selftests of the other read_decl_toml users pass: round_descriptor 29, capability_cost_gate 242, derived_merge 90, merge_keeps_parents_gate OK. Script only.
+'''
+carry = '''
+- None.
+'''
