@@ -105,6 +105,7 @@ default = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
+    "tx-kept-chain",
     "multicast-locator-keys",
     "link-wire-reports",
     "query-replies-with-final",
@@ -330,14 +331,37 @@ sample-verdict = []
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
 
+# `publish-targets`: a publish may name a set of nodes it goes to, all of them or none
+# (`PublishOptions::target_nodes`, `peer_target::TargetNodes`), a statement beside the others of
+# `publish-statements`, which it takes: sent on the link of each node it names and on no other, and
+# to the session's own subscribers only where it names the session. Without it the options hold no
+# set, so no publish names one and an engine has none to refuse. Off by default, as upstream zenoh
+# restricts a write by its locality alone; turned on through `wz-capi-port`'s `publish-targets`,
+# whose refusals of a set name it, so the two are on together wherever the port is built.
+publish-targets = ["publish-statements"]
+
+# `room-promises`: a frame whose room its sender holds a promise of (a reserved send,
+# `BoxedLinkDriver::try_reserve_rooms_for`) is lent through the link's lend of promised room
+# (`BoxedLinkDriver::tx_lend_promised`), which a link that holds the promised room back gives it,
+# and every other lend, the session's KeepAlive and Close among them, is asked through
+# `BoxedLinkDriver::tx_lend`, which that link answers past the promises. A promised frame is lent,
+# never built apart and copied, so it implies the lend (`transport-tx-lend`). Without it a reserved
+# frame is lent as any is, and no item of the split is in the build.
+room-promises = ["transport-tx-lend"]
+
 # `filter-room`: bytes a write filter's row keeps for the C ABI that declared its entity, asked for
 # as the program states what it needs kept (`SessionTables::keep_filter_room`): what a live
-# publisher is changed to send with; and the matching listeners reserved for that entity
-# (`SessionTables::reserve_matching_listeners`). Without it a row keeps no column of either. Off by
-# default, as zenoh-pico's publisher keeps nothing a program changes and reserves no listener; named
-# by the cooperative engine's feature of the same name, which the pico ABI's `publisher-settings`
-# selects.
+# publisher is changed to send with. Without it a row keeps no such column. Off by default, as
+# zenoh-pico's publisher keeps nothing a program changes; named by the cooperative engine's feature
+# of the same name, which the pico ABI's `publisher-settings` selects.
 filter-room = []
+
+# `filter-listeners`: the matching listeners reserved for a write filter's entity
+# (`SessionTables::reserve_matching_listeners`), which every declaration of a matching listener
+# then counts. Without it a row keeps no such column and a listener's declaration counts none. Off
+# by default, as zenoh-pico reserves no listener; named by the cooperative engine's feature of the
+# same name, which the pico ABI's `publisher-metadata` selects.
+filter-listeners = []
 
 # `addressed-gets`: a pending get may take the replies and the Final of one node alone, by the
 # member of a group each came from (`SessionTables::admit_answers_only_of`): what an engine sets
@@ -1763,6 +1787,14 @@ tx-fragment-credit = []
 # message is dropped at once and the sender told (`HeldDrop::DropAtOnce`), whatever the queue
 # profile, as zenoh-pico's dropping send fails on a transmit lock another send holds.
 tx-held-wait = []
+# `tx-kept-chain`: a send place keeps the chain of a sender that names itself
+# (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
+# goes on with it when that sender comes back with the same message, so a sender that may not wait
+# under the place sends a chain the link takes a fragment at a time. Where the one thread of the
+# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
+# a sender that may not wait has a chain its link cannot take whole sent as one that waits.
+tx-kept-chain = ["alloc"]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in their conduits'
 # open frames while the face's read holds them (`SessionLinkActions::hold_replies`), and leave
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,

@@ -21,6 +21,34 @@
 //! more now tries later. What is said of a transfer goes before the pieces, and the pieces of
 //! several messages take turns.
 //!
+//! # A transfer let go of
+//!
+//! An end or an abort of a transfer the node holds no place for, or sends no more, is answered as
+//! done: the node has nothing more to say of it. So a transfer is remembered as it ended while its
+//! place lingers, a failed one as not held, and an end under the name of a message a place holds
+//! or held, whose pieces were another's, is answered `not_held`.
+//!
+//! The time a place lingers is a contract on the transfer's lease, as a quiet time is on a
+//! segment's lifetime: a message of the transfer arrives within the lease or never, and a sender
+//! asks its end for no longer than the lease after its last piece (`Endpoint::new` refuses
+//! `end_ms` times `ends` past `lease_ms`). A place lingers for twice the lease since the last
+//! message of the transfer it heard, so every end its sender asks finds it, and a place that
+//! remembers a message not held is not given to another transfer before then: that one is told
+//! the receiver is busy. A protocol whose offer states no lease leaves each side its own
+//! `lease_ms`, and the contract holds where the two are alike. What it cannot hold: every message
+//! of a transfer from its last one heard to an end asked late lost for longer than the place
+//! lingers, the end then answered by a stranger as done.
+//!
+//! The same lease keeps apart the transfers of two endpoints a node has one after the other under
+//! the same ids: an endpoint made puts nothing of what it sends, and takes nothing it hears for an
+//! answer to it, for three times the lease since it is first told the time, by when every word on
+//! the former one's transfers has come or never will. The three are a sum: the lease the former
+//! endpoint's last word takes to reach a receiver, the lease the receiver holds a word on it back
+//! at most (the end of the transfer's lease, or the program's time to judge, which
+//! `Endpoint::new` refuses past the lease), and the lease that word takes back. A quiet time of
+//! twice a segment's lifetime has the same ground; the time held back is what this one adds. Its `Options::continues` says its ids go on from the
+//! former one's instead, and then it sends at once.
+//!
 //! # What it does not do
 //!
 //! It reads no byte of a message. A message that is protected is protected whole, before it is
@@ -36,7 +64,10 @@ mod tests;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
-use crate::transfer_message::{self, Class, Message, NoMessage, PieceSize, Role, To, TransferPlan};
+use crate::transfer_message::{
+    self, AbortReason, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To,
+    TransferPlan,
+};
 
 pub use receiving::{Failure, PlaceSlot};
 pub use sending::{MessageSlot, ReceiverSlot};
@@ -55,8 +86,24 @@ pub struct Options {
     pub id: u64,
     /// The count of its first transfer's id.
     pub first: u64,
-    /// The most bytes of a message one piece carries; a protocol that states how many overrules it.
+    /// Whether `first` goes on from the ids an endpoint this node had before sent under, so that
+    /// no word on a transfer of that one is taken for one of this one's: it sends at once. Where
+    /// not, it puts nothing of what it sends for three times the lease since it is first told the
+    /// time (its quiet time), by when every word on the former endpoint's transfers has come or
+    /// never will.
+    pub continues: bool,
+    /// The most bytes of a message one piece carries. A sender offers it and cuts its pieces as long
+    /// as the least its receivers answered; a receiver answers the smaller of it and what was
+    /// offered, and takes no longer piece. 0: the most a piece can carry, which a sample of
+    /// `put_bytes` and the protocol's own fields bound. More than that, or other than the size a
+    /// protocol states, is refused.
     pub piece_bytes: usize,
+    /// The most bytes one sample it puts may have, as the session that carries them takes them. 0:
+    /// the session states no bound.
+    pub put_bytes: usize,
+    /// How long a receiver of a message sent may go with none of its puts taken by the session
+    /// before it is given up, the other receivers going on. At least 1.
+    pub stall_ms: u64,
     /// How long a receiver's answer to an offer is awaited, in milliseconds.
     pub answer_ms: u64,
     /// How often an offer is made in all before its receiver is given up.
@@ -69,12 +116,28 @@ pub struct Options {
     pub retry_max_ms: u64,
     /// How long a receiver's word on the end of a transfer is awaited.
     pub end_ms: u64,
-    /// How often a receiver is asked for it in all.
+    /// How often a receiver is asked for it in all: `end_ms` times `ends` is at most `lease_ms`
+    /// where that is not 0, so a sender asks no longer than a receiver remembers.
     pub ends: u32,
-    /// How long a transfer received may be silent where its sender states no time; 0 for ever.
+    /// How long a transfer may be silent where its sender states no time; 0 for ever. It is what
+    /// a message of the transfer is taken to arrive within, or never.
     pub lease_ms: u64,
-    /// How long a place still names the transfer of a message given back.
+    /// How long a place still names a transfer that is over, at least: it does for twice the
+    /// transfer's lease since the last message of it heard, where that is longer.
     pub linger_ms: u64,
+    /// Whether the program judges each transfer offered that there is room for: it is told
+    /// [`Event::Offered`] and answers with [`Endpoint::admit`]. `false`: every one is taken.
+    pub decides: bool,
+    /// How long the program has to judge a transfer offered, when it judges them, before the
+    /// sender is told the receiver is busy. At least 1 then.
+    pub decide_ms: u64,
+    /// Whether the program judges each message received whole before its sender is told it is
+    /// there: it is told [`Event::Received`] that asks, and answers with [`Endpoint::judge`].
+    /// `false`: every message whole is kept.
+    pub judges: bool,
+    /// How long the program has to judge a message, when it judges them, before the message is
+    /// given up and its sender told the reason `lease`. At least 1 then.
+    pub judge_ms: u64,
 }
 
 impl Default for Options {
@@ -83,7 +146,10 @@ impl Default for Options {
             me: 0,
             id: 0,
             first: 1,
+            continues: false,
             piece_bytes: 0,
+            put_bytes: 1400,
+            stall_ms: 500,
             answer_ms: 1000,
             offers: 3,
             busy_retries: 3,
@@ -93,6 +159,10 @@ impl Default for Options {
             ends: 3,
             lease_ms: 5000,
             linger_ms: 5000,
+            decides: false,
+            decide_ms: 500,
+            judges: false,
+            judge_ms: 500,
         }
     }
 }
@@ -116,6 +186,23 @@ pub enum NewRefused {
     NoPiece,
     /// Nothing says how many bytes of a message a piece carries.
     NoPieceBytes,
+    /// The options' `piece_bytes` is more than a piece can carry, or other than the size the
+    /// protocol states.
+    PieceBytes,
+    /// A message of the protocol, or a piece's header, does not fit a sample of `put_bytes`.
+    PutBytes,
+    /// The options' `stall_ms` is 0.
+    StallMs,
+    /// The options' `decide_ms` is 0 where the program judges what is offered.
+    DecideMs,
+    /// The options' `judge_ms` is 0 where the program judges what is received.
+    JudgeMs,
+    /// The options ask the end of a transfer for longer than its lease: `end_ms` times `ends`
+    /// past a `lease_ms` that is not 0.
+    EndsPastLease,
+    /// The program is given longer than the lease to judge: a `decide_ms` or a `judge_ms` it
+    /// judges by past a `lease_ms` that is not 0.
+    JudgingPastLease,
 }
 
 /// A node a message goes to.
@@ -168,6 +255,9 @@ pub enum Outcome {
     Sent,
     /// No link reaches whom it is for.
     Unreachable,
+    /// The session could not take it now: it is put again after the next [`Endpoint::poll`], and
+    /// a receiver none of whose puts is taken for `stall_ms` ends [`End::Stalled`].
+    Later,
 }
 
 /// A transfer a sender offers.
@@ -190,12 +280,59 @@ pub struct Offer {
 pub enum Admission {
     /// It is taken.
     Take,
-    /// Not now: its sender is to ask again.
+    /// It is refused, for this cause.
+    Refuse(Refusal),
+}
+
+/// What the program says of a message received whole that it judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is kept, and its sender may be told it is there.
+    Keep,
+    /// It is given up, and its sender told this reason.
+    Reject(AbortReason),
+}
+
+/// Why the program's word on a message it judges is turned away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unjudged {
+    /// No message there awaits the program's word: none is received there, it is not judged, the
+    /// program has said, or its time is over.
+    NotJudging,
+    /// The protocol names no value for the reason of a rejection, so no abort could say it.
+    Unnamed,
+}
+
+/// Why a transfer offered is refused: each the answer's result of its own, and none of them
+/// `accepted`. A receiver says none the protocol does not name, and its sender hears nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// There is no room for the message now; `room` is the bytes there are.
+    NoRoom {
+        /// The bytes of a message there is room for now.
+        room: u64,
+    },
+    /// As many transfers are under way as can be; the sender asks again.
     Busy,
-    /// It is refused, with the protocol's own result.
-    Refuse,
-    /// It is refused with this result.
-    RefuseWith(u64),
+    /// No message of the target offered is taken here.
+    Unsupported,
+    /// A message of the size offered can never be taken here.
+    InvalidSize,
+    /// The offer breaks the protocol.
+    InvalidParameter,
+}
+
+impl Refusal {
+    /// The result the answer says.
+    pub const fn result(self) -> OfferResult {
+        match self {
+            Self::NoRoom { .. } => OfferResult::NoRoom,
+            Self::Busy => OfferResult::Busy,
+            Self::Unsupported => OfferResult::Unsupported,
+            Self::InvalidSize => OfferResult::InvalidSize,
+            Self::InvalidParameter => OfferResult::InvalidParameter,
+        }
+    }
 }
 
 /// How a receiver of a message came out.
@@ -217,11 +354,13 @@ pub enum End {
     Gone,
     /// The program gave the message up, or a number of it outgrew its place.
     Cancelled,
+    /// Nothing it was owed could be put for as long as the endpoint allows.
+    Stalled,
 }
 
 impl End {
     /// Every end.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Released,
         Self::Sent,
         Self::Unconfirmed,
@@ -230,6 +369,7 @@ impl End {
         Self::Aborted,
         Self::Gone,
         Self::Cancelled,
+        Self::Stalled,
     ];
 
     /// The word a machine reads for it.
@@ -243,6 +383,7 @@ impl End {
             Self::Aborted => "aborted",
             Self::Gone => "gone",
             Self::Cancelled => "cancelled",
+            Self::Stalled => "stalled",
         }
     }
 
@@ -257,6 +398,7 @@ impl End {
             PeerState::Aborted => Self::Aborted,
             PeerState::Gone => Self::Gone,
             PeerState::Cancelled => Self::Cancelled,
+            PeerState::Stalled => Self::Stalled,
             PeerState::Offering
             | PeerState::Waiting
             | PeerState::Deferred
@@ -269,6 +411,17 @@ impl End {
 /// What came of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// A transfer is offered and holds `place`, told where the program judges what is offered.
+    Offered {
+        /// The place it holds.
+        place: usize,
+        /// The transfer.
+        offer: Offer,
+        /// Whether the program is to take or refuse it with [`Endpoint::admit`]. `false` for a
+        /// transfer of a protocol with no offer, which opens with its first piece: it is received,
+        /// and given up with [`Endpoint::cancel_received`].
+        asks: bool,
+    },
     /// A message was received whole: [`Endpoint::whole`] lends it until
     /// [`Endpoint::give_back`].
     Received {
@@ -276,6 +429,9 @@ pub enum Event {
         place: usize,
         /// The transfer that moved it.
         offer: Offer,
+        /// Whether the program is to keep or reject it with [`Endpoint::judge`] before its sender
+        /// is told it is there; it is not given back until then.
+        asks: bool,
     },
     /// A message being received never became whole.
     Failed {
@@ -298,6 +454,8 @@ pub enum Event {
         end: End,
         /// What the receiver last said of it, when it said something.
         result: Option<u64>,
+        /// The result of its answer to the offer, when it answered with one the protocol names.
+        answer: Option<OfferResult>,
     },
     /// A message is over for every one of its receivers, and its bytes are the program's again.
     Over {
@@ -337,6 +495,62 @@ pub struct Endpoint<'s, 'w> {
     turn: usize,
     count: u64,
     handle: u32,
+    quiet: Quiet,
+}
+
+/// Until when an endpoint puts nothing of the messages it sends: its quiet time, which keeps its
+/// transfers apart from those of an endpoint this node had before under the same ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quiet {
+    /// It begins when the endpoint is first told the time.
+    Unbegun,
+    /// It is over then.
+    Until(u64),
+    /// It is over, or there is none: the ids go on from the former endpoint's, or nothing bounds
+    /// how long a word on a transfer is on its way.
+    Over,
+}
+
+/// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
+/// `options` asks; `usize::MAX` when nothing bounds it.
+fn piece_bytes(
+    plan: &TransferPlan<'_>,
+    piece: &ClassPlan<'_>,
+    options: Options,
+) -> Result<usize, NewRefused> {
+    // Every sample is one put: a message said whole, or a piece's header and its chunk.
+    let header = written_max(piece.layout);
+    let said = |class: Class| plan.class(class).map_or(0, |row| written_max(row.layout));
+    let mut others = Class::ALL
+        .into_iter()
+        .filter(|class| *class != Class::Piece);
+    let room = match options.put_bytes {
+        0 => usize::MAX,
+        put if header < put && others.all(|class| said(class) <= put) => put - header,
+        _ => return Err(NewRefused::PutBytes),
+    };
+    // A piece is no longer than its chunk's length can say, nor than an offer or an answer can.
+    let cell = |class: Class, role: Role| {
+        let row = plan.class(class).map(|row| row.roles);
+        let cell = row.and_then(|roles| transfer_message::role_cell(roles, role));
+        usize::try_from(cell.map_or(u64::MAX, |cell| cell.max_value())).unwrap_or(usize::MAX)
+    };
+    let most = room
+        .min(cell(Class::Piece, Role::ChunkBytes))
+        .min(cell(Class::Offer, Role::PieceBytes))
+        .min(cell(Class::Answer, Role::PieceBytes));
+    match (plan.piece_size, options.piece_bytes) {
+        (Some(PieceSize::Bytes(stated)), asked) => {
+            let stated = usize::try_from(stated).unwrap_or(usize::MAX);
+            match stated <= most && (asked == 0 || asked == stated) {
+                true => Ok(stated),
+                false => Err(NewRefused::PieceBytes),
+            }
+        }
+        (_, 0) => Ok(most),
+        (_, asked) if asked <= most => Ok(asked),
+        _ => Err(NewRefused::PieceBytes),
+    }
 }
 
 impl<'s, 'w> Endpoint<'s, 'w> {
@@ -353,14 +567,28 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             room,
         } = storage;
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
-        let piece_bytes = match plan.piece_size {
-            Some(PieceSize::Bytes(bytes)) => usize::try_from(bytes).unwrap_or(usize::MAX),
-            _ => options.piece_bytes,
-        };
-        let said = transfer_message::role_cell(piece.roles, Role::ChunkBytes);
-        let most = said.map_or(u64::MAX, |cell| cell.max_value());
-        let piece_bytes = piece_bytes.min(usize::try_from(most).unwrap_or(usize::MAX));
-        if piece_bytes == 0 && !messages.is_empty() {
+        let piece_bytes = piece_bytes(&plan, piece, options)?;
+        if options.stall_ms == 0 {
+            return Err(NewRefused::StallMs);
+        }
+        if options.decides && options.decide_ms == 0 {
+            return Err(NewRefused::DecideMs);
+        }
+        if options.judges && options.judge_ms == 0 {
+            return Err(NewRefused::JudgeMs);
+        }
+        let asks_ms = options.end_ms.saturating_mul(u64::from(options.ends));
+        if options.lease_ms != 0 && asks_ms > options.lease_ms {
+            return Err(NewRefused::EndsPastLease);
+        }
+        // A word held back for the program goes out within the lease, as the quiet time counts.
+        let past = |judges: bool, ms: u64| judges && ms > options.lease_ms;
+        if options.lease_ms != 0
+            && (past(options.decides, options.decide_ms) || past(options.judges, options.judge_ms))
+        {
+            return Err(NewRefused::JudgingPastLease);
+        }
+        if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
         messages.fill_with(|| None);
@@ -381,6 +609,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             turn: 0,
             count: options.first,
             handle: 0,
+            quiet: match options.continues || options.lease_ms == 0 {
+                true => Quiet::Over,
+                false => Quiet::Unbegun,
+            },
         })
     }
 
@@ -399,15 +631,15 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
-    /// caller knows. `admit` is asked of a transfer offered that there is room for.
+    /// caller knows.
     pub fn receive(
         &mut self,
         channel: usize,
         payload: &[u8],
         from: Option<Node>,
         now_ms: u64,
-        admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Result<(), NoMessage> {
+        self.tell_time(now_ms);
         let plan = self.plan;
         let message = transfer_message::read(&plan, channel, payload)?;
         let mine = |role| message.role(role).map(|number| number == self.options.me);
@@ -419,16 +651,19 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let version = message.role(Role::Version);
         if version.is_some() && version != plan.version {
             if for_me {
-                self.other_version(&message, from, now_ms);
+                self.other_version(&message, now_ms);
             }
             return Ok(());
         }
         match message.class {
-            Class::Offer if for_me => self.offered(&message, from, now_ms, admit),
-            Class::Piece if for_me => self.take_piece(&message, from, now_ms, admit),
+            Class::Offer if for_me => self.offered(&message, from, now_ms),
+            Class::Piece if for_me => self.take_piece(&message, from, now_ms),
             Class::End if for_me => self.asked_for_end(&message, from, now_ms),
-            Class::Answer if sends != Some(false) => self.answered(&message, from, now_ms),
-            Class::EndAnswer if sends != Some(false) => self.ended(&message),
+            // A word on a transfer heard in the quiet time may be on one of a former endpoint's.
+            Class::Answer if sends != Some(false) && self.hears() => {
+                self.answered(&message, from, now_ms)
+            }
+            Class::EndAnswer if sends != Some(false) && self.hears() => self.ended(&message),
             Class::Abort => self.aborted(&message, from, now_ms, sends, for_me),
             _ => {}
         }
@@ -444,15 +679,20 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         sends: Option<bool>,
         for_me: bool,
     ) {
-        let sent = sends != Some(false) && self.receiver_aborted(message, from);
-        if !sent && for_me {
-            self.sender_aborted(message, from, now_ms);
+        let sent = sends != Some(false) && self.hears() && self.receiver_aborted(message, from);
+        match sends {
+            _ if sent => {}
+            // It names this node its sender, and a node never hears its own puts.
+            Some(true) => self.aborted_unknown(message, from),
+            _ if for_me => self.sender_aborted(message, from, now_ms),
+            _ => {}
         }
     }
 
     /// No link reaches `node` any more, at `now_ms`: every transfer with it is over at once, as if
     /// it had given each up, and nothing more is awaited of it. `false` when none was with it.
     pub fn node_gone(&mut self, node: Node, now_ms: u64) -> bool {
+        self.tell_time(now_ms);
         let sent = self.receivers_gone(node);
         let received = self.senders_gone(node, now_ms);
         sent || received
@@ -460,19 +700,47 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// Let what waited for `now_ms` happen.
     pub fn poll(&mut self, now_ms: u64) {
+        self.tell_time(now_ms);
         for at in 0..self.receivers.len() {
             self.receiver_due(at, now_ms);
+            self.put_again(at);
         }
         for at in 0..self.places.len() {
             self.place_due(at, now_ms);
         }
     }
 
-    /// When [`Self::poll`] next has something to do.
+    /// When [`Self::poll`] next has something to do: at once where a message waits for a quiet
+    /// time that begins when the endpoint is told the time.
     pub fn next_due_ms(&self) -> Option<u64> {
         let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
         let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
-        receivers.chain(places).min()
+        let waits = self.messages.iter().any(Option::is_some);
+        let quiet = match self.quiet {
+            Quiet::Unbegun if waits => Some(0),
+            Quiet::Until(until) if waits => Some(until),
+            Quiet::Unbegun | Quiet::Until(_) | Quiet::Over => None,
+        };
+        receivers.chain(places).chain(quiet).min()
+    }
+
+    /// The time is `now_ms`: the quiet time begins, or is over. It is three times the lease: the
+    /// way of a former endpoint's last word to a receiver, the longest the receiver holds a word
+    /// on it back (its lease, which bounds the program's judging too), and the way back.
+    fn tell_time(&mut self, now_ms: u64) {
+        self.quiet = match self.quiet {
+            Quiet::Unbegun => {
+                let quiet_ms = self.options.lease_ms.saturating_mul(3);
+                Quiet::Until(now_ms.saturating_add(quiet_ms))
+            }
+            Quiet::Until(until) if until <= now_ms => Quiet::Over,
+            quiet => quiet,
+        };
+    }
+
+    /// Whether what is heard of the transfers it sends is of its own: not in its quiet time.
+    fn hears(&self) -> bool {
+        self.quiet == Quiet::Over
     }
 
     /// Write the sample to put next into `out`. It is the same one until [`Self::settle`] says what
@@ -502,11 +770,13 @@ impl<'s, 'w> Endpoint<'s, 'w> {
 
     /// Say what came of the sample [`Self::pending`] last wrote.
     pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
+        self.tell_time(now_ms);
         match self.written.take() {
             None => {}
+            // An answer the session could not take is as one lost: its sender asks again.
             Some(Owed::Reply) => self.replied(),
             Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
-            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome),
+            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
         }
     }
 
@@ -514,6 +784,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     fn owed(&mut self) -> Option<Owed> {
         if self.replies[0].is_some() {
             return Some(Owed::Reply);
+        }
+        if !self.hears() {
+            return None;
         }
         self.owed_to_receivers().or_else(|| self.owed_piece())
     }

@@ -58,14 +58,19 @@
 //!   messages tell apart (`target` below).
 //! * `pieces.size` is needed when a piece says its `index` and not its `offset`: the bytes of every
 //!   piece but the last, a number, or `"first"`, as many as the transfer's first piece has.
-//!   `pieces.order` is `"any"`, the default, or `"strict"`: a piece out of its turn ends the transfer.
+//!   `pieces.order` is `"any"`, the default, `"strict"`: a piece out of its turn ends the transfer,
+//!   or `"arrival"`: each piece stands right after the bytes that arrived before it, so a piece
+//!   says neither its `index` nor its `offset`, for a link that keeps the order of its samples.
 //! * `id` is the run of the id's bits that counts from one transfer of a sender to its next; the
 //!   others are the sender's own. The whole id by default.
-//! * `results` and `reasons` call the values of those roles by name. `accepted` is the result of an
-//!   answer that takes the transfer, and required with one; `busy` asks to be asked again; any
-//!   other refuses, and the first of them is what an endpoint of wz refuses with. Of the `reasons`,
-//!   `broken` is why an endpoint gives up a message that cannot become whole, and `lease` one that
-//!   was silent for longer than it may.
+//! * `results` and `reasons` call the values of those roles by name. A result is one of the
+//!   words of [`OfferResult`]: `accepted` takes the transfer, and is required with an answer;
+//!   `busy` asks to be asked again; `not_held` answers the end of a transfer whose message the
+//!   receiver does not hold whole; the others refuse it, each for its own cause, and a receiver
+//!   says none the protocol does not name. Of the `reasons`, the words of [`AbortReason`] are
+//!   those an endpoint gives a transfer up for: `broken` a message that cannot become whole, or
+//!   that the program will not take, and `lease` one that was silent, or that the program said
+//!   nothing of, for longer than it may.
 //! * `target` says whose name the `target` role's number is: the table of keys called `keys`, which
 //!   the whole message is read under once it is joined. The `key` role says which instance of that
 //!   message a transfer moves: transfers of one target under two keys are two transfers, and a
@@ -73,8 +78,8 @@
 //!   states them.
 //! * `version` is the number the `version` role holds in every message this protocol writes, and
 //!   required where a message states one. A message of another version is no message of this
-//!   one's: an offer is refused, a piece gives its transfer up (the reason `version`, else
-//!   `broken`), and any other is passed over. `gone` is the reason a transfer is given up for when
+//!   one's: a piece gives its transfer up (the reason `broken`), and any other, an offer too, is
+//!   passed over. `gone` is the reason a transfer is given up for when
 //!   no link reaches its other side any more.
 //! * `total_max` is the largest message moved: [`MAX_TOTAL_BYTES`] (64 MiB) where it is
 //!   left out.
@@ -101,24 +106,6 @@ pub const MAX_CHANNELS: usize = 8;
 
 /// The most values one protocol names.
 pub const MAX_NAMED: usize = 32;
-
-/// The result that takes a transfer.
-pub const ACCEPTED: &str = "accepted";
-
-/// The result that asks to be asked again.
-pub const BUSY: &str = "busy";
-
-/// The reason of an abort for a message that cannot become whole.
-pub const BROKEN: &str = "broken";
-
-/// The reason of an abort for a transfer silent for longer than it may.
-pub const LEASE: &str = "lease";
-
-/// The reason of an abort for a message written in another version of the protocol.
-pub const VERSION: &str = "version";
-
-/// The reason of an abort for a transfer whose other side no link reaches any more.
-pub const GONE: &str = "gone";
 
 /// One class of a channel's messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +185,7 @@ pub struct TransferProtocol {
     layouts: Vec<(String, MessageLayout)>,
     channels: Vec<Channel>,
     piece_size: Option<PieceSize>,
-    strict: bool,
+    order: PieceOrder,
     id_count: Option<IdCount>,
     results: Named,
     reasons: Named,
@@ -253,10 +240,12 @@ impl TransferProtocol {
         )?;
         let rows = Rows(&channels);
         rows.check(&path)?;
-        let (piece_size, strict) = read_pieces(body, &path, &rows)?;
+        let (piece_size, order) = read_pieces(body, &path, &rows)?;
         let id_count = read_id(body, &path, &rows)?;
         let results = read_named(body, "results", &path)?;
-        if rows.row(Class::Answer).is_some() && value_called(&results, ACCEPTED).is_none() {
+        read_results(&results, &path.key("results"))?;
+        let accepted = OfferResult::Accepted.word();
+        if rows.row(Class::Answer).is_some() && value_called(&results, accepted).is_none() {
             return Err(path.refuse(
                 "an offer is answered, so `results` names the value of `accepted`, the answer \
                  that takes it",
@@ -283,7 +272,7 @@ impl TransferProtocol {
             layouts,
             channels,
             piece_size,
-            strict,
+            order,
             id_count,
             results,
             reasons,
@@ -334,21 +323,14 @@ impl TransferProtocol {
                 });
             }
         }
-        let accepted = value_called(&self.results, ACCEPTED);
-        let busy = value_called(&self.results, BUSY);
-        let refuses = |value: &u64| ![accepted, busy].contains(&Some(*value));
+        let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
         TransferPlan {
             classes,
             piece_size: self.piece_size,
-            strict: self.strict,
+            order: self.order,
             id_count: self.id_count,
-            accepted,
-            busy,
-            refused: self.results.iter().map(|(_, value)| *value).find(refuses),
-            broken: value_called(&self.reasons, BROKEN),
-            lease: value_called(&self.reasons, LEASE),
-            other_version: value_called(&self.reasons, VERSION),
-            gone: value_called(&self.reasons, GONE),
+            results,
+            reasons: AbortReason::ALL.map(|reason| value_called(&self.reasons, reason.word())),
             version: self.version,
             total_max: self.total_max,
         }
@@ -361,10 +343,10 @@ impl TransferProtocol {
         self.piece_size
     }
 
-    /// Whether a piece out of its turn ends its transfer.
+    /// Where each piece stands, and what a piece out of its turn does.
     #[inline]
-    pub fn is_strict(&self) -> bool {
-        self.strict
+    pub fn order(&self) -> PieceOrder {
+        self.order
     }
 
     /// The bits of an id that count; `None` when no message states one.
@@ -460,11 +442,6 @@ impl<'c> Rows<'c> {
             if class == Class::Answer && row.cell(Role::Result).is_none() {
                 return Err(at.refuse("`answer` has no `result`: it would say nothing"));
             }
-        }
-        if piece.cell(Role::Index).is_some() == piece.cell(Role::Offset).is_some() {
-            return Err(at.refuse(
-                "`piece` states either its `index` or its `offset`: that is what places it",
-            ));
         }
         if !self.states(Role::Total) && piece.cell(Role::Last).is_none() {
             return Err(at.refuse(
@@ -673,60 +650,82 @@ fn read_pieces(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<(Option<PieceSize>, bool), DocError> {
+) -> Result<(Option<PieceSize>, PieceOrder), DocError> {
     let at = path.key("pieces");
     let entries = match optional(body, "pieces") {
         Some(value) => at.object(value)?,
         None => &[],
     };
     at.check_keys(entries, &["size", "order"])?;
-    let size_at = at.key("size");
-    let indexed = rows
-        .row(Class::Piece)
-        .is_some_and(|(_, row)| row.cell(Role::Index).is_some());
-    let size = match (indexed, optional(entries, "size")) {
-        (false, None) => None,
-        (false, Some(_)) => {
-            return Err(size_at.refuse(
-                "`size` scales the `index` of a piece, and this protocol's say their `offset`",
-            ))
-        }
-        (true, None) => {
-            return Err(path.refuse(
-                "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
-                 before it",
-            ))
-        }
-        (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
-        (true, Some(value)) => {
-            let bytes = size_at.read_uint(value)?;
-            if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                return Err(size_at.refuse(sentence![
-                    "`size` is \"first\" or 1 to ",
-                    MAX_TOTAL_BYTES,
-                    " bytes, this one is ",
-                    bytes
-                ]));
-            }
-            Some(PieceSize::Bytes(bytes))
-        }
-    };
     let order_at = at.key("order");
-    let strict = match optional(entries, "order") {
-        None => false,
+    let order = match optional(entries, "order") {
+        None => PieceOrder::Any,
         Some(value) => match order_at.read_string(value)? {
-            "any" => false,
-            "strict" => true,
+            "any" => PieceOrder::Any,
+            "strict" => PieceOrder::Strict,
+            "arrival" => PieceOrder::Arrival,
             other => {
                 return Err(order_at.refuse(sentence![
                     "`",
                     other,
-                    "` is not an order of pieces: write \"any\" or \"strict\""
+                    "` is not an order of pieces: write \"any\", \"strict\" or \"arrival\""
                 ]))
             }
         },
     };
-    Ok((size, strict))
+    let piece = rows.row(Class::Piece).map(|(_, row)| row);
+    let indexed = piece.is_some_and(|row| row.cell(Role::Index).is_some());
+    let placed = indexed || piece.is_some_and(|row| row.cell(Role::Offset).is_some());
+    match order {
+        PieceOrder::Arrival if placed => {
+            return Err(order_at.refuse(
+                "a piece in `arrival` order stands after the ones before it: its `piece` \
+                 states no `index` and no `offset`",
+            ))
+        }
+        PieceOrder::Any | PieceOrder::Strict
+            if indexed == piece.is_some_and(|row| row.cell(Role::Offset).is_some()) =>
+        {
+            return Err(path.key("channels").refuse(
+                "`piece` states either its `index` or its `offset`: that is what places it",
+            ))
+        }
+        _ => {}
+    }
+    let size_at = at.key("size");
+    let size =
+        match (indexed, optional(entries, "size")) {
+            (false, None) => None,
+            (false, Some(_)) => return Err(size_at.refuse(match order {
+                PieceOrder::Arrival => {
+                    "`size` scales the `index` of a piece, and this protocol's stand in the \
+                     order they arrive"
+                }
+                PieceOrder::Any | PieceOrder::Strict => {
+                    "`size` scales the `index` of a piece, and this protocol's say their `offset`"
+                }
+            })),
+            (true, None) => {
+                return Err(path.refuse(
+                    "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
+                 before it",
+                ))
+            }
+            (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
+            (true, Some(value)) => {
+                let bytes = size_at.read_uint(value)?;
+                if bytes == 0 || bytes > MAX_TOTAL_BYTES {
+                    return Err(size_at.refuse(sentence![
+                        "`size` is \"first\" or 1 to ",
+                        MAX_TOTAL_BYTES,
+                        " bytes, this one is ",
+                        bytes
+                    ]));
+                }
+                Some(PieceSize::Bytes(bytes))
+            }
+        };
+    Ok((size, order))
 }
 
 /// The counting bits of an id: the ones stated, which every id holds, or all the narrowest has.
@@ -785,6 +784,21 @@ fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, Do
         named.push((word, value));
     }
     Ok(named)
+}
+
+/// Every word of `results` is one of [`OfferResult`]'s.
+fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), DocError> {
+    for (word, _) in results {
+        if OfferResult::of_word(word).is_none() {
+            return Err(at.key(word).refuse(sentence![
+                "`",
+                word,
+                "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
+                 \"unsupported\", \"invalid_size\", \"invalid_parameter\" or \"not_held\""
+            ]));
+        }
+    }
+    Ok(())
 }
 
 fn read_target(

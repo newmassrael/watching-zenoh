@@ -546,9 +546,11 @@ measured arm X.
 **What a row is.** A row is one figure of one cell: transport, batching, workload, size and figure, keyed
 `<transport>/<off|on>/<workload>/<size>/<figure>` (`tcp/off/rtt/8/rtt_p50_us`). The figures held are
 `rtt_p50_us`, `rtt_p99_us`, `pong_cpu_ns_per_rtt` and `rss_kib` of a round-trip cell, and
-`msgs_per_s`, `cpu_ns_per_msg` and `rss_kib` of a throughput cell. `ping_cpu_ns_per_rtt` is not held,
-since it holds the probe's own spin while it waits and is the round trip again; the two sides of
-`cpu_ns_per_msg` are held as their sum.
+`msgs_per_s`, `cpu_ns_per_msg`, `cpu_ns_per_msg_sub` and `rss_kib` of a throughput cell.
+`ping_cpu_ns_per_rtt` is not held, since it holds the probe's own spin while it waits and is the round
+trip again. The two sides of `cpu_ns_per_msg` are held as their sum, and the receiving side alone
+beside it: in the sum a sender ahead of the reference can hide a receive that costs several times the
+reference's.
 
 **What a row reads.** The COST RATIO of the figure: wz's over the reference's for a figure better when
 lower, the reference's over wz's for one better when higher (a rate), so that below 1 is wz ahead in

@@ -180,7 +180,21 @@ impl RingLend {
             let _ = route.writer_gone(reliability, what.priority);
             return Reserved::NoRoom(LinkRoom::Gone);
         };
-        let wait = room.as_deref().map(PushDeadline::ask);
+        let wait = room
+            .as_deref()
+            .map(|deadline| deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM));
+        // A batch whose sender holds a promise of its room is lent that room, asking for none.
+        #[cfg(feature = "room-promises")]
+        let (answer, record) = if what.promised {
+            let lent = BoxedLinkDriver::tx_lend_promised(&*driver, want, what.priority);
+            // SAFETY: the link lent the slot just now, a lend of `tx_lend`'s, and it is neither
+            // sent nor aborted; a driver's lend names memory its headroom lies in.
+            let record = lent.map(|lent| unsafe { RingRecord::of(lent) });
+            (crate::link::RoomAnswer::at_once(LinkRoom::Free), record)
+        } else {
+            BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait)
+        };
+        #[cfg(not(feature = "room-promises"))]
         let (answer, record) =
             BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
         if let Some(deadline) = room {

@@ -215,8 +215,10 @@ std = [
 # pico's single-threaded arm, every call runs on the thread that steps the session: the latches
 # count with no read-modify-write, an undeclaration waits for nothing, no read task starts, and a
 # program that calls one session from two threads at once orders those calls itself, as it does
-# on zenoh-pico's single-threaded arm.
-threads = []
+# on zenoh-pico's single-threaded arm. A sender beside the read may not wait under its face's place,
+# so it names itself and has a chain its link found no room for kept for it
+# (`wz-session-core/tx-kept-chain`), which a session whose one thread runs its one link leaves out.
+threads = ["wz-session-core/tx-kept-chain"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
@@ -373,9 +375,10 @@ scout-datagram = [
 # dial has its dial role's walk scout for the first node that answers and dial where it answers, at
 # its open, as zenoh's client and zenoh-pico's open do, and again after each loss under the session's
 # `lookup-after-loss` policy, as zenoh-pico's reopen does. One walk in the engine for every ABI: the
-# sockets it asks by are the ABI's (`look_up::LookupSockets`), opened in a place its held places lay
-# out (`HeldPlaces::with_lookup`) as each look begins and let go of as it ends, so a look after the
-# open takes no memory. The session's window rules and the two codecs, as `scout-datagram`'s.
+# sockets it asks by are the ABI's (`look_up::LookupSockets`), opened as each look begins and let go
+# of as it ends in a transmit slot of the session's links, or in a place its held places lay out
+# (`HeldPlaces::with_lookup`) where the slots are too short, so a look after the open takes no
+# memory. The session's window rules and the two codecs, as `scout-datagram`'s.
 lookup-walk = [
     "wz-runtime-coop/session-unicast",
     "wz-session-core/scouting-active",
@@ -437,6 +440,7 @@ key-matching-listener = ["wz-session-core/key-matching-listener"]
 listen = [
     "wz-runtime-coop/listen",
     "wz-session-core/peer-row-pools",
+    "wz-session-core/tx-kept-chain",
 ]
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
@@ -557,19 +561,41 @@ admission-retry = ["wz-session-core/publish-statements"]
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
 # its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
 # and a face it refuses takes no part. Carried out on a build that listens; every other build, and
-# a session whose policy is off or that joins a group, refuses the form by name.
-atomic-tx = ["wz-session-core/publish-statements"]
+# a session whose policy is off or that joins a group, refuses the form by name. A stream link's
+# promise is room its ring holds back from every other sender until the face's send under it
+# (`wz-runtime-coop`'s `room-promises`).
+atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promises"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
 # nothing. Without it the engine refuses such a publish by name, and its reach of a put keeps no
 # byte of a target, as the zenoh-pico preset builds it.
 publish-target = ["wz-session-core/publish-statements"]
+# `publish-targets`: a publish addressed to a set of nodes, all of them or none (its options'
+# `target_nodes`, `wz-capi-port`'s `publish-targets`, which turns on the session core's), judged once under the take that decides
+# it: sent to the face of each node it names and to no other face, to no group, and to the
+# session's own subscribers once where it names the session; a named node no face it may use
+# reaches leaves every node unsent. Each face of the set is promised room for the whole publish
+# before any is sent it, as the all-or-none form promises it: a face short of room is waited for
+# within the publish's wait, and a wait spent, a droppable publish's place held, or a face of the set
+# lost leaves every node unsent. Beside `publish-target`, whose reach of one node it widens. A
+# stream link's promise is room its ring holds back from every other sender until the face's send
+# under it (`wz-runtime-coop`'s `room-promises`), as the all-or-none form's is: a promise
+# granted past a full ring would send the set to the faces that had room and expire on the one
+# that had none. Without it the engine refuses such a publish by name; off by default.
+publish-targets = [
+    "publish-target",
+    "wz-capi-port/publish-targets",
+    "wz-runtime-coop/room-promises",
+]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
-# publisher of the pico ABI is changed to send with; and the matching listeners reserved for it
-# (`Session::reserve_matching_listeners`). Off by default.
+# publisher of the pico ABI is changed to send with. Off by default.
 filter-room = ["wz-session-core/filter-room"]
+# `filter-listeners`: the matching listeners reserved for a write filter's entity
+# (`Session::reserve_matching_listeners`, the session core's feature of the same name). Off by
+# default.
+filter-listeners = ["wz-session-core/filter-listeners"]
 # `get-to-peer`: a get addressed to one node (its options' target, policy `targeted-query`), as the
 # tokio engine asks one: on the face whose peer is that node alone, of no group and of none of the
 # session's own queryables, and of nobody when no face reaches the node, the get then over with no
@@ -613,7 +639,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # peer's Interest unread (`lent_interest`, `RecordActions::drops_interests`). A
 # client that only dials answers no Interest and has none of it. The `DeclareFinal` of the initial
 # interest that ends what a peer face is told when its link comes up
-# (`CoopConfig::initial_interest`) is sent by a build that listens, joins groups or answers
+# (`CoopConfig::initial_final`) is sent by a build that listens, joins groups or answers
 # (`wz_initial_final`, build.rs), as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
 # request; the engine's code reads the core's own statement of what it built (`wz_interest_answer`,
@@ -806,7 +832,13 @@ face-send-places = []
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
 # transport object, which every C ABI over this engine shares.
-app-transport = ["wz-runtime-coop/app-link", "wz-session-core/app-link"]
+# The program's sends come back for the chains their link had no room for
+# (`wz-session-core/tx-kept-chain`), as no send of such a session waits.
+app-transport = [
+    "wz-runtime-coop/app-link",
+    "wz-session-core/app-link",
+    "wz-session-core/tx-kept-chain",
+]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins
@@ -821,6 +853,7 @@ group = [
     "wz-session-mcu/transport-multicast",
     "wz-session-mcu/codec-push",
     "wz-session-core/peer-row-pools",
+    "wz-session-core/tx-kept-chain",
 ]
 # The groups of `group` joined on the host's own sockets (`host_group::HostGroups`, which the
 # host's links are given with `IpLinks::with_groups`). The sockets are those of
@@ -1091,6 +1124,7 @@ key-wire-forms = [
     "wz-runtime-coop/key-wire-forms",
     "wz-session-core/key-wire-forms",
     "wz-capi-port/key-wire-forms",
+    "wz-session-control/key-wire-forms",
 ]
 # The `on-use` key-wire form: a link under it is told a key expression of the session only just
 # before the first message that names a key by it, and a token's declaration, a get and an

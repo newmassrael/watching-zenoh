@@ -116,6 +116,12 @@ pub type EntropyCell<N> =
 /// ([`Confined`]).
 #[cfg(feature = "runtime")]
 pub trait LockKind: 'static {
+    /// Whether the links of a session of this kind wait for room in place when a send asks them
+    /// to (`SessionRuntime::LINKS_WAIT_FOR_ROOM`): only where nothing else runs beside the send
+    /// that waits, so the wait holds up no read and no other send. Not by default, as a kind that
+    /// says nothing of its engine's threads.
+    const LINKS_WAIT_FOR_ROOM: bool = false;
+
     /// The form a value of `T` is lent in.
     type Mutex<T>: Send + Sync + 'static
     where
@@ -856,6 +862,10 @@ impl LockKind for Shared {
 /// lock to be used without it.
 #[cfg(feature = "runtime")]
 pub unsafe trait ConfinedOwner: 'static {
+    /// Whether the links of the owner's sessions wait for room in place
+    /// ([`LockKind::LINKS_WAIT_FOR_ROOM`]): an owner whose one thread runs one link says so.
+    const LINKS_WAIT_FOR_ROOM: bool = false;
+
     /// The lock of a face's place in a runtime of this owner ([`LockKind::PlaceLock`]): a flag
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
@@ -877,6 +887,8 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 
 #[cfg(feature = "runtime")]
 impl<O: ConfinedOwner> LockKind for Confined<O> {
+    const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
+
     type Mutex<T>
         = OwnerHeld<T, O>
     where
@@ -969,6 +981,8 @@ pub struct LinksOnHeap<K: LockKind>(PhantomData<fn() -> K>);
     not(feature = "session-slot")
 ))]
 impl<K: LockKind> LockKind for LinksOnHeap<K> {
+    const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+
     type Mutex<T>
         = K::Mutex<T>
     where
@@ -1066,6 +1080,8 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
     not(feature = "session-slot")
 ))]
 impl<K: LockKind> LockKind for LinksLent<K> {
+    const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+
     type Mutex<T>
         = K::Mutex<T>
     where
@@ -1163,6 +1179,8 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
     not(feature = "session-slot")
 ))]
 impl<K: LockKind> LockKind for LinksPiped<K> {
+    const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
+
     type Mutex<T>
         = K::Mutex<T>
     where

@@ -11354,6 +11354,1050 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5366": {
+      "decision_summary": "Both sides of a perf pair are read by one run-text layout, and a record whose sides used different layouts is refused.",
+      "changes_bullets": [
+        "build(perf): Read both sides of a pair by one run-text layout."
+      ],
+      "verification_bullets": [
+        "bash -n, pico-compare selftest and perf_matrix --selftest pass; scripts only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5367": {
+      "decision_summary": "A transfer agrees on its piece size, bounds a sample by put_bytes and ends a receiver that takes nothing within stall_ms as stalled; the release carries the endpoint.",
+      "changes_bullets": [
+        "build(capi-pico): Carry the transfer endpoint in the release.",
+        "feat(app-frame): Join pieces in the order they arrive.",
+        "feat(app-frame): Agree on a piece's size and bound a sample's bytes.",
+        "feat(session-core): Let a transfer's receiver end stalled.",
+        "chore(codegen): Regenerate the transfer peer with its stalled end.",
+        "feat(app-frame): Give up a receiver none of whose puts is taken."
+      ],
+      "verification_bullets": [
+        "size-verdict 47b2ed65a3 vs f07b494115: nostd 0, api 0, pdef 0; capi_abi_baseline_gate --check PASS (38 baselines); worker ran app-frame 46, capi-pico 16, session-core 13, capture 5 tests, clippy in six forms. out/ regenerated from the chart by the coordinator."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5368": {
+      "decision_summary": "A retraction is written in the key form its link used for the declaration, so a peer reads which entity went.",
+      "changes_bullets": [
+        "test(capi-coop): Read the key form a subscriber's retraction names.",
+        "fix(capi-coop): Name a retraction as its link named the declaration."
+      ],
+      "verification_bullets": [
+        "size-verdict 9e1204312a vs 9a29f856e4: nostd 0, api 0, pdef 0; the new tests fail before the fix (2 of 3) and pass after; clippy in six forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5369": {
+      "decision_summary": "The Linux pico package is built in the release form and can be linked by its own programs' trace; perf measures a profile's package as arm X.",
+      "changes_bullets": [
+        "build(perf): Lay arm X's library out by a trace of its own run.",
+        "build(wz-package): Build the Linux pico library in the release form.",
+        "build(wz-package): Link the pico library by its own programs' trace.",
+        "build(wz-package): Keep the first link a trace is made on.",
+        "build(perf): Measure a profile's package as arm X by its own layout."
+      ],
+      "verification_bullets": [
+        "bash -n, pico-compare selftest, perf_matrix --selftest 275/275 and wz_package --selftest pass; scripts and docs only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5370": {
+      "decision_summary": "The declaration reader reads one-line inline tables and arrays of them, so the wz-config selftest reads bx.toml whole again.",
+      "changes_bullets": [
+        "fix(wz-config): Read an inline table of any value and an array of them."
+      ],
+      "verification_bullets": [
+        "wz_config --selftest 867/867 (bx.toml is read whole passes again), --check 0; selftests of the other read_decl_toml users pass: round_descriptor 29, capability_cost_gate 242, derived_merge 90, merge_keeps_parents_gate OK. Script only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5371": {
+      "decision_summary": "A package holding the pico library ships its headers and the config.h of its own build, and --verify ties that config.h to the build.",
+      "changes_bullets": [
+        "fix(wz-package): Ship a pico library's headers and its config.h.",
+        "test(wz-package): Add the binaries of the four header damage cases."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest OK with the regenerated fixtures (the 8 new binaries are byte copies of tracked ones); the worker ran 14 static gates. Scripts, docs and fixtures only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5372": {
+      "decision_summary": "The session is laid out as declared with its state first, and the lookup table holds 136 B less, so MCU session RAM falls.",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Lay the session out as declared, state first.",
+        "refactor(wz-capi-coop): Look a node up in a transmit slot.",
+        "refactor(wz-capi-coop): Hold a look's begin and step out of line.",
+        "refactor(wz-capi-coop): Dial a found node through the one dial body."
+      ],
+      "verification_bullets": [
+        "size-verdict 412db383c0 vs 4ad2d0d946: nostd -78, api -452, pdef -999 (Session layout alone was +7 api; with T5a the bundle shrinks every image). Worker ran coop drop/let_go/router/look/walk_lookup tests, pico preset_region, clippy in several forms; offset_of(state)==0 const assert."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5373": {
+      "decision_summary": "Arm W reserves what its program holds and the session keeps no place a build never fills, so MCU session RAM falls again.",
+      "changes_bullets": [
+        "test(mcu-speed): Reserve in arm W what its program holds.",
+        "test(mcu-speed): Size arm W by the rows its program uses.",
+        "refactor(session): Keep no place a build never fills."
+      ],
+      "verification_bullets": [
+        "size-verdict 4ad2d0d946 vs 84881c8b6b: nostd -11, api 0, pdef 0. Worker ran the_held_bytes (2), a_peer_open_syn_cookie in two heap forms (1+1), clippy -D warnings in 3 forms, 14 static gates, gate_provenance_lint, stack_bound --contract, prose_feature and facade_forward gates. MCU matrix arm W runs after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5374": {
+      "decision_summary": "Crossing links are kept each as pico keeps them under the crossing-links choice, and a peer no longer redials a lost node, as pico.",
+      "changes_bullets": [
+        "feat(capi-coop): Keep each crossing link as pico under crossing-links.",
+        "fix(capi-pico): Dial a lost node no more from a peer, as pico's.",
+        "docs(census): Name the crossing-links tests as test-only.",
+        "test(capi-pico): Open the restarted pair by its own dial alone.",
+        "fix(capi-pico): Read no mode for the redial of a client-only build."
+      ],
+      "verification_bullets": [
+        "size-verdict 9a29f856e4 vs f226087eda: nostd 0, api -2211, pdef -2166. Worker ran coop tests::crossing_links (3), pico build_numbers a_ (4) and the client-only form (1), mutual_dial restart (1), session-core policy (28), clippy -D warnings in 8 forms, 14 static gates; coordinator ran prose_feature_gate and facade_forward_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5375": {
+      "decision_summary": "C0f drops the C1bp demo row that now builds one demo, and C1bo reads the revisions its two checks had pinned, so CI validate and the NEG lanes go green.",
+      "changes_bullets": [
+        "fix(lane-build): Drop C1bp's demo row, which builds one demo now.",
+        "test(wz-capi-dissect): Read the revisions the two red checks pinned."
+      ],
+      "verification_bullets": [
+        "Repays hosted CI 48741101531 reds C0f and C1bo. lane_build_restore_gate over this repository 1 passed, its unit tests 6, clippy wz-verify; wz-capi-dissect the_declaration_diagnostic_names_the_line_and_needs_no_capture 1 passed, clippy; 14 static gates plus prose_feature and facade_forward rc 0. The C consumer leg runs in hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5376": {
+      "decision_summary": "The dissect tests read each document revision from its history, and the C consumer keeps its own pins current.",
+      "changes_bullets": [
+        "test(wz-capi-dissect): Pin a revision once, in the C consumer."
+      ],
+      "verification_bullets": [
+        "wz-capi-dissect lib tests by name: 10 passed; clippy -p wz-capi-dissect --all-targets -D warnings rc 0. Fixes two stale C consumer pins (fields 101, transfers 2) that would turn C1bo red next run. The C consumer leg runs in hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5377": {
+      "decision_summary": "The package profile library can be counted as the wz arm by subprofile and opprofile, and each throughput cell holds the receiving side CPU per message.",
+      "changes_bullets": [
+        "feat(pico-compare): Count the package profile's library as the wz arm.",
+        "feat(perf-matrix): Hold the receiving side's CPU a message per thr cell."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest pass, bash -n 0; perf_matrix selftest 275/275 at the board commit; worker ran 16 static gates. Scripts and committed tables only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5378": {
+      "decision_summary": "The one-link form waits for its link room in place, and the kept chain lives behind a feature, so the MCU image shrinks.",
+      "changes_bullets": [
+        "feat(capi-coop): Wait for the one link's room in place.",
+        "fix(session-core): Ask the link's wait only where a data send asks it.",
+        "feat(session-core): Keep a sender's chain only where a sender comes back.",
+        "docs(design): Name the kept chain's feature and the program's transport.",
+        "docs(size): Fold S3-4 into ltx-R5."
+      ],
+      "verification_bullets": [
+        "size-verdict 73b2c73433 vs 268e831f1b (R5 moved onto main): nostd base 197954 head 196541 delta -1413 api base 605323 head 605249 delta -74 pdef base 498987 head 498913 delta -74. Worker re-ran session-core RF 6, kept-chain 13, runtime-coop 3, coop c-library-form 34, one-link 5 of 7 (the two reader_room reds predate it), clippy 5 forms, pico nostd check; coordinator ran prose_feature, facade_forward and size_register gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5379": {
+      "decision_summary": "The feature gate diagnostic names the transfer-endpoint and link-pipeline features as having no public path, so its selftest passes on main again.",
+      "changes_bullets": [
+        "fix(gates): Decide two features the diagnostic left undecided."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --selftest 0 and --check 0, feature_public_surface_census --check 0. Script only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5380": {
+      "decision_summary": "Build the MCU matrix on the Zephyr pin with its patch queue by default, and read arm W RAM place by place.",
+      "changes_bullets": [
+        "test(mcu-speed): Build a run's images on the pin with the patch queue.",
+        "docs(size): Read arm W's RAM place by place after the landed steps."
+      ],
+      "verification_bullets": [
+        "Scripts and docs only (mcu-speed.sh default queue for measuring runs, Layer Qzp images-only path unchanged; RAM table doc). 16 static gates rc 0; shellcheck one pre-existing info."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5381": {
+      "decision_summary": "Land the transfer endpoint steps 8 and 9 with one duty table per state, and read named reserved bytes as an ABI addition.",
+      "changes_bullets": [
+        "feat(app-frame): Answer a refused offer with the result of its cause.",
+        "test(capi-pico): Compile zext.h whole in the transfer-endpoint leg.",
+        "feat(session-core): Hold a transfer offered while the program judges it.",
+        "chore(codegen): Regenerate the receiving chart with its deciding state.",
+        "feat(app-frame): Let the program judge a transfer offered.",
+        "build(abi): Read reserved bytes given names as an addition.",
+        "test(capi-pico): Keep the whole-header compile apart as host-layer."
+      ],
+      "verification_bullets": [
+        "Size verdict f52deabe4c vs 4a674fb211: nostd +0, api +0, pdef +0 (0e1565d858 adds only a test module split and its layer row). capi_abi_baseline_gate --check PASS (revision 65, 38 baselines)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5382": {
+      "decision_summary": "Hold the MCU hold and image RAM rows at their first measured ratio, owed under the MCU speed debt.",
+      "changes_bullets": [
+        "feat(mcu-speed): Fill the hold and image rows from run 20261211T110507."
+      ],
+      "verification_bullets": [
+        "Gate-printed rows of run 20261211T110507 copied into deploy/pico_perf_ceiling_mcu.json (mps2-an385 is not in perf_matrix record PLATFORMS; same as 47b4cfa62e). 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5383": {
+      "decision_summary": "Land transfer step 10: a receiver judges an incoming transfer, keep or reject with a closed reason, within a judge deadline.",
+      "changes_bullets": [
+        "feat(app-frame): Answer a refused offer with the result of its cause.",
+        "test(capi-pico): Compile zext.h whole in the transfer-endpoint leg.",
+        "feat(session-core): Hold a transfer offered while the program judges it.",
+        "chore(codegen): Regenerate the receiving chart with its deciding state.",
+        "feat(app-frame): Let the program judge a transfer offered.",
+        "build(abi): Read reserved bytes given names as an addition.",
+        "test(capi-pico): Keep the whole-header compile apart as host-layer.",
+        "feat(session-core): Hold a message whole while the program judges it.",
+        "chore(codegen): Regenerate the receiving chart with its judging state.",
+        "feat(app-frame): Let the program judge a message received whole.",
+        "feat(capi-pico): Judge a message received whole through the C door."
+      ],
+      "verification_bullets": [
+        "Size verdict 3a3baf063b vs 0e1565d858: nostd +0, api +0, pdef +0. capi_abi_baseline_gate --check PASS (38 baselines); transfer tests 15+97+21 passed by name; chart regenerated with bx regen-codegen (87572978f9)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5384": {
+      "decision_summary": "Read a declared build failure before the pairs, declare the upstream multi-queryable test defect on Windows, and point Layer Zpu at the declarations.",
+      "changes_bullets": [
+        "fix(pico-upstream): Read a declared build failure before the pairs.",
+        "fix(pico-upstream): Declare the multi-queryable test on Windows.",
+        "docs(run-ci): Point Layer Zpu at the declarations, not a copy."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs.py --selftest 233/233 rc 0; bash -n scripts/run-ci.sh rc 0 (comment-only change); 14 static gates rc 0 by the agent."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5385": {
+      "decision_summary": "Hold an MCU round trip by the guest instructions it runs, its median gated and its 99th percentile read, per a control fixed in advance.",
+      "changes_bullets": [
+        "feat(mcu-speed): Fill the hold and image rows from run 20261211T110507.",
+        "test(mcu-speed): Hold a round trip by the guest's instructions.",
+        "docs(mcu-speed): Say why a round trip is held by its instructions.",
+        "test(mcu-speed): Read a round trip's busy cycles through the core.",
+        "test(mcu-speed): Hold a round trip's median, read its 99th percentile.",
+        "feat(mcu-speed): Fill the round trip's median rows from the control."
+      ],
+      "verification_bullets": [
+        "mcu_speed.py --selftest 149/149 rc 0; --check-table rc 0. Control fixed in advance: arm P rtt_p50_instr six values within 1.005 over runs 20261211T113147 and 113506 (adopted); rtt_p99_instr spread up to 2.469 (not adopted, read only). Harness main.c keeps both arrays at 8,000 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5386": {
+      "decision_summary": "Say that the MCU busy rows count the receive interrupt only when it runs off the idle thread, until the slept-cycle measure replaces them.",
+      "changes_bullets": [
+        "feat(mcu-speed): Fill the hold and image rows from run 20261211T110507.",
+        "test(mcu-speed): Hold a round trip by the guest's instructions.",
+        "docs(mcu-speed): Say why a round trip is held by its instructions.",
+        "test(mcu-speed): Read a round trip's busy cycles through the core.",
+        "test(mcu-speed): Hold a round trip's median, read its 99th percentile.",
+        "feat(mcu-speed): Fill the round trip's median rows from the control.",
+        "docs(mcu-speed): Say the busy rows hold the interrupt only off idle."
+      ],
+      "verification_bullets": [
+        "Table about text only (deploy/pico_perf_ceiling_mcu.json); 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5387": {
+      "decision_summary": "Busy cycles on the MCU matrix are the cycles the core was awake (elapsed less the cycles slept between the idle hook and the first interrupt), so interrupt time is no longer billed to whichever thread is current; every busy-based row is held at the second run of a control fixed in advance, and a run refuses an image built from another source.",
+      "changes_bullets": [
+        "feat(mcu-speed): Fill the hold and image rows from run 20261211T110507.",
+        "test(mcu-speed): Hold a round trip by the guest's instructions.",
+        "docs(mcu-speed): Say why a round trip is held by its instructions.",
+        "test(mcu-speed): Read a round trip's busy cycles through the core.",
+        "test(mcu-speed): Hold a round trip's median, read its 99th percentile.",
+        "feat(mcu-speed): Fill the round trip's median rows from the control.",
+        "docs(mcu-speed): Say the busy rows hold the interrupt only off idle.",
+        "test(mcu-speed): Say which thread ran a measured span.",
+        "test(mcu-speed): Count the busy cycles as the cycles the core was awake.",
+        "test(mcu-speed): Refuse an image built from another source.",
+        "feat(mcu-speed): Hold every row at the awake count's second run.",
+        "docs(debt): File the MCU stack rows' two debts."
+      ],
+      "verification_bullets": [
+        "mcu_speed.py --selftest 158/158 and --check-table 70/70 filled; bash -n mcu-speed.sh 0; perf_landings --check OK (10 boards); control of the awake count: arm P six values per cell within 1.0054 on every held row (runs 20261211T115755, 20261211T122519); validate-workspace orphan delta 0, inventory +2"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The stack rows lose 1.32-1.80x: filed as debt-mcu-stack-main-thread and debt-mcu-stack-read-task."
+      ]
+    },
+    "Round 5388": {
+      "decision_summary": "The x86 pico DLL imported _strtod_l, _create_locale and _free_locale under names without their leading underscore, so it failed to load (entry point not found); x86 now names them with the decoration lld strips, and every release DLL, x64 and x86, is held to the export lists of the C runtime sets it imports from.",
+      "changes_bullets": [
+        "fix(capi-pico): Name the C runtime's underscore exports on x86.",
+        "feat(pico-package): Hold a DLL's C runtime imports to their exports.",
+        "fix(shipped-names): Read no core name in a PE image's code.",
+        "fix(runtime-posix): Assert the posted slots' layout with is_multiple_of."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --dll-check-release on pc6: host-peer-ext-admin and -st, x64 and x86, all OK with the new C runtime import-name check (no import finding); shipped_names --selftest 72/72; pico_windows_package --selftest 0; Windows-target clippy -D warnings 0 for wz-runtime-posix (i686, x86_64) and wz-capi-pico advanced (i686, x86_64); 14 static gates 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The name check reads code sections no longer; its fail-closed rules (overlay, unreadable or overlapping section tables, a code section holding a data directory) follow in the same lane."
+      ]
+    },
+    "Round 5389": {
+      "decision_summary": "The core-name check reads a library whole wherever its code cannot be told apart from the rest (an unreadable or overlapping section table, a code section holding a data directory), reads the overlay, and reads an archive member by member, as the package gate does.",
+      "changes_bullets": [
+        "fix(capi-pico): Name the C runtime's underscore exports on x86.",
+        "feat(pico-package): Hold a DLL's C runtime imports to their exports.",
+        "fix(shipped-names): Read no core name in a PE image's code.",
+        "fix(runtime-posix): Assert the posted slots' layout with is_multiple_of.",
+        "fix(shipped-names): Read a library whole where its code is not apart."
+      ],
+      "verification_bullets": [
+        "shipped_names --selftest 79/79; pico_windows_package --selftest 0; --dll-check-release on pc6 with the fail-closed rules: host-peer-ext-admin and -st, x64 and x86, all OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5390": {
+      "decision_summary": "A replay turn that finds no room for a change ends that one link, named Resync, so its peer is told the change again over the next link, instead of the reader waiting on a full ring.",
+      "changes_bullets": [
+        "fix(session-core): Compile the link's wait with a transport's sends.",
+        "feat(link-cause): Name a link ended to tell its peer again.",
+        "fix(capi-coop): End the one link for a change it has no room for.",
+        "fix(capi-pico): Read no sized struct where only links tell a cause."
+      ],
+      "verification_bullets": [
+        "size vs 268e831f1b: nostd -327, api 0, pdef 0; reader_room 3 and told_at_once 4 in std,c-library-form(,connectivity); clippy -D two forms; prose_feature, facade_forward, capi_abi_baseline (rev 65) PASS; 14 static gates rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5391": {
+      "decision_summary": "A droppable put answers sent when any face or group took it; a told drop on one face (held conduit) is that face alone and does not end the admission retry of the others. Blocking and reliable puts keep ending on a failed face.",
+      "changes_bullets": [
+        "fix(capi-coop): Tell a held drop only where no face took the put.",
+        "test(capi-coop): Answer a put dropped behind a wait on one of four faces.",
+        "fix(capi-coop): Answer a put kept for a held session's faces as sent.",
+        "fix(capi-coop): Count a group that took a put as a face that took it.",
+        "test(capi-coop): Answer a retried put dropped on a held face alone.",
+        "fix(capi-coop): Tell a retried put's wait of each face that took it.",
+        "test(capi-coop): Retry a face with no room past a drop on another.",
+        "fix(capi-coop): Keep a retry going past a face's told drop."
+      ],
+      "verification_bullets": [
+        "size vs 8748d04050: nostd 0, api -223, pdef -305; named Sim tests (four dialer faces, held face, retried droppable, three-face retry) pass; clippy -D in default, listen, send-lock, one-lock, group, admission-retry forms; prose_feature, facade_forward, capi_abi_baseline PASS; 16 static gates rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5392": {
+      "decision_summary": "A coop stream link holds the room it promises an all-or-none put until the promised send uses it, so a full link answers before any face is sent to; a datagram link and the slot form keep the empty promise.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an all-or-none put to a full link's face.",
+        "fix(runtime-coop): Hold the room a stream link promises.",
+        "test(runtime-coop): Give the room promise of a stream link its legs.",
+        "fix(runtime-coop): Keep a stream link's room promise to the heap form."
+      ],
+      "verification_bullets": [
+        "size vs 8748d04050: nostd 0, api 0, pdef 0; red-first Sim all-or-none to a full face (Err(Expired),[1,0] before, Ok(0),[0,0] after); stream_link 63, link_body 9, session-core 1, capi-coop all_or_none in four forms 10-12; clippy -D in eight forms; prose_feature, facade_forward, capi_abi_baseline PASS; 16 static gates rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Control frames lent without asking (KeepAlive, Close) can still use promised room: a driver seam for the session claim is next, same seam."
+      ]
+    },
+    "Round 5393": {
+      "decision_summary": "The transfer endpoint and its chart close four faults the model checker found: a late piece or offer reopening a lost transfer, an end answered for a held message offered again, and a slot handed on while its former transfer can still be offered (kept for a lease, as TCP TIME-WAIT); the model and its seven configurations are recorded.",
+      "changes_bullets": [
+        "feat(app-frame): Answer a refused offer with the result of its cause.",
+        "test(capi-pico): Compile zext.h whole in the transfer-endpoint leg.",
+        "feat(session-core): Hold a transfer offered while the program judges it.",
+        "chore(codegen): Regenerate the receiving chart with its deciding state.",
+        "feat(app-frame): Let the program judge a transfer offered.",
+        "build(abi): Read reserved bytes given names as an addition.",
+        "test(capi-pico): Keep the whole-header compile apart as host-layer.",
+        "feat(session-core): Hold a message whole while the program judges it.",
+        "chore(codegen): Regenerate the receiving chart with its judging state.",
+        "feat(app-frame): Let the program judge a message received whole.",
+        "feat(capi-pico): Judge a message received whole through the C door.",
+        "feat(session-core): Remember a failed transfer while it lingers."
+      ],
+      "verification_bullets": [
+        "TLC 5th run on the model at 4d073f6932 (tla2tools 932d35ec2b9f, -workers 1 -deadlock): three configs hold (261,380 / 298,061 / 298,061 distinct), four drop-one variants fail as expected; app-frame transfer_ 112, capi-pico transfer_endpoint 21, capture 5, session-core transfer_procedure 15 passed; clippy -D app-frame, capi-pico, capture, session-core, app-schema; size vs 4a674fb211 0/0/0; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5394": {
+      "decision_summary": "A closing link writes what reliable data it still holds and reads its peer to the end before it is told closed, under one due judged once a turn, so data handed before close is not lost.",
+      "changes_bullets": [
+        "test(capi-coop): Close writes the puts it accepted in either dialect.",
+        "fix(runtime-coop): A close drains each link whatever its dialect says.",
+        "test(runtime-coop): A close reads its peer to the peer's end.",
+        "fix(runtime-coop): A close reads its peer to the peer's end.",
+        "refactor(runtime-coop): Read a closing link's peer into a scratch.",
+        "refactor(session-core): Flush once ahead of a link's end.",
+        "refactor(session-core): Read a link's end tell from its session queue.",
+        "refactor(runtime-coop): Read a peer at close where its close resets.",
+        "refactor(capi-coop): Build a session's queue in its wire dialect.",
+        "refactor(runtime-coop): Wait for a closing peer inside its read.",
+        "refactor(capi-pico): Build the pico queue in its dialect where made.",
+        "refactor(runtime-coop): Wait for a closing peer in the close loop."
+      ],
+      "verification_bullets": [
+        "size vs 5736f479e1 (agent run, own base tree): nostd -42, pdef -71, api -100; runtime-coop named tests 7 (switchboard,held-sessions,codec-close) and 17 (session-unicast,accept,posted-reads) passed; clippy -D runtime-coop three forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5395": {
+      "decision_summary": "A control frame lent without asking, a keep-alive among them, may no longer take the room a promise holds: a stream link lends past its promises, and a promised chain is sent through its own lend.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an all-or-none put to a full link's face.",
+        "fix(runtime-coop): Hold the room a stream link promises.",
+        "test(runtime-coop): Give the room promise of a stream link its legs.",
+        "fix(runtime-coop): Keep a stream link's room promise to the heap form.",
+        "test(runtime-coop): Hold the room a promise holds from a KeepAlive.",
+        "fix(session-core): Lend a promised frame the room its promise holds.",
+        "test(session-core): Give the lend of promised room its legs.",
+        "fix(session-core): Keep a claim's room ask to builds that send data.",
+        "test(runtime-coop): Run the KeepAlive past a promise by its name."
+      ],
+      "verification_bullets": [
+        "size vs 171b9e96bb (agent run): nostd -44, api -58, pdef -58; red first (keep-alive took a promised record, sn 2 lost); send_place 16, link_place 9, stream_link 63, link_body 9, session_room 1, capi-coop all-or-none atomic 11 (both value-lock forms) passed; clippy -D session-core, runtime-coop, capi-coop in the promise forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: in the slot form a link promise is trivial (wz_room_promises needs alloc and not session-slot); pay it with a heap-free promise count when atomic-tx comes to the MCU. Red: droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_drop_at_once fails with NoRoom in the runtime-coop tx-lend session form."
+      ]
+    },
+    "Round 5396": {
+      "decision_summary": "Tests that record the arena rows an open and a listener make resident, open the record peer at the build limits, and size a first-use fragmented put under reassembly; the arena test module declares the clock and threads it reaches.",
+      "changes_bullets": [
+        "test(wz-capi-coop): Record the arena rows an open makes resident.",
+        "test(wz-capi-coop): Record the arena rows a listener writes in use.",
+        "test(wz-capi-coop): Open the arena record's peer at the build's limits.",
+        "test(wz-capi-coop): Size the first-use fragmented put under reassembly.",
+        "test(wz-capi-coop): Declare the clock and threads arena_host reaches."
+      ],
+      "verification_bullets": [
+        "size vs 171b9e96bb (agent run): nostd -44, api -58, pdef -58; red first (keep-alive took a promised record, sn 2 lost); send_place 16, link_place 9, stream_link 63, link_body 9, session_room 1, capi-coop all-or-none atomic 11 (both value-lock forms) passed; clippy -D session-core, runtime-coop, capi-coop in the promise forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5397": {
+      "decision_summary": "Publisher metadata, its record and the listener reservation at declaration move to their own capability publisher-metadata; set_settings does its work under one engine hold.",
+      "changes_bullets": [
+        "refactor(pico): change a publisher's settings under one hold.",
+        "feat(pico): hold a publisher's metadata in a capability of its own.",
+        "fix(session-core): compile a link's wait only where a send asks it.",
+        "docs(abi): file the publisher-metadata feature macro as an addition."
+      ],
+      "verification_bullets": [
+        "size vs 16c0ee08dc (agent run): 0/0/0; clippy -D in ten forms; eleven named tests ran>=1 (closed-session set_settings returns Z_ERR_GENERIC covered); session-core and wz-capture check rc 0; capi_abi_baseline, abi_register, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5398": {
+      "decision_summary": "The feature gate diagnostic records why wz-session-core room-promises gates no public path: it gates a provided trait method and a field present in every build.",
+      "changes_bullets": [
+        "fix(scripts): Say what the session core's room-promises gates."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5399": {
+      "decision_summary": "Declare tables walk owed declarations by bitmap spans; pc5 Ir -299/-754/-754 per declare (pub/sub/qbl), images 0/-1502/-105.",
+      "changes_bullets": [
+        "refactor(session-core): Walk the rows marked owed, not every slot.",
+        "refactor(session-core): Step the slot walk to the places marked owed.",
+        "refactor(session-core): Start each owed step at the next marked place.",
+        "refactor(session-core): Keep the owed walk and its marks small.",
+        "refactor(session-core): Leave the owed walk inlined in its write.",
+        "refactor(session-core): Let go of the owed marks as a row is marked.",
+        "refactor(session-core): Hold the owed rows as a span of places.",
+        "refactor(session-core): Let go of a forgotten face's slots in one walk."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5400": {
+      "decision_summary": "Declare the TLAPS prover in bx.toml so bx can choose a machine that has tlapm, as the SCE declaration does.",
+      "changes_bullets": [
+        "build(bx): Declare the TLAPS prover so bx can place proof runs."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5401": {
+      "decision_summary": "A pico peer owes its first transport no initial Final; the rule is settled once at open from the ports actually bound, as zenoh-pico does (consumer report).",
+      "changes_bullets": [
+        "test(replay): Tell a pico peer's first transport no initial Final.",
+        "fix(replay): Owe a pico peer's first transport no initial Final.",
+        "fix(capi-coop): Settle the link owed the initial Final at the open.",
+        "test(capi-coop): Read the initial Final rule at each place.",
+        "refactor(capi-coop): Settle the first transport at the first dial.",
+        "refactor(capi-coop): Hold the initial Final rule as the places it tells."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5402": {
+      "decision_summary": "Release the owed span when a quiet spell ends; pc5 Ir per declare -174/-170/-170 over the span form (pub/sub/qbl), images 0/-1451/-54 against 9b538bb6a9.",
+      "changes_bullets": [
+        "fix(session-core): Let go of the owed span as a quiet spell ends."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5403": {
+      "decision_summary": "A write to a set of nodes is judged by the session core (peer_target::Target::faces, atomic_tx::decide_set); the engine asks once under its take. Images -30/-14/-22.",
+      "changes_bullets": [
+        "feat(session-core): Address a publish to a set of nodes.",
+        "feat(capi-coop): Send a publish to a set of nodes or to none.",
+        "feat(capi-pico): Address one write to a set of nodes.",
+        "test(capi-coop): Drop an import the set-of-nodes test never uses.",
+        "fix(session-core): Find a repeated node with no slice that may panic.",
+        "test: Name the set-of-nodes tests by what they cover.",
+        "build: Give the set-of-nodes features their legs and rows.",
+        "fix(capi-port): Name the set refusals only where sets are built.",
+        "feat(capi-coop): Send a set every face's promised room or none.",
+        "fix(capi-coop): Build the owned Push wherever a set is promised room.",
+        "test(capi-coop): Spend a set's blocking wait within the lease.",
+        "test(capi-coop): Keep the session past an expiry in the set tests."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5404": {
+      "decision_summary": "Step to the next set bit without checked arithmetic so first_bit_from inlines; pc5 Ir per declare -118/-163/-164 over the quiet form, images 0/-1875/-161 against 9b538bb6a9.",
+      "changes_bullets": [
+        "refactor(session-core): Step to the next bit set without checked math."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5405": {
+      "decision_summary": "A read with time left waits even with no link (the read task spun 6.6M times under callgrind); native fault trace lays out code a run faults in; tool memory gate reads an ended process as ended; two tools held to budgets. Images -87/-48/-26.",
+      "changes_bullets": [
+        "feat(host-bench): Name the code a native run faults in past its run.",
+        "fix(perf): Hold two tools to their budgets and mend a pair fixture.",
+        "fix(tool-memory): Read a process that ends mid-reading as ended.",
+        "build(perf): Lay out the code a native run faulted in past its run.",
+        "test(capi-coop): Show a peer with no link left reading without a wait.",
+        "fix(runtime-coop): Have a read with time left wait even on no link."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5406": {
+      "decision_summary": "Answer no retraction off an empty gone set; pc5 Ir per declare -128/-95/-96 over the first_bit_from form, images 0/-1739/-77 against 9b538bb6a9.",
+      "changes_bullets": [
+        "refactor(session-core): Answer no retraction off an empty gone set."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5407": {
+      "decision_summary": "Compile the targeted-put and own-delivery tests in the forms that lacked their imports, and lay a test leg for each form so the lane catches it; test files only, images unchanged.",
+      "changes_bullets": [
+        "fix(capi-coop): Compile the set-of-nodes and own-delivery tests alone.",
+        "fix(scripts): Lay the own-delivery leg's rows as the table's form is."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5408": {
+      "decision_summary": "Hold a told slot by its write answer and keep a retraction once owed; images 0/-314/-290 against the empty-gone form, Ir to follow.",
+      "changes_bullets": [
+        "docs(size): Register the verdicts' and owing walk's share after S2.",
+        "refactor(session-core): Hold a told slot as its write answers.",
+        "refactor(session-core): Keep telling a row again out of line.",
+        "refactor(session-core): Hand back a retraction only of a row told none."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5409": {
+      "decision_summary": "One owner reads a face and answers its dial in the driver layer, and the life carries its effects over one trait; images -12/-80/-168, put and receive Ir equal to base on pc5.",
+      "changes_bullets": [
+        "docs(size): Design one driver of a face's life.",
+        "docs(size): Divide the face life's gap by body and set its target.",
+        "refactor(runtime-coop): Read a face's link for its life in one place.",
+        "docs(size): Withdraw S1R-1 and read the life at d18e3baac2.",
+        "refactor(session-core): Carry a face's effects in the session's look.",
+        "test(session-core): Name the test states apart from their maker.",
+        "docs(size): Keep the row's give-back path through the end of a face.",
+        "refactor(runtime-coop): Place a dial's answer where the dial is read.",
+        "refactor(runtime-coop): Answer a face's dial in one body where it lies.",
+        "refactor(runtime-coop): Read a face in its look and its dial in place.",
+        "refactor(runtime-coop): Ask a dial in the place its put writes.",
+        "refactor(runtime-coop): Ask a face's dial only where it reads no wire."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5410": {
+      "decision_summary": "Take a maker's licence grants into a Windows package (cherry-picked, same Change-Id) and compile the no-heap program by the package's header name; packager selftest OK, no image changes.",
+      "changes_bullets": [
+        "feat(capi-pico): Take a maker's licence grants into a package.",
+        "fix(capi-pico): Compile the no-heap program by the package's header name."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5411": {
+      "decision_summary": "Record the receive route lane as withdrawn: two designs measured, each a pure addition on nostd for about 67 Ir a received message; docs and register only.",
+      "changes_bullets": [
+        "docs(size): Close the receive route: what it saved and cost."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "debt: read-team builds (wz_pushes_apart) hand a Push without taking the session and walk every published row per received message to match each pattern; no cell measures that walk's receive CPU. Read a subprofile of a read-team build against the pinned path before shrinking it. Proposed id debt-read-team-push-walks-every-row."
+      ]
+    },
+    "Round 5412": {
+      "decision_summary": "A test still expected a held put to fail after held-faces made it answer sent; it now expects sent, and a send-lock leg runs it.",
+      "changes_bullets": [
+        "test(coop): Answer a put held on one face as sent under held-faces.",
+        "test(coop): Run the stalled links' tests in the send-lock form."
+      ],
+      "verification_bullets": [
+        "The test passed in the face-places, send-lock and one-lock forms; the new leg ran stalled_link 25/25; clippy and 16 static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5413": {
+      "decision_summary": "The perf tools count heap blocks per message and name the table that holds each block; the run text lays out the functions the fault runs found outside it; a program table takes room for every row at the open.",
+      "changes_bullets": [
+        "test(capi-coop): Show the program's table growing past the open's room.",
+        "fix(capi-coop): Take the program table's room for every row at the open.",
+        "build(perf): Lay out the code a second native run faulted in.",
+        "fix(capi-coop): Count the open's rows only with a program transport.",
+        "build(perf): Count each cell's heap blocks per message.",
+        "build(perf): Match an impl by any disambiguator, a merged door by all.",
+        "build(perf): Lay out what the third pc5 fault run found outside.",
+        "build(perf): Name the heap a role holds as it ends by its sites.",
+        "build(perf): Lay out what the fourth pc5 fault run found outside.",
+        "build(perf): Name a heap site past wz's own table columns."
+      ],
+      "verification_bullets": [
+        "perf_matrix selftest 286/286, run_text 33/33, text_faults 9/9, 14 static gates and two wz-verify gates passed; size-verdict +0/+0/+0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Tables that take their whole column at the first row hold 53 KB and 43 KB at role end; the on-use growth policy is the next step."
+      ]
+    },
+    "Round 5414": {
+      "decision_summary": "A paired scenario plays the pairs that can decide it before it starts and keeps to its deadline share; an undeclared control that fails measurably is decided in pairs, and one that fails often stays not measured with its counts.",
+      "changes_bullets": [
+        "fix(pico-upstream): Decide a paired scenario before its pairs stop.",
+        "test(pico-upstream): Hold a flaky control's pairs to the deadline share."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs selftest 255/255 (red-first mutations turn the new arms red), static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc3-win measurement of the perf pair and the two aborting controls follows when the host lock is handed over."
+      ]
+    },
+    "Round 5415": {
+      "decision_summary": "A multicast group is one face kind: its fragment and lifecycle bodies are one, its endpoint pairs are read by one walk, and its open hands the two halves apart where they are made.",
+      "changes_bullets": [
+        "docs(size): Design a multicast group as a face kind of one L2 and L3.",
+        "docs(size): Split a group's residue above zenoh-pico and register it.",
+        "docs(size): Rebase the group face kind on the explain and honest targets.",
+        "docs(size): Read GKN-2 and GKN-1 against zenoh-pico by line.",
+        "refactor(session-core): One fragment body; members let go as data.",
+        "refactor(session-core): One body for a group's lifecycle duties.",
+        "refactor(session-core): Fragment delivery by dyn only with groups.",
+        "refactor(session-core): Hand a fragment's completed chain to caller.",
+        "refactor(session-core): Walk an endpoint span's pairs by one body.",
+        "docs(size): Read the group endpoint's five readers for one parse.",
+        "refactor(session-core): Hand an empty pair to the reader that judges it.",
+        "docs(size): Record GKN-3's measured bytes and its lowered target."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 40ec2df858 nostd -10, pdef -4,440, api -3,874; MCU text/data/bss and frt2 stack 6,080 equal; pc5 multicast put 3,172.2 to 3,172.8, receive 3,518.2 to 3,516.7 Ir; group tests, clippy and 17 static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows run of windows::group:: waits for bx to declare a windows platform; GK4a, GK3 and GK2 follow."
+      ]
+    },
+    "Round 5416": {
+      "decision_summary": "A put goes to every face its take decided in one walk, the first pass inline, so a prepared put is two calls shallower than before.",
+      "changes_bullets": [
+        "docs(size): Design the put's one walk of its links.",
+        "test(coop): Hold a put that waits for room to its one take.",
+        "docs(size): Read the put's walk from main's function and line table.",
+        "refactor(coop): Walk a send-lock put's faces from its one take.",
+        "test(coop): Run a stalled link's waits in the send-lock form.",
+        "test(coop): Hold a send-lock put's passes to the links its take read.",
+        "fix(coop): Send a send-lock put's passes only to links its take read.",
+        "fix(coop): Tell a put's drop on a held face under the pico profile.",
+        "fix(coop): Leave a held face's drop to the held-publish-drop policy.",
+        "test(coop): Answer a put held on one face as sent under held-faces.",
+        "refactor(coop): Decide a dial face's every put by its one leg's take.",
+        "refactor(coop): Fit main's sets of nodes to the walk of a put."
+      ],
+      "verification_bullets": [
+        "send-lock plain_put 25/25, congestion 43/43, clippy, 16 static gates; size-verdict vs b75b370017 nostd -146, pdef -718, api -1,149; pc5 put W 2,853.0 to 2,834.9 Ir"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Receive and multicast put Ir of the landed tip are measured after landing; put still loses to zenoh-pico 2,541 and the put lane design follows."
+      ]
+    },
+    "Round 5417": {
+      "decision_summary": "A group join owes its answer in its own row and is held in that row as it is made, so the open no longer moves a built join into the table.",
+      "changes_bullets": [
+        "test(group): Hold a member's owed answer to go on where it stopped.",
+        "refactor(group): Keep a member's owed answer in its face's records.",
+        "docs(size): Record a member's owed answer as a link's, replies in GK2.",
+        "refactor(group): Keep a member's owed answer beside its records.",
+        "refactor(group): Keep a member's owed answer in the row's cells.",
+        "refactor(group): Hold a join in its row as it is made.",
+        "docs(size): Name what a join held in its row as made deletes."
+      ],
+      "verification_bullets": [
+        "group form tests 8 passed, clippy group form, 6 static gates; explain vs main 6baecff08e client and peer equal, api 578,226 to 577,067; MCU thumbv7m 59,488 and thumbv7em 59,416 text, frt2 chain 6,080"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G3a (the join built by its row first turn) follows as the next item; G3c waits on its MCU measurement."
+      ]
+    },
+    "Round 5418": {
+      "decision_summary": "A link is opened, looked at and paced by one owner, and the receive walk reads what a face owes off the face it holds instead of finding its row again.",
+      "changes_bullets": [
+        "docs(size): Say what S1R-4 and S1R-5 change in code.",
+        "test(capi-coop): Pin an open whose look ends the session as closed.",
+        "refactor(capi-coop): Look at the open through the read's look.",
+        "refactor(capi-coop): End the open by one reading of why its look ended.",
+        "docs(size): Say what S1R-4 measured and how the open ends.",
+        "refactor(runtime-coop): Bound a read's wait by its rows' dues alone.",
+        "docs(size): Say what S1R-5a measured and what S1R-5b keeps.",
+        "refactor(capi-coop): Turn a pass on the kept set by the walk's tail.",
+        "docs(size): Say what S1R-5b measured.",
+        "docs(size): Say what S1R-6 changes in code.",
+        "test(runtime-coop): Pin the ports' next try through every change.",
+        "refactor(runtime-coop): Give a port's life to the supervisor alone."
+      ],
+      "verification_bullets": [
+        "test the_walk_reads_what_a_face_owes default and queryable, clippy both, 16 static gates; size-verdict vs 6baecff08e nostd -447, pdef -999, api -787; pc5 receive net 4,049.6 to 4,018.6 Ir against zenoh-pico 4,043.6, put equal"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1R-9 (a link due read from its step word) and the inline fixes follow as the next item; receive line attribution continues with the first-link profile."
+      ]
+    },
+    "Round 5419": {
+      "decision_summary": "A group join is built at the open by its row first turn, so the open no longer keeps its own copy of the build and the placing of its send part.",
+      "changes_bullets": [
+        "refactor(group): Build a join at the open by its row's first turn.",
+        "fix(group): Keep a join's seat out of the row's look."
+      ],
+      "verification_bullets": [
+        "group form tests 11 passed, clippy 4 forms, 17 static gates; size-verdict vs b451f60c05 nostd +0, pdef -191, api -295"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G3c (a join group state made in place) follows after its MCU measurement."
+      ]
+    },
+    "Round 5420": {
+      "decision_summary": "A register step names as measured only the cases its reading covers, so the register gate is green on main again.",
+      "changes_bullets": [
+        "fix(size): Keep only the read cases in S1R-4 and S1R-5's measures."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the item; register rows S1R-4 and S1R-5 name only the cases they were read on; README render matches"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
@@ -12335,6 +13379,16 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN (filed 2026-12-11; named by deploy/pico_perf_ceiling_mcu.json since the runs of 2026-11-22 without a register row): wz's pico C ABI is behind zenoh-pico on the MCU speed matrix. Measured: scripts/mcu-speed.sh on QEMU mps2-an385 (cortex-m3, -icount shift 0), each figure of each cell the cost ratio W over P (wz over zenoh-pico, inverted for a figure better higher), gated by scripts/host-bench/mcu_speed.py. Now: 67 of the table's 76 rows are ratchets above 1, from 1.097 (mt put 1024 B msgs/s) to 3.656 (mt put 8 B stack bytes); the stack rows of the multi-threaded arm are the largest (3.5 to 3.7). Target: every row W at most P (cost ratio at most 1.0, the row locked to WIN). Closes when no row of the table names this debt."
+    },
+    "debt-mcu-stack-main-thread": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): on the MCU speed matrix (scripts/mcu-speed.sh, QEMU mps2-an385, the awake-cycle count) the single-threaded arm W peaks 1.32-1.36x zenoh-pico's stack in every cell; the main thread through the session open is 1,100-1,250 B deeper. Named by the 11 stack_bytes rows of deploy/pico_perf_ceiling_mcu.json (st). Closes when the main thread's open path is no deeper than pico's and those rows reach 1.0."
+    },
+    "debt-mcu-stack-read-task": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): on the MCU speed matrix (scripts/mcu-speed.sh, QEMU mps2-an385, the awake-cycle count) the multi-threaded arm W peaks 1.57-1.80x zenoh-pico's stack (summed over its threads); the wz-os read task is 1,900-2,350 B deeper than pico's read task, main 1,300-1,700 B beside it. Named by the 11 mt stack_bytes rows of deploy/pico_perf_ceiling_mcu.json. Closes when both threads are no deeper than pico's and those rows reach 1.0."
     },
     "debt-memory-document-values-door": {
       "status": "deprecated",

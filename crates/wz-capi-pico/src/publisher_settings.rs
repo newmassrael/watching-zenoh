@@ -298,7 +298,8 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// `publisher-admission-retry` is off; the code of a session with no room to keep a retry in;
 /// `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of `stated`, a reserved
 /// byte or a byte past its struct that is not zero) and for a destination admitting the session's
-/// own subscribers in a build that delivers to none of them.
+/// own subscribers in a build that delivers to none of them; `Z_ERR_GENERIC` for a publisher of a
+/// closed session.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `settings` is null or a struct of
@@ -318,15 +319,19 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
             Ok(settings) => settings,
             Err(code) => return code,
         };
-        // What a publisher was declared with is fixed for its life, so it is read once, before the
-        // change.
-        let fixed = Fixed {
-            addressed: handle.addressed(),
-            #[cfg(feature = "publish-retry")]
-            admits_retry: handle.admits_retry(),
-        };
+        // Whether its session lets a publish state a retry stands for the session's life, so it is
+        // read once, before the change.
+        #[cfg(feature = "publish-retry")]
+        let admits_retry = handle.admits_retry();
         handle
-            .change_settings(|live| changed(&settings, live, fixed))
+            .change_settings(|live, addressed| {
+                let fixed = Fixed {
+                    addressed,
+                    #[cfg(feature = "publish-retry")]
+                    admits_retry,
+                };
+                changed(&settings, live, fixed)
+            })
             .map_or_else(|code| code, |()| Z_OK)
     })
 }
@@ -849,8 +854,11 @@ mod sessions {
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
     /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
-    /// that plain form standing (`PlainPublisher::change_settings`'s `keep_plain`), or one that
-    /// stores nothing.
+    /// that plain form standing (`PlainPublisher::change_settings`'s `withdraw_plain`), or one that
+    /// stores nothing. Once its session is closed a change is refused with `Z_ERR_GENERIC`, as a
+    /// filter's row on a closed session is, and changes nothing: turned red by a change stored
+    /// with no hold of the session (`PlainPublisher::change_settings` answering `Ok` where
+    /// `WriteFilter::change` answered `None`).
     #[test]
     fn a_publisher_is_heard_with_the_settings_it_was_changed_to() {
         let world = World::new();
@@ -1026,6 +1034,20 @@ mod sessions {
                 zext_publisher_set_settings(z_publisher_loan(&with_encoding), &change),
                 Z_EINVAL
             );
+
+            // A publisher of a closed session has no row to change under its hold: refused, the
+            // settings read back as they were.
+            let mut dialler = dialler;
+            assert_eq!(world.close(&mut dialler), Z_OK);
+            let before = read(&publisher);
+            let mut express = changed;
+            express.is_express = u8::from(changed.is_express == 0);
+            assert_eq!(
+                zext_publisher_set_settings(z_publisher_loan(&publisher), &express),
+                crate::result::Z_ERR_GENERIC,
+                "a closed session"
+            );
+            assert_eq!(read(&publisher), before, "left as it was");
 
             z_publisher_drop(z_publisher_move(&mut with_encoding));
             z_publisher_drop(z_publisher_move(&mut publisher));

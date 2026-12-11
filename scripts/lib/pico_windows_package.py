@@ -9,7 +9,7 @@ width of Windows: x64 and x86.
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
                             [--ext-header NAME] [--ext-library NAME] [--run-text LIST]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
-                            --spdx-id EXPRESSION --copyright TEXT
+                            --spdx-id EXPRESSION --copyright TEXT [--license-grants PATH]
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
                             [--run-text LIST]
@@ -22,7 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
     pico_windows_package.py --pinned-toolchain
-    pico_windows_package.py --verify DIR|ZIP
+    pico_windows_package.py --verify DIR|ZIP [--license-grants PATH]
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
     pico_windows_package.py --runtime-needs ARCHIVE
@@ -58,10 +58,11 @@ exit 1 when any failed.
 in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
-`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in the
-build a package ships, composed as `--build` composes the link (`dll_check_commands`), and
-holds the DLL and its import library to what `--build` refuses a package's for
-(`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
+`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 and
+for x86 in the build a package ships, composed as `--build` composes the link (`dll_check_commands`),
+and holds the DLL and its import library to what `--build` refuses a package's for
+(`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
+by a name the set does not export, a mapped path of the build or an
 internal name, and a name of the core in its strings, and the link's map to naming functions the
 list lays out, which `--build` orders its second link by. The native libraries a Linux host cannot
 compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
@@ -233,7 +234,8 @@ finding, and so is a package whose manifest's name, directory or zip is not the 
 makes it (`name_findings`), and one whose files do not say one threading arm of zenoh-pico's: its
 build statement's `multi-thread` capability, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
 that arm each build's library exports (`package_findings`), since the libraries of the two arms have
-one file name and a DLL carries no ABI stamp. `--test` is the regression test of a zip on a Windows host: it
+one file name and a DLL carries no ABI stamp, and one whose licence grants are not as its build judged
+them (`grant_findings`), against the file `--license-grants` names when it is given. `--test` is the regression test of a zip on a Windows host: it
 extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
 the library writes into each type a program allocates to what the package's headers give it), every
 example and `crates/wz-capi-pico/tests/c/package_check.c` against the package's own `include/` and
@@ -337,6 +339,13 @@ on a finding.
   The Rust standard library, which the compiler links, is noticed from the toolchain's own
   `COPYRIGHT-library.html`; the zenoh-pico headers from the vendored tree's `LICENSE` and notice.
   The crates of the core's own workspace are the library itself and have no row.
+  A package its maker is licensed under an agreement of its own is named in a file of grants
+  (`--license-grants`, `read_grants`): each grant a package, the versions it covers and the
+  agreement's identifier. A package a grant covers ships no text under `licenses/` and keeps its
+  row, which names the agreement, so the list stays the whole graph; a grant whose package the
+  graph lacks, or whose versions hold none the graph has, refuses the package by name. The manifest
+  records the file's hash, its grants and what they cover, and `--verify` judges them again
+  (`grant_findings`), against the file when it is given. With no file every package ships its texts.
 * The licence of the library is its maker's, given to `--build` (`Licensing`): the files
   `--license-file` names, shipped at the package's root, the name the notices give the library
   (`--notice-name`), and the SPDX expression and copyright line (`--spdx-id`, `--copyright`)
@@ -586,10 +595,12 @@ RELEASE_DOORS = (
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
     "object-pool", "object-pool-region",
     "open-declared", "placed-channels",
-    "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
+    "proto-text", "publication-options", "publish-retry", "publisher-metadata", "publisher-settings",
+    "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "serialize-quota", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
-    "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender", "tx-expiry-run",
+    "tls-mbedtls", "token-state", "transfer-endpoint", "transfer-receiver", "transfer-sender",
+    "tx-expiry-run",
     "udp-listen",
 )
 RELEASE_BEHAVIOURS = (
@@ -709,6 +720,13 @@ SYSTEM_IMPORTS = frozenset({
     "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll",
     "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
+# What each API set of the C runtime among `SYSTEM_IMPORTS` exports, by DLL, and the source the
+# lists are read from (its `source`). The name an x86 import entry holds is not the name the loader
+# is told (wz-capi-pico `src/os/windows.rs` says how a C name becomes it), so a link the compiler
+# and the linker accept can import a name the DLL does not export, and the loader refuses the whole
+# DLL for it (STATUS_ENTRYPOINT_NOT_FOUND). `import_name_findings` holds each import of these sets to
+# these lists.
+APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.json"
 # The C runtime's names the library defines for itself and must not export: the memory functions
 # (`wcslen` among them), the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
 # the entry, the frame handler, the buffer security check's runtime and x86's 64-bit helpers.
@@ -1168,6 +1186,192 @@ def licensing_selection(options: list[str]) -> tuple[list[str], Licensing]:
         if not ONE_LINE_RE.match(given[word]):
             raise Refusal(f"`{word}` takes one line of text, not {given[word]!r}")
     return rest, Licensing(tuple(files), given["--notice-name"], given["--spdx-id"], given["--copyright"])
+
+
+# The option of `--build` and `--verify` that names the packages of the build's graph its maker is
+# licensed under an agreement of its own (`read_grants`): a TOML file of `[[grant]]` tables, each a
+# package by its name (`crate`), the versions it covers (`versions`, comparators of full versions
+# parted by commas, `>=1.2.0, <2.0.0`) and the agreement's identifier (`contract`). A package a
+# grant covers ships no licence text and keeps its row in the notices, naming the agreement; with no
+# file every package ships its texts, as without the option.
+GRANTS_OPTION = "--license-grants"
+GRANT_KEYS = frozenset({"crate", "versions", "contract"})
+# A package's name as cargo takes one, and an agreement's identifier: one word a notice can quote.
+CRATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+CONTRACT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+# A comparator of a grant's versions: an operator and a version of all three numbers, so no reader
+# has to know what a version of fewer numbers is short for.
+COMPARATOR_RE = re.compile(r"^(>=|<=|>|<|=)\s*(\d+)\.(\d+)\.(\d+)$")
+# A package's version (SemVer): three numbers, a pre-release and build metadata.
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+# What the notices say in the texts cell of a package a grant covers (`notice_table`).
+AGREEMENT_CELL = "none shipped: under a separate agreement (`{}`)"
+
+
+@dataclass(frozen=True)
+class Grant:
+    """One package of a build's graph its maker is licensed under an agreement of its own."""
+    crate: str
+    versions: str
+    contract: str
+
+
+@dataclass(frozen=True)
+class Grants:
+    """The grants a package is made with (`GRANTS_OPTION`) and the SHA-256 of the file that states
+    them, which the manifest records."""
+    grants: tuple[Grant, ...]
+    sha256: str
+
+
+def comparators(versions: str) -> list[tuple[str, tuple[int, int, int]]]:
+    """The comparators of a grant's `versions` (`COMPARATOR_RE`), in order; any other text, and an
+    empty one, are refused."""
+    out = []
+    for part in versions.split(","):
+        match = COMPARATOR_RE.match(part.strip())
+        if match is None:
+            raise Refusal(f"`{versions}` is not a range of versions (comparators such as `>=1.2.0, <2.0.0`, "
+                          "each of a version of three numbers)")
+        out.append((match.group(1), (int(match.group(2)), int(match.group(3)), int(match.group(4)))))
+    return out
+
+
+def in_versions(version: str, versions: str) -> bool:
+    """Whether a package's `version` is in a grant's `versions` (`comparators`): every comparator
+    holds of its three numbers. A pre-release is in no range, as cargo matches one only to a
+    comparator that names it, and a version that is no SemVer is in none."""
+    match = VERSION_RE.match(version)
+    if match is None or match.group(4):
+        return False
+    have = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    tests = {">=": have.__ge__, "<=": have.__le__, ">": have.__gt__, "<": have.__lt__, "=": have.__eq__}
+    return all(tests[op](bound) for op, bound in comparators(versions))
+
+
+def read_grants(data: bytes) -> Grants:
+    """The grants of a file's bytes (`GRANTS_OPTION`): its `[[grant]]` tables, each of exactly the
+    keys of `GRANT_KEYS`, strings, a name a package can have, a range `comparators` reads and an
+    identifier `CONTRACT_RE` takes. A file of nothing else; one of no grant, a grant of another key
+    or of a value that is none of those, and a package two grants name are refused."""
+    try:
+        doc = wz_config.read_decl_toml(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as err:
+        raise Refusal(f"the licence grants are not a TOML file this reader takes: {err}") from None
+    if set(doc) != {"grant"} or not isinstance(doc["grant"], list) or not doc["grant"]:
+        raise Refusal("the licence grants are `[[grant]]` tables and nothing else, one or more")
+    grants: list[Grant] = []
+    for number, table in enumerate(doc["grant"], 1):
+        if set(table) != GRANT_KEYS or not all(isinstance(value, str) for value in table.values()):
+            raise Refusal(f"grant {number} is not the strings {', '.join(sorted(GRANT_KEYS))}")
+        if not CRATE_NAME_RE.match(table["crate"]):
+            raise Refusal(f"grant {number}: `{table['crate']}` is not the name of a package")
+        if not CONTRACT_RE.match(table["contract"]):
+            raise Refusal(f"grant {number}: `{table['contract']}` is not an agreement's identifier")
+        comparators(table["versions"])
+        grants.append(Grant(table["crate"], table["versions"], table["contract"]))
+    names = [grant.crate for grant in grants]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise Refusal(f"a package is named by two grants: {', '.join(twice)}")
+    return Grants(tuple(grants), hashlib.sha256(data).hexdigest())
+
+
+def grants_selection(options: list[str]) -> tuple[list[str], Grants | None]:
+    """The options without `GRANTS_OPTION` and its file, and the grants that file states
+    (`read_grants`), None when it is not given. Given twice, without a file or with one that is not
+    there, it is refused."""
+    rest: list[str] = []
+    paths: list[pathlib.Path] = []
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word != GRANTS_OPTION:
+            rest.append(word)
+            continue
+        if not words:
+            raise Refusal(f"`{GRANTS_OPTION}` is given with the file that states the grants")
+        paths.append(pathlib.Path(words.pop(0)))
+    if len(paths) > 1:
+        raise Refusal(f"`{GRANTS_OPTION}` is given once")
+    if not paths:
+        return rest, None
+    if not paths[0].is_file():
+        raise Refusal(f"the licence grants {paths[0]} are not there")
+    return rest, read_grants(paths[0].read_bytes())
+
+
+def grant_contracts(packages: list[tuple[str, str]],
+                    grants: tuple[Grant, ...]) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """Each package of `packages` (name, version) a grant covers, its name the grant's and its version
+    in the grant's range (`in_versions`), to the grant's agreement; and the problems: a grant whose
+    package is none of `packages`, and one none of whose versions there is in its range, each named
+    with what the graph has."""
+    covered: dict[tuple[str, str], str] = {}
+    problems: list[str] = []
+    for grant in grants:
+        versions = sorted(version for name, version in packages if name == grant.crate)
+        if not versions:
+            problems.append(f"the grant of {grant.crate} (`{grant.contract}`) names no third-party package "
+                            "of the build's graph")
+            continue
+        inside = [version for version in versions if in_versions(version, grant.versions)]
+        if not inside:
+            problems.append(f"the grant of {grant.crate} (`{grant.contract}`) covers `{grant.versions}`, and the "
+                            f"build's graph has {grant.crate} {', '.join(versions)}")
+        covered.update({(grant.crate, version): grant.contract for version in inside})
+    return covered, problems
+
+
+def granted(rows: list[dict], covered: dict[tuple[str, str], str]) -> list[dict]:
+    """`rows` (`notice_rows`) with each package `covered` names shipping no text and naming its
+    agreement."""
+    out = []
+    for row in rows:
+        contract = covered.get((row["name"], row["version"]))
+        out.append(row if contract is None else {**row, "texts": [], "origins": {}, "agreement": contract})
+    return out
+
+
+def grant_findings(directory: pathlib.Path, manifest: dict, grants: Grants | None) -> list[str]:
+    """What keeps a package from the judgement its build made of its licence grants, read again from
+    its manifest's `license_grants`: its grants as `read_grants` takes them, every package it says
+    they cover covered by them (`grant_contracts`) and every grant covering one, each such package
+    with no texts under `licenses/` and with its row in the notices naming its agreement; and, when
+    `grants` are given, the file that states them the one the manifest records. A package made with
+    no grants is judged only against grants given, which it has none of."""
+    recorded = manifest.get("license_grants")
+    if recorded is None:
+        return [f"the package was made with no licence grants, and {GRANTS_OPTION} gives some"] if grants else []
+    try:
+        stated = tuple(Grant(row["crate"], row["versions"], row["contract"]) for row in recorded["grants"])
+        listed = {(row["name"], row["version"]): row["contract"] for row in recorded["covered"]}
+        sha = recorded["sha256"]
+        for grant in stated:
+            comparators(grant.versions)
+    except (KeyError, TypeError) as err:
+        return [f"the manifest's license_grants are not grants: {err}"]
+    except Refusal as err:
+        return [f"the manifest's license_grants: {err}"]
+    out = []
+    if grants is not None and (grants.sha256, grants.grants) != (sha, stated):
+        out.append(f"the licence grants given (sha256 {grants.sha256}) are not the ones the package was made "
+                   f"with (sha256 {sha})")
+    covered, problems = grant_contracts(list(listed), stated)
+    out += problems
+    if covered != listed:
+        out.append("the manifest's covered packages are not the ones its grants cover")
+    notices = directory / "THIRD-PARTY-NOTICES.md"
+    text = notices.read_text(encoding="utf-8") if notices.is_file() else ""
+    for (name, version), contract in sorted(listed.items()):
+        if (directory / text_dir({"name": name, "version": version})).exists():
+            out.append(f"{name} {version} is under a separate agreement and ships texts under "
+                       f"{text_dir({'name': name, 'version': version})}")
+        row = f"| {cell(name)} | {cell(version)} |"
+        if not any(line.startswith(row) and line.endswith(f" {AGREEMENT_CELL.format(contract)} |")
+                   for line in text.splitlines()):
+            out.append(f"{name} {version}: the notices have no row naming its agreement `{contract}`")
+    return out
 
 
 def licensing_env(licensing: Licensing) -> dict[str, str]:
@@ -1750,7 +1954,8 @@ def cell(text: str) -> str:
 def notice_table(rows: list[dict]) -> list[str]:
     out = ["| Package | Version | Licence | Source | Texts |", "|---|---|---|---|---|"]
     for row in rows:
-        texts = ", ".join(f"`{text_dir(row)}/{t.as_posix()}`" for t in row["texts"]) or "none shipped"
+        texts = (AGREEMENT_CELL.format(row["agreement"]) if "agreement" in row
+                 else ", ".join(f"`{text_dir(row)}/{t.as_posix()}`" for t in row["texts"]) or "none shipped")
         out.append(f"| {cell(row['name'])} | {cell(row['version'])} | {cell(row['license'])} | "
                    f"{cell(row['source'])} | {texts} |")
     return out
@@ -1764,7 +1969,8 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
     build whose features the graph is read with, in words (`resolve_build`'s `said`), each DLL
     named as it ships (`dll_file` of `named`) and wz's header by the name `ext_header` it ships
     under. The libraries are named as `licensing` names them, under the licence it gives."""
-    textless = [row for row in linked if not row["texts"]]
+    textless = [row for row in linked if not row["texts"] and "agreement" not in row]
+    agreed = [row for row in linked + compile_time if "agreement" in row]
     one = len(libraries) == 1
     files = " and ".join(f"`{shipped_dll(where, lib, named)}`" for lib in libraries for where, _ in NOSTD_BUILDS)
     graphs = " and ".join(f"`{crate}`" for crate in crates)
@@ -1785,6 +1991,13 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "a copy of a package carried in the library's source with a changed arm ships its",
         f"`{PATCH_NOTE}`, which says what changed.",
         "",
+    ] + ([
+        f"{len(agreed)} of the packages below {'is' if len(agreed) == 1 else 'are'} licensed to the maker of this "
+        "package under a separate agreement, named in its row by its identifier, and "
+        f"{'ships' if len(agreed) == 1 else 'ship'} no licence text",
+        "here; each keeps its row, so the list is still the whole graph.",
+        "",
+    ] if agreed else []) + [
         f"## Linked packages ({len(linked)})",
         "",
     ] + notice_table(linked)
@@ -1982,14 +2195,15 @@ def package_statement(directory: pathlib.Path, manifest: dict) -> dict:
     return statement
 
 
-def package_findings(directory: pathlib.Path) -> list[str]:
+def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> list[str]:
     """What keeps a package directory from being the package its manifest says: each file as the
     manifest lists it (`verify_findings`), then its build statement the one its manifest names
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, the core's names in what it ships
-    (`package_core_name_findings`), and a library of a build no package ships
-    (`unshipped_library_findings`)."""
+    (`package_core_name_findings`), a library of a build no package ships
+    (`unshipped_library_findings`), and its licence grants as its build judged them, against
+    `grants` when given (`grant_findings`)."""
     findings = verify_findings(directory)
     if findings:
         return findings
@@ -2018,6 +2232,7 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
+            + grant_findings(directory, manifest, grants)
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
                                           for path in directory.rglob("*") if path.is_file()],
@@ -2574,18 +2789,43 @@ def package_imports(libraries: tuple[str, ...], library: str, named: ProductVers
     return () if library == libraries[0] else (dll_file(libraries[0], named),)
 
 
+def apiset_exports(path: pathlib.Path = APISET_EXPORTS) -> dict[str, frozenset[str]]:
+    """The exports `path` records, by the name of each DLL in lower case, as the loader compares it."""
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    return {dll.lower(): frozenset(names) for dll, names in recorded["exports"].items()}
+
+
+def import_name_findings(image: bytes, exports: dict[str, frozenset[str]]) -> list[str]:
+    """Each function the DLL `image` imports, early or late, from a DLL `exports` records that the
+    DLL does not export by that name, and each it imports from one by ordinal, which no record
+    names: the loader refuses a DLL one import of which it cannot find."""
+    findings = []
+    for dll, name, _ in pe_import_functions(image):
+        known = exports.get(dll.lower())
+        if known is None:
+            continue
+        if name is None:
+            findings.append(f"imports a function of {dll} by ordinal, which its recorded exports do not name")
+        elif name not in known:
+            findings.append(f"imports {name} of {dll}, which that DLL does not export ({APISET_EXPORTS.name}), "
+                            f"so the loader refuses the DLL")
+    return findings
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
     and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS` nor one of
     `package`, the DLLs of its package it may import from (`package_imports`), Visual Studio's C
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
-    redistributable; and a name of the C runtime it exports, which a program linking its import
-    library would take in place of its own C runtime's."""
+    redistributable; a function it imports from an API set of the C runtime by a name the set does
+    not export (`import_name_findings`); and a name of the C runtime it exports, which a program
+    linking its import library would take in place of its own C runtime's."""
     beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
                 + (f" and no DLL of its package it runs over ({', '.join(package)})" if package else "")
                 for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS | beside]
+    findings += import_name_findings(image, apiset_exports())
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
@@ -3931,11 +4171,17 @@ def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[
     return out
 
 
+# The widths `--dll-check-release` links the release profiles for: every width a package is made for.
+# What the loader refuses can be in the DLL of one width alone: an x86 import entry's name is not the
+# name the loader is told, and an x64 one's is (`import_name_findings`).
+RELEASE_DLL_CHECK_ARCHES = ("x64", "x86")
+
+
 def release_dll_checks() -> tuple[list[str], list[str]]:
     """What `--dll-check-release` links, as `dll_check` takes it: every profile a release ships
-    (`RELEASE_PROFILES`), for each width of `RELEASE_CHECK_ARCHES`, in the one form a release
+    (`RELEASE_PROFILES`), for each width of `RELEASE_DLL_CHECK_ARCHES`, in the one form a release
     ships, whose library is the one library."""
-    return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES)
+    return list(RELEASE_PROFILES), list(RELEASE_DLL_CHECK_ARCHES)
 
 
 def dll_check(profiles: list[str], arches: list[str]) -> int:
@@ -3983,10 +4229,12 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
-          licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST) -> pathlib.Path:
+          licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST,
+          grants: Grants | None = None) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
-    the one library's code laid out by `run_text_list`, written to `out`; its zip."""
+    the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
+    laid out by `run_text_list`, written to `out`; its zip."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -4203,6 +4451,12 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     linked, problems = notice_rows(linked_ids, graph_metadata, notice_roots, first_party)
     compile_time, more = notice_rows(all_ids - linked_ids, graph_metadata, notice_roots, first_party)
     problems += more
+    covered: dict[tuple[str, str], str] = {}
+    if grants is not None:
+        covered, more = grant_contracts([(row["name"], row["version"]) for row in linked + compile_time],
+                                        grants.grants)
+        problems += more
+        linked, compile_time = granted(linked, covered), granted(compile_time, covered)
     if problems:
         raise Refusal("the notices cannot be made: " + "; ".join(problems))
     copy_texts(stage, linked + compile_time)
@@ -4247,6 +4501,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         # The licence the package ships, as its maker gave it.
         "licence": {"files": list(licensing.names), "notice_name": licensing.notice_name,
                     "spdx_id": licensing.spdx_id, "copyright": licensing.copyright},
+        # The grants it was made with, stated only when there are any, so the manifest of every
+        # other package is as it was: the file's hash, its grants and the packages they cover.
+        **({"license_grants": {
+            "sha256": grants.sha256,
+            "grants": [{"crate": g.crate, "versions": g.versions, "contract": g.contract} for g in grants.grants],
+            "covered": [{"name": n, "version": v, "contract": c} for (n, v), c in sorted(covered.items())],
+        }} if grants is not None else {}),
         "built_from": {"commit": commit, "tree_clean": tree_clean},
         "toolchain": {"rustc": rust["release"]},
         "statement_digest": plan["statement"]["digest"],
@@ -5037,7 +5298,8 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             return 1 if failed else 0
         failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
                                statement, programs)
-        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, named)
+        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header, statement,
+                                  named)
         return 1 if failed else 0
 
 
@@ -5076,7 +5338,8 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
 
 
 def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
-                    libraries: tuple[str, ...], statement: dict, named: ProductVersion | None) -> int:
+                    libraries: tuple[str, ...], header: str, statement: dict,
+                    named: ProductVersion | None) -> int:
     """1 when the no-heap reading of the package's release build failed, 0 when it held: each
     library held to the imports its count can stand in front of (`allocator_import_findings`),
     then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
@@ -5084,7 +5347,8 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     roles, each appending its family's line to a reading, and the families of the package's
     threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
     filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
-    the rows of the one library: what the two ask together is held to what the one may."""
+    the rows of the one library: what the two ask together is held to what the one may. The program
+    includes wz's header by the name `header` the package gives it, as the check program does."""
     multi = statement_multi_threaded(statement)
     said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
     findings = [f"{dll_file(library, named)} {finding}" for library in libraries
@@ -5097,7 +5361,9 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
         return 1
     work = tmp / "work-no-heap"
     work.mkdir()
-    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
+    program = work / NO_HEAP_PROGRAM.name
+    copy_named(NO_HEAP_PROGRAM, program, header)
+    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, program, work, libraries)
     if exe is None:
         say(f"{said}: did not compile or link: FAIL")
         return 1
@@ -5737,6 +6003,97 @@ def selftest() -> int:
                and not names_component(pathlib.Path("LICENSE-MIT"), "Apache-2.0")
                and not names_component(pathlib.Path("LICENSE-THIRD-PARTY.md"), "LicenseRef-Engine-Commercial")
                and not names_component(pathlib.Path("docs/LICENSE-MIT"), "MIT"))
+
+        # The licence grants (`--license-grants`): a package of the graph a grant covers ships no text and
+        # keeps its row, naming its agreement; with none, every package ships its texts.
+        grant_file = b'# grants\n[[grant]]\ncrate = "dual"\nversions = ">=1.2.0, <2.0.0"\ncontract = "AGR-7"\n'
+        given = read_grants(grant_file)
+        expect("a file of grants is read: each package, its versions and its agreement, and the file's hash",
+               given == Grants((Grant("dual", ">=1.2.0, <2.0.0", "AGR-7"),), hashlib.sha256(grant_file).hexdigest()))
+        grant_rows, _ = notice_rows(good, metadata, (root,))
+        packages = [(row["name"], row["version"]) for row in grant_rows]
+        covered, problems = grant_contracts(packages, given.grants)
+        agreed_rows = granted(grant_rows, covered)
+        by_agreed = {row["name"]: row for row in agreed_rows}
+        expect("a package a grant covers ships no text and names its agreement, and the others are as they were",
+               problems == [] and covered == {("dual", "1.2.3"): "AGR-7"}
+               and by_agreed["dual"]["texts"] == [] and by_agreed["dual"]["origins"] == {}
+               and by_agreed["dual"]["agreement"] == "AGR-7"
+               and [r for r in agreed_rows if r["name"] != "dual"] == [r for r in grant_rows if r["name"] != "dual"])
+        agreed_notices = render_notices("p", "i686-pc-windows-msvc", agreed_rows, [],
+                                        {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
+                                         "notice": "COPYRIGHT-library.html"},
+                                        {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing)
+        expect("the notices keep a covered package's row, naming its agreement, and name no text of it",
+               "| dual | 1.2.3 | MIT OR Apache-2.0 | crates.io | none shipped: under a separate agreement (`AGR-7`) |"
+               in agreed_notices
+               and "licenses/dual-1.2.3" not in agreed_notices and "- dual 1.2.3" not in agreed_notices
+               and "1 of the packages below is licensed to the maker of this package" in agreed_notices)
+        expect("with no grants every package ships its texts and the notices say nothing of an agreement",
+               granted(grant_rows, {}) == grant_rows and "separate agreement" not in notices)
+        _, problems = grant_contracts(packages, (Grant("ghost", ">=1.0.0", "AGR-1"),))
+        expect("a grant of a package the graph lacks is refused by the package's name",
+               len(problems) == 1 and problems[0].startswith("the grant of ghost (`AGR-1`) names no third-party"))
+        covered, problems = grant_contracts(packages, (Grant("dual", ">=2.0.0", "AGR-7"),))
+        expect("a grant whose versions hold none of the graph's is refused, naming the versions the graph has",
+               covered == {} and len(problems) == 1 and problems[0].endswith("the build's graph has dual 1.2.3"))
+        expect("a version is in a range when every comparator holds of its three numbers, a pre-release in none",
+               in_versions("1.2.3", ">=1.2.3, <1.3.0") and not in_versions("1.3.0", ">=1.2.3, <1.3.0")
+               and in_versions("1.2.3", "=1.2.3") and in_versions("1.2.3+build.5", "=1.2.3")
+               and in_versions("2.0.0", ">1.9.9, <=2.0.0") and not in_versions("1.9.9", ">1.9.9")
+               and not in_versions("1.2.3-rc.1", ">=1.0.0") and not in_versions("1.2", ">=0.0.0"))
+        line = '[[grant]]\ncrate = "{}"\nversions = "{}"\ncontract = "{}"\n'
+        for data, why in ((b"", "nothing else"), (line.format("a", "=1.0.0", "X").replace("[[grant]]", "[grant]").encode(), "nothing else"),
+                          (b'[[grant]]\ncrate = "a"\ncontract = "X"\n', "is not the strings"),
+                          ((line.format("a", "=1.0.0", "X") + 'note = "n"\n').encode(), "is not the strings"),
+                          (line.format("a b", "=1.0.0", "X").encode(), "not the name of a package"),
+                          (line.format("a", "^1.2.0", "X").encode(), "not a range of versions"),
+                          (line.format("a", ">=1.2", "X").encode(), "not a range of versions"),
+                          (line.format("a", "=1.0.0", "-X").encode(), "not an agreement's identifier"),
+                          ((line.format("a", "=1.0.0", "X") + line.format("a", "=2.0.0", "Y")).encode(), "two grants"),
+                          (b"[[grant]]\ncrate: a\n", "not a TOML file")):
+            try:
+                read_grants(data)
+                expect(f"a file of grants that is no such file is refused ({why})", False)
+            except Refusal as err:
+                expect(f"a file of grants that is no such file is refused ({why}): {err}", why in str(err))
+        expect("with no file of grants the options are as given", grants_selection(["--arch", "x64"]) == (["--arch", "x64"], None))
+        (pathlib.Path(tmp) / "grants.toml").write_bytes(grant_file)
+        expect("the file of grants is read where the option names it, and taken out of the options",
+               grants_selection(["--arch", "x64", GRANTS_OPTION, str(pathlib.Path(tmp) / "grants.toml")])
+               == (["--arch", "x64"], given))
+        for words in ([GRANTS_OPTION], [GRANTS_OPTION, str(pathlib.Path(tmp) / "absent.toml")],
+                      [GRANTS_OPTION, str(pathlib.Path(tmp) / "grants.toml")] * 2):
+            try:
+                grants_selection(words)
+                expect(f"{words} is refused", False)
+            except Refusal:
+                pass
+        # --verify judges the grants again from the manifest, against the file when it is given.
+        held = pathlib.Path(tmp) / "granted"
+        held.mkdir()
+        (held / "THIRD-PARTY-NOTICES.md").write_text(agreed_notices, encoding="utf-8")
+        recorded = {"license_grants": {"sha256": given.sha256,
+                                       "grants": [{"crate": "dual", "versions": ">=1.2.0, <2.0.0", "contract": "AGR-7"}],
+                                       "covered": [{"name": "dual", "version": "1.2.3", "contract": "AGR-7"}]}}
+        expect("a package made with grants verifies as its build judged them, with the file and without it",
+               grant_findings(held, recorded, None) == [] and grant_findings(held, recorded, given) == [])
+        expect("a package made with no grants verifies with no file, and not against one",
+               grant_findings(held, {}, None) == [] and len(grant_findings(held, {}, given)) == 1)
+        expect("a file of grants other than the one the package was made with is a finding",
+               len(grant_findings(held, recorded, read_grants(grant_file + b"# another\n"))) == 1)
+        moved = {"license_grants": {**recorded["license_grants"],
+                                    "covered": [{"name": "dual", "version": "2.1.0", "contract": "AGR-7"}]}}
+        expect("a covered version outside its grant's range is a finding",
+               any("covers `>=1.2.0, <2.0.0`" in f for f in grant_findings(held, moved, None)))
+        (held / "licenses" / "dual-1.2.3").mkdir(parents=True)
+        expect("a covered package that ships texts is a finding",
+               grant_findings(held, recorded, None) == ["dual 1.2.3 is under a separate agreement and ships texts "
+                                                        "under licenses/dual-1.2.3"])
+        (held / "licenses" / "dual-1.2.3").rmdir()
+        (held / "THIRD-PARTY-NOTICES.md").write_text(notices, encoding="utf-8")
+        expect("notices whose row of a covered package names no agreement are a finding",
+               grant_findings(held, recorded, None) == ["dual 1.2.3: the notices have no row naming its agreement `AGR-7`"])
 
         stage = pathlib.Path(tmp) / "out" / "wz-capi-pico-x"
         (stage / "include" / "zenoh-pico").mkdir(parents=True)
@@ -6827,8 +7184,9 @@ def selftest() -> int:
                message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, "-C", "x"))])
     expect("a cl call under a sanitizer opens with it and the debug information its reports read",
            sanitized_cl("address", pathlib.Path("C:/w/a.pdb")) == '/fsanitize=address /Zi /Fd:"C:/w/a.pdb"')
-    expect("the DLL check links every release profile for x64",
-           release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
+    expect("the DLL check links every release profile for every width a package is made for",
+           release_dll_checks() == (list(RELEASE_PROFILES), ["x64", "x86"])
+           and set(RELEASE_DLL_CHECK_ARCHES) == set(ARCHES) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -7013,6 +7371,44 @@ def selftest() -> int:
     expect("the late imports are read from the delay-load directory as late",
            pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
            == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
+    # The names a DLL imports from the C runtime's API sets, held to what each set exports. An x86
+    # DLL whose imports of `_strtod_l`, `_create_locale` and `_free_locale` reach the loader without
+    # their own underscore is the one no program could load.
+    recorded = apiset_exports()
+    expect("the exports are recorded for every API set of the C runtime the library may import, none empty",
+           set(recorded) == {dll for dll in SYSTEM_IMPORTS if dll.startswith("api-ms-win-crt-")}
+           and all(recorded.values()))
+    crt_imports = [("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+                   ("api-ms-win-crt-convert-l1-1-0.dll", ["_strtod_l"]),
+                   ("API-MS-WIN-CRT-LOCALE-L1-1-0.DLL", ["_create_locale", "_free_locale"]),
+                   ("api-ms-win-crt-string-l1-1-0.dll", ["strcmp", "strncmp", "strncpy"]),
+                   ("api-ms-win-crt-stdio-l1-1-0.dll", ["__acrt_iob_func", "__stdio_common_vfprintf",
+                                                        "__stdio_common_vsprintf"]),
+                   ("KERNEL32.dll", ["GetProcessHeap"])]
+    for pe32 in (False, True):
+        expect(f"a DLL whose every import of an API set, of any case, is a name the set exports is no finding "
+               f"(pe32 {pe32})",
+               import_name_findings(pe_with_functions(crt_imports, pe32=pe32), recorded) == []
+               and library_findings(pe_with_functions(crt_imports, pe32=pe32)) == [])
+    stripped = library_findings(pe_with_functions(
+        [("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+         ("api-ms-win-crt-convert-l1-1-0.dll", ["strtod_l"]),
+         ("api-ms-win-crt-locale-l1-1-0.dll", ["create_locale", "free_locale"])], pe32=True))
+    expect(f"an x86 DLL that imports the C runtime's underscore names without their underscore is a finding "
+           f"for each, naming it and its DLL ({stripped})",
+           len(stripped) == 3
+           and stripped[0].startswith("imports strtod_l of api-ms-win-crt-convert-l1-1-0.dll")
+           and stripped[1].startswith("imports create_locale of api-ms-win-crt-locale-l1-1-0.dll")
+           and stripped[2].startswith("imports free_locale of api-ms-win-crt-locale-l1-1-0.dll"))
+    late = import_name_findings(pe_with_functions([], [("api-ms-win-crt-convert-l1-1-0.dll", ["strtod_l"])]),
+                                recorded)
+    expect(f"a late import of an API set is held to its exports as an early one is ({late})",
+           len(late) == 1 and late[0].startswith("imports strtod_l of"))
+    ordinal = import_name_findings(pe_with_functions([("api-ms-win-crt-heap-l1-1-0.dll", [3])]), recorded)
+    expect(f"an import of an API set by ordinal is a finding ({ordinal})",
+           len(ordinal) == 1 and "by ordinal" in ordinal[0])
+    expect("an import of a DLL no export list is recorded for is not held to one",
+           import_name_findings(pe_with_functions([("KERNEL32.dll", ["NoSuchFunction"])]), recorded) == [])
     # The program counts the libraries it imports from: one of the package it names nothing of is
     # outside its count.
     both = (f"{LIBRARY}.dll", f"{EXT_LIBRARY}.dll")
@@ -8224,6 +8620,7 @@ def main(argv: list[str]) -> int:
             options, naming = naming_selection(options)
             options, run_text_list = run_text_selection(options)
             options, licensing = licensing_selection(options)
+            options, grants = grants_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
@@ -8232,7 +8629,7 @@ def main(argv: list[str]) -> int:
             for arch in arches:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          run_text_list=run_text_list)
+                          run_text_list=run_text_list, grants=grants)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])
@@ -8261,11 +8658,14 @@ def main(argv: list[str]) -> int:
             return size_features(pathlib.Path(argv[2]))
         if len(argv) == 2 and argv[1] == "--pinned-toolchain":
             return pinned_toolchain()
-        if len(argv) == 3 and argv[1] == "--verify":
+        if len(argv) in (3, 5) and argv[1] == "--verify":
+            rest, grants = grants_selection(argv[3:])
+            if rest:
+                raise Refusal(f"`{' '.join(rest)}` is not an option of --verify ({GRANTS_OPTION} PATH, once)")
             target = pathlib.Path(argv[2])
             with tempfile.TemporaryDirectory() as tmp:
                 directory = extract_zip(target, pathlib.Path(tmp)) if target.is_file() else target
-                findings = package_findings(directory)
+                findings = package_findings(directory, grants)
                 if not findings:
                     manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
                     findings = name_findings(manifest, directory.name, target.name if target.is_file() else None)

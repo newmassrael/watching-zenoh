@@ -1160,6 +1160,49 @@ config WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_BYTES
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_CROSSING_LINKS
+	prompt "crossing-links"
+	default WZ_POLICY_CROSSING_LINKS_KEEP_EACH
+	help
+	  What a session whose links ask no admission makes of two links to one node that
+	  went opposite ways, the two nodes having dialled each other at once. `tie-by-zid`
+	  keeps one of them at both ends, the one the node with the lower zid dialled in the
+	  order of the link-tie-order policy, and ends the other; the dial role whose link
+	  was ended stands by for the node and dials it again once no other link holds it.
+	  `keep-each`, as zenoh-pico's peer, judges no link by the node it reached: each
+	  link that ends its handshake is a face of its own, so two nodes that dial each
+	  other hold two faces, a handshake that ends without coming up walks on as one to
+	  any node does, and no dial role stands by for a node. Under link-admission on the
+	  admission settles every second link in its handshake and this policy is not read.
+	  Upstream: Two nodes that dial each other at once keep one transport between
+	  them: a node hands a link to a node it holds a transport to to that transport
+	  (`io/zenoh-transport/src/unicast/manager.rs` @
+	  `self.init_existing_transport_unicast(`).
+
+config WZ_POLICY_CROSSING_LINKS_TIE_BY_ZID
+	bool "tie-by-zid"
+
+config WZ_POLICY_CROSSING_LINKS_KEEP_EACH
+	bool "keep-each"
+
+endchoice
+
+config WZ_POLICY_CROSSING_LINKS_ALLOWS_TIE_BY_ZID
+	bool "crossing-links allows tie-by-zid" if !WZ_POLICY_CROSSING_LINKS_TIE_BY_ZID
+	default y
+	help
+	  Whether `tie-by-zid` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH
+	bool "crossing-links allows keep-each" if !WZ_POLICY_CROSSING_LINKS_KEEP_EACH
+	default y
+	help
+	  Whether `keep-each` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_QUERY_UNANSWERABLE_FINAL
 	prompt "query-unanswerable-final"
 	default WZ_POLICY_QUERY_UNANSWERABLE_FINAL_NONE

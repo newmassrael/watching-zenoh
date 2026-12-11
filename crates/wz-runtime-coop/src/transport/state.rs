@@ -4,7 +4,7 @@
 //! The transport's part of a session ([`TransportState`]): its links, the ports it listens on and
 //! the groups it joined, and the reads and refusals that touch nothing else of the session. What a
 //! link coming up or going does to the session's tables, its replay and its watchers is the
-//! session's to carry out, with the values these answer ([`FaceStep`]).
+//! session's to carry out.
 //!
 //! The session's own records of a face and of a group are its engine's; the transport reads them
 //! through [`FaceRecord`] and [`GroupRecord`], named together by [`TransportFaces`].
@@ -46,12 +46,7 @@ use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
-use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord,
-    LinkSupervisor,
-};
-#[cfg(feature = "group")]
-use crate::group_transport::SplitGroup;
+use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -71,9 +66,9 @@ use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
-use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
+#[cfg(feature = "group")]
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
@@ -272,9 +267,6 @@ pub type GroupTransportOf<T> = <<T as TransportFaces>::Links as SessionLinks<Cou
 type PumpOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Pump;
 /// A link over the network of `T` that opened, as its session is made of it.
 type OpenedOf<T> = OpenedLink<PumpOf<T>, CountOf<T>>;
-/// What a dial over the network of `T` answered: the link it made, the refusal, or `None` while
-/// it is under way.
-type AnswerOf<T> = DialAnswer<PumpOf<T>, CountOf<T>>;
 
 /// A group endpoint read into what its joins are opened from, once, at the session's open
 /// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
@@ -389,17 +381,6 @@ pub struct TransportState<T: TransportFaces> {
     /// apart ([`TransportFaces::Router`]): beside the one link it steps itself, or, where no
     /// Router is linked, in each link's own buffers ([`TransportFaces::LinkStage`]).
     pub router: T::Router,
-}
-
-/// What a step reads of a face and what its life makes of it ([`TransportState::face_step`]): the
-/// face's role and what the session does about its link, and no more, so a step that leaves a face
-/// as it is moves a few words. The answer of a dial, and the endpoint it dialled, are written where
-/// the step asked for them.
-pub struct FaceStep {
-    /// Which face it is.
-    pub role: LinkRole,
-    /// What the session does about the face's link, in the order [`Effects`] names.
-    pub effects: Effects,
 }
 
 /// What the making of a link's session is handed beside the link ([`TransportState::place_wire`]):
@@ -887,7 +868,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`Self::plan_group`]): no join reads the endpoint's text again.
+    /// ([`Self::plan_group`]): no join reads the endpoint's text again. The stack's refusal is
+    /// answered as the stack gave it, so the halves reach the join that holds them in the one
+    /// result the stack made them in.
     #[cfg(feature = "group")]
     // Out of line: the opening of the stack's sockets is the stack's, one body however the
     // session's join that asks for them is built.
@@ -895,12 +878,15 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn open_group(
         &self,
         plan: &GroupPlan,
-    ) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
+    ) -> Result<GroupHalves<GroupTransportOf<T>>, LinkOpenError> {
         let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
+        // A group's session answers a member inside the read that delivered the ask, and a read
+        // that held the transport its answer is sent on would refuse the answer: the stack joins a
+        // group with its two halves apart.
         #[cfg(feature = "link-settings")]
-        let joined = self.links.links().open_group_on(
+        return self.links.links().open_group_on(
             endpoint,
             &plan.locator,
             plan.options,
@@ -908,18 +894,9 @@ impl<T: TransportFaces> TransportState<T> {
                 .map_or(LinkCarrier::Config, |stated| stated.carrier),
         );
         #[cfg(not(feature = "link-settings"))]
-        let joined = self
-            .links
+        self.links
             .links()
-            .open_group(endpoint, &plan.locator, plan.options);
-        let mut transport = joined.map_err(Refusal::Link)?;
-        // A group's session answers a member inside the read that delivered the ask, and a read
-        // that held the transport its answer is sent on would refuse the answer: a stack's group
-        // is joined with its two halves apart, as every stack of this engine gives them.
-        let receive = transport
-            .split_receive()
-            .ok_or(Refusal::Link(LinkOpenError::Unsupported))?;
-        Ok(GroupHalves { transport, receive })
+            .open_group(endpoint, &plan.locator, plan.options)
     }
 
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:
@@ -994,48 +971,6 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(not(feature = "link-settings"))]
         let listened = self.links.listen(at, endpoint, row, named);
         listened.map_err(|why| refused(Refusal::Link(why)))
-    }
-
-    /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
-    /// for the node it reached, which another face holds (with `listen`), or the session goes on
-    /// without it past its first walk (`UnicastLink::open_settled`).
-    pub fn dial_settled(&self, rows: &FaceRowsOf<T>) -> bool {
-        rows.place(0).is_some_and(|place| {
-            place
-                .face
-                .life(place.row)
-                .is_some_and(|life| life.open_settled())
-        })
-    }
-
-    /// What became of the link of the face at `at`, numbered `id`, read off it at `now_us` with
-    /// the face's role, and what the session does about it, which the face's life decides: the
-    /// session carries it out, with the answer of a dial and the endpoint it dialled, written to
-    /// `answer` and `dialled` when the dial answered ([`LinkSupervisor::read_face`]). A face past
-    /// the table asks for nothing.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    pub fn face_step(
-        &mut self,
-        rows: &mut FaceRowsOf<T>,
-        at: usize,
-        id: FaceId,
-        now_us: u64,
-        answer: &mut AnswerOf<T>,
-        dialled: &mut Option<DialEndpoint>,
-    ) -> FaceStep {
-        let FaceRead { role, input } =
-            self.links
-                .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
-        // The face is read out of line, so its role is a value here; a table of the dial role's
-        // face alone holds no other role, which this step then knows when compiled.
-        let role = <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::known_role(role);
-        let effects = self
-            .links
-            .place_mut(rows, at)
-            .and_then(|place| place.face.life_mut(place.row))
-            .map_or(Effects::default(), |life| life.input(input, now_us));
-        FaceStep { role, effects }
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
@@ -1280,37 +1215,6 @@ impl<T: TransportFaces> TransportState<T> {
             input_wait,
             room_wait,
             held,
-        })
-    }
-
-    /// Begin a dial of the session's endpoint at row `row` for the face at `at` and ask it once
-    /// ([`LinkSupervisor::ask_dial`]): one the network has not answered yet is put in the face,
-    /// and `None` is handed back; one answered at once is handed back with its answer. Refused
-    /// with why when the endpoint does not parse or the network refuses the dial at once.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    pub fn dial_row(
-        &mut self,
-        faces: &mut FaceRowsOf<T>,
-        at: usize,
-        row: usize,
-    ) -> Result<AnswerOf<T>, Refusal> {
-        let begun = self.begin_dial(DialPeer::in_row(self.endpoints.dial_text(row), row))?;
-        Ok(self.links.ask_dial(faces, at, begun, row, &self.endpoints))
-    }
-
-    /// The link a dial of `endpoint` answered with, or why it is none: the endpoint and the
-    /// network's refusal.
-    pub fn dialled(
-        &self,
-        endpoint: Option<&DialEndpoint>,
-        answer: Result<OpenedOf<T>, LinkOpenError>,
-    ) -> Result<OpenedOf<T>, TransportRefusal> {
-        answer.map_err(|refused| {
-            TransportRefusal::Unreachable(EndpointRefusal::new(
-                endpoint.map_or(EndpointAt::Unnamed, EndpointAt::from),
-                Refusal::Link(refused),
-            ))
         })
     }
 

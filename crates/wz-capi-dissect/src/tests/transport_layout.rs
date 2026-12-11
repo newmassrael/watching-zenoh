@@ -165,7 +165,8 @@ fn the_profile_door_adds_the_frames_rows_to_the_plain_doors() {
     let refused = call_e2e(&unit, WZ_DISSECT_FRAMING_DATAGRAM, None, "{").expect("answered");
     assert!(
         refused.starts_with(
-            r#"{"document":{"name":"transport_layout","revision":2},"ok":false,"profile_offset":"#
+            &(opening(wz_capture::doc_revision::TRANSPORT_LAYOUT)
+                + r#","ok":false,"profile_offset":"#)
         ),
         "{refused}"
     );
@@ -352,7 +353,7 @@ fn a_callers_bug_is_a_code_and_unreadable_bytes_are_a_refusal() {
     unsafe { wz_dissect_string_free(out) };
     assert!(
         empty.starts_with(
-            r#"{"document":{"name":"transport_layout","revision":2},"ok":false,"reason":""#
+            &(opening(wz_capture::doc_revision::TRANSPORT_LAYOUT) + r#","ok":false,"reason":""#)
         ),
         "{empty}"
     );

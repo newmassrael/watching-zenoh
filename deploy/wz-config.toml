@@ -875,7 +875,8 @@ id = "capi-pico"
 package = "wz-capi-pico"
 # The ABI crate is an rlib: the file is its C library's crate, which names the ABI crate's features
 # through its dependency on it. The library has no `std` form, so it is built by the profile that
-# does not unwind, with that profile's configuration, for the platform's triple.
+# does not unwind, with that profile's configuration, for the platform's triple, and on a GNU/Linux
+# platform in the release form beside it (`wz_package.library_form`).
 build_package = "wz-capi-pico-lib"
 build_dependency = "abi"
 cargo_profile = "capi-nostd"
@@ -1814,12 +1815,27 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors)."
 
-# A live publisher's settings, read back and changed for its next writes, the metadata it holds for
-# the writes that state none of their own, in bytes reserved as it is declared
-# (zext_declare_publisher's), and the encoding its puts go with read as its parts
-# (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_metadata,
-# zext_publisher_set_metadata, zext_publisher_get_capacity, zext_publisher_get_encoding). Off by
-# default (docs/design/zext-publication-options.md, section 2).
+# One write to a set of nodes: sent to every node of the set or to none, judged once for the whole
+# write under the session's targeted-publication policy (a publisher's write by what it kept of its
+# session's policy as it was declared), and handed to the session's own subscribers once where the
+# set names the session's own node (the targets and target_count members of the options of
+# zext_put, zext_delete, zext_publisher_put and zext_publisher_delete). Off by default: upstream
+# addresses a write to localities, not to nodes (docs/design/zext-publication-options.md,
+# section 8).
+[[capability]]
+id = "publication-targets"
+kconfig = "WZ_CAP_PUBLICATION_TARGETS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["publication-options"]
+help = "One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
+
+# A live publisher's settings, read back and changed for its next writes, and the encoding its
+# puts go with read as its parts (zext_publisher_get_settings, zext_publisher_set_settings,
+# zext_publisher_get_encoding). Off by default (docs/design/zext-publication-options.md,
+# section 2).
 [[capability]]
 id = "publisher-settings"
 kconfig = "WZ_CAP_PUBLISHER_SETTINGS"
@@ -1828,7 +1844,22 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
-help = "A live publisher's QoS read back and changed, the encoding, attachment and source its writes carry held by it and changed, and its encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_metadata, zext_publisher_set_metadata, zext_publisher_get_capacity, zext_publisher_get_encoding, wz-own doors)."
+help = "A live publisher's QoS read back and changed, and its encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors)."
+
+# The metadata a live publisher holds for the writes that state none of their own, changed and
+# read, in bytes and matching listeners reserved as it is declared (zext_declare_publisher's
+# capacities; zext_publisher_set_metadata, zext_publisher_get_metadata,
+# zext_publisher_get_capacity). Off by default (docs/design/zext-publication-options.md,
+# section 2).
+[[capability]]
+id = "publisher-metadata"
+kconfig = "WZ_CAP_PUBLISHER_METADATA"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["publisher-settings"]
+help = "The encoding, attachment and source a live publisher's writes carry held by it and changed, with room and matching listeners reserved as it is declared (zext_publisher_set_metadata, zext_publisher_get_metadata, zext_publisher_get_capacity, the capacities of zext_declare_publisher, wz-own doors)."
 
 # The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
 # whichever secure channel carries it. It has no code of its own and cannot be turned on without a
@@ -8278,6 +8309,38 @@ the other order closes the link this node kept, and neither link survives.
 '''
 
 [[policy]]
+id = "crossing-links"
+kind = "choice"
+kconfig = "WZ_POLICY_CROSSING_LINKS"
+choices = ["tie-by-zid", "keep-each"]
+default = "tie-by-zid"
+upstream = "Two nodes that dial each other at once keep one transport between them: a node hands a link to a node it holds a transport to to that transport (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a link one end ends for its crossing one is a link the peer loses.
+wire = "visible"
+since = 2
+help = '''
+What a session whose links ask no admission makes of two links to one node that
+went opposite ways, the two nodes having dialled each other at once. `tie-by-zid`
+keeps one of them at both ends, the one the node with the lower zid dialled in the
+order of the link-tie-order policy, and ends the other; the dial role whose link
+was ended stands by for the node and dials it again once no other link holds it.
+`keep-each`, as zenoh-pico's peer, judges no link by the node it reached: each
+link that ends its handshake is a face of its own, so two nodes that dial each
+other hold two faces, a handshake that ends without coming up walks on as one to
+any node does, and no dial role stands by for a node. Under link-admission on the
+admission settles every second link in its handshake and this policy is not read.
+'''
+
+[policy.original_default]
+# zenoh-pico adds a peer for each link it accepts or dials and checks no zid
+# (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`), so two
+# of its peers that dial each other hold two links.
+zenoh-pico = "keep-each"
+
+[[policy]]
 id = "query-unanswerable-final"
 kind = "choice"
 kconfig = "WZ_POLICY_QUERY_UNANSWERABLE_FINAL"
@@ -9671,6 +9734,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
@@ -9763,6 +9827,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
@@ -9852,6 +9917,7 @@ routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
+crossing-links = "tie-by-zid"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"

@@ -10,10 +10,6 @@
 use super::*;
 use crate::engine::state_places::OwnVacant;
 
-/// The place the lookup's sockets lie in: an allocation of its own, taken at the open.
-#[cfg(feature = "lookup-walk")]
-pub(super) type LookupPlace = Option<crate::arena::OwnHandle>;
-
 /// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
 /// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
 fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
@@ -40,7 +36,7 @@ pub(in crate::engine) const fn image_block_layout<
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
 /// counted as the plan counts its rows and takes them at its first row; the ABI's places, the
-/// lookup's sockets and the queryables' tables take allocations of their own. Out of line, one body
+/// looks' place and the queryables' tables take allocations of their own. Out of line, one body
 /// for every source the open is made over. What was made is written where the engine keeps it, at
 /// the engine's place in the session's image, field by field from the local each part was made in,
 /// and the tables of faces and of the application's half, by their makers there, after the open's
@@ -117,7 +113,7 @@ pub(in crate::engine) fn lend_session<
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(feature = "queryable")]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
-    // The lookup's sockets lie in a place of their own taken here.
+    // The looks' place is the lookup's own, taken here.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, crate::arena::OwnHandle::taken(plan.lookup_bytes())?)?;
     #[cfg(all(
@@ -226,6 +222,10 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, source);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);

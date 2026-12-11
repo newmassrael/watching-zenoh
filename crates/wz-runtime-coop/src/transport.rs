@@ -13,8 +13,9 @@ use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::transport_refusal::{EndpointAt, Refusal};
 
 use crate::faces::{DialEndpoint, FaceId, HandshakeEnd};
+// A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
 #[cfg(feature = "group")]
-use crate::group_transport::SplitGroup;
+pub use crate::group_transport::GroupHalves;
 use crate::link_cells::CellRef;
 use crate::session_drive::{DynLink, LinkWait, SessionDatagramLink};
 use crate::session_runtime::SessionHandle;
@@ -29,8 +30,8 @@ mod state;
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession,
-    RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    ActionsCell, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession, RowSessionOf,
+    StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
@@ -183,17 +184,6 @@ pub trait GroupRecord {
         let _ = generation;
         None
     }
-}
-
-/// A group's transport as a stack joined it, its two halves apart (`TransportState::open_group`).
-// Here and not beside the state that opens it: the module that names it is where its path is, so
-// the one feature that gates it is the one that gates the path.
-#[cfg(feature = "group")]
-pub struct GroupHalves<G: SplitGroup> {
-    /// The half that sends: the transport its receive was taken out of, the stack's own type.
-    pub transport: G,
-    /// The half that receives, of the type the transport names.
-    pub receive: G::Receive,
 }
 
 #[cfg(test)]

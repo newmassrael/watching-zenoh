@@ -442,8 +442,8 @@ impl CoopSession {
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
-            // Upstream's peer ends what it sends a new peer with the initial interest's Final.
-            initial_interest: true,
+            // Upstream's peer ends what it sends every new peer with the initial interest's Final.
+            initial_final: wz_capi_coop::InitialFinal::EVERY_PEER_LINK,
             reply_keys: ReplyKeyDialect::Zenoh,
             // Upstream's wire, where zenoh and zenoh-pico write an act apart.
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,

@@ -137,8 +137,9 @@ fn a_capture_says_what_became_of_its_transfers() {
     let doc = call_pcap(&capture(), TEXT, WZ_DISSECT_LIMITS_NONE).expect("a document");
     assert!(
         doc.starts_with(
-            "{\"document\":{\"name\":\"transfers\",\"revision\":2},\"ok\":true,\
-             \"transfers\":[{\"flow\":{\"low\":"
+            &(opening(wz_capture::doc_revision::TRANSFERS)
+                + ",\"ok\":true,\
+             \"transfers\":[{\"flow\":{\"low\":")
         ),
         "{doc}"
     );

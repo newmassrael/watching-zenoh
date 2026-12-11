@@ -243,15 +243,16 @@ zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
  * The functions of a write and of a publisher's declaration, each its upstream
  * twin with one options struct more, the verb's own: a write's own
  * QoS, the links a put is sent on, a bounded retry for links with no room,
- * the one node it goes to, an attachment (a delete's included) and what
- * became of it. Part of the unstable surface. Each function is in a build with
- * any capability one of its members needs: publication-options for qos,
- * destination, attachment and report; publish-retry for retry; switch-doors
- * for links. A member whose capability the build lacks, set, is
+ * the one node it goes to or a set of nodes, an attachment (a delete's
+ * included) and what became of it. Part of the unstable surface. Each function
+ * is in a build with any capability one of its members needs:
+ * publication-options for qos, destination, attachment and report;
+ * publication-targets for targets and target_count; publish-retry for retry;
+ * switch-doors for links. A member whose capability the build lacks, set, is
  * ZEXT_ERR_UNSUPPORTED, and so is a reserved member set. Every options struct
  * is one the library reads, under the SIZED STRUCTS rule; its base is the
- * whole struct as declared here, and every member's zero is its absent value,
- * so a NULL or zeroed struct is the upstream twin's call. */
+ * struct as declared here up to targets, and every member's zero is its
+ * absent value, so a NULL or zeroed struct is the upstream twin's call. */
 
 /* What became of a write. */
 typedef uint8_t zext_send_outcome_t;
@@ -259,8 +260,8 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_SENT ((zext_send_outcome_t)0)
 /* Its publisher's write filter held it back, nothing matching it; Z_OK. */
 #define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
-/* Addressed to a node no established link reached when the write was made;
- * nothing sent, Z_OK. */
+/* Addressed to a node, or to a set of nodes one of which, no established link
+ * reached when the write was made; nothing sent, Z_OK. */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
@@ -370,8 +371,11 @@ typedef struct zext_put_options_t {
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
 #if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the struct ends on 8 bytes everywhere */
+  uint32_t reserved_tail; /* zero; the base ends on 8 bytes everywhere */
 #endif
+  /* Past the base, since revision @abi-revision(publication-targets): */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
 } zext_put_options_t;
 
 /* What a delete states beside its upstream options. */
@@ -382,6 +386,9 @@ typedef struct zext_delete_options_t {
   const z_id_t *destination;   /* borrowed; NULL for every node */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
+  /* Past the base, since revision @abi-revision(publication-targets): */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
 } zext_delete_options_t;
 
 /* What a publisher's put states beside its upstream options. */
@@ -392,6 +399,9 @@ typedef struct zext_publisher_put_options_t {
   const z_id_t *destination;   /* NULL; see zext_publisher_put */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
+  /* Past the base, since revision @abi-revision(publication-targets): */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
 } zext_publisher_put_options_t;
 
 /* What a publisher's delete states beside its upstream options. */
@@ -402,6 +412,9 @@ typedef struct zext_publisher_delete_options_t {
   const z_id_t *destination;   /* NULL; see zext_publisher_put */
   z_moved_bytes_t *attachment; /* NULL for none */
   zext_send_report_t *report;  /* NULL for none */
+  /* Past the base, since revision @abi-revision(publication-targets): */
+  const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
+  size_t target_count;   /* zero with a NULL targets */
 } zext_publisher_delete_options_t;
 
 /* What a publisher's declaration states beside its upstream options: its
@@ -440,9 +453,23 @@ typedef struct zext_publisher_options_t {
  * session's targeted-publication policy (ZEXT_ERR_POLICY_OFF while it is off;
  * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED on a publisher's write,
  * whose reach is fixed when it is declared: zext_declare_publisher below, or
- * zext_put for a write of its own). The payload, the attachment and the
- * options' moved values are consumed on every path that read the struct, as
- * the upstream call consumes them; each refusal sends nothing. In this order:
+ * zext_put for a write of its own). targets sends the write to every node of
+ * the set or to none: once to each, on the link that reaches it, to no
+ * multicast group, and to the session's own subscribers, once, where the set
+ * names the session's own node (and its locality admits them); judged once for
+ * the whole write, before anything is sent, so a set one node of which no
+ * established link reaches (or the write's locality or links exclude) is sent
+ * to none, ZEXT_SEND_NO_ROUTE and Z_OK. Admitted by the session's
+ * targeted-publication policy, a publisher's write by its session's as the
+ * publisher was declared (ZEXT_ERR_POLICY_OFF while it is off); Z_EINVAL for
+ * a set beside a destination, on a publisher declared for one node, of no id,
+ * with an all-zero id or an id it repeats; ZEXT_ERR_NULL for a target_count
+ * with a NULL targets. Congestion is met link by link, as by a write to every
+ * node: a dropping write a congested link drops is ZEXT_SEND_DROPPED, and a
+ * blocking one whose wait for room on a link ends is sent to the links that
+ * had room. The payload, the attachment and the options' moved values are
+ * consumed on every path that read the struct, as the upstream call consumes
+ * them; each refusal sends nothing. In this order:
  * the struct's size rule, a reserved member, a member of a capability the
  * build lacks and a short report; a member out of its range; ZEXT_ERR_NULL
  * for a NULL session or publisher; then each policy. The report is written
@@ -496,7 +523,7 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * targeted-publication policy: ZEXT_ERR_POLICY_OFF while it is off; Z_EINVAL
  * for an all-zero id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no
  * publisher. The capacities are reserved in the session as the publisher is
- * declared, with the publisher-settings capability (ZEXT_ERR_UNSUPPORTED for
+ * declared, with the publisher-metadata capability (ZEXT_ERR_UNSUPPORTED for
  * one that is not zero without it): ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
  * session has no room for them. So are matching_listeners of the session's
  * MAX_MATCHING_LISTENERS: that many may be declared on the publisher while it
@@ -504,11 +531,11 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * reserved ones are left; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where too few are.
  * The options' moved encoding is consumed on every path once publisher is a
  * valid out-parameter, and a refused declaration leaves publisher null.
- * Requires: any of publication-options, publisher-settings, switch-doors. */
+ * Requires: any of publication-options, publisher-metadata, switch-doors. */
 #if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
      ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
-    (defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && \
-     ZEXT_FEATURE_PUBLISHER_SETTINGS == 1) || \
+    (defined(ZEXT_FEATURE_PUBLISHER_METADATA) && \
+     ZEXT_FEATURE_PUBLISHER_METADATA == 1) || \
     (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1)
 /* Nothing stated, written no further than struct_size, which is kept. */
 ZEXT_API void ZEXT_CALL
@@ -522,10 +549,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
 /* ================================================ a live publisher's settings
  *
  * The QoS a publisher sends with, read back and changed for its next writes,
- * the metadata its writes carry, held by the publisher, and the encoding its
- * puts go with, read as its parts. Part of the
- * unstable surface; in a build with the publisher-settings capability, off by
- * default. */
+ * and the encoding its puts go with, read as its parts, in a build with the
+ * publisher-settings capability; the metadata its writes carry, held by the
+ * publisher, in a build with the publisher-metadata capability, which brings
+ * publisher-settings. Part of the unstable surface; each off by default. */
 
 /* The bits of zext_publisher_settings_t::stated naming allowed_destination,
  * is_timestamped and retry; the others are the ZEXT_QOS_* bits above. */
@@ -632,6 +659,10 @@ zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
                             zext_encoding_parts_t *out);
+#endif
+
+#if defined(ZEXT_FEATURE_PUBLISHER_METADATA) && \
+    ZEXT_FEATURE_PUBLISHER_METADATA == 1
 /* Changes the members stated names of what the publisher's writes carry, from
  * its next write on, each copied: the attachment and the source by each put
  * and delete that states none of its own, the encoding by each put that

@@ -2117,8 +2117,11 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
-            /* (ABI 70) Numbered keys: the document at row-facts revision 40,
-             * named in text, whose last member is the key table. */
+            /* (ABI 70) Numbered keys: the document named in text, whose last
+             * member is the key table, at the revision of the text-key document
+             * in `big`, as the header promises. The revision is this consumer's
+             * own literal, as the documents' further down are: 42, where a
+             * transfer role gained `key` and `version`. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2128,12 +2131,18 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 40};
+                                                         'i',  'o', 'n', 0x18, 42};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
-                int at_40 = 0, keyed = 0;
+                int text_at = 0, numbered_at = 0, keyed = 0;
+                for (size_t i = 0; i + sizeof revision <= needed; i++) {
+                    if (memcmp(big + i, revision, sizeof revision) == 0) {
+                        text_at = 1;
+                        break;
+                    }
+                }
                 for (size_t i = 0; i + sizeof revision <= flagged_needed; i++) {
                     if (memcmp(flagged + i, revision, sizeof revision) == 0) {
-                        at_40 = 1;
+                        numbered_at = 1;
                         break;
                     }
                 }
@@ -2143,8 +2152,10 @@ static int check_follow_door(void) {
                         break;
                     }
                 }
-                CHECK(at_40 && keyed, "numbered keys: revision 40 %d, a key table %d", at_40,
-                      keyed);
+                CHECK(text_at && numbered_at && keyed,
+                      "row facts at revision 42: text keys %d, numbered keys %d, a key "
+                      "table %d",
+                      text_at, numbered_at, keyed);
             }
         }
     }
@@ -5058,8 +5069,10 @@ int main(void) {
      * capture interface its packet was read off. A key arrives; nothing
      * retires.
      * 100: a `carried` entry under a key bound to a channel of a transfer
-     * gains `transfer_message`. Keys and words arrive; nothing retires. */
-    revisioned[2].revision = 100;
+     * gains `transfer_message`. Keys and words arrive; nothing retires.
+     * 101: a transfer `role` widens by `key` and `version`. No key
+     * arrives; nothing retires. */
+    revisioned[2].revision = 101;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5488,9 +5501,11 @@ int main(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out memory rc=%d", rc);
         wz_dissect_live_close(kept);
     }
-    /* (ABI 72) -- the transfers a declaration text describes, at 1. */
+    /* (ABI 72) -- the transfers a declaration text describes, at 1.
+     * 2: a `role` widens by `key` and `version`, with the field document's
+     * 101. No key arrives; nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 1;
+    revisioned[22].revision = 2;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);

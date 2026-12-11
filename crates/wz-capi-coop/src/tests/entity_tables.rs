@@ -2026,6 +2026,9 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             assert_eq!(room.len(), 24);
             assert_eq!(engine.filter_room(filter), Some(room), "room");
             assert_eq!(engine.filter_room(plain), None, "another's");
+        }
+        #[cfg(feature = "filter-listeners")]
+        {
             assert_eq!(engine.reserved_matching_listeners(filter), 0, "none yet");
             engine
                 .reserve_matching_listeners(filter, 1)
@@ -2038,6 +2041,9 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
         {
             assert_eq!(engine.filter_room(filter), None, "gone");
             assert!(engine.keep_filter_room(filter, 24).is_err(), "gone");
+        }
+        #[cfg(feature = "filter-listeners")]
+        {
             assert!(engine.reserve_matching_listeners(filter, 1).is_err());
             assert_eq!(engine.reserved_matching_listeners(filter), 0, "gone");
         }

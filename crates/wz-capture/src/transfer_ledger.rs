@@ -58,9 +58,9 @@ use crate::segment_chain::{
 };
 use crate::segment_profile::Misplaced;
 use crate::transfer_protocol::{
-    self, value_called, Class, Message, NoMessage, Role, TransferProtocol, ACCEPTED, BUSY,
+    self, value_called, Class, Message, NoMessage, OfferResult, Role, TransferProtocol,
 };
-use wz_app_frame::transfer_message::{Cut, NoPlace};
+use wz_app_frame::transfer_message::{Cut, NoPlace, PieceOrder};
 
 /// The most transfers kept at once.
 pub const MAX_TRANSFERS: usize = 4096;
@@ -559,7 +559,10 @@ impl Transfer {
                 .answer
                 .as_ref()
                 .and_then(|said| said.role(Role::Result));
-            result.is_some_and(|result| !self.calls(result, ACCEPTED) && !self.calls(result, BUSY))
+            result.is_some_and(|result| {
+                let (accepted, busy) = (OfferResult::Accepted.word(), OfferResult::Busy.word());
+                !self.calls(result, accepted) && !self.calls(result, busy)
+            })
         };
         self.abort.is_some()
             || (self.receivers.iter().any(|r| r.abort.is_some())
@@ -583,7 +586,7 @@ impl Transfer {
             receiver.abort.is_none()
                 && receiver.answer.as_ref().is_some_and(|said| {
                     said.role(Role::Result)
-                        .is_some_and(|result| self.calls(result, ACCEPTED))
+                        .is_some_and(|result| self.calls(result, OfferResult::Accepted.word()))
                 })
         };
         self.receivers.iter().any(|r| r.end_answer.is_some())
@@ -855,7 +858,7 @@ impl TransferLedger {
         told: &mut TransferMessage,
     ) {
         let opens = [Role::Total, Role::Target].map(|role| role_of(&told.roles, role));
-        let cut = cut(&binding.protocol, None, None);
+        let cut = cut(&binding.protocol, None, None, 0);
         told.fault = opens[0]
             .and_then(|total| cut.bad_total(total))
             .map(Fault::from);
@@ -889,8 +892,10 @@ impl TransferLedger {
         let protocol = &*binding.protocol;
         let id = message.role(Role::Id);
         // With no id to tell them apart, the piece at the front of a message is
-        // the next one's when the last is over.
-        let front = message.role(Role::Index).or(message.role(Role::Offset)) == Some(0);
+        // the next one's when the last is over; a piece in arrival order says no
+        // place, so any may be.
+        let arrival = protocol.order() == PieceOrder::Arrival;
+        let front = arrival || message.role(Role::Index).or(message.role(Role::Offset)) == Some(0);
         let current = self.current.get(&key).and_then(|n| self.kept.get(n));
         if front && id.is_none() && current.is_some_and(|transfer| transfer.over) {
             let _ = self.begin_anew(key);
@@ -900,7 +905,8 @@ impl TransferLedger {
         let [total, target] = transfer.opened.unwrap_or_default();
         let total = message.role(Role::Total).or(total);
         let target = message.role(Role::Target).or(target);
-        let offset = match cut(protocol, total, transfer.first_piece).place(message) {
+        let arrived = transfer.pieces.bytes;
+        let offset = match cut(protocol, total, transfer.first_piece, arrived).place(message) {
             Ok(offset) => offset,
             Err(why) => {
                 transfer.pieces.faulty += 1;
@@ -961,12 +967,14 @@ impl TransferLedger {
 }
 
 /// What says where a piece stands in a message of `protocol`.
-fn cut(protocol: &TransferProtocol, total: Option<u64>, first: Option<u64>) -> Cut {
+/// `arrived` is how many bytes of the message were joined before the piece.
+fn cut(protocol: &TransferProtocol, total: Option<u64>, first: Option<u64>, arrived: u64) -> Cut {
     Cut {
         piece_size: protocol.piece_size(),
         total_max: protocol.total_max(),
         total,
         first,
+        next: (protocol.order() == PieceOrder::Arrival).then_some(arrived),
     }
 }
 

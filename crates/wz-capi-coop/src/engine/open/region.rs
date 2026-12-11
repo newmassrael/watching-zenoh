@@ -8,10 +8,6 @@
 
 use super::*;
 
-/// The place the lookup's sockets lie in: one the plan laid out in the region's arena.
-#[cfg(feature = "lookup-walk")]
-pub(super) type LookupPlace = Option<crate::arena::HandlePlace>;
-
 /// Lend `links` the records their parts are made of: every part of a link is made of a table the
 /// plan laid out and of nothing else, so a part of a kind the plan laid out no table for is
 /// refused, never made on the heap (`OnLent`'s cells).
@@ -132,7 +128,10 @@ pub(in crate::engine) fn lend_session<
     let abi_places =
         <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(&mut lend, &plan.session().kind_rows());
     #[cfg(feature = "lookup-walk")]
-    let lookup = crate::arena::HandlePlace::lent_from(&mut lend, plan.places().lookup_bytes());
+    let lookup = plan.places().lookup_from(&mut lend);
+    // Where the plan laid out no table of its own for the looks, each takes a transmit slot.
+    #[cfg(all(feature = "lookup-walk", wz_links_lent))]
+    let lookup = lookup.or(Some(transport.links.tables.tx()));
     // The span of the session's runtime, the last of the arena's tables: none with a refusal,
     // which the lender answers below.
     let runtime = lend.span(from.runtime_bytes());
@@ -157,7 +156,7 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
-    // The lookup's sockets lie in the place the plan laid out for them.
+    // Each look takes a cell of the table the plan has room for it in.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, lookup)?;
     #[cfg(all(
@@ -295,6 +294,10 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, records);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);

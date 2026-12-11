@@ -36,13 +36,15 @@ use core::cell::Cell;
 use wz_capi_port::FanoutError;
 #[cfg(feature = "publication-options")]
 use wz_session_core::peer_target::PeerTargetError;
+#[cfg(feature = "publication-targets")]
+use wz_session_core::peer_target::TargetNodes;
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::qos::{CongestionControl, Priority};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::reliability::Reliability;
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 use wz_session_core::session_zid::SessionZid;
@@ -62,7 +64,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 use crate::link_slots::zext_link_set_t;
@@ -283,8 +285,17 @@ pub struct zext_put_options_t {
     pub attachment: *mut z_moved_bytes_t,
     /// Where what became of the put is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
-    /// Zero; the struct ends on an 8-byte boundary on every target.
+    /// Zero; the members a program built before `targets` has end on an 8-byte boundary on every
+    /// target.
     pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The nodes the put goes to, all of them or none, BORROWED for the call: `target_count` ids,
+    /// none repeated and none all zero; null for no set. Past the base: a build without
+    /// `publication-targets` refuses a set by the sized-struct rule.
+    #[cfg(feature = "publication-targets")]
+    pub targets: *const z_id_t,
+    /// How many ids `targets` holds; zero with a null `targets`.
+    #[cfg(feature = "publication-targets")]
+    pub target_count: usize,
 }
 
 /// What a delete states beside its upstream options (`zext_delete`), as [`zext_put_options_t`]
@@ -305,6 +316,14 @@ pub struct zext_delete_options_t {
     pub attachment: *mut z_moved_bytes_t,
     /// Where what became of the delete is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
+    /// The nodes the delete goes to, all of them or none, BORROWED for the call: `target_count`
+    /// ids, none repeated and none all zero; null for no set. Past the base: a build without
+    /// `publication-targets` refuses a set by the sized-struct rule.
+    #[cfg(feature = "publication-targets")]
+    pub targets: *const z_id_t,
+    /// How many ids `targets` holds; zero with a null `targets`.
+    #[cfg(feature = "publication-targets")]
+    pub target_count: usize,
 }
 
 /// What a publisher's put states beside its upstream options (`zext_publisher_put`). A
@@ -324,6 +343,14 @@ pub struct zext_publisher_put_options_t {
     pub attachment: *mut z_moved_bytes_t,
     /// Where what became of the put is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
+    /// The nodes the put goes to, all of them or none, BORROWED for the call: `target_count`
+    /// ids, none repeated and none all zero; null for no set. Past the base: a build without
+    /// `publication-targets` refuses a set by the sized-struct rule.
+    #[cfg(feature = "publication-targets")]
+    pub targets: *const z_id_t,
+    /// How many ids `targets` holds; zero with a null `targets`.
+    #[cfg(feature = "publication-targets")]
+    pub target_count: usize,
 }
 
 /// What a publisher's delete states beside its upstream options (`zext_publisher_delete`), an
@@ -343,6 +370,14 @@ pub struct zext_publisher_delete_options_t {
     pub attachment: *mut z_moved_bytes_t,
     /// Where what became of the delete is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
+    /// The nodes the delete goes to, all of them or none, BORROWED for the call: `target_count`
+    /// ids, none repeated and none all zero; null for no set. Past the base: a build without
+    /// `publication-targets` refuses a set by the sized-struct rule.
+    #[cfg(feature = "publication-targets")]
+    pub targets: *const z_id_t,
+    /// How many ids `targets` holds; zero with a null `targets`.
+    #[cfg(feature = "publication-targets")]
+    pub target_count: usize,
 }
 
 /// The QoS a write or a publisher's settings state, each member `None` where nothing is stated.
@@ -460,6 +495,56 @@ struct Stated {
     qos: StatedQos,
     /// The node the write goes to alone.
     destination: Option<SessionZid>,
+    /// The nodes the write goes to, all of them or none.
+    #[cfg(feature = "publication-targets")]
+    targets: Option<Targets>,
+}
+
+/// The set of nodes a write's options name, checked as a set (`TargetNodes::new`) as the options
+/// were read: where the program's ids lie, BORROWED for the call.
+#[cfg(feature = "publication-targets")]
+#[derive(Clone, Copy)]
+struct Targets {
+    at: *const [u8; crate::zid::Z_ID_SIZE],
+    count: usize,
+}
+
+#[cfg(feature = "publication-targets")]
+impl Targets {
+    /// The set the members `at` and `count` name: none for a null `at` and no count;
+    /// `Z_ERR_NULL` for a count with a null `at`; `Z_EINVAL` for no id, an all-zero id, an id
+    /// that repeats an earlier one, or a count past what memory can hold.
+    ///
+    /// # Safety
+    /// `at` is null or `count` readable ids.
+    unsafe fn of(at: *const z_id_t, count: usize) -> Result<Option<Self>, ZResult> {
+        if at.is_null() {
+            return if count == 0 {
+                Ok(None)
+            } else {
+                Err(Z_ERR_NULL)
+            };
+        }
+        if count > isize::MAX as usize / crate::zid::Z_ID_SIZE {
+            return Err(Z_EINVAL);
+        }
+        let targets = Self {
+            at: at.cast(),
+            count,
+        };
+        // SAFETY: the caller's.
+        TargetNodes::new(unsafe { targets.ids() }).map_err(|_| Z_EINVAL)?;
+        Ok(Some(targets))
+    }
+
+    /// The ids, where the program laid them: a `z_id_t` is its sixteen bytes and nothing else.
+    ///
+    /// # Safety
+    /// The program's ids stand for `'s`, the call's.
+    unsafe fn ids<'s>(self) -> &'s [[u8; crate::zid::Z_ID_SIZE]] {
+        // SAFETY: the caller's; checked not null and within what memory holds as it was read.
+        unsafe { core::slice::from_raw_parts(self.at, self.count) }
+    }
 }
 
 /// The node `id` names, as the wire carries an identity, with its trailing zero bytes cut:
@@ -509,6 +594,10 @@ pub(crate) struct WriteMembers {
     destination: *const z_id_t,
     attachment: *mut z_moved_bytes_t,
     report: *mut zext_send_report_t,
+    #[cfg(feature = "publication-targets")]
+    targets: *const z_id_t,
+    #[cfg(feature = "publication-targets")]
+    target_count: usize,
 }
 
 /// The options struct of one write door.
@@ -542,6 +631,10 @@ impl Default for zext_put_options_t {
             attachment: core::ptr::null_mut(),
             report: core::ptr::null_mut(),
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            #[cfg(feature = "publication-targets")]
+            targets: core::ptr::null(),
+            #[cfg(feature = "publication-targets")]
+            target_count: 0,
         }
     }
 }
@@ -554,6 +647,9 @@ impl Default for zext_put_options_t {
     feature = "switch-doors"
 ))]
 unsafe impl SizedIn for zext_put_options_t {
+    #[cfg(feature = "publication-targets")]
+    const BASE: usize = core::mem::offset_of!(Self, targets);
+    #[cfg(not(feature = "publication-targets"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -571,6 +667,10 @@ impl WriteOptions for zext_put_options_t {
             destination: self.destination,
             attachment: self.attachment,
             report: self.report,
+            #[cfg(feature = "publication-targets")]
+            targets: self.targets,
+            #[cfg(feature = "publication-targets")]
+            target_count: self.target_count,
         }
     }
 
@@ -593,6 +693,10 @@ impl Default for zext_delete_options_t {
             destination: core::ptr::null(),
             attachment: core::ptr::null_mut(),
             report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-targets")]
+            targets: core::ptr::null(),
+            #[cfg(feature = "publication-targets")]
+            target_count: 0,
         }
     }
 }
@@ -600,6 +704,9 @@ impl Default for zext_delete_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 unsafe impl SizedIn for zext_delete_options_t {
+    #[cfg(feature = "publication-targets")]
+    const BASE: usize = core::mem::offset_of!(Self, targets);
+    #[cfg(not(feature = "publication-targets"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -613,6 +720,10 @@ impl WriteOptions for zext_delete_options_t {
             destination: self.destination,
             attachment: self.attachment,
             report: self.report,
+            #[cfg(feature = "publication-targets")]
+            targets: self.targets,
+            #[cfg(feature = "publication-targets")]
+            target_count: self.target_count,
         }
     }
 
@@ -632,6 +743,10 @@ impl Default for zext_publisher_put_options_t {
             destination: core::ptr::null(),
             attachment: core::ptr::null_mut(),
             report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-targets")]
+            targets: core::ptr::null(),
+            #[cfg(feature = "publication-targets")]
+            target_count: 0,
         }
     }
 }
@@ -639,6 +754,9 @@ impl Default for zext_publisher_put_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 unsafe impl SizedIn for zext_publisher_put_options_t {
+    #[cfg(feature = "publication-targets")]
+    const BASE: usize = core::mem::offset_of!(Self, targets);
+    #[cfg(not(feature = "publication-targets"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -652,6 +770,10 @@ impl WriteOptions for zext_publisher_put_options_t {
             destination: self.destination,
             attachment: self.attachment,
             report: self.report,
+            #[cfg(feature = "publication-targets")]
+            targets: self.targets,
+            #[cfg(feature = "publication-targets")]
+            target_count: self.target_count,
         }
     }
 
@@ -671,6 +793,10 @@ impl Default for zext_publisher_delete_options_t {
             destination: core::ptr::null(),
             attachment: core::ptr::null_mut(),
             report: core::ptr::null_mut(),
+            #[cfg(feature = "publication-targets")]
+            targets: core::ptr::null(),
+            #[cfg(feature = "publication-targets")]
+            target_count: 0,
         }
     }
 }
@@ -678,6 +804,9 @@ impl Default for zext_publisher_delete_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 unsafe impl SizedIn for zext_publisher_delete_options_t {
+    #[cfg(feature = "publication-targets")]
+    const BASE: usize = core::mem::offset_of!(Self, targets);
+    #[cfg(not(feature = "publication-targets"))]
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -691,6 +820,10 @@ impl WriteOptions for zext_publisher_delete_options_t {
             destination: self.destination,
             attachment: self.attachment,
             report: self.report,
+            #[cfg(feature = "publication-targets")]
+            targets: self.targets,
+            #[cfg(feature = "publication-targets")]
+            target_count: self.target_count,
         }
     }
 
@@ -755,6 +888,8 @@ impl WriteStatements {
                     reliability: None,
                 },
                 destination: None,
+                #[cfg(feature = "publication-targets")]
+                targets: None,
             }),
             #[cfg(feature = "publication-options")]
             attachment: None,
@@ -878,7 +1013,20 @@ impl WriteStatements {
                         Some(id) => Some(node_of(id)?),
                         None => None,
                     };
-                    Ok(Stated { qos, destination })
+                    // SAFETY: the caller's: null or `target_count` readable ids.
+                    #[cfg(feature = "publication-targets")]
+                    let targets = unsafe { Targets::of(members.targets, members.target_count) }?;
+                    // One node and a set of them name the write's reach twice.
+                    #[cfg(feature = "publication-targets")]
+                    if destination.is_some() && targets.is_some() {
+                        return Err(Z_EINVAL);
+                    }
+                    Ok(Stated {
+                        qos,
+                        destination,
+                        #[cfg(feature = "publication-targets")]
+                        targets,
+                    })
                 }),
             };
             Self {
@@ -946,14 +1094,47 @@ impl WriteStatements {
         }
     }
 
+    /// Whether the set of nodes the write states is admitted, read once [`Self::admitted`] admitted
+    /// the rest: `targeted` whether the session it is made on, or the publisher's, lets a write be
+    /// addressed (`targeted-publication`), `ZEXT_ERR_POLICY_OFF` while it does not; `Z_EINVAL` on
+    /// a publisher `addressed` says was declared for one node, whose writes go to that node alone.
+    /// A write that states no set is admitted, and neither is read.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn targets_admitted(
+        &self,
+        targeted: impl FnOnce() -> bool,
+        addressed: impl FnOnce() -> bool,
+    ) -> Result<(), ZResult> {
+        let Ok(Stated {
+            targets: Some(_), ..
+        }) = &self.stated
+        else {
+            return Ok(());
+        };
+        if !targeted() {
+            return Err(ZEXT_ERR_POLICY_OFF);
+        }
+        if addressed() {
+            return Err(Z_EINVAL);
+        }
+        Ok(())
+    }
+
     /// Lay what the write states over `opts`, where they lie: its QoS over theirs, its attachment,
-    /// its destination. Once [`Self::admitted`] admitted it.
+    /// its destination or its set of nodes. Once [`Self::admitted`] admitted it.
     pub(crate) fn apply<'s>(&'s self, opts: &mut PublishOptions<'s>) {
         #[cfg(feature = "publication-options")]
         {
             if let Ok(stated) = &self.stated {
                 stated.qos.apply(opts);
                 opts.target_peer = stated.destination;
+                #[cfg(feature = "publication-targets")]
+                {
+                    opts.target_nodes = stated.targets.and_then(|targets| {
+                        // SAFETY: the program's ids stand for the call, which `self` is made for.
+                        TargetNodes::new(unsafe { targets.ids() }).ok()
+                    });
+                }
             }
             if let Some(attachment) = &self.attachment {
                 opts.set_attachment(attachment.as_slice());
@@ -971,10 +1152,13 @@ impl WriteStatements {
         #[cfg(feature = "publication-options")]
         {
             self.attachment.is_some()
-                || self
-                    .stated
-                    .as_ref()
-                    .is_ok_and(|stated| stated.qos.any() || stated.destination.is_some())
+                || self.stated.as_ref().is_ok_and(|stated| {
+                    #[cfg(feature = "publication-targets")]
+                    let targets = stated.targets.is_some();
+                    #[cfg(not(feature = "publication-targets"))]
+                    let targets = false;
+                    stated.qos.any() || stated.destination.is_some() || targets
+                })
         }
         #[cfg(not(feature = "publication-options"))]
         {
@@ -1013,6 +1197,11 @@ impl WriteStatements {
         self.outcome.set(Some(match sent {
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
+            // A node of the write's set that nothing reached: sent to none.
+            #[cfg(feature = "publication-targets")]
+            Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => {
+                ZEXT_SEND_NO_ROUTE
+            }
             Err(_) => ZEXT_SEND_REFUSED,
         }));
         #[cfg(not(feature = "publication-options"))]
@@ -1054,7 +1243,7 @@ impl WriteStatements {
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn links_on(
@@ -1316,7 +1505,7 @@ pub unsafe extern "C" fn zext_publisher_delete(
 pub(crate) struct DoorNode {
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     stated: Result<Option<SessionZid>, ZResult>,
@@ -1327,7 +1516,7 @@ impl DoorNode {
     pub(crate) const NONE: Self = Self {
         #[cfg(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         ))]
         stated: Ok(None),
@@ -1336,7 +1525,7 @@ impl DoorNode {
     /// What `zext_declare_publisher` admitted, or the code it was refused with.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     pub(crate) const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
@@ -1350,7 +1539,7 @@ impl DoorNode {
     ) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
         #[cfg(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         ))]
         {
@@ -1358,7 +1547,7 @@ impl DoorNode {
         }
         #[cfg(not(any(
             feature = "publication-options",
-            feature = "publisher-settings",
+            feature = "publisher-metadata",
             feature = "switch-doors"
         )))]
         {
@@ -1374,7 +1563,7 @@ impl DoorNode {
 /// reserved members keep the struct free of padding on every target and are zero.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[repr(C)]
@@ -1404,7 +1593,7 @@ pub struct zext_publisher_options_t {
 
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 impl Default for zext_publisher_options_t {
@@ -1429,7 +1618,7 @@ impl Default for zext_publisher_options_t {
 // past the struct as it was made.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe impl crate::sized_in::SizedIn for zext_publisher_options_t {
@@ -1465,7 +1654,7 @@ unsafe fn declared_node(
 /// `zs` is null or a live loaned session, and `destination` null or a readable id.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn node_on(
@@ -1496,14 +1685,14 @@ unsafe fn node_on(
 /// `ext`; the size rule's code, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte set or a member
 /// whose capability the build lacks (the set without `switch-doors`, the node without
 /// `publication-options`, room for metadata or a listener reserved without
-/// `publisher-settings`), handed as the node's refusal.
+/// `publisher-metadata`), handed as the node's refusal.
 ///
 /// # Safety
 /// `zs` is null or a live loaned session, and `ext` null or as [`zext_declare_publisher`]
 /// requires.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 unsafe fn declared_on(
@@ -1531,7 +1720,7 @@ unsafe fn declared_on(
         || read.reserved_end != 0;
     let lacking = (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
         || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
-        || (cfg!(not(feature = "publisher-settings"))
+        || (cfg!(not(feature = "publisher-metadata"))
             && (
                 read.schema_capacity,
                 read.attachment_capacity,
@@ -1545,12 +1734,12 @@ unsafe fn declared_on(
         Stated {
             links: links_on(zs, read.links),
             node: DoorNode::of(node_on(zs, read.destination)),
-            #[cfg(feature = "publisher-settings")]
+            #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
                 schema: read.schema_capacity,
                 attachment: read.attachment_capacity,
             },
-            #[cfg(feature = "publisher-settings")]
+            #[cfg(feature = "publisher-metadata")]
             matching_listeners: read.matching_listeners,
         }
     }
@@ -1559,7 +1748,7 @@ unsafe fn declared_on(
 /// The defaults [`zext_publisher_options_default`] writes.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
@@ -1572,7 +1761,7 @@ static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
 /// `options` is null or holds `struct_size` writable bytes.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[no_mangle]
@@ -1599,7 +1788,7 @@ pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publi
 /// destination is null or a readable id.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[no_mangle]
@@ -1642,7 +1831,7 @@ mod door_node {
     /// `of` that drops either.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     #[test]
@@ -1661,7 +1850,7 @@ mod door_node {
     test,
     any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     )
 ))]
@@ -1749,7 +1938,7 @@ mod publisher_options {
             };
             assert_eq!(
                 declared(&roomy),
-                where_built(cfg!(feature = "publisher-settings"), Z_OK)
+                where_built(cfg!(feature = "publisher-metadata"), Z_OK)
             );
             let older = zext_publisher_options_t {
                 struct_size: <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
@@ -1821,6 +2010,40 @@ mod members {
     /// What reading `options` answers, as [`answer_at`].
     fn answer<T: WriteOptions>(options: &T) -> ZResult {
         answer_at(options)
+    }
+
+    /// A build without `publication-targets` reads no set: one past the struct it knows is
+    /// `ZEXT_ERR_UNSUPPORTED` by the sized-struct rule, and the CONTROL, the same longer struct
+    /// stating no set, is read as this build's. Turned red by a build that sends a write to every
+    /// node where it was asked for a set of them.
+    #[cfg(not(feature = "publication-targets"))]
+    #[test]
+    fn a_build_without_sets_of_nodes_refuses_one() {
+        #[repr(C)]
+        struct Later {
+            options: zext_put_options_t,
+            targets: *const z_id_t,
+            target_count: usize,
+        }
+        let set = [z_id_t { id: [0xa1; 16] }];
+        let later = |targets: *const z_id_t, target_count: usize| Later {
+            options: zext_put_options_t {
+                struct_size: core::mem::size_of::<Later>(),
+                ..zext_put_options_t::default()
+            },
+            targets,
+            target_count,
+        };
+        let addressed = later(set.as_ptr(), set.len());
+        assert_eq!(
+            answer_at(core::ptr::from_ref(&addressed).cast::<zext_put_options_t>()),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        let control = later(core::ptr::null(), 0);
+        assert_eq!(
+            answer_at(core::ptr::from_ref(&control).cast::<zext_put_options_t>()),
+            Z_OK
+        );
     }
 
     /// `taken` where the build has the capability, `ZEXT_ERR_UNSUPPORTED` where it has not.
@@ -1942,6 +2165,7 @@ mod members {
                     && (a.destination, a.attachment, a.report)
                         == (b.destination, b.attachment, b.report)
                     && (a.reserved_size, a.reserved_tail) == (b.reserved_size, b.reserved_tail)
+                    && same_targets(a.members(), b.members())
             },
             |at| {
                 // SAFETY: the check's buffers hold their `struct_size` bytes.
@@ -1950,10 +2174,25 @@ mod members {
         );
     }
 
+    /// The set of nodes two writes' options name, compared; always the same in a build that reads
+    /// none.
+    fn same_targets(a: WriteMembers, b: WriteMembers) -> bool {
+        #[cfg(feature = "publication-targets")]
+        {
+            (a.targets, a.target_count) == (b.targets, b.target_count)
+        }
+        #[cfg(not(feature = "publication-targets"))]
+        {
+            let _ = (a, b);
+            true
+        }
+    }
+
     /// The members a delete's and a publisher's write share, compared.
     #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
     fn same_write(a: WriteMembers, b: WriteMembers) -> bool {
-        (a.qos, a.retry, a.destination) == (b.qos, b.retry, b.destination)
+        same_targets(a, b)
+            && (a.qos, a.retry, a.destination) == (b.qos, b.retry, b.destination)
             && (a.attachment, a.report) == (b.attachment, b.report)
     }
 
@@ -2026,14 +2265,37 @@ mod members {
         assert_eq!(offset_of!(zext_put_options_t, attachment), 32 + word);
         assert_eq!(offset_of!(zext_put_options_t, report), 32 + 2 * word);
         assert_eq!(offset_of!(zext_put_options_t, reserved_tail), 32 + 3 * word);
-        assert_eq!(size_of::<zext_put_options_t>(), 32 + 3 * word + (8 - word));
+        // The set of nodes lies past the base, a pointer and a count.
+        #[cfg(feature = "publication-targets")]
+        let set = {
+            assert_eq!(
+                offset_of!(zext_put_options_t, targets),
+                32 + 3 * word + (8 - word)
+            );
+            assert_eq!(
+                offset_of!(zext_put_options_t, target_count),
+                32 + 4 * word + (8 - word)
+            );
+            2 * word
+        };
+        #[cfg(not(feature = "publication-targets"))]
+        let set = 0;
+        assert_eq!(
+            size_of::<zext_put_options_t>(),
+            32 + 3 * word + (8 - word) + set
+        );
         #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
         {
             let at = size_of::<usize>();
             assert_eq!(offset_of!(zext_delete_options_t, qos), at);
             assert_eq!(offset_of!(zext_delete_options_t, retry), at + 8);
             assert_eq!(offset_of!(zext_delete_options_t, destination), at + 16);
-            assert_eq!(size_of::<zext_delete_options_t>(), at + 16 + 3 * word);
+            assert_eq!(size_of::<zext_delete_options_t>(), at + 16 + 3 * word + set);
+            #[cfg(feature = "publication-targets")]
+            assert_eq!(
+                offset_of!(zext_delete_options_t, targets),
+                at + 16 + 3 * word
+            );
             assert_eq!(
                 size_of::<zext_publisher_put_options_t>(),
                 size_of::<zext_delete_options_t>()
@@ -2116,6 +2378,147 @@ mod tests {
             answer(&stating(QOS_KNOWN, 1, 7, 1), policy),
             Z_OK,
             "every member at a value its enum names"
+        );
+    }
+
+    /// Put options naming `count` ids at `at`, nothing else stated.
+    #[cfg(feature = "publication-targets")]
+    fn addressed_to(at: *const z_id_t, count: usize) -> zext_put_options_t {
+        zext_put_options_t {
+            targets: at,
+            target_count: count,
+            ..zext_put_options_t::default()
+        }
+    }
+
+    /// A set of nodes is read as a set: none for a null array and no count, `Z_ERR_NULL` for a
+    /// count over a null array, `Z_EINVAL` for an array of no id, an all-zero id, an id that
+    /// repeats an earlier one, or a set beside a destination; a set read is laid on the write as
+    /// itself, its ids in their order, and names no single node. Turned red by a reader that folds
+    /// a repeated id, takes an all-zero one, or lays a set read in part.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_set_of_nodes_is_read_and_checked_as_a_set() {
+        let node = |first: u8| z_id_t {
+            id: [first, 0xd1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let set = [node(0xa1), node(0xb2)];
+        let repeated = [node(0xa1), node(0xb2), node(0xa1)];
+        let zero = [node(0xa1), z_id_t { id: [0; 16] }];
+        let read = |options: &zext_put_options_t| {
+            // SAFETY: a live struct of its size whose set is null or live ids of its count.
+            let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(options)) };
+            stated
+        };
+        let policy = Some(SessionPolicy::defaults());
+        let policy = policy.as_ref();
+        assert_eq!(answer(&addressed_to(core::ptr::null(), 0), policy), Z_OK);
+        assert!(!read(&addressed_to(core::ptr::null(), 0)).states_anything());
+        assert_eq!(
+            answer(&addressed_to(core::ptr::null(), 2), policy),
+            Z_ERR_NULL
+        );
+        assert_eq!(answer(&addressed_to(set.as_ptr(), 0), policy), Z_EINVAL);
+        assert_eq!(
+            answer(&addressed_to(repeated.as_ptr(), repeated.len()), policy),
+            Z_EINVAL,
+            "a repeated id is the program's mistake, not folded"
+        );
+        assert_eq!(
+            answer(&addressed_to(zero.as_ptr(), zero.len()), policy),
+            Z_EINVAL
+        );
+        assert_eq!(
+            answer(&addressed_to(set.as_ptr(), usize::MAX), policy),
+            Z_EINVAL,
+            "a count past what memory holds"
+        );
+        let one = node(0xc7);
+        let both = zext_put_options_t {
+            destination: &one,
+            ..addressed_to(set.as_ptr(), set.len())
+        };
+        assert_eq!(
+            answer(&both, policy),
+            Z_EINVAL,
+            "one node and a set of them"
+        );
+
+        let stated = read(&addressed_to(set.as_ptr(), set.len()));
+        assert!(stated.states_anything());
+        assert_eq!(stated.admitted(None, policy), Ok(()));
+        let mut opts = PublishOptions::default();
+        stated.apply(&mut opts);
+        let laid = opts.target_nodes().expect("the write carries the set");
+        assert_eq!(laid.nodes().len(), 2);
+        assert!(laid.names(&[0xa1, 0xd1]) && laid.names(&[0xb2, 0xd1]));
+        assert!(!laid.names(&[0xc7, 0xd1]));
+        assert_eq!(opts.target_peer(), None, "a set names no single node");
+    }
+
+    /// A set is admitted where the session, or the publisher's, lets a write be addressed
+    /// (`ZEXT_ERR_POLICY_OFF` where it does not) and refused on a publisher declared for one node
+    /// (`Z_EINVAL`); a write that states no set reads neither. Turned red by a set sent while the
+    /// policy is off, or on a publisher whose writes go to one node alone.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_set_of_nodes_is_admitted_by_the_policy_and_refused_on_an_addressed_publisher() {
+        let set = [z_id_t {
+            id: [0xa1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        }];
+        let options = addressed_to(set.as_ptr(), set.len());
+        // SAFETY: a live struct of its size whose set is one live id.
+        let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+        assert_eq!(
+            stated.targets_admitted(|| false, || false),
+            Err(ZEXT_ERR_POLICY_OFF)
+        );
+        assert_eq!(stated.targets_admitted(|| true, || true), Err(Z_EINVAL));
+        assert_eq!(stated.targets_admitted(|| true, || false), Ok(()));
+        let plain = zext_put_options_t::default();
+        // SAFETY: a live struct of its size, every pointer null.
+        let (_, none) = unsafe { WriteStatements::of(core::ptr::from_ref(&plain)) };
+        assert_eq!(
+            none.targets_admitted(
+                || unreachable!("no set, no policy read"),
+                || unreachable!("nor the publisher's node")
+            ),
+            Ok(())
+        );
+    }
+
+    /// The default put options state no set, and a program built before the set's members, its
+    /// struct ending where they begin, is read whole. Turned red by a base that holds the set.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_struct_built_before_a_set_of_nodes_is_read_whole() {
+        use core::mem::offset_of;
+        assert_eq!(
+            <zext_put_options_t as SizedIn>::BASE,
+            offset_of!(zext_put_options_t, targets)
+        );
+        assert_eq!(
+            <zext_delete_options_t as SizedIn>::BASE,
+            offset_of!(zext_delete_options_t, targets)
+        );
+        assert_eq!(
+            <zext_publisher_put_options_t as SizedIn>::BASE,
+            offset_of!(zext_publisher_put_options_t, targets)
+        );
+        assert_eq!(
+            <zext_publisher_delete_options_t as SizedIn>::BASE,
+            offset_of!(zext_publisher_delete_options_t, targets)
+        );
+        let set = [z_id_t { id: [0xa1; 16] }];
+        let options = zext_put_options_t {
+            struct_size: offset_of!(zext_put_options_t, targets),
+            ..addressed_to(set.as_ptr(), set.len())
+        };
+        // SAFETY: a live struct, readable past the size it declares.
+        let (_, stated) = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+        assert!(
+            !stated.states_anything(),
+            "members past its size are not read"
         );
     }
 
@@ -3165,6 +3568,213 @@ mod sessions {
             );
             assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
             z_publisher_drop(z_publisher_move(&mut lonely));
+
+            for subscriber in &mut subscribers {
+                z_subscriber_drop(z_subscriber_move(subscriber));
+            }
+            world.end([y, x, hub]);
+        }
+    }
+
+    /// One write a hub addresses to a set of the nodes that dialled it: a put to both reaches each
+    /// once; a put to one reaches it and not the other, which hears a plain put made after it on
+    /// its own link (the CONTROL); a put to a set one node of which no link reaches is sent to
+    /// none (`ZEXT_SEND_NO_ROUTE`, `Z_OK`) while the CONTROL after it reaches both; a set that
+    /// repeats an id is `Z_EINVAL`. A publisher's write to a set reaches only the set, the plain
+    /// put after it reaching both; a publisher declared for one node, or of a session whose
+    /// `targeted-publication` is off, is refused a set, as is a session's own write there. Turned
+    /// red by a set sent to some of its nodes, to every node, or past the policy.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_write_to_a_set_of_nodes_reaches_each_of_them_or_none() {
+        let world = World::new();
+        let (to_x, to_y) = (
+            Mutex::new(Vec::<Heard>::new()),
+            Mutex::new(Vec::<Heard>::new()),
+        );
+        let count = |heard: &Mutex<Vec<Heard>>, key: &str| heard_on(heard, key).len();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+            let y = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let mut subscribers = [
+                subscribe(z_session_loan(&*x), "demo/set/**", &to_x),
+                subscribe(z_session_loan(&*y), "demo/set/**", &to_y),
+            ];
+            let zs = z_session_loan(&*hub);
+            let ready = key("demo/set/ready");
+            world.turns_until("both links", || {
+                let mut bytes = payload();
+                z_put(zs, &ready, z_bytes_move(&mut bytes), core::ptr::null());
+                count(&to_x, "demo/set/ready") > 0 && count(&to_y, "demo/set/ready") > 0
+            });
+            let x_id = z_info_zid(z_session_loan(&*x));
+            let y_id = z_info_zid(z_session_loan(&*y));
+            let hub_id = z_info_zid(zs);
+            let nobody = crate::zid::z_id_t { id: [0xee; 16] };
+            let put_to = |keyexpr: &'static str, set: &[crate::zid::z_id_t]| {
+                let mut report = fresh_report();
+                let stated = zext_put_options_t {
+                    targets: set.as_ptr(),
+                    target_count: set.len(),
+                    report: &mut report,
+                    ..zext_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_put(
+                    zs,
+                    &key(keyexpr),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                assert!(bytes.handle.is_null(), "its payload spent");
+                (code, report.outcome)
+            };
+            let plain = |keyexpr: &'static str| {
+                let mut bytes = payload();
+                assert_eq!(
+                    z_put(
+                        zs,
+                        &key(keyexpr),
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null()
+                    ),
+                    Z_OK
+                );
+            };
+
+            // Both nodes, each once.
+            assert_eq!(
+                put_to("demo/set/both", &[x_id, y_id]),
+                (Z_OK, ZEXT_SEND_SENT)
+            );
+            world.turns_until("the put to both", || {
+                count(&to_x, "demo/set/both") > 0 && count(&to_y, "demo/set/both") > 0
+            });
+            world.turns_to_rest();
+            assert_eq!(
+                (count(&to_x, "demo/set/both"), count(&to_y, "demo/set/both")),
+                (1, 1),
+                "each node once"
+            );
+
+            // One node of the two.
+            assert_eq!(put_to("demo/set/one", &[x_id]), (Z_OK, ZEXT_SEND_SENT));
+            plain("demo/set/after-one");
+            world.turns_until("the put to one and the CONTROL", || {
+                count(&to_x, "demo/set/one") > 0 && count(&to_y, "demo/set/after-one") > 0
+            });
+            assert_eq!(count(&to_y, "demo/set/one"), 0, "the other node heard none");
+
+            // A set one node of which nothing reaches: sent to none.
+            assert_eq!(
+                put_to("demo/set/none", &[x_id, nobody]),
+                (Z_OK, ZEXT_SEND_NO_ROUTE)
+            );
+            plain("demo/set/after-none");
+            world.turns_until("the CONTROL after the set no link reaches", || {
+                count(&to_x, "demo/set/after-none") > 0 && count(&to_y, "demo/set/after-none") > 0
+            });
+            assert_eq!(
+                (count(&to_x, "demo/set/none"), count(&to_y, "demo/set/none")),
+                (0, 0),
+                "all of the set or none of it"
+            );
+
+            // A repeated id is the program's mistake.
+            assert_eq!(
+                put_to("demo/set/repeated", &[x_id, x_id]),
+                (Z_EINVAL, ZEXT_SEND_REFUSED)
+            );
+
+            // A session whose policy is off addresses no set.
+            let mut report = fresh_report();
+            let set = [hub_id];
+            let stated = zext_put_options_t {
+                targets: set.as_ptr(),
+                target_count: set.len(),
+                report: &mut report,
+                ..zext_put_options_t::default()
+            };
+            let mut bytes = payload();
+            assert_eq!(
+                zext_put(
+                    z_session_loan(&*y),
+                    &key("demo/set/off"),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated
+                ),
+                ZEXT_ERR_POLICY_OFF
+            );
+            assert_eq!(report.outcome, ZEXT_SEND_REFUSED);
+
+            // A publisher's write to a set reaches only the set; its plain put after it, both.
+            let (mut publisher, code) = declare_for(zs, "demo/set/publisher", core::ptr::null());
+            assert_eq!(code, Z_OK);
+            world.turns_until("the publisher to match", || matching(&publisher));
+            let publisher_put = |publisher: &z_owned_publisher_t, set: &[crate::zid::z_id_t]| {
+                let mut report = fresh_report();
+                let stated = zext_publisher_put_options_t {
+                    targets: set.as_ptr(),
+                    target_count: set.len(),
+                    report: &mut report,
+                    ..zext_publisher_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_publisher_put(
+                    z_publisher_loan(publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                (code, report.outcome)
+            };
+            assert_eq!(publisher_put(&publisher, &[y_id]), (Z_OK, ZEXT_SEND_SENT));
+            let mut bytes = payload();
+            assert_eq!(
+                z_publisher_put(
+                    z_publisher_loan(&publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null()
+                ),
+                Z_OK
+            );
+            world.turns_until("the publisher's put to y and its plain put", || {
+                count(&to_y, "demo/set/publisher") == 2 && count(&to_x, "demo/set/publisher") == 1
+            });
+            world.turns_to_rest();
+            assert_eq!(
+                (
+                    count(&to_x, "demo/set/publisher"),
+                    count(&to_y, "demo/set/publisher")
+                ),
+                (1, 2),
+                "x heard the plain put alone"
+            );
+            z_publisher_drop(z_publisher_move(&mut publisher));
+
+            // A publisher declared for one node goes to it alone, and is refused a set.
+            let (mut addressed, code) = declare_for(zs, "demo/set/addressed", &x_id);
+            assert_eq!(code, Z_OK);
+            assert_eq!(
+                publisher_put(&addressed, &[x_id, y_id]),
+                (Z_EINVAL, ZEXT_SEND_REFUSED)
+            );
+            z_publisher_drop(z_publisher_move(&mut addressed));
+
+            // A publisher of a session whose policy is off is refused a set.
+            let (mut unaddressed, code) =
+                declare_for(z_session_loan(&*y), "demo/set/off", core::ptr::null());
+            assert_eq!(code, Z_OK);
+            assert_eq!(
+                publisher_put(&unaddressed, &[hub_id]),
+                (ZEXT_ERR_POLICY_OFF, ZEXT_SEND_REFUSED)
+            );
+            z_publisher_drop(z_publisher_move(&mut unaddressed));
 
             for subscriber in &mut subscribers {
                 z_subscriber_drop(z_subscriber_move(subscriber));

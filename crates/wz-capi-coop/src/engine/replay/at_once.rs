@@ -10,6 +10,12 @@
 //! room within the wait of a message that may not be dropped ends. So the peer of a link that
 //! stands was told every row the tables hold that it did not refuse, but for those the replay of
 //! that link has not reached ([`Replay::reaches`]), and a link that comes up is told them all.
+//!
+//! The session's reader, and a callback on it, would wait for the read that makes the room: a
+//! change of the declarations it makes that the link has no room for ends the link at once
+//! instead ([`LinkCauseKind::Resync`]), and the replay of the link dialled next tells the peer
+//! what stands then, so the peer, which forgot every declaration of the link that ended, holds
+//! them again: a change is kept nowhere but in the tables.
 
 use core::cell::Cell;
 use core::ops::Range;
@@ -18,6 +24,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord, FaceWire};
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn, LOOK_US};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::session_tables::DeclaredRow;
 #[cfg(feature = "liveliness")]
@@ -26,8 +33,8 @@ use wz_session_core::session_tables::DeclaredTable;
 use wz_session_core::WhatAmI;
 
 use super::super::{
-    blocking_wait_us, link_sets, sleep_us, tables, CoopLinks, CoopTables, EngineState, LinkTxOf,
-    SinkOf, Timing,
+    blocking_wait_us, link_sets, sleep_us, tables, CoopLinks, CoopTables, EngineState,
+    LinkSessionOf, LinkTxOf, SinkOf, Timing,
 };
 use super::{Delta, Legs, OwedSend, SendTo, TurnEnd};
 
@@ -36,7 +43,8 @@ const FACE: usize = 0;
 
 /// What the link made of a change.
 enum Sent {
-    /// It took it, or the face has no link to take it.
+    /// It took it, or the face has no link to take it, or the link was ended for it, for the
+    /// replay of the next link to tell ([`resynced`]).
     Took,
     /// It refused it, or made no room for it within its wait.
     Refused,
@@ -63,6 +71,33 @@ fn room_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     core.faces.place(FACE)?.face.link.wire()?.room_wait()
 }
 
+/// End the face's link, `wire`, for a change it has no room for where its sender may not wait for
+/// it, the session's reader in its seat: whether it was ended. One thread calls the session, so a
+/// reader in the seat is the sender, or the read whose callback it is, and would wait for the read
+/// that makes the room. A turn of the link's replay, made on the reader too, waits instead: one
+/// that ended its link would end each next one, each owing every row.
+// Cold and out of line: a reader's change with no room is rare, and the send that meets it is the
+// one that every change is sent by.
+#[cold]
+#[inline(never)]
+fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    wire: &LinkSessionOf<C, L>,
+) -> bool {
+    if !core.engine.seat.seated()
+        || !core
+            .faces
+            .place(FACE)
+            .is_some_and(|place| place.face.up.replay.finished())
+    {
+        return false;
+    }
+    wire.actions
+        .note_end_cause(LinkCause::new(LinkCauseKind::Resync, 0));
+    core.engine.transport.links.abort_link(&core.faces, FACE);
+    true
+}
+
 /// Send `change` to the face's link through the hold `tx`, waiting for the link's room as a
 /// message that may not be dropped does, with the hold kept: no one else is held up by it.
 // Out of line: a row's declaration and a retraction are sent by this one body.
@@ -77,7 +112,6 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     };
     let asked = OwedSend {
         delta: change,
-        waits: false,
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
@@ -92,6 +126,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             } else {
                 Sent::Refused
             };
+        }
+        if resynced(core, wire) {
+            return Sent::Took;
         }
         let now_us = core.now_us();
         let config = &core.engine.config;
@@ -191,6 +228,8 @@ pub(super) fn declared<
 
 /// Tell the face's peer `gone`, the retraction of the declaration `row` named, which went, where
 /// `links`, the declaration's, admit the face.
+// Out of line: each operation that takes a row out tells its retraction by this one body.
+#[inline(never)]
 pub(super) fn retracted<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -202,11 +241,12 @@ pub(super) fn retracted<
     gone: &Delta<'_>,
     tx: LinkTxOf<'_, C, L>,
 ) {
-    let told = CoopTables::<Abi>::told_place(row).is_some_and(|at| told_now(core, at))
-        && core
-            .faces
-            .place(FACE)
-            .is_some_and(|place| links.admits(link_sets::face_link(place.row)));
+    // `told_now`, and the face admitted, read off one look at the face's place.
+    let told = core.faces.place(FACE).is_some_and(|place| {
+        place.face.up(place.row).is_some()
+            && CoopTables::<Abi>::told_place(row).is_some_and(|at| place.face.up.replay.reaches(at))
+            && links.admits(link_sets::face_link(place.row))
+    });
     if told {
         // The row went: a retraction the link refuses is told by none.
         let _ = send(core, tx, gone);

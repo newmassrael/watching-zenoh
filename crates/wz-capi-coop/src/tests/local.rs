@@ -12,7 +12,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "key-matching-listener")]
 use wz_capi_port::FilteredPut;
 use wz_capi_port::{EntityRow, FanoutError, FilterPlane, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
@@ -1420,6 +1419,119 @@ fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
             !engine.write_filter_addressed(filter),
             "a filter gone is no one's"
         );
+    });
+}
+
+/// A change of what a write filter's entity sends with is made under one hold of the session
+/// (`Session::change_write_filter`): the plain way it withdraws there is gone for the bare put
+/// after it, the reach it answers moves what the filter counts and is told to its listener, and
+/// each change takes the session once, but for a telling it owes. A filter the session does not hold is
+/// passed over, its change not made. CONTROL: the bare put before the change, its filter lifted,
+/// goes the plain way the row kept. Turned red by a change that takes the session for each of its steps, a plain way
+/// left kept, or a reach not counted.
+#[test]
+fn a_filter_is_changed_under_one_hold_of_the_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/l/h",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/l/h"),
+                    aggregate: false,
+                }),
+                Locality::Any,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = told.clone();
+        engine
+            .declare_filter_matching_listener(
+                filter,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+            )
+            .expect("a session with rows left declares");
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        // Lifted, the filter holds no write back, so a bare put goes as its row's way says.
+        assert!(engine.lift_write_filter(filter), "lifted");
+        let bare = wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
+        assert!(
+            matches!(
+                engine.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(_)
+            ),
+            "CONTROL: the plain way the row keeps"
+        );
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+
+        let before = takes();
+        let answer = engine.change_write_filter(filter, |held| {
+            assert!(!held.addressed(), "declared for no one node");
+            #[cfg(feature = "filter-room")]
+            {
+                assert_eq!(held.room(), None, "none before it is asked");
+                let room = held.keep_room(8).expect("a session with room");
+                assert_eq!(held.room(), Some(room), "kept under the same hold");
+            }
+            held.withdraw_plain();
+            (7, None)
+        });
+        assert_eq!(answer, Some(7));
+        assert_eq!(takes() - before, 1, "one hold for every step");
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", bare),
+            FilteredPut::NotPlain,
+            "withdrawn"
+        );
+
+        // The session's own subscriber opens the filter for every destination.
+        let (_, _heard) = subscribe(&engine, "demo/l/**", Locality::Any);
+        sim.reads_until(&engine, "the listener to be told the match", || {
+            told.lock().unwrap().last() == Some(&true)
+        });
+
+        assert_eq!(
+            engine.change_write_filter(filter, |_| ((), Some(Locality::Remote))),
+            Some(())
+        );
+        assert!(
+            engine.write_filter_active(filter),
+            "for the peers alone, none declares"
+        );
+        sim.reads_until(&engine, "the listener to be told the end", || {
+            told.lock().unwrap().last() == Some(&false)
+        });
+        // A reach that moves no verdict owes no telling: the change and its reach are one hold.
+        let before = takes();
+        assert_eq!(
+            engine.change_write_filter(filter, |_| ((), Some(Locality::Remote))),
+            Some(())
+        );
+        assert_eq!(takes() - before, 1, "the reach under the change's hold");
+
+        engine.undeclare_write_filter(filter);
+        let made = core::cell::Cell::new(false);
+        assert_eq!(
+            engine.change_write_filter(filter, |_| {
+                made.set(true);
+                ((), None)
+            }),
+            None,
+            "a filter gone"
+        );
+        assert!(!made.get(), "its change not made");
     });
 }
 

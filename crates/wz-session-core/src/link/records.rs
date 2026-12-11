@@ -252,6 +252,18 @@ impl<F: CellFlag> TxRegion<F> {
         self.has_room()
     }
 
+    /// Whether `frames` frames as long as the longest would be lent now in `lane`, one after
+    /// another: the room a link promises a sender before the sender sends, which the link holds
+    /// back from every other sender that asks for room until the promise is kept or given back.
+    pub fn has_room_for_frames(&self, frames: usize, lane: TxLane) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            return lanes.has_room_for_frames(frames, lane);
+        }
+        let _ = lane;
+        self.lends() && self.ring.has_room_for_records(frames, self.record_len)
+    }
+
     /// Lend a reservation of the ring for a frame of `want` bytes behind `headroom` bytes the link
     /// writes its head into, held to the longest frame: `None` where there is no storage, the
     /// reservation would hold no byte of frame past the headroom, or the ring has no room for it
@@ -919,6 +931,11 @@ impl<F: CellFlag> LinkTables<F> {
     /// The length of every receive buffer: the largest batch a link of these tables takes.
     pub const fn rx_len(&self) -> usize {
         self.rx.size()
+    }
+
+    /// The links' outbound buffers: what a user other than a link claims one of for a while.
+    pub const fn tx(&self) -> LentByteCells<F> {
+        self.tx
     }
 
     /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.

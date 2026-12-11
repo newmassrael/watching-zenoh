@@ -16,7 +16,7 @@ use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use super::redial_heap::counted;
 use super::sim::{Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
-use crate::look_up::{lookup_place, LookAsk, LookSockets, LookupPort};
+use crate::look_up::{LookAsk, LookSockets, LookupPort};
 use crate::scout_datagram::LookSocket;
 use crate::{CoopConfig, DialFrom, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
@@ -87,14 +87,16 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
     assert_eq!(crate::engine::dial_rows(&config), 1);
 }
 
-/// A region laid out for a session that dials the endpoints its config lists holds no place for
-/// the lookup's sockets, and one laid out for a session that looks its node up holds it: a set of
-/// both admits each config by its own region, the listed one asked first, and the listed region
-/// alone refuses the session that looks up. Turned red by the lookup's place laid out for every
-/// region that holds the ABI's (`HeldPlaces::lookup_of`), or by a listed region that admits a
-/// session that looks up (`admit_shape`).
+/// A region laid out for a session that looks its node up takes no byte more than one laid out for
+/// a session that dials the endpoints its config lists, each look taking a transmit slot; where
+/// the slots are too short for a look, the first alone holds a place for it. A set of both admits
+/// each config by its own region, the listed one asked first, and the listed region alone refuses
+/// the session that looks up. Turned red by a place laid out beside slots that hold a look
+/// (`ArenaPlan::lay_lookup`), by none laid out beside slots too short for one, by a place laid out
+/// for every region that holds the ABI's (`HeldPlaces::lookup_of`), or by a listed region that
+/// admits a session that looks up (`admit_shape`).
 #[test]
-fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {
+fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_holds_it() {
     use crate::arena::{ArenaLimit, ArenaRefused, HeldPlaces, OpenRegions, PlanShape, RegionSet};
 
     let sim = Sim::new(SEED);
@@ -110,18 +112,42 @@ fn only_the_region_of_a_session_that_looks_up_holds_its_sockets_place() {
         ..looked_shape
     };
     assert_eq!(looked_shape, listed_shape.looking_up());
-    let held = HeldPlaces::NONE.with_lookup(lookup_place(&SIM_LOOKUP));
-    let both = SimEngine::open_regions(looked.limits, [Ok(listed_shape), Ok(looked_shape)], held);
-    let set: &OpenRegions = &both;
-    let [Ok(first), Ok(second)] = set.regions() else {
-        panic!("both shapes lay out: {:?}", set.regions());
+    let shapes = || [Ok(listed_shape), Ok(looked_shape)];
+    let slot = crate::arena::ArenaPlan::planned(looked_shape, &looked.limits)
+        .expect("the shape lays out")
+        .slot_bytes();
+    let held_in = |bytes: usize| {
+        let place = core::alloc::Layout::from_size_align(bytes, 1).expect("a layout");
+        HeldPlaces::NONE.with_lookup(place)
     };
-    let first = first.reserved_bytes().expect("the region's bytes");
-    let second = second.reserved_bytes().expect("the region's bytes");
+    // A slot holds a look wherever the slot starts.
+    let held_at_most = slot + 1 - wz_session_core::bounded::ARENA_ALIGN;
+    let held = held_in(held_at_most);
+    let both = SimEngine::open_regions(looked.limits, shapes(), held);
+    let apart = SimEngine::open_regions(looked.limits, shapes(), held_in(held_at_most + 1));
+    let set: &OpenRegions = &both;
+    let apart: &OpenRegions = &apart;
+    let ([Ok(first), Ok(second)], [Ok(first_apart), Ok(second_apart)]) =
+        (set.regions(), apart.regions())
+    else {
+        panic!(
+            "every shape lays out: {:?}, {:?}",
+            set.regions(),
+            apart.regions()
+        );
+    };
+    let reserved =
+        |region: &crate::arena::ShapeRegion| region.reserved_bytes().expect("the region's bytes");
+    assert_eq!(reserved(second), reserved(first), "a slot holds a look");
+    assert_eq!(reserved(first_apart), reserved(first), "no look, no place");
+    // Where the tables take their memory on use the arena holds neither.
+    #[cfg(not(wz_on_use))]
     assert!(
-        second >= first + lookup_place(&SIM_LOOKUP).size(),
-        "{second} B looking up, {first} B dialling what it lists"
+        reserved(second_apart) > reserved(first) + slot,
+        "a look past a slot takes a place of its own"
     );
+    #[cfg(wz_on_use)]
+    assert_eq!(reserved(second_apart), reserved(first));
     let shape_of = |config: &CoopConfig| set.admitted(config).map(|region| *region.shape());
     assert_eq!(shape_of(&listed), Ok(listed_shape));
     assert_eq!(shape_of(&looked), Ok(looked_shape));
@@ -244,11 +270,12 @@ fn a_lost_node_is_looked_up_again_under_the_policy() {
     }
 }
 
-/// A walk that looks its lost node up again, read after read, allocates nothing: the lookup's
-/// socket is opened in the place the open laid out for it, its record and its buffer lie in the
-/// engine, and its window is a value. The CONTROL is the Scouts counted while the allocations are:
-/// the reads looked again. Turned red by a lookup whose state or socket takes memory of the heap as
-/// a look begins or steps.
+/// A walk that looks its lost node up again, read after read, allocates nothing: the look's socket
+/// and its record lie in a transmit slot of the session's links, or in the place the open laid out
+/// where those are too short, and its window is a value. Where the tables take their memory on
+/// use the open took the place. The CONTROL is the Scouts counted while the allocations are: the
+/// reads looked again. Turned red by a lookup whose state or socket takes memory of the heap as a
+/// look begins or steps.
 #[test]
 fn a_walk_that_looks_its_node_up_again_allocates_nothing() {
     let sim = Sim::new(SEED);

@@ -599,6 +599,16 @@ struct Seen {
         feature = "queryable"
     ))]
     interest_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each subscriber's declaration (`true`) and retraction (`false`) named its key on the
+    /// wire, in the order they arrived: its id and the rest after it, `None` for no rest. A
+    /// retraction that names no key is not recorded (the key tests' module reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
     /// The queries the session asked.
     #[cfg(feature = "query")]
     queries: usize,
@@ -1079,6 +1089,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.subscribers.push(subscriber.id);
                                 seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
+                                #[cfg(all(
+                                    feature = "shared-key-ids",
+                                    feature = "listen",
+                                    feature = "query",
+                                    feature = "queryable"
+                                ))]
+                                {
+                                    let (id, rest, _) =
+                                        wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                            &subscriber.keyexpr.body,
+                                        );
+                                    seen.subscriber_wire
+                                        .push((true, id, rest.map(str::to_owned)));
+                                }
                                 #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
                                     wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1110,6 +1134,26 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                                 seen.subscriber_changes.push((false, gone.id));
+                                #[cfg(all(
+                                    feature = "shared-key-ids",
+                                    feature = "listen",
+                                    feature = "query",
+                                    feature = "queryable"
+                                ))]
+                                if let Some((id, rest)) =
+                                    wz_session_core::declare_ext_keyexpr::keyexpr_ext_walked(
+                                        gone.extensions.as_option(),
+                                    )
+                                    .as_ref()
+                                    .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
+                                    .and_then(
+                                        wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
+                                    )
+                                {
+                                    let rest = Some(rest).filter(|rest| !rest.is_empty());
+                                    seen.subscriber_wire
+                                        .push((false, id, rest.map(str::to_owned)));
+                                }
                             }
                             #[cfg(feature = "queryable")]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
@@ -1976,7 +2020,7 @@ fn client_config() -> CoopConfig {
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_interest: false,
+        initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
@@ -6813,6 +6857,15 @@ mod link_sets;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(wz_atomic_tx)]
 mod atomic_tx;
+// A publish to a set of nodes, over the listener's world.
+#[cfg(all(
+    feature = "publish-targets",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod put_targets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(
@@ -6827,6 +6880,8 @@ mod listen;
 mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
+// What a session's close writes of what its links hold, and how long it waits for their room.
+mod close_drain;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
@@ -6859,6 +6914,14 @@ mod on_use;
 // The same session listening on the host, against raw connections of the host's.
 #[cfg(all(wz_on_use, feature = "listen"))]
 mod on_use_listen;
+// Two links to one node that went opposite ways, kept each or tied by zid (`crossing-links`).
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod crossing_links;
 // One face to a node is the link admission's (`link-admission`); without it each link is a face.
 #[cfg(all(
     feature = "link-admission",
@@ -6932,6 +6995,8 @@ mod shared_key_ids;
 ))]
 mod scout_autoconnect;
 mod sim;
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+pub(crate) use sim::beside_a_retry_pause;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

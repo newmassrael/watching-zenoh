@@ -26,7 +26,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
-use wz_app_frame::transfer_endpoint::{Admission, Offer, Outcome};
+use wz_app_frame::transfer_endpoint::Outcome;
 use wz_app_frame::transfer_message::{Class, To};
 use wz_session_core::sentence;
 
@@ -44,7 +44,9 @@ use crate::ffi::{catch, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::link_peer::zext_sample_get_link_peer;
 use crate::option_defaults::{write_defaults, Defaults};
-use crate::publication::{zext_put, zext_put_options_t, zext_send_report_t, ZEXT_SEND_NO_ROUTE};
+use crate::publication::{
+    zext_put, zext_put_options_t, zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_NO_ROUTE,
+};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
@@ -190,8 +192,9 @@ impl Shared {
     }
 
     /// Put `bytes` on the key of `channel`, to `node` where it names one, and say what came of
-    /// it. A put no link took to its node is unreachable; any other the session took, or lost as
-    /// the network loses one, which the protocol's answers and times recover.
+    /// it. A put no link took to its node is unreachable; one dropped for congestion is put later;
+    /// any other the session took, or lost as the network loses one, which the protocol's answers
+    /// and times recover.
     fn put(&self, channel: usize, bytes: &[u8], node: Option<z_id_t>) -> Outcome {
         let Some((_, key)) = self.keys.get(channel) else {
             return Outcome::Unreachable;
@@ -222,10 +225,12 @@ impl Shared {
                 &ext,
             )
         };
-        if code == Z_OK && report.outcome != ZEXT_SEND_NO_ROUTE {
-            Outcome::Sent
-        } else {
-            Outcome::Unreachable
+        match (code, report.outcome) {
+            // Congestion: the same sample is put again, and a receiver that takes none for its
+            // `stall_ms` is given up.
+            (_, ZEXT_SEND_DROPPED) => Outcome::Later,
+            (Z_OK, outcome) if outcome != ZEXT_SEND_NO_ROUTE => Outcome::Sent,
+            _ => Outcome::Unreachable,
         }
     }
 }
@@ -300,15 +305,9 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
         }
         let payload = bytes_arg(data, len);
         channel.shared.with_state(|state, now_ms| {
-            let mut admit = |_: &Offer| Admission::Take;
             // A sample that is no message of the channel is not the endpoint's to answer.
-            let _ = state.endpoint.receive(
-                channel.at,
-                payload,
-                Some(node_of(&peer)),
-                now_ms,
-                &mut admit,
-            );
+            let from = Some(node_of(&peer));
+            let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
         });
     });
 }
@@ -690,6 +689,7 @@ mod tests {
         let options = zext_transfer_endpoint_options_t {
             me,
             piece_bytes: 10,
+            continues: 1,
             ..zext_transfer_endpoint_options_t::default()
         };
         let mut this: zext_owned_transfer_endpoint_t = core::mem::zeroed();

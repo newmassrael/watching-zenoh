@@ -207,6 +207,13 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; "
             "it gates one test (`proto_encode_tests`), which Layer C1cap runs with it on"
         ),
+        # `transfer-endpoint` turns `wz-app-frame`'s feature of that name on for the tests that
+        # read a capture of two transfer endpoints, a feature and not a dev-dependency feature for
+        # the reason `message-payload` gives. It gates that test module and nothing public.
+        "transfer-endpoint": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; "
+            "it gates one test module (`transfer_endpoint_tests`)"
+        ),
         # R2972 — `compression` gated `passive::compression_active`, a public
         # accessor, until that accessor was removed (`compression_active` had no
         # reader once the session-wide answer went). What is left is one
@@ -257,6 +264,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
             # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
             "event-ring",
+            # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
+            # private arms and fields of `link::records` that read them and the impl blocks of
+            # that module's regions that make them.
+            "link-pipeline",
             # Server-layer split, step 7: the three admin features that headed this list
             # left with the admin space; the wz-admin row says the same of them.
             # R2454 — `codec-fragment` LEFT this list, for the same reason
@@ -283,6 +294,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
+            # `room-promises` lends a frame whose room its sender holds a promise of through the
+            # link's lend of promised room: a provided method of a trait in every build
+            # (`BoxedLinkDriver::tx_lend_promised`) and a field of a struct in every build
+            # (`BatchFor::promised`), none an item with a path of its own.
+            "room-promises",
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
             # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
             "limits-zenoh",
@@ -1058,13 +1074,16 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `SessionTables::declare_aggregate_filter`) and variants of enums every build has
                 # (`DeclaredTable::Aggregates`, `ListenerKind::Aggregate`, `EntityAsk::Aggregate`).
                 "declaration-aggregation",
-                # `filter-room` keeps bytes of an ABI's with a write filter's row, and a count of the
-                # matching listeners reserved for it. What it gates in public under a simple cfg is
-                # METHODS (`SessionTables::keep_filter_room`,
-                # `SessionTables::reserve_matching_listeners`, `WriteFilterRow::room`,
-                # `WriteFilterRow::reserved_listeners`, `KeyMaker::room`, `ByteBacking::room`,
+                # `filter-room` keeps bytes of an ABI's with a write filter's row. What it gates in
+                # public under a simple cfg is METHODS (`SessionTables::keep_filter_room`,
+                # `WriteFilterRow::room`, `KeyMaker::room`, `ByteBacking::room`,
                 # `KeySpace::room`); the holder of the bytes is private.
                 "filter-room",
+                # `filter-listeners` keeps a count of the matching listeners reserved for a write
+                # filter's row. What it gates in public under a simple cfg is METHODS
+                # (`SessionTables::reserve_matching_listeners`,
+                # `WriteFilterRow::reserved_listeners`); the count of those taken is private.
+                "filter-listeners",
                 # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
                 # start empty and grow as they are written, a METHOD under a simple cfg; the
                 # rest is the table's private `grows` field and the claim's room.
@@ -1157,6 +1176,14 @@ DEFERRED: dict[str, dict[str, str]] = {
         # (`ProcessRows::serialize_quota_bytes`): every path stays, as `Quota` and its error are
         # in every build.
         "serialize-quota": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
+        ),
+        # `publish-targets` addresses a publish to a set of nodes. What it gates in public is the
+        # field `PublishOptions::target_nodes`, the METHOD `PublishOptions::with_target_nodes` and
+        # the variant `PublishStatement::TargetNodes`: the set's type (`peer_target::TargetNodes`)
+        # and its reader `target_nodes()` are in every build, so every path stays.
+        "publish-targets": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "a variant or a field, with no `module::name` path to import"
         ),

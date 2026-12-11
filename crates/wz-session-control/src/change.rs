@@ -291,6 +291,10 @@ pub enum Change<T, K> {
         /// Its key whole.
         #[cfg(feature = "interest-answer")]
         key: Option<T>,
+        /// Its key whole, which a link that names keys in a form of its own names the retraction
+        /// by, as it named the declaration; carried into every form, unlike `key`.
+        #[cfg(feature = "key-wire-forms")]
+        whole: Option<T>,
     },
 }
 
@@ -378,6 +382,8 @@ impl<T: Copy, K: Copy> Change<T, K> {
                 names,
                 #[cfg(feature = "group")]
                 groups,
+                #[cfg(feature = "key-wire-forms")]
+                whole,
                 ..
             } => {
                 // The key a group is told is had first: the rest a link's retraction names is its
@@ -392,6 +398,16 @@ impl<T: Copy, K: Copy> Change<T, K> {
                 };
                 #[cfg(not(feature = "group"))]
                 let near = None;
+                // The key whole is the key a group is told, read off its copy where there is one;
+                // the rest a link's retraction names is then its tail.
+                #[cfg(feature = "key-wire-forms")]
+                let (whole, near) = match whole {
+                    Some(text) => {
+                        let kept = beside(texts, near, text)?;
+                        (Some(kept), near.or(Some((kept, text))))
+                    }
+                    None => (None, near),
+                };
                 Change::EntityGone {
                     kind,
                     id,
@@ -403,6 +419,8 @@ impl<T: Copy, K: Copy> Change<T, K> {
                     groups,
                     #[cfg(feature = "interest-answer")]
                     key: None,
+                    #[cfg(feature = "key-wire-forms")]
+                    whole,
                 }
             }
         })

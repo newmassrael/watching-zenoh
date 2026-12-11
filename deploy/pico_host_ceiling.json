@@ -1160,6 +1160,11 @@
         "door_bytes": 10944
       }
     },
+    "pico-api-windows-x64-with-publisher-metadata": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-publisher-settings": {
       "target": "budget",
       "verdict": "budget",
@@ -1474,6 +1479,11 @@
         "door_bytes": 10096
       }
     },
+    "pico-api-windows-x86-with-publisher-metadata": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-publisher-settings": {
       "target": "budget",
       "verdict": "budget",
@@ -1710,6 +1720,11 @@
         "door_bytes": 34884
       }
     },
+    "pico-api-windows-x64-with-transfer-endpoint": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-transfer-receiver": {
       "target": "budget",
       "budget": null,
@@ -1805,6 +1820,11 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 30508
       }
+    },
+    "pico-api-windows-x86-with-transfer-endpoint": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-transfer-receiver": {
       "target": "budget",

@@ -12,7 +12,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FilterPlane, FilteredPut, ReplyCallback, SessionApi, SubscriberSink, WireKey};
-use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeyWireForm, SessionPolicy};
@@ -991,6 +991,82 @@ fn a_write_filters_interest_on_a_shared_link_names_the_dictionary_id() {
         let (_, keys) =
             interest_keys_under(&sim, Some(dictionary()), KeyWireForm::Shared, filter_by);
         assert_eq!(keys, [(41, None)]);
+    });
+}
+
+/// How a subscriber's declaration (`true`) and its retraction (`false`) name its key on the wire,
+/// in the order they arrived, from a session opened under `form` (holding `ids`) that declares
+/// it on [`ASKED`] by its own declaration of that key, as a pico ABI does, and then retracts it,
+/// to a stand-in that announces itself a peer. Answers that declaration's id and what the stand-in
+/// recorded.
+fn subscriber_named_under(
+    sim: &Sim,
+    ids: Option<SharedKeyIds>,
+    form: KeyWireForm,
+) -> (ExprId, Vec<(bool, ExprId, Option<String>)>) {
+    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
+    let held = engine
+        .acquire_keyexpr(ASKED)
+        .expect("a session with ids left declares");
+    let declared = held.mapping_id();
+    let row = engine
+        .declare_entity_on_wire(
+            ASKED,
+            WireKey::aliased(declared, None),
+            Some(RetractionKey::declared(declared, "")),
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.reads_until(&engine, "the peer to be declared the subscriber", || {
+        router.seen(|seen| seen.subscribers.len()) == 1
+    });
+    engine.undeclare_entity(row);
+    sim.reads_until(&engine, "the peer to be told the subscriber went", || {
+        router.seen(|seen| seen.undeclared_subscribers.len()) == 1
+    });
+    held.release(&*engine);
+    (declared, router.seen(|seen| seen.subscriber_wire.clone()))
+}
+
+/// A link of the literal form names a subscriber's retraction whole, as it named its declaration:
+/// the id of the session's declaration it was made by names nothing the peer reads as that key.
+/// Turned red by a retraction that names the key as the session does whatever the link's form
+/// (`ControlMsg::send_to`, `SessionLinkActions::retraction_on_link`).
+#[test]
+fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, wire) = subscriber_named_under(&sim, None, KeyWireForm::Literal);
+        let whole = Some(ASKED.to_owned());
+        assert_eq!(wire, [(true, 0, whole.clone()), (false, 0, whole)]);
+    });
+}
+
+/// A link of the shared form names a subscriber's retraction by the dictionary's id, as it named
+/// its declaration: the session's declaration of the key was withheld from the peer, which holds
+/// the dictionary, so its id names no key there. Turned red as the literal link's test is.
+#[test]
+fn a_subscribers_retraction_on_a_shared_link_names_the_dictionary_id() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_, wire) = subscriber_named_under(&sim, Some(dictionary()), KeyWireForm::Shared);
+        assert_eq!(wire, [(true, 41, None), (false, 41, None)]);
+    });
+}
+
+/// The CONTROL: upstream's form names a subscriber's declaration and its retraction alike by the
+/// session's own declaration of the key.
+#[test]
+fn a_subscribers_retraction_on_a_declared_link_names_the_declaration() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (declared, wire) = subscriber_named_under(&sim, None, KeyWireForm::Declared);
+        assert_eq!(wire, [(true, declared, None), (false, declared, None)]);
     });
 }
 

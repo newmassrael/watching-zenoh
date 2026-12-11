@@ -159,6 +159,9 @@ pub struct Cut {
     pub total: Option<u64>,
     /// How many bytes its first piece has, where that one was seen.
     pub first: Option<u64>,
+    /// Where a piece that says no place of its own starts, for a protocol whose pieces stand in
+    /// the order they arrive: the bytes of the message that arrived before it.
+    pub next: Option<u64>,
 }
 
 impl Cut {
@@ -189,10 +192,11 @@ impl Cut {
             (Some(PieceSize::First), _) => self.first,
             (None, _) => None,
         };
-        let offset = match (message.role(Role::Offset), index, size) {
-            (Some(offset), _, _) => Some(offset),
-            (None, Some(index), Some(size)) => index.checked_mul(size),
-            (None, _, _) => return Err(NoPlace::FirstPieceMissing),
+        let offset = match (message.role(Role::Offset), index, size, self.next) {
+            (Some(offset), _, _, _) => Some(offset),
+            (None, Some(index), Some(size), _) => index.checked_mul(size),
+            (None, None, _, Some(next)) => Some(next),
+            (None, _, _, _) => return Err(NoPlace::FirstPieceMissing),
         };
         let (Some(offset), Some(end)) = (offset, offset.and_then(|at| at.checked_add(length)))
         else {

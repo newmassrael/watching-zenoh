@@ -18,6 +18,8 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
+#[cfg(wz_room_promises)]
+use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
     TxQueueShape, TxSlot,
@@ -374,11 +376,64 @@ impl<
         }
     }
 
+    // A stream promises the room its ring holds, and holds it from every other sender until the
+    // permit drops; a datagram socket takes each datagram whole at its send, a driver with no
+    // queue, whose promise is the trivial one. Each of the three is forwarded, or the trait's
+    // defaults answer the body with the trivial promise.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn try_reserve_room(&self, priority: Priority) -> Option<RoomPermit> {
+        match self {
+            LinkBody::Datagram(_) => Some(RoomPermit::trivial()),
+            LinkBody::Stream(flow) => {
+                flow.try_reserve_rooms_for(Reliability::Reliable, priority, 1)
+            }
+            LinkBody::Added(link) => link.try_reserve_room(priority),
+        }
+    }
+
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn try_reserve_room_for(&self, class: Reliability, priority: Priority) -> Option<RoomPermit> {
+        match self {
+            LinkBody::Datagram(_) => Some(RoomPermit::trivial()),
+            LinkBody::Stream(flow) => flow.try_reserve_rooms_for(class, priority, 1),
+            LinkBody::Added(link) => link.try_reserve_room_for(class, priority),
+        }
+    }
+
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn try_reserve_rooms_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        frames: usize,
+    ) -> Option<RoomPermit> {
+        match self {
+            LinkBody::Datagram(_) => Some(RoomPermit::trivial()),
+            LinkBody::Stream(flow) => flow.try_reserve_rooms_for(class, priority, frames),
+            LinkBody::Added(link) => link.try_reserve_rooms_for(class, priority, frames),
+        }
+    }
+
     // The slot and its memory in one answer of the variant's region: the parts the trait derives
     // it from by default are not asked of the body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
         on_flow!(self, flow => flow.tx_lend(want, priority))
+    }
+
+    // A stream lends its promise's frame the room the promise holds, which its plain lend keeps
+    // back; a datagram socket holds no room back, and lends as it always does.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        match self {
+            LinkBody::Datagram(flow) => flow.tx_lend(want, priority),
+            LinkBody::Stream(flow) => flow.tx_lend_promised(want, priority),
+            LinkBody::Added(link) => link.tx_lend_promised(want, priority),
+        }
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]

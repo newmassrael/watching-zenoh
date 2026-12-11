@@ -333,6 +333,10 @@ pub(crate) enum UnderCoreLock {}
 // read is the program's one thread. The session's runtime is reached under the lock the same way (the runtime's `single-context`, which a host build
 // selects): it and its local set are the engine's state's.
 unsafe impl ConfinedOwner for UnderCoreLock {
+    // Where one thread runs the dial role's one link, nothing runs beside a send: the link waits
+    // for its room in place, within the message's deadline, as zenoh-pico's send waits in its
+    // socket's write (`Session::on_dial_unheld`).
+    const LINKS_WAIT_FOR_ROOM: bool = cfg!(wz_one_link);
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = OneHolderPlace;

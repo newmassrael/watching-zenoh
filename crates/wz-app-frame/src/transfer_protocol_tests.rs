@@ -9,8 +9,8 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, Class, IdCount, Message, NoMessage, PieceSize,
-    Role, To, TransferProtocol,
+    name_of, read, role_cell, value_called, write, AbortReason, Class, IdCount, Message, NoMessage,
+    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -92,7 +92,7 @@ fn a_protocol_is_read_whole() {
         ]
     );
     assert_eq!(full.piece_size(), Some(PieceSize::First));
-    assert!(full.is_strict());
+    assert_eq!(full.order(), PieceOrder::Strict);
     assert_eq!(full.id_count(), Some(IdCount { lsb: 0, width: 40 }));
     assert_eq!(value_called(full.results(), "busy"), Some(30));
     assert_eq!(name_of(full.results(), 40), Some("no_room"));
@@ -215,7 +215,7 @@ fn unlike_protocols_are_one_language() {
                 {"id":"number","total":"size","offset":"at"}}}}},
             "total_max":4096}}"#,
     );
-    assert_eq!((alone.piece_size(), alone.is_strict()), (None, false));
+    assert_eq!((alone.piece_size(), alone.order()), (None, PieceOrder::Any));
     assert_eq!(alone.id_count(), Some(IdCount { lsb: 0, width: 8 }));
     let bytes = written(&alone, Class::Piece, &[(Role::Id, 7), (Role::Total, 9)]);
     assert_eq!(bytes, [0xA5, 0xC3, 7, 9, 0, 0, 0, 0, 0]);
@@ -273,16 +273,17 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(plan.class(Class::AbortAnswer), None);
     let piece = plan.class(Class::Piece).expect("a piece");
     assert_eq!((piece.channel, piece.to), (2, To::Node));
+    let said = OfferResult::ALL.map(|result| plan.result(result));
+    let wanted = [Some(20), Some(40), Some(30), None, None, None, None];
+    assert_eq!(said, wanted);
+    assert_eq!(plan.result_of(40), Some(OfferResult::NoRoom));
+    assert_eq!(plan.result_of(41), None);
     assert_eq!(
-        (plan.accepted, plan.busy, plan.refused),
-        (Some(20), Some(30), Some(40))
-    );
-    assert_eq!(
-        (plan.broken, plan.lease),
-        (None, None),
+        AbortReason::ALL.map(|reason| plan.reason(reason)),
+        [None; 3],
         "its reasons are called otherwise"
     );
-    assert_eq!((plan.strict, plan.total_max), (true, 65536));
+    assert_eq!((plan.order, plan.total_max), (PieceOrder::Strict, 65536));
 
     let given = [(Role::Id, 5), (Role::Sender, 9), (Role::Receiver, 4)];
     for (class, row) in Class::ALL.iter().zip(plan.classes) {
@@ -305,8 +306,32 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     let text = text.replace(r#""late":1"#, r#""broken":8,"lease":9"#);
     let bare = protocol(&text);
     let plan = bare.plan();
-    assert_eq!((plan.busy, plan.refused), (Some(30), None));
-    assert_eq!((plan.broken, plan.lease), (Some(8), Some(9)));
+    let said = OfferResult::ALL.map(|result| plan.result(result));
+    assert_eq!(said, [Some(20), None, Some(30), None, None, None, None]);
+    let said = AbortReason::ALL.map(|reason| plan.reason(reason));
+    assert_eq!(said, [Some(8), Some(9), None]);
+    assert_eq!(AbortReason::of_word("lease"), Some(AbortReason::Lease));
+    assert_eq!(AbortReason::of_word("late"), None, "a sender's own reason");
+}
+
+/// A result is a word of the one table, each named once; any other word is refused where it
+/// stands. Turned red by `read_results` in `transfer_protocol.rs` letting a word through.
+#[test]
+fn the_results_of_an_answer_are_the_words_of_one_table() {
+    let every = r#","no_room":40,"unsupported":41,"invalid_size":42,"invalid_parameter":43,
+        "not_held":44"#;
+    let all = protocol(&but(r#","no_room":40"#, every));
+    let plan = all.plan();
+    for (n, result) in OfferResult::ALL.into_iter().enumerate() {
+        let value = plan.result(result).expect("named");
+        assert_eq!(plan.result_of(value), Some(result), "{}", result.word());
+        assert_eq!(OfferResult::of_word(result.word()), Some(result));
+        assert_eq!(OfferResult::ALL[n], result);
+    }
+    assert_eq!(OfferResult::of_word("refused"), None);
+    let (path, reason) = refused(&but(r#""no_room":40"#, r#""refused":40"#));
+    assert_eq!(path, "/transfer/results/refused");
+    assert!(reason.contains("is not a result of an answer"), "{reason}");
 }
 
 /// Where a piece stands, by what is known of its message.
@@ -331,6 +356,7 @@ fn a_piece_stands_where_its_numbers_say() {
         total_max: 100,
         total: None,
         first: None,
+        next: None,
     };
     let seen = Cut {
         first: Some(10),
@@ -367,7 +393,7 @@ fn a_piece_stands_where_its_numbers_say() {
 #[test]
 fn a_protocol_is_refused_at_its_place() {
     let offer = "/transfer/channels/open/classes/offer";
-    let cases: [(String, &str, &str); 23] = [
+    let cases: [(String, &str, &str); 25] = [
         (
             but(r#""when":{"kind":9},"roles":{"id":"id","sender":"by","receiver":"for",
                 "result""#, r#""when":{"kind":8},"roles":{"id":"id","sender":"by","receiver":"for",
@@ -454,6 +480,17 @@ fn a_protocol_is_refused_at_its_place() {
             but(r#""pieces":{"size":"first","order":"strict"},"#, ""),
             "/transfer",
             "a piece that says its `index` needs `pieces.size`, the bytes of the pieces before it",
+        ),
+        (
+            but(r#""order":"strict""#, r#""order":"later""#),
+            "/transfer/pieces/order",
+            "`later` is not an order of pieces: write \"any\", \"strict\" or \"arrival\"",
+        ),
+        (
+            but(r#""order":"strict""#, r#""order":"arrival""#),
+            "/transfer/pieces/order",
+            "a piece in `arrival` order stands after the ones before it: its `piece` states no \
+             `index` and no `offset`",
         ),
         (
             but(r#""size":"first","order":"strict""#, r#""size":0"#),
@@ -558,12 +595,11 @@ fn a_protocol_states_its_version_and_keys() {
     assert_eq!((stated.version(), stated.total_max()), (Some(3), 67108864));
     let plan = stated.plan();
     assert_eq!(plan.version, Some(3));
-    assert_eq!((plan.other_version, plan.gone), (Some(4), Some(5)));
+    assert_eq!(plan.reason(AbortReason::Gone), Some(5));
     assert!(plan.tells_apart(Role::Key) && plan.tells_apart(Role::Version));
     assert!(!plan.tells_apart(Role::Target) && !plan.tells_apart(Role::Id));
     let partly = protocol(&with(one, r#","version":3"#));
     assert!(!partly.plan().tells_apart(Role::Key), "an end says no key");
-    assert_eq!(partly.plan().other_version, None);
 
     let cases = [
         (
@@ -588,5 +624,88 @@ fn a_protocol_states_its_version_and_keys() {
     ];
     for (text, path, reason) in cases {
         assert_eq!(refused(&text), (path.to_string(), reason.to_string()));
+    }
+}
+
+/// Pieces in arrival order say no place: each stands right after the bytes that came before it,
+/// and a protocol that would place them otherwise as well is refused.
+#[test]
+fn pieces_in_arrival_order_say_no_place() {
+    let with = |roles: &str, pieces: &str| {
+        format!(
+            r#"{{"name":"a","transfer":{{"layouts":{{"p":{{"record":[{{"name":"id","bytes":1}},
+                {{"name":"at","bytes":2}},{{"name":"n","bytes":2}}]}}}},
+                "channels":{{"all":{{"layout":"p","classes":{{"piece":{{"roles":{roles}}}}}}}}},
+                "pieces":{pieces},"total_max":64}}}}"#
+        )
+    };
+    let arriving = protocol(&with(
+        r#"{"id":"id","total":"n"}"#,
+        r#"{"order":"arrival"}"#,
+    ));
+    assert_eq!(arriving.order(), PieceOrder::Arrival);
+    assert_eq!(arriving.piece_size(), None);
+    assert_eq!(arriving.plan().order, PieceOrder::Arrival);
+    assert_eq!(PieceOrder::Arrival.word(), "arrival");
+
+    let cases = [
+        (
+            with(
+                r#"{"id":"id","total":"n"}"#,
+                r#"{"order":"arrival","size":4}"#,
+            ),
+            "/transfer/pieces/size",
+            "`size` scales the `index` of a piece, and this protocol's stand in the order they \
+             arrive",
+        ),
+        (
+            with(
+                r#"{"id":"id","offset":"at","total":"n"}"#,
+                r#"{"order":"arrival"}"#,
+            ),
+            "/transfer/pieces/order",
+            "a piece in `arrival` order stands after the ones before it: its `piece` states no \
+             `index` and no `offset`",
+        ),
+        (
+            with(r#"{"id":"id","total":"n"}"#, r#"{"order":"any"}"#),
+            "/transfer/channels",
+            "`piece` states either its `index` or its `offset`: that is what places it",
+        ),
+    ];
+    for (text, path, reason) in cases {
+        assert_eq!(refused(&text), (path.to_string(), reason.to_string()));
+    }
+
+    // Where a piece stands is what arrived before it, and it may not pass the message's end.
+    let piece = |length: usize| {
+        let mut bytes = written(&arriving, Class::Piece, &[(Role::Id, 1), (Role::Total, 15)]);
+        bytes.resize(bytes.len() + length, 7);
+        bytes
+    };
+    let after = |next: Option<u64>, total: Option<u64>| Cut {
+        piece_size: None,
+        total_max: 64,
+        total,
+        first: None,
+        next,
+    };
+    for (cut, length, wanted) in [
+        (after(Some(0), None), 5, Ok(0)),
+        (after(Some(12), None), 5, Ok(12)),
+        (after(Some(10), Some(15)), 5, Ok(10)),
+        (after(Some(12), Some(15)), 5, Err(NoPlace::PastTotal)),
+        (after(Some(62), None), 5, Err(NoPlace::TotalPastMax)),
+        (after(None, None), 5, Err(NoPlace::FirstPieceMissing)),
+    ] {
+        let bytes = piece(length);
+        let read_back = message(&arriving, "all", &bytes).expect("a piece");
+        assert_eq!(
+            cut.place(&read_back),
+            wanted,
+            "{:?} {:?}",
+            cut.next,
+            cut.total
+        );
     }
 }

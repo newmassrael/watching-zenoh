@@ -7635,6 +7635,14 @@ mod tests {
     // the boundary: what a row says is held in `wz-capture`.
     mod transfers;
 
+    /// How `document` opens: `{` and its envelope, at the revision its history
+    /// names newest. The revision a consumer branches on is pinned as a literal
+    /// by the C consumer (`tests/c_abi_consumer.c`), the consumer these doors
+    /// are written for; a second literal here would pin nothing that one does not.
+    fn opening(document: &str) -> String {
+        format!("{{{}", wz_capture::doc_revision::envelope(document))
+    }
+
     // The decryption pass through the doors: the keyed file doors, a capture's
     // own Decryption Secrets Blocks, a key log handed to an open handle, and no
     // key byte in anything a door writes. The pass itself is held in
@@ -10876,7 +10884,8 @@ mod tests {
         // nanosecond and `iface` of the row's packet: nothing here either.
         assert_eq!(
             verdict,
-            "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":true,\
+            opening(wz_capture::doc_revision::SELECTOR_DIAGNOSE)
+                + ",\"ok\":true,\
              \"tokens\":[{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},\
              {\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},\
              {\"start\":7,\"end\":14,\"kind\":\"word\",\"role\":\"value\"}]}"
@@ -10896,7 +10905,7 @@ mod tests {
         unsafe { wz_dissect_string_free(out) };
         assert!(
             verdict.starts_with(
-                "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":false,\"at\":"
+                &(opening(wz_capture::doc_revision::SELECTOR_DIAGNOSE) + ",\"ok\":false,\"at\":")
             ),
             "the verdict must carry a position: {verdict}"
         );
@@ -11715,22 +11724,11 @@ mod tests {
         // R2100 (open-debt item 509) — every document now opens with its
         // revision, so the OPENING this asserts is the envelope; the
         // link-types line is what follows it.
-        // R2114 (open-debt item 237) — revision 2, because the document grew
-        // `payload_field_types`. Asserted as the literal it is: the number is
-        // the contract a consumer branches on, so a test that accepted "some
-        // revision" would let the shape move without anyone announcing it.
-        // R2175 (open-debt item 552) — revision 3, because it grew
-        // `value_families`: which keys carry a closed vocabulary, and what it
-        // is. The literal moves with it, on the same reasoning.
-        // R2184 (open-debt item 556) — revision 4, because those rows grew
-        // `carries`: which keys arrive beside each word.
-        // Revision 5, because it grew `payload_formats`: which payload formats
-        // this build decodes without a declared layout.
-        // Revision 6, because the function list took the key `functions` and its
-        // old key retires.
+        // The number a consumer branches on is the C consumer's literal, with
+        // why each revision moved beside it; see [`opening`].
         assert!(
             doc.starts_with(
-                "{\"document\":{\"name\":\"readable_surfaces\",\"revision\":6},\"link_types\":\""
+                &(opening(wz_capture::doc_revision::READABLE_SURFACES) + ",\"link_types\":\"")
             ),
             "the document is one JSON object opening with its revision: {doc}"
         );
@@ -16224,11 +16222,11 @@ mod tests {
     #[test]
     fn the_declaration_diagnostic_names_the_line_and_needs_no_capture() {
         // R2100 (open-debt item 509) — the verdict opens with its own revision.
-        const HEAD: &str = "{\"document\":{\"name\":\"declarations_diagnose\",\"revision\":6}";
+        let head = opening(wz_capture::doc_revision::DECLARATIONS_DIAGNOSE);
         assert_eq!(
             call_declarations_diagnose("demo/**=protobuf\ndemo/**:1=temperature"),
             format!(
-                "{HEAD},\"ok\":true,\"installed\":2,\"lines\":[\
+                "{head},\"ok\":true,\"installed\":2,\"lines\":[\
                  {{\"line\":0,\"kind\":\"format_rule\",\"pattern\":\"demo/**\",\"rule_index\":0}},\
                  {{\"line\":1,\"kind\":\"field_name\",\"pattern\":\"demo/**\"}}]}}"
             )
@@ -16241,7 +16239,7 @@ mod tests {
         let verdict = call_declarations_diagnose("demo/**=protobuf\nnot a declaration");
         assert!(
             verdict.starts_with(&format!(
-                "{HEAD},\"ok\":false,\"line\":1,\"text\":\"not a declaration\""
+                "{head},\"ok\":false,\"line\":1,\"text\":\"not a declaration\""
             )),
             "the verdict must point at the offending line and quote it: {verdict}"
         );
@@ -16270,15 +16268,15 @@ mod tests {
     /// header says it is.
     #[test]
     fn the_key_expression_door_judges_one_pattern_and_names_the_place() {
-        const HEAD: &str = "{\"document\":{\"name\":\"keyexpr_diagnose\",\"revision\":1}";
+        let head = opening(wz_capture::doc_revision::KEYEXPR_DIAGNOSE);
         assert_eq!(
             call_keyexpr_diagnose("demo/**"),
-            format!("{HEAD},\"ok\":true}}")
+            format!("{head},\"ok\":true}}")
         );
         assert_eq!(
             call_keyexpr_diagnose("demo//pose"),
             format!(
-                "{HEAD},\"ok\":false,\"chunk\":1,\"offset\":5,\"reason\":\"empty_chunk\",\
+                "{head},\"ok\":false,\"chunk\":1,\"offset\":5,\"reason\":\"empty_chunk\",\
                  \"message\":\"chunk 1, byte 5: empty chunk: `//`, a leading `/` and a \
                  trailing `/` are not allowed\"}}"
             )
@@ -17355,7 +17353,9 @@ mod tests {
             "the three requests are open: {first}"
         );
         assert!(
-            first.contains("\"name\":\"selection_since\",\"revision\":7}"),
+            first.contains(&wz_capture::doc_revision::envelope(
+                wz_capture::doc_revision::SELECTION_SINCE
+            )),
             "{first}"
         );
         let cursor = through_seq_of(&first);

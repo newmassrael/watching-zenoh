@@ -13,7 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_app_frame::transfer_endpoint::{
-    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Storage,
+    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Refusal,
+    Storage,
 };
 
 use crate::payload::formats::{FormatMap, TransferBinding};
@@ -90,8 +91,13 @@ struct Loopback {
 
 impl Loopback {
     fn new() -> Self {
+        Self::of(PROTOCOL)
+    }
+
+    /// The link of the endpoints of `protocol`, a protocol called `asked` of two channels.
+    fn of(protocol: &str) -> Self {
         let declarations = alloc::format!(
-            "#asked={PROTOCOL}\n#keys-x={KEYS}\n{CONTROL}=asked@control\n{PIECES}=asked@pieces"
+            "#asked={protocol}\n#keys-x={KEYS}\n{CONTROL}=asked@control\n{PIECES}=asked@pieces"
         );
         let mut map = FormatMap::new();
         map.declare_all(&declarations).expect("declared");
@@ -113,9 +119,12 @@ impl Loopback {
                 places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
                 room: vec![0; places * 200].leak(),
             };
+            // The program judges what is offered, as `admissions` says.
             let options = Options {
                 me: number,
                 piece_bytes: 10,
+                decides: true,
+                continues: true,
                 ..Options::default()
             };
             Peer {
@@ -173,19 +182,12 @@ impl Loopback {
         assert_eq!(told.fault, None, "{:?}", told.class);
         let from = Some(node(self.peers[at].number));
         let Peer {
-            number,
-            endpoint,
-            admissions,
-            ..
+            number, endpoint, ..
         } = &mut self.peers[1 - at];
         if to.is_some_and(|to| to != node(*number)) {
             return true;
         }
-        let mut admit = |_: &Offer| match admissions.is_empty() {
-            true => Admission::Take,
-            false => admissions.remove(0),
-        };
-        let read = endpoint.receive(channel, &bytes, from, self.now, &mut admit);
+        let read = endpoint.receive(channel, &bytes, from, self.now);
         assert_eq!(read, Ok(()));
         true
     }
@@ -194,6 +196,16 @@ impl Loopback {
     fn listen(&mut self) {
         for peer in &mut self.peers {
             while let Some(event) = peer.endpoint.next_event() {
+                if let Event::Offered {
+                    place, asks: true, ..
+                } = event
+                {
+                    let admission = match peer.admissions.is_empty() {
+                        true => Admission::Take,
+                        false => peer.admissions.remove(0),
+                    };
+                    assert!(peer.endpoint.admit(place, admission, self.now));
+                }
                 if let Event::Received { place, .. } = event {
                     let bytes = peer.endpoint.whole(place).expect("a message");
                     peer.received.push(bytes.to_vec());
@@ -252,6 +264,7 @@ impl Loopback {
                 receiver: 2,
                 end,
                 result,
+                ..
             } if of == message => Some((end, result)),
             _ => None,
         });
@@ -325,10 +338,39 @@ fn a_message_received_and_released_is_one_transfer_released() {
     assert!(receiver.abort.is_none() && transfer.abort.is_none());
 }
 
+/// The protocol's pieces stand in the order they arrive, and say no place of their own.
+fn arriving() -> String {
+    let in_turn = PROTOCOL.replace(r#""index":"at","last":"end""#, "");
+    let in_turn = in_turn.replace(r#""id":"id",}"#, r#""id":"id"}"#);
+    in_turn.replace(
+        r#""pieces":{"size":"first","order":"strict"}"#,
+        r#""pieces":{"order":"arrival"}"#,
+    )
+}
+
+#[test]
+fn pieces_in_arrival_order_are_one_transfer_joined_as_they_came() {
+    let mut link = Loopback::of(&arriving());
+    let message = link.send(45);
+    link.run(10_000);
+    assert_eq!(link.peers[1].received, [whole(45)]);
+    assert_eq!(link.ended(message).0, End::Released);
+    let offers = link.offers();
+    assert_eq!(offers.len(), 1);
+    let transfer = link.transfer();
+    agrees(transfer, &offers[0]);
+    assert_eq!(transfer.state(), State::Released);
+    assert_eq!((transfer.pieces.seen, transfer.pieces.bytes), (5, 45));
+    assert_eq!((transfer.pieces.repeated, transfer.pieces.faulty), (0, 0));
+    let made = transfer.whole.as_ref().expect("the message");
+    assert_eq!(made.bytes, 45);
+    assert_eq!(made.key, Ok(String::from("demo/pose")));
+}
+
 #[test]
 fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Busy];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::Busy)];
     let message = link.send(30);
     link.run(10_000);
     assert_eq!(link.peers[1].received, [whole(30)]);
@@ -350,7 +392,7 @@ fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
 #[test]
 fn a_message_refused_is_a_transfer_refused_and_never_moved() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Refuse];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
     let message = link.send(30);
     link.run(10_000);
     assert!(link.peers[1].received.is_empty());

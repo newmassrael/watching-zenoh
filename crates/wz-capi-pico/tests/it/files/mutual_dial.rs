@@ -1,29 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A node that restarts while its old dialler still redials it ends with ONE transport on each
-//! side, the other node's, and what each puts reaches the other.
+//! A node that restarts and dials the peer that had dialled it ends with ONE transport on each
+//! side, opened by the restarted node's dial, and what each puts reaches the other.
 //!
-//! A pico config carrying `listen` and `connect` opens a session that is both. Session `a` listens
-//! and dials `b`, a plain listener; `b` goes away and `a`'s dial role redials its endpoint every
-//! second, as pico does while a reopen fails. `b` then comes back, a node of a new zid on the same
-//! port, and dials `a` in the same breath. The two ends are now each other's dialler: the link
-//! `b` opens and the link `a`'s redial opens go between one pair of nodes, and a session holds one
-//! face for each remote zid (`docs/capi-pico-on-coop-engine.md`, step L5). It must close one and
-//! keep the other, and both ends must keep the SAME one, or each closes the link the other kept
-//! and the pair is left with none. The engine's own test (`wz-capi-coop`, `tests::one_face`) runs
-//! that race with the engine against itself; this reaches it through the exported `z_*` symbols,
-//! as two C programs would, whichever engine the build selects.
+//! A pico config carrying `listen` and `connect` opens a session that is a peer. Session `a`
+//! listens and dials `b`, a plain listener; `b` goes, and `a`, a peer, dials the lost node no
+//! more: zenoh-pico's lease task only drops a peer it lost
+//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`), and the task that reopens every
+//! second is the client's alone (`f._fut_fn = _z_client_reopen_task_fn;`). A node that listens on
+//! `b`'s port meanwhile is reached by nothing, which the test reads before going on. `b` then
+//! comes back, a node of a new zid on the same port, and dials `a`: that dial is the one link
+//! between the pair, and each lists the other as its one transport.
 //!
 //! Two sessions cannot be opened at one moment to dial each other: a `z_open` that dials a port
 //! nothing listens on yet fails, one attempt, as pico's does, and whichever opens first dials a
-//! port the other has not bound. The restart is how this ABI reaches the race at all.
+//! port the other has not bound. The restart is how this ABI reaches a pair whose first dialler
+//! is the other node.
 //!
-//! The listing is read twice, with a pause longer than the redial period, because a pair that
-//! closed both links reads none, and one that closed them late reads one first and none after.
-//! What the ABI cannot show is whether the redial reached the new node before the pause ended: a
-//! link refused at its admission leaves no event. The result is what is held: one transport on each
-//! side, naming the other node, however the two links went.
+//! The listing is read twice, with a pause between, because a pair that closed its link late
+//! reads one first and none after.
 
 // Two sessions that each listen and each dial the other: one transport apiece, whichever engine.
 #![cfg(feature = "link-tcp")]
@@ -245,22 +242,20 @@ mod restart {
         panic!("timed out waiting for {what}");
     }
 
-    /// `a` listens and dials `b`; `b` goes and a node of a new zid takes its port and dials `a`. The
-    /// pair keeps one transport on each side, and the link carries what each puts. The pause after the
-    /// restart is longer than the redial period (a second), so `a`'s redial has had its turn.
+    /// `a` listens and dials `b`; `b` goes, a listener on its port is reached by no redial of
+    /// `a`'s, and a node of a new zid takes the port and dials `a`. The pair keeps the one
+    /// transport that dial opened on each side, and the link carries what each puts.
     ///
-    /// The cooperative engine keeps one link per node only with `link-admission`; without it each
-    /// link is a face of its own, as each is a peer of its own in zenoh-pico, and the pair holds two.
-    /// The tokio engine admits its links whatever is named.
+    /// Built only where the cooperative engine admits its links (`link-admission`), the form this
+    /// test is held in.
     #[test]
-    fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
+    fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
         let _program = crate::programs::admit();
-        // The zids are stated, so which of the two is the lower one is the round's and not a draw: the
-        // restarted node's is lower than `a`'s on the even rounds and higher on the odd ones, which
-        // is the rule's two arms (a link refused, a held link replaced) on each engine, four rounds
-        // each.
+        // The zids are stated: the restarted node's is lower than `a`'s on the even rounds and
+        // higher on the odd ones, so the one link is admitted whichever end holds the lower zid.
         const A: &CStr = c"80000000-0000-0000-0000-000000000001";
         const B: &CStr = c"40000000-0000-0000-0000-000000000002";
+        const B_QUIET: &CStr = c"20000000-0000-0000-0000-000000000004";
         const B_AGAIN_LOWER: &CStr = c"10000000-0000-0000-0000-000000000003";
         const B_AGAIN_HIGHER: &CStr = c"f0000000-0000-0000-0000-000000000003";
         for round in 0..8 {
@@ -288,9 +283,17 @@ mod restart {
                     transports(&a) == [b_zid]
                 });
 
-                // The node goes. `a` is left with its dial role redialling a port nobody holds.
+                // The node goes, and `a`, a peer, dials it no more: a node listening on its port
+                // for longer than a client's reopen period (a second) is reached by nothing.
                 close_session(&mut b);
                 eventually("a to see the node go", || transports(&a).is_empty());
+                let mut b_quiet = open(b_port, None, B_QUIET);
+                std::thread::sleep(Duration::from_millis(1500));
+                assert!(
+                    transports(&b_quiet).is_empty() && transports(&a).is_empty(),
+                    "round {round}: a peer dialled the node it lost again"
+                );
+                close_session(&mut b_quiet);
 
                 // A node of a new zid takes the port and dials `a` at once.
                 let mut b_again = open(b_port, Some(a_port), b_again_text);

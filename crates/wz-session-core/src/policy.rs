@@ -736,6 +736,11 @@ mod tests {
             Some("fin")
         );
         assert_eq!(original_default("link-refusal", Original::Zenoh), None);
+        assert_eq!(
+            original_default("crossing-links", Original::ZenohPico),
+            Some("keep-each")
+        );
+        assert_eq!(original_default("crossing-links", Original::Zenoh), None);
         assert_eq!(original_default("link-refusal", Original::ZenohC), None);
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
@@ -854,6 +859,9 @@ mod tests {
             build
                 .select_handshake_sieve(own_or_build(original, HandshakeSieve::STATED))
                 .expect("inside the domain");
+            build
+                .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -888,6 +896,7 @@ mod tests {
                     "reply-err-key",
                     "link-refusal",
                     "handshake-sieve",
+                    "crossing-links",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",

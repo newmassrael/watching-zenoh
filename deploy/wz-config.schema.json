@@ -368,6 +368,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "crossing-links": {
+              "description": "What a session whose links ask no admission makes of two links to one node that went opposite ways, the two nodes having dialled each other at once.",
+              "enum": [
+                "tie-by-zid",
+                "keep-each"
+              ],
+              "default": "tie-by-zid",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "query-unanswerable-final": {
               "description": "How a node answers a query from a peer that it cannot run at all because the query's key names an id the peer never declared to this node.",
               "enum": [

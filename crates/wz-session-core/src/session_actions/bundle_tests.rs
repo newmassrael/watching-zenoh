@@ -466,6 +466,25 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
+/// (`TxQueueConf::tells_its_end`): zenoh's with `true`, zenoh-pico's with `false`.
+#[cfg(feature = "codec-close")]
+fn bundle_telling_its_end(
+    tells: bool,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.tx_queue.tells_its_end = tells;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
 /// [`bundle`] over a link that reads the handshake's region extensions where `reads` says so
 /// (`LinkRxConf::handshake_regions`): zenoh's link with `true`, pico's under the
 /// `handshake-regions` policy off with `false`.
@@ -1602,6 +1621,41 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
         1,
         "a told link is told nothing again"
     );
+    assert_eq!(
+        link.closed.load(Ordering::SeqCst),
+        1,
+        "the end drains the link"
+    );
+}
+
+/// A link whose session says nothing at its end (`TxQueueConf::tells_its_end`) is handed no
+/// Close when it is told it ends, nor by the end that drains it after, and its send gate closes
+/// all the same, so no data frame opens on it behind the end. The CONTROL is a link left as it
+/// starts, which is handed its Close. Turned red by a tell that hands a Close whatever its
+/// session says (`SessionLinkActions::tell_link_end`), or one that leaves an untold link's gate
+/// open.
+#[cfg(feature = "codec-close")]
+#[test]
+fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
+    let (told, told_link) = bundle();
+    told.enter_established();
+    told.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(
+        closes_written(&told_link),
+        1,
+        "CONTROL: a link as it starts is told with a Close"
+    );
+
+    let (untold, link) = bundle_telling_its_end(false);
+    untold.enter_established();
+    untold.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(closes_written(&link), 0, "an untold end hands no Close");
+    assert!(
+        !untold.link.tx.transport_available.is_open(),
+        "no data frame opens on a link told it ends, said or not"
+    );
+    untold.end_link(crate::close_reason::CloseReason::Generic);
+    assert_eq!(closes_written(&link), 0, "nor does the end that drains it");
     assert_eq!(
         link.closed.load(Ordering::SeqCst),
         1,
@@ -3107,8 +3161,10 @@ mod handshake_records {
         );
     }
 
-    /// The OpenSyn's echoed cookie, which the admission checks. Its lease is taken by neither
-    /// build as it is read: only an admitted OpenSyn gives one.
+    /// The OpenSyn's echoed cookie, which the admission checks, kept by the accepting role alone:
+    /// a build without it has no place for one, and admits no OpenSyn. Its lease is taken by
+    /// neither build as it is read: only an admitted OpenSyn gives one. Turned red by a dial-only
+    /// build whose guard admits an OpenSyn (`cookie_valid` reading a cookie nobody kept).
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_peer_open_syn_cookie_is_kept_only_with_the_accepting_role() {
@@ -3119,8 +3175,15 @@ mod handshake_records {
         actions
             .handle_inbound(&open_syn)
             .expect("the OpenSyn decodes in either build");
-        let kept = actions.fact_inbound_opensyn_cookie(|slot| slot.is_some());
-        assert_eq!(kept, ACCEPTS, "the echoed cookie");
+        #[cfg(feature = "session-unicast-accept")]
+        assert!(
+            actions.fact_inbound_opensyn_cookie(|slot| slot.is_some()),
+            "the echoed cookie"
+        );
+        assert!(
+            !actions.cookie_valid(),
+            "an OpenSyn no InitAck of this session answered opens nothing"
+        );
         assert!(
             actions.fact_peer_open_lease_ms(|slot| slot.is_none()),
             "no lease is taken from an OpenSyn that was only read"
@@ -4938,6 +5001,58 @@ mod lent_control_order {
             "the Close behind it"
         );
         assert_eq!(actions.tx_refusals().no_slot, 0, "nothing was refused");
+    }
+
+    /// What a session staged in its window leaves ahead of an end that says nothing
+    /// (`TxQueueConf::tells_its_end`) as it leaves ahead of a told end's Close: the
+    /// tell writes the open batch to the link before the send gate closes, so the drain that ends
+    /// the link carries it. The CONTROL is the put staged in the link's one slot. Turned red by an
+    /// untold end that closes the gate over an open batch, whose data no later turn writes
+    /// (`SessionLinkActions::tell_link_end`).
+    #[test]
+    fn what_is_staged_leaves_ahead_of_an_end_that_says_nothing() {
+        let link = Arc::new(OneSlotLink {
+            lent: AtomicBool::new(false),
+            slot: Mutex::new(alloc::vec![0; 2048]),
+            sent: Mutex::new(Vec::new()),
+        });
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.tells_its_end = false;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(actions.batch_start(), Ok(()));
+        let key = crate::named_key::NamedKey::literal("home/order").expect("a key");
+        let put = actions.send_plain_put_qos(
+            key,
+            b"v",
+            None,
+            super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            },
+        );
+        assert_eq!(put, Some(Ok(())));
+        assert!(
+            link.sent.lock().expect("the sends").is_empty(),
+            "CONTROL: the put waits in the window's slot"
+        );
+
+        actions.tell_link_end(crate::close_reason::CloseReason::Generic);
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "the batch alone, with no Close behind it");
+        assert_eq!(
+            sent[0][0] & 0x1F,
+            wz_codecs::wire_const::T_MID_FRAME,
+            "the data"
+        );
+        assert!(
+            !actions.link.tx.transport_available.is_open(),
+            "no data frame opens on the link behind the end"
+        );
     }
 }
 
@@ -10396,7 +10511,11 @@ mod room_ask {
     /// Turned red by a chain cut while its sender may still come back
     /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
     /// return that begins the chain again.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_blocking_chain_of_a_named_sender_is_kept_until_it_comes_back() {
         let blocking = crate::sample::QosLevel::from_parts(
@@ -10482,7 +10601,11 @@ mod room_ask {
     /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
     /// dispatch that reads the message's own droppability past the session's word, which makes
     /// the blocking return a drop that closes nothing.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
         let droppable = crate::sample::QosLevel::from_parts(
@@ -10558,7 +10681,11 @@ mod room_ask {
     /// The same put once there is room is a chain from its first fragment, at the first number.
     /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
     /// chain that left a fragment, or one that took a number it did not send.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
         for congestion in [
@@ -10608,7 +10735,11 @@ mod room_ask {
     /// for another's wait reads, so the chain it is kept is not held behind a send that waits on
     /// that chain. Turned red by an answer read off another sender's chain, or one that outlives
     /// the chain.
-    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
     #[test]
     fn a_kept_chain_is_told_for_its_sender_alone_and_until_it_leaves() {
         let blocking = crate::sample::QosLevel::from_parts(
@@ -11511,6 +11642,9 @@ mod link_place {
         aborted: AtomicUsize,
         from_slot: Mutex<Vec<Vec<u8>>>,
         as_bytes: Mutex<Vec<Vec<u8>>>,
+        /// The slots lent through the lend of promised room.
+        #[cfg(feature = "room-promises")]
+        promised: AtomicUsize,
     }
 
     impl Lender {
@@ -11605,6 +11739,12 @@ mod link_place {
             self.aborted.fetch_add(1, Ordering::SeqCst);
         }
 
+        #[cfg(feature = "room-promises")]
+        fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<crate::link::TxLent> {
+            self.promised.fetch_add(1, Ordering::SeqCst);
+            self.tx_lend(want, priority)
+        }
+
         fn tx_offer_copied(
             &self,
             bytes: &[u8],
@@ -11640,6 +11780,8 @@ mod link_place {
         priority: Priority::DEFAULT,
         reliable: true,
         kind: BatchKind::Frame,
+        #[cfg(feature = "room-promises")]
+        promised: false,
     };
 
     /// Claim four bytes as `what`, write them as the batch's first frame, and offer them: what
@@ -11734,6 +11876,42 @@ mod link_place {
                 lend.frame_counts().heap_frames
             ),
             (1, 0)
+        );
+    }
+
+    /// A batch whose sender holds a promise of its room is lent through the link's lend of
+    /// promised room and sent from that slot; a batch with none is lent through the link's plain
+    /// lend, which a link holding promised room answers past it (the CONTROL). Turned red by a
+    /// claim that lends a promised batch as any (`LinkWire::lend_slot` not asking
+    /// `BoxedLinkDriver::tx_lend_promised`), which such a link refuses the room it promised.
+    #[cfg(feature = "room-promises")]
+    #[test]
+    fn a_batch_under_its_senders_promise_is_lent_the_room_promised() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(
+            link.promised.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a batch with no promise is lent as any"
+        );
+        let promised = BatchFor {
+            promised: true,
+            ..FRAME
+        };
+        assert_eq!(send_four(&mut lend, &wire, promised), PlaceOffer::Sent);
+        assert_eq!(
+            link.promised.load(Ordering::SeqCst),
+            1,
+            "the promised batch is lent the room promised"
+        );
+        assert_eq!(
+            link.sent_from_slot(),
+            [alloc::vec![1, 2, 3, 4], alloc::vec![1, 2, 3, 4]],
+            "each sent from its slot"
         );
     }
 
@@ -12774,6 +12952,8 @@ mod ring_lend {
             priority: Priority::DEFAULT,
             reliable: true,
             kind: BatchKind::Batch,
+            #[cfg(feature = "room-promises")]
+            promised: false,
         }
     }
 

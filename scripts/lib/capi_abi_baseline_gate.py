@@ -38,7 +38,10 @@ pointee's name.
 ## What may change (design section 4)
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
-open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
+open; a member appended to a sized struct (its first member, at offset 0, is struct_size); bytes
+of a reserved member (reserved, reserved_*) given names, the size and every other member as they
+were, which a program built before wrote and read as zero, so a name whose zero means what the bytes
+meant (none, the default) is an addition; the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
 break); a capability macro (ZEXT_FEATURE_*, Z_FEATURE_*) turned on, from 0 to 1, which a program's
@@ -1342,7 +1345,58 @@ def grown(old: str, new: str, name: str, open_enums: set[str]) -> bool:
         opened = bool({name, po[0], po[0].removeprefix("enum ").strip("<>")} & open_enums)
         return opened and po[1] == pn[1] and set(po[2]) < set(pn[2])
     sized = bool(po[2]) and po[2][0].startswith(STRUCT_SIZE + "@0:")
-    return sized and len(pn[2]) > len(po[2]) and pn[2][:len(po[2])] == po[2]
+    if sized and len(pn[2]) > len(po[2]) and pn[2][:len(po[2])] == po[2]:
+        return True
+    return reserved_named(po[1:], pn[1:], sized)
+
+
+# A member that means nothing yet (section 4): its bytes are zero in every program and every library
+# that writes the struct, so the bytes take a meaning by a name whose zero means what they meant.
+RESERVED_MEMBER_RE = re.compile(r"reserved(?:_\w+)?")
+
+
+def member_offset(member: str) -> tuple[str, int] | None:
+    """The name and offset of a member as members_of lists it ('name@offset:type')."""
+    m = re.match(r"(\w+)@(\d+):", member)
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def reserved_named(old: tuple, new: tuple, sized: bool) -> bool:
+    """Whether 'new' (size, members) is 'old' with bytes of its reserved members given names, and,
+    where 'sized', members appended: every other member of 'old' is in 'new' as it was, every member
+    of 'new' that is not lies within the bytes of one reserved member of 'old' and ends where they do
+    or before, or after the end of 'old', and the size is the same unless 'sized'. A reserved
+    member's bytes are zero in a program built before, so a name whose zero means what the bytes
+    meant reads the same there: an addition, as an appended member is."""
+    if not old[0].isdigit() or not new[0].isdigit():
+        return False
+    old_size, new_size = int(old[0]), int(new[0])
+    if new_size < old_size or (new_size > old_size and not sized):
+        return False
+    placed = [member_offset(member) for member in old[1]]
+    if None in placed or not any(RESERVED_MEMBER_RE.fullmatch(name) for name, _ in placed):
+        return False
+    spans = []
+    for n, (name, at) in enumerate(placed):
+        if RESERVED_MEMBER_RE.fullmatch(name):
+            end = placed[n + 1][1] if n + 1 < len(placed) else old_size
+            spans.append((at, end))
+        elif old[1][n] not in new[1]:
+            return False
+    kept = set(old[1])
+    laid = [member_offset(member) for member in new[1]]
+    if None in laid:
+        return False
+    for n, member in enumerate(new[1]):
+        if member in kept:
+            continue
+        at = laid[n][1]
+        if at >= old_size:
+            continue
+        end = laid[n + 1][1] if n + 1 < len(laid) else new_size
+        if not any(start <= at and end <= stop for start, stop in spans):
+            return False
+    return new[1] != old[1]
 
 
 def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
@@ -2550,6 +2604,35 @@ def cmd_selftest() -> int:
            refused(swap("size_t struct_size; int32_t a;", "size_t struct_size; int32_t m; int32_t a;")))
     plain = swap("int32_t b; } z_plain_t", "int32_t b; int32_t c; } z_plain_t")
     expect("a member appended to a plain struct is a break", refused(plain))
+    event = ("struct <zext_e_t> size=16 {struct_size@0:size_t; kind@8:uint8_t; "
+             "reserved@9:uint8_t[3]; place@12:uint32_t}")
+    named = event.replace("reserved@9:uint8_t[3]", "answer@9:uint8_t; asks@10:uint8_t; "
+                          "reserved@11:uint8_t[1]")
+    expect("bytes of a reserved member given names are an addition, the rest still reserved",
+           grown(event, named, "zext_e_t", set())
+           and grown(event, event.replace("reserved@9:uint8_t[3]", "answer@9:uint8_t"),
+                     "zext_e_t", set()))
+    unsized = event.replace("struct_size@0:size_t", "first@0:uint64_t")
+    expect("bytes of a reserved member of a plain struct given names are an addition too",
+           grown(unsized, unsized.replace("reserved@9:uint8_t[3]", "answer@9:uint8_t"),
+                 "zext_e_t", set()))
+    expect("bytes of a reserved member named, and a member appended to the sized struct, add",
+           grown(event, named.replace("size=16", "size=24").replace(
+               "place@12:uint32_t}", "place@12:uint32_t; more@16:uint64_t}"), "zext_e_t", set()))
+    expect("a name past the reserved bytes, a member of them moved or gone, a size changed, "
+           "or a plain struct grown is a break",
+           not grown(event, event.replace("reserved@9:uint8_t[3]; place@12:uint32_t",
+                                          "answer@9:uint8_t; place@10:uint32_t"), "zext_e_t", set())
+           and not grown(event, event.replace("reserved@9:uint8_t[3]; place@12:uint32_t",
+                                              "reserved@9:uint8_t[3]; place@12:uint16_t"),
+                         "zext_e_t", set())
+           and not grown(event, event.replace("kind@8:uint8_t; ", ""), "zext_e_t", set())
+           and not grown(event, event.replace("size=16", "size=24"), "zext_e_t", set())
+           and not grown(unsized, unsized.replace("size=16", "size=24").replace(
+               "place@12:uint32_t}", "place@12:uint32_t; more@16:uint64_t}"), "zext_e_t", set()))
+    expect("a struct with no reserved member whose member is renamed is a break",
+           not grown(event.replace("reserved@9", "spare@9"),
+                     event.replace("reserved@9:uint8_t[3]", "answer@9:uint8_t"), "zext_e_t", set()))
     plain_facts = selftest_facts(plain)
     plain_breaks = classify(base, current(plain_facts), set(base["open_enums"]))[1]
     expect("a break within the major is refused, with a reason too", refused(plain, reason="fixture"))

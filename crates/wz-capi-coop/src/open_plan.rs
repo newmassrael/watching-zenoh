@@ -28,7 +28,8 @@ use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
 use crate::{
-    ClockMovesWord, CoopConfig, DialSet, LeaseBesideRead, OpenPersistence, OpenRetry, PaceRule,
+    ClockMovesWord, CoopConfig, DialSet, InitialFinal, LeaseBesideRead, OpenPersistence, OpenRetry,
+    PaceRule,
 };
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
@@ -106,9 +107,9 @@ pub struct CoopChoices {
     /// The longest a read waits for its links before it steps the session, in milliseconds
     /// ([`CoopConfig::idle_wait_ms`]).
     pub idle_wait_ms: u32,
-    /// Whether a peer met as a peer is told the Final of the initial interest after the replay
-    /// ([`CoopConfig::initial_interest`]).
-    pub initial_interest: bool,
+    /// Which peer link met as a peer is told the Final of the initial interest after the replay
+    /// ([`CoopConfig::initial_final`]).
+    pub initial_final: InitialFinal,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
     /// The wire the session writes where zenoh and zenoh-pico write the same act apart
@@ -380,7 +381,10 @@ impl PlannedOpen {
             keep_alive: plan.keep_alive,
             sn_resolution: plan.sn_resolution,
             link_rx: plan.link_rx,
-            tx_queue: plan.tx_queue.over(choices.tx_queue),
+            tx_queue: plan
+                .tx_queue
+                .over(choices.tx_queue)
+                .spoken_in(choices.wire_dialect),
             timeouts: SessionTimeouts {
                 accepting_inactivity_ms: plan.accept.timeout_ms,
                 ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
@@ -416,7 +420,7 @@ impl PlannedOpen {
             // The open takes the process's snapshot, which the plan's statement of it was held to
             // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
             process_rows: wz_session_core::process_limits::snapshot::take(),
-            initial_interest: choices.initial_interest,
+            initial_final: choices.initial_final,
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
@@ -757,7 +761,7 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::defaults(),
             ),
             idle_wait_ms: 7,
-            initial_interest: true,
+            initial_final: InitialFinal::EVERY_PEER_LINK,
             reply_keys: ReplyKeyDialect::Zenoh,
             wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
@@ -1154,7 +1158,11 @@ mod tests {
         );
         assert!(config.listen.is_empty());
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
-        assert!(config.initial_interest, "the ABI's choice");
+        assert_eq!(
+            config.initial_final,
+            InitialFinal::EVERY_PEER_LINK,
+            "the ABI's choice"
+        );
         assert_eq!(
             config.liveliness_to_self,
             choices().liveliness_to_self,
@@ -1183,6 +1191,29 @@ mod tests {
             .expect("a plan this engine opens");
             assert_eq!(beside.config.lease_beside_read, Some(LeaseBesideRead));
         }
+    }
+
+    /// The ABI's wire dialect reaches the config with the queue built in it: a session opened in
+    /// zenoh-pico's dialect says nothing at a link's end, one in zenoh's tells it with a Close
+    /// (the CONTROL). Turned red by a factory that leaves the queue as the ABI made it whatever its
+    /// dialect (`TxQueueConf::spoken_in`).
+    #[test]
+    fn the_abis_dialect_reaches_the_config_with_its_queue_built_in_it() {
+        let told = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(told.config.wire_dialect, WireDialect::Zenoh);
+        assert!(told.config.tx_queue.tells_its_end, "CONTROL: zenoh's tells");
+        let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+            .expect("a document this engine reads");
+        let untold = PlannedOpen::of(
+            plan,
+            CoopChoices {
+                wire_dialect: WireDialect::Pico,
+                ..choices()
+            },
+        )
+        .expect("a plan this engine opens");
+        assert_eq!(untold.config.wire_dialect, WireDialect::Pico);
+        assert!(!untold.config.tx_queue.tells_its_end, "pico's says nothing");
     }
 
     #[test]

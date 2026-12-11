@@ -31,6 +31,9 @@ group = []
 liveliness = []
 # The key a retraction names whole, which a face that answers Interests is asked by.
 interest-answer = []
+# The key a retraction names whole, which a link that names keys in a form of its own names the
+# retraction by.
+key-wire-forms = []
 
 [dependencies]
 # The values a change is made of; `declare-subscriber` holds the one kind of entity every build

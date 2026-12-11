@@ -44,6 +44,23 @@ committed rows.
         (`run_text.plan_key`, `trace_words`), and made, where none is kept, from one short traced run of the
         arms' cells over the probes in DIR/bin (TRACE_RUN, `run --trace-text --arms W`); each list copied to
         DIR/run-text-ARM.ld and what laid them out to DIR/run-text.json; exit 2 when a list was not had
+    perf_matrix.py lay-out-external --out DIR --store STORE [--client-cpus CPUS] [--server-cpus CPUS]
+        arm X's library (DIR/external.json, `external-record`), a first link of a deployment's build, laid out the
+        same way: its list kept in STORE by its key, the library's bytes, the trace's run, the probe's source and the
+        config.h the probe was built against (`external_trace_words`), made where none is kept from one short traced
+        run of arm X's probe over tcp, udp and multicast, copied to DIR/run-text-X.ld and what laid it out to
+        DIR/run-text-X.json; the library is linked again by the deployment's build (`wz_package.py --run-text`);
+        exit 2 when a list was not had
+    perf_matrix.py package-include --out DIR --profile ID
+        arm X's headers when arm X is a package of wz's built by the registered profile ID
+        (`wz_package.py --profile`): the reference export's in DIR/include-X with the config.h of that profile's
+        build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
+    perf_matrix.py pair-layout HEAD BASE OUT
+        the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
+        sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
+        trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
+        OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
+        printed
     perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
@@ -83,11 +100,16 @@ committed rows.
         the record of arm X written to OUT: with WHY, not measured for that reason; without, built from
         the library and the headers WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE name (its label,
         WZ_PERF_EXTERNAL_NAME, and the digests of both, kept in the run's local result file only)
+    perf_matrix.py heap-sites RUN PERF
+        the heap each role of the run RUN (made with --heap-sites) held as its role ended, summed by the functions
+        of its arm's library (in PERF, the arms' build directory: lib-W, lib-Wudp, lib-Wapp, lib-P) that obtained
+        it (`held_sites`, `site_of`): what a session keeps of the heap past its open, by name.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
-                       [--trace-text DIR] [--arms ARM,...] [--run-text-record FILE]
+                       [--trace-text DIR | --fault-trace DIR | --heap-shim FILE [--heap-sites]]
+                       [--arms ARM,...] [--run-text-record FILE]
                        [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --base-record FILE (the reference.json of the build
@@ -97,8 +119,18 @@ committed rows.
         gate reports W over B (`base_report`). With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
         such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it; --arms narrows such a
-        run to the arms named (`traced_arms`). --run-text-record puts what laid arm W out (`lay-out`'s
-        run-text.json) in the run's record (`run_text`). The cells are the
+        run to the arms named (`traced_arms`). With --fault-trace every probe runs at its own pace under perf's record
+        of its page faults (`text_faults.FAULT_TRACE_TOOL`), its profile written to DIR by cell, role and count, for
+        `text_faults.py report` and `add`: the functions whose native run faulted a page of the library's code in
+        outside the code its list laid out, which a callgrind trace runs too slowly to take; its record says so
+        (`fault_trace`), the gate refuses it as it refuses a traced run, and --arms narrows it too. With
+        --heap-shim FILE (scripts/host-bench/heap_peak.c, built as a shared object) every probe runs with it
+        preloaded, and each cell carries the heap blocks each side obtained per message of its role's window
+        (`heap_figures`), the same count for every arm since it stands in front of the C library's allocator that
+        both libraries use; the shim's own cost moves the timed figures, so its record says so (`heap_count`) and the
+        gate refuses it as it refuses a traced run. With --heap-sites the shim writes beside each probe's output
+        where each of its blocks of 1 KiB or more came from (`probe_env`, HEAP_SITES_FILE), which heap-sites reads.
+        --run-text-record puts what laid arm W out (`lay-out`'s run-text.json) in the run's record (`run_text`). The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
         <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
         the cells of the earlier run RESULT (a perf.json) that are not WIN (`debt_cells`: a row of W over P, or of
@@ -265,6 +297,7 @@ ratio first (decision D10).
 from __future__ import annotations
 
 import argparse
+import bisect
 import contextlib
 import hashlib
 import inspect
@@ -298,6 +331,7 @@ from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import run_text  # noqa: E402  (the list a library's code is laid out by: the `run-text` commands)
+import text_faults  # noqa: E402  (the functions a native run faulted in: --fault-trace)
 from run_text import (  # noqa: E402
     ELF_PHDR, ELF_PT_LOAD, FAULT_AROUND_BYTES, RUN_TEXT_SCRIPT, RUN_TEXT_SECTION, TEXT_TRACE_TOOL, Refused,
     exec_segment, run_section, run_text_body, text_symbols, traced_command,
@@ -387,6 +421,11 @@ METRICS = {
     "cpu_sys_s_server": "lower", "rss_kib_client": "lower", "rss_kib_server": "lower", "rss_kib": "lower",
 }
 
+#: The heap blocks a cell's sides obtained per message of their roles' windows, when the run preloads the heap shim
+#: (--heap-shim): each side's (a round trip's for ping and pong, a put's for pub and a sample's for sub) and the sum.
+HEAP_FIGURES = ("heap_blocks_per_msg_client", "heap_blocks_per_msg_server", "heap_blocks_per_msg")
+METRICS.update({name: "lower" for name in HEAP_FIGURES})
+
 #: What a mapping of a probe's resident set is counted as (`smaps_class`), when the run asks with PERF_SMAPS=1
 #: (perf_probe.c; docs/size/win-budget/rss.md, cell R0): the library of the arm, the C library, the loader, the
 #: compiler's runtime, any other library, the program itself, the brk heap, the main thread's stack, every
@@ -416,6 +455,9 @@ USAGE_KEYS = ("peak_rss_kib",)
 USAGE_PREFIX = "perf_probe usage "
 #: The lines a probe prints of its resident set by mapping, when PERF_SMAPS=1 asks (perf_probe.c).
 SMAPS_PREFIX = "perf_probe smaps "
+#: The line a role prints of the heap blocks its window obtained, under the heap shim (perf_probe.c).
+HEAP_KEYS = ("blocks", "messages")
+HEAP_PREFIX = "perf_probe heap "
 #: The transports whose links are reliable streams: a put under congestion control block is delivered there or
 #: refused, so one that answered success and never arrived loses its cell (`delivery`). A zenoh-pico peer, whose
 #: stream sockets do not block, leaves a batch it could not write whole to no one and answers success
@@ -514,9 +556,10 @@ def fields(text: str, role: str, keys: tuple[str, ...]) -> dict[str, str] | None
 
 def last_words(text: str) -> str:
     """What a program said last, for the reason of a lost cell: its last line before the usage line it ends
-    with (USAGE_PREFIX) and its resident set by mapping (SMAPS_PREFIX), or that line when it said nothing else."""
+    with (USAGE_PREFIX), its resident set by mapping (SMAPS_PREFIX) and its heap blocks (HEAP_PREFIX), or that
+    line when it said nothing else."""
     lines = [line for line in text.splitlines() if line.strip()]
-    said = [line for line in lines if not line.startswith((USAGE_PREFIX, SMAPS_PREFIX))] or lines
+    said = [line for line in lines if not line.startswith((USAGE_PREFIX, SMAPS_PREFIX, HEAP_PREFIX))] or lines
     return said[-1][:160] if said else "nothing"
 
 
@@ -529,6 +572,8 @@ class Usage:
     rss_kib: int | None
     #: What its resident set was made of (`smaps_of`), when the run asked with PERF_SMAPS=1.
     smaps: dict | None = None
+    #: The heap blocks its role's window obtained and the messages it counted there (`heap_of`), under the shim.
+    heap: dict | None = None
 
 
 def peak_rss_kib(text: str) -> int | None:
@@ -536,6 +581,133 @@ def peak_rss_kib(text: str) -> int | None:
     none (it was killed, or /proc gave it no figure)."""
     found = fields(text, "usage", USAGE_KEYS)
     return None if found is None else int(found["peak_rss_kib"])
+
+
+def heap_of(text: str) -> dict | None:
+    """The heap blocks a role's window obtained and the messages it counted there, as ints, from the line it
+    printed under the heap shim (perf_probe.c); None when it printed none."""
+    found = fields(text, "heap", HEAP_KEYS)
+    return None if found is None else {key: int(found[key]) for key in HEAP_KEYS}
+
+
+def heap_figures(client: dict | None, server: dict | None) -> dict:
+    """A cell's heap blocks per message (HEAP_FIGURES): each side's that printed a window of at least one message,
+    and their sum only when both did, so a sum never stands for one process."""
+    figures: dict = {}
+    for side, heap in (("client", client), ("server", server)):
+        if heap is not None and heap["messages"] > 0:
+            figures[f"heap_blocks_per_msg_{side}"] = heap["blocks"] / heap["messages"]
+    if len(figures) == 2:
+        figures["heap_blocks_per_msg"] = figures["heap_blocks_per_msg_client"] + figures["heap_blocks_per_msg_server"]
+    return figures
+
+
+#: The file the heap shim writes the sites of a probe's blocks to beside its output (--heap-sites), and the words
+#: of the objects whose code it names them by: the arms' libraries (heap_peak.c, HEAP_SITES_OBJECTS).
+SITES_SUFFIX = ".sites"
+SITES_OBJECTS = ":".join(SMAPS_ARM_LIBRARIES)
+#: How a probe's sites file is named (`probe_env`): its cell's tag (`Matrix.cell`) and its role.
+SITES_NAME = re.compile(r"r\d+-(?P<arm>[^-.]+)-(?P<transport>[^-.]+)-[bn]-[^-.]+-\d+(?:-paced\d+)?\.(?P<role>[a-z]+)"
+                        + re.escape(SITES_SUFFIX))
+#: The frames of a block's site that are the allocator's and the collections' own code, which every block passes
+#: through, so the site is named by the frames after them (`site_of`): the standard library's, and wz's own heap
+#: and its tables' columns taken on use (`wz_session_core::on_use`, `slot_map`), whose caller is the table.
+SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbrown::", "wz_heap::",
+                 "wz_session_core::on_use::", "wz_session_core::slot_map::", "<wz_session_core::slot_map::RawSlots>")
+#: The frames of a site's name past its plumbing.
+SITE_DEPTH = 3
+
+
+def held_sites(text: str) -> list[tuple[int, list[int]]] | None:
+    """The blocks a role held where its probe marked its end (perf_probe.c, `heap_mark`), as (bytes, frames) from
+    what the heap shim wrote (heap_peak.c, HEAP_SITES_FILE): each block obtained and not given back before the
+    first mark; None when no mark was written (the role did not end, or the run asked for no sites). A line cut short
+    by a process stopped as it wrote is not read."""
+    live: dict[int, tuple[int, list[int]]] = {}
+    for line in text.splitlines():
+        words = line.split()
+        try:
+            if words == ["m"]:
+                return list(live.values())
+            if words[:1] == ["a"] and len(words) in (3, 4):
+                live[int(words[1], 16)] = (int(words[2]), [int(f, 16) for f in words[3].split(",")]
+                                           if len(words) == 4 else [])
+            elif words[:1] == ["f"] and len(words) == 2:
+                live.pop(int(words[1], 16), None)
+        except ValueError:
+            continue
+    return None
+
+
+def site_of(frames: list[int], symbols: list[tuple[int, int, str]]) -> str:
+    """What a block's `frames` (offsets in its object) name, by `symbols` (address, size, demangled name, sorted by
+    address): the first SITE_DEPTH functions past the allocator's plumbing (SITE_PLUMBING), innermost first, `<`
+    between; the plumbing itself where no frame lies past it; `unnamed` where no frame lies in a function."""
+    starts = [address for address, _, _ in symbols]
+    named = []
+    for frame in frames:
+        at = bisect.bisect_right(starts, frame) - 1
+        if at >= 0 and frame < symbols[at][0] + symbols[at][1]:
+            named.append(symbols[at][2])
+    owners = [name for name in named if not name.startswith(SITE_PLUMBING) and "CHeap" not in name]
+    shown = (owners or named)[:SITE_DEPTH]
+    return " < ".join(short_name(name) for name in shown) if shown else "unnamed"
+
+
+def short_name(name: str) -> str:
+    """A demangled name as a site shows it: its path, and a qualified one's (`<T as Trait>::f`), whole; each generic
+    argument of its types by the last part of its path, and theirs as `<..>`. The types every instantiation of the
+    engine repeats are left out, and a table's kind (`SlotMap<WriteFilter, ..>`) kept."""
+    base = 1 if name.startswith("<") else 0
+    out: list[str] = []
+    depth = 0
+    segment = ""
+    at = 0
+    while at < len(name):
+        char = name[at]
+        level = depth - base
+        if char == ":" and name.startswith("::", at) and level == 1:
+            segment = ""
+            at += 2
+            continue
+        if char == "<":
+            if level == 1:
+                out.append(segment)
+                segment = ""
+                out.append("<..")
+            elif level < 1:
+                out.append(char)
+            depth += 1
+        elif char == ">":
+            if level == 1:
+                out.append(segment)
+                segment = ""
+            if level <= 2:
+                out.append(char)
+            depth -= 1
+        elif level <= 0:
+            out.append(char)
+        elif level == 1:
+            if char in ", ":
+                out.append(segment + char)
+                segment = ""
+            else:
+                segment += char
+        at += 1
+    return "".join(out) + segment
+
+
+def sites_report(blocks: list[tuple[int, list[int]]],
+                 symbols: list[tuple[int, int, str]]) -> list[tuple[str, int, int]]:
+    """The blocks a role held (`held_sites`) summed by their site (`site_of`), as (site, bytes, blocks), the most
+    bytes first."""
+    ordered = sorted(symbols)
+    by_site: dict[str, list[int]] = {}
+    for size, frames in blocks:
+        held = by_site.setdefault(site_of(frames, ordered), [0, 0])
+        held[0] += size
+        held[1] += 1
+    return sorted(((site, held[0], held[1]) for site, held in by_site.items()), key=lambda row: (-row[1], row[0]))
 
 
 def smaps_class(name: str) -> str:
@@ -787,10 +959,10 @@ def usage_of(proc: Process) -> Usage:
     child is not that figure: Linux keeps the resident set a process had before its exec as a floor of it,
     and the child is a copy of this runner until it executes the program."""
     text = proc.text()
-    rss, smaps = peak_rss_kib(text), smaps_of(text)
+    rss, smaps, heap = peak_rss_kib(text), smaps_of(text), heap_of(text)
     if proc.rusage is None:
-        return Usage(0.0, 0.0, rss, smaps)
-    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, rss, smaps)
+        return Usage(0.0, 0.0, rss, smaps, heap)
+    return Usage(proc.rusage.ru_utime, proc.rusage.ru_stime, rss, smaps, heap)
 
 
 def process_figures(client: Usage, server: Usage) -> dict:
@@ -799,6 +971,7 @@ def process_figures(client: Usage, server: Usage) -> dict:
                "cpu_user_s_server": server.user_s, "cpu_sys_s_server": server.sys_s,
                "rss_kib_client": client.rss_kib, "rss_kib_server": server.rss_kib, "rss_kib": both}
     figures.update(smaps_figures(client.smaps, server.smaps))
+    figures.update(heap_figures(client.heap, server.heap))
     return figures
 
 
@@ -1027,15 +1200,15 @@ def probe_states_limits(source: str) -> bool:
     return stated is not None and opened != -1 and stated.end() < opened
 
 
-def probe_builds(script: str, verb: str = "perf_probe_build") -> dict[str, str]:
-    """The words after each `<verb> "$dir" <arm>` of scripts/pico-compare.sh, by arm as the script spells it, its
-    continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz arm's three, their
-    headers' directory after the arm)."""
+def probe_builds(script: str, verb: str = "perf_probe_build", where: str = '"$dir"') -> dict[str, str]:
+    """The words after each `<verb> <where> <arm>` of scripts/pico-compare.sh (`where` "$dir" by default), by arm as
+    the script spells it, its continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz
+    arm's three, their headers' directory after the arm)."""
     joined = script.replace("\\\n", " ")
     builds: dict[str, str] = {}
     for line in joined.splitlines():
         words = line.split()
-        if len(words) >= 3 and words[:2] == [verb, '"$dir"']:
+        if len(words) >= 3 and words[:2] == [verb, where]:
             builds[words[2]] = " ".join(words[3:])
     return builds
 
@@ -1178,6 +1351,32 @@ def run_stands(foreign: float, traced: bool) -> bool:
     return traced or foreign <= FOREIGN_LIMIT
 
 
+def under_tracer(args: argparse.Namespace) -> bool:
+    """Whether a run's probes run under a tracer: callgrind (--trace-text), perf's record of their page faults
+    (--fault-trace) or the heap shim in front of their allocator (--heap-shim). Nothing judges such a run's timed
+    figures (`traced_record`), so it stands at once (`run_stands`), searches no rate (`searches_no_drop`) and may
+    be narrowed to some arms (`traced_arms`)."""
+    return bool(args.trace_text or args.fault_trace or args.heap_shim)
+
+
+def probe_env(args: argparse.Namespace, run: pathlib.Path, tag: str, role: str) -> dict[str, str]:
+    """What a probe's environment adds to the runner's: the heap shim preloaded, and the file it counts in beside
+    the probe's output, when the run asks (--heap-shim), and with --heap-sites the file it writes the sites of the
+    blocks to and the arms' libraries it names them in; nothing otherwise. Each process the preload reaches makes
+    that file afresh as it starts (heap_peak.c), so the last, the probe after taskset and stdbuf, keeps it."""
+    if not args.heap_shim:
+        return {}
+    env = {"LD_PRELOAD": args.heap_shim, "HEAP_PEAK_FILE": str(run / f"{tag}.{role}.heap")}
+    if args.heap_sites:
+        env.update(HEAP_SITES_FILE=str(run / f"{tag}.{role}{SITES_SUFFIX}"), HEAP_SITES_OBJECTS=SITES_OBJECTS)
+    return env
+
+
+def traced_record(record: dict) -> bool:
+    """Whether a run's `record` says its probes ran under a tracer (`under_tracer`): a result no gate judges."""
+    return bool(record.get("text_trace") or record.get("fault_trace") or record.get("heap_count"))
+
+
 def searches_no_drop(arm: str, traced: bool) -> bool:
     """Whether a reference's saturating run that lost puts is searched down to its no-drop rate. The search
     is a figure (RFC 2544 throughput); a traced run has no figure to give, and its saturating run already
@@ -1223,6 +1422,7 @@ class Matrix:
         self.absent = absent
         self.cpus = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         self.serial = 0
+        self.faulted = 0
         # The runs of the cell being measured, each one's phases (`cell` writes them as its `timing`).
         self.runs: list[Phases] = []
 
@@ -1237,7 +1437,11 @@ class Matrix:
         program = [str(pathlib.Path(self.args.bin_dir) / binary), role, *argv]
         if self.args.trace_text:
             program = traced_command(program, pathlib.Path(self.args.trace_text) / f"{tag}.{role}")
-        return Process(program, cpus, self.run / f"{tag}.{role}.out", {})
+        elif self.args.fault_trace:
+            self.faulted += 1
+            program = text_faults.fault_command(program, pathlib.Path(self.args.fault_trace)
+                                                / f"{tag}.{role}.{self.faulted}{text_faults.PROFILE_SUFFIX}")
+        return Process(program, cpus, self.run / f"{tag}.{role}.out", probe_env(self.args, self.run, tag, role))
 
     def place(self, transport: str) -> tuple[list[str], list[str], tuple[str, str]]:
         """The server side's and the client side's arguments on a fresh port and name, and the socket the server side
@@ -1272,7 +1476,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if run_stands(foreign, bool(self.args.trace_text)):
+            if run_stands(foreign, under_tracer(self.args)):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1403,7 +1607,7 @@ class Matrix:
             figures, foreign = self.thr(binary, transport, batching, size, tag)
             return figures, foreign, {}
         except Undelivered as lost:
-            if not searches_no_drop(arm, bool(self.args.trace_text)):
+            if not searches_no_drop(arm, under_tracer(self.args)):
                 raise
 
             def paced(rate: float) -> tuple[dict, float]:
@@ -1564,9 +1768,9 @@ def debt_cells(doc: object) -> list[tuple[str, str, str, int]]:
     whose probes ran under a tracer and one that holds no cells are refused (Refused)."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise Refused(f"the result is not a run of schema {SCHEMA}")
-    if (doc.get("record") or {}).get("text_trace"):
-        raise Refused("the result is a run whose probes ran under a tracer (--trace-text): its figures are the "
-                      "tracer's, so its verdicts name no debt")
+    if traced_record(doc.get("record") or {}):
+        raise Refused("the result is a run whose probes ran under a tracer (--trace-text, --fault-trace or "
+                      "--heap-shim): its figures are the tracer's, so its verdicts name no debt")
     cells = doc.get("cells")
     if not isinstance(cells, list) or not cells:
         raise Refused("the result holds no cells")
@@ -1674,7 +1878,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
     try:
         arms = traced_arms(run_arms(record["external"], before is not None),
-                           [a for a in args.arms.split(",") if a], bool(args.trace_text))
+                           [a for a in args.arms.split(",") if a], under_tracer(args))
     except Refused as why:
         print(f"perf-matrix: {why}", flush=True)
         return 64
@@ -1684,6 +1888,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as why:
             print(f"perf-matrix: NOT-MEASURED, --run-text-record {args.run_text_record} refused: {why}", flush=True)
             return 2
+        why = layout_refusal(record["run_text"])
+        if why:
+            print(f"perf-matrix: NOT-MEASURED, the record of the layout (--run-text-record) {why}", flush=True)
+            return 2
     wanted = {binary_name(arm, t, absent) for arm in arms for t in transports} - {None}
     missing = sorted(b for b in wanted if not os.access(pathlib.Path(args.bin_dir) / b, os.X_OK))
     if missing:
@@ -1691,6 +1899,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     if "X" not in arms:
         print(f"perf-matrix: arm X NOT-MEASURED, {record['external'].get('why', 'no reason given')}", flush=True)
+    if sum(bool(asked) for asked in (args.trace_text, args.fault_trace, args.heap_shim)) > 1:
+        print("perf-matrix: --trace-text, --fault-trace and --heap-shim refused together: a probe runs under one "
+              "tracer", flush=True)
+        return 64
     if args.trace_text:
         if shutil.which(TEXT_TRACE_TOOL[0]) is None:
             print(f"perf-matrix: NOT-MEASURED, --trace-text runs the probes under {TEXT_TRACE_TOOL[0]}, which this "
@@ -1702,9 +1914,35 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 64
         pathlib.Path(args.trace_text).mkdir(parents=True, exist_ok=True)
         record["text_trace"] = True
+    if args.fault_trace:
+        if shutil.which(text_faults.FAULT_TRACE_TOOL[0]) is None:
+            print(f"perf-matrix: NOT-MEASURED, --fault-trace runs the probes under {text_faults.FAULT_TRACE_TOOL[0]}, "
+                  "which this host has not", flush=True)
+            return 2
+        if args.sequential:
+            print("perf-matrix: --sequential and --fault-trace refused together: a probe recorded fault by fault is "
+                  "no measured lane's", flush=True)
+            return 64
+        pathlib.Path(args.fault_trace).mkdir(parents=True, exist_ok=True)
+        record["fault_trace"] = True
+    if args.heap_shim:
+        if not os.path.isfile(args.heap_shim):
+            print(f"perf-matrix: NOT-MEASURED, no heap shim at {args.heap_shim}", flush=True)
+            return 2
+        if args.sequential:
+            print("perf-matrix: --sequential and --heap-shim refused together: the shim's cost is in every timed "
+                  "figure, which no measured lane stands on", flush=True)
+            return 64
+        # Absolute: the preload is read by each probe, which starts in no directory of this runner's choosing.
+        args.heap_shim = os.path.abspath(args.heap_shim)
+        record["heap_count"] = True
+        record["heap_sites"] = bool(args.heap_sites)
+    elif args.heap_sites:
+        print("perf-matrix: --heap-sites without --heap-shim refused: the shim writes the sites", flush=True)
+        return 64
     print(f"perf-matrix: layout {layout.said()}", flush=True)
     layout.pin_harness()
-    if not args.trace_text:
+    if not under_tracer(args):
         pinned = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         try:
             quiet = read_host_quiet(pinned)
@@ -1758,7 +1996,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             log.flush()
             shown = cell.get("why") or ", ".join(
                 f"{k} {v:.4g}" for k, v in sorted(numbers(cell["figures"]).items())
-                if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg"))
+                if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub",
+                         *HEAP_FIGURES))
             print(f"  {'again ' if again else ''}r{rep} {arm} {transport} batching={batching} {workload} {size} B: "
                   f"{cell['status']}: {shown}", flush=True)
             return cell
@@ -2067,53 +2306,234 @@ def arm_traces(profiles: list[pathlib.Path], transports: tuple[str, ...]) -> lis
                   and found["transport"] in transports)
 
 
-def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
-    """Each arm of LAID_ARMS laid out by a list of its own trace, its derivation an action addressed by its content:
-    the list of a first link (OUT/first-ARM) is kept in STORE under its key (`run_text.plan_key` of the library and
-    `trace_words`), so a library traced before is linked again by the list kept and not traced again. The arms whose
-    lists are not kept are traced in one run (`run --trace-text --arms W`, TRACE_RUN, of the probes in OUT/bin over
-    their first links), each list made of its own cells' profiles (`arm_traces`). Each list is copied to
-    OUT/run-text-ARM.ld (`laid_list`), and what laid each out to OUT/run-text.json, which the run's record takes.
-    Exit 0 every arm's list there, 2 not."""
+@dataclass(frozen=True)
+class Laying:
+    """A library a run lays out by a list of its own trace: the library (a first link), the transports of the cells that
+    run it (`binary_name`), and the words of its list's key besides the library's bytes (`run_text.plan_key`)."""
+    library: pathlib.Path
+    transports: tuple[str, ...]
+    words: tuple[str, ...]
+
+
+def lay_out_libraries(out: pathlib.Path, store: pathlib.Path, layings: dict[str, Laying], traced_arm: str,
+                      run_args: list[str], client_cpus: str, server_cpus: str) -> dict[str, dict] | None:
+    """Each library of `layings` laid out by a list of its own trace, its derivation an action addressed by its content:
+    the list is kept in STORE under its key (`run_text.plan_key` of the library and its words), so a library traced
+    before is linked again by the list kept and not traced again. The libraries whose lists are not kept are traced in
+    one run (`run --trace-text --arms TRACED_ARM`, TRACE_RUN and `run_args`, of the probes in OUT/bin), each list made
+    of its own cells' profiles (`arm_traces`), and copied to OUT/run-text-ARM.ld (`laid_list`). What laid each out,
+    by arm (its key and whether it was traced now), or None, said why, when a list was not had."""
     try:
-        probe = PROBE_SOURCE.read_bytes()
-        keys = {arm: run_text.plan_key((first_dir(out, arm) / "libwz_capi_pico.so").read_bytes(),
-                                       trace_words(arm, probe)) for arm in LAID_ARMS}
+        keys = {arm: run_text.plan_key(laying.library.read_bytes(), list(laying.words))
+                for arm, laying in layings.items()}
         store.mkdir(parents=True, exist_ok=True)
     except OSError as why:
-        print(f"perf-matrix: NOT-MEASURED, the arms' first links were not read (`wz-arm --first-link` first): {why}",
-              flush=True)
-        return 2
-    missing = [arm for arm in LAID_ARMS if not (store / f"{keys[arm]}.ld").is_file()]
+        print(f"perf-matrix: NOT-MEASURED, the first links to lay out were not read: {why}", flush=True)
+        return None
+    missing = [arm for arm in layings if not (store / f"{keys[arm]}.ld").is_file()]
     if missing:
         trace = out / f"trace-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}"
         traced = subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "run",
                                  "--bin-dir", str(out / "bin"), "--run", str(trace / "run"),
-                                 "--transports", ",".join(t for arm in missing for t in LAID_ARMS[arm]),
+                                 "--transports", ",".join(t for arm in missing for t in layings[arm].transports),
                                  *(word for pair in TRACE_RUN for word in pair),
-                                 "--client-cpus", client_cpus, "--server-cpus", server_cpus,
-                                 "--reference-record", str(out / "reference.json"),
-                                 "--trace-text", str(trace / "profiles"), "--arms", "W"])
+                                 "--client-cpus", client_cpus, "--server-cpus", server_cpus, *run_args,
+                                 "--trace-text", str(trace / "profiles"), "--arms", traced_arm])
         if traced.returncode != 0:
-            print("perf-matrix: NOT-MEASURED, the traced run of the arms' first links was refused (run said why "
-                  "above)", flush=True)
-            return 2
+            print("perf-matrix: NOT-MEASURED, the traced run of the first links was refused (run said why above)",
+                  flush=True)
+            return None
         profiles = list((trace / "profiles").iterdir()) if (trace / "profiles").is_dir() else []
         for arm in missing:
-            own = arm_traces(profiles, LAID_ARMS[arm])
+            own = arm_traces(profiles, layings[arm].transports)
             made = store / f"{keys[arm]}.ld.{os.getpid()}"
-            if not own or run_text.make(first_dir(out, arm) / "libwz_capi_pico.so", made, own) != 0:
+            if not own or run_text.make(layings[arm].library, made, own) != 0:
                 made.unlink(missing_ok=True)
                 print(f"perf-matrix: NOT-MEASURED, no list was made of arm {arm}'s first link from the "
                       f"{len(own)} profile(s) of its cells under {trace / 'profiles'}", flush=True)
-                return 2
+                return None
             os.replace(made, store / f"{keys[arm]}.ld")
-    for arm in LAID_ARMS:
+    for arm in layings:
         shutil.copy2(store / f"{keys[arm]}.ld", laid_list(out, arm))
         print(f"perf-matrix: arm {arm} is laid out by the list of its own trace {keys[arm][:16]}, "
               f"{'traced now' if arm in missing else 'kept from an earlier trace of the same library'}", flush=True)
-    said = {"layout": "own", "arms": {arm: {"key": keys[arm], "traced": arm in missing} for arm in LAID_ARMS}}
+    return {arm: {"key": keys[arm], "traced": arm in missing} for arm in layings}
+
+
+def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
+    """Each arm of LAID_ARMS laid out by a list of its own trace (`lay_out_libraries`): its first link (OUT/first-ARM)
+    keyed with `trace_words`, the arms whose lists are not kept traced in one run of arm W's probes, each list copied
+    to OUT/run-text-ARM.ld, and what laid each out to OUT/run-text.json, which the run's record takes. Exit 0 every
+    arm's list there, 2 not."""
+    try:
+        probe = PROBE_SOURCE.read_bytes()
+    except OSError as why:
+        print(f"perf-matrix: NOT-MEASURED, the probe's source was not read: {why}", flush=True)
+        return 2
+    layings = {arm: Laying(first_dir(out, arm) / "libwz_capi_pico.so", LAID_ARMS[arm], tuple(trace_words(arm, probe)))
+               for arm in LAID_ARMS}
+    arms = lay_out_libraries(out, store, layings, "W", ["--reference-record", str(out / "reference.json")],
+                             client_cpus, server_cpus)
+    if arms is None:
+        print("perf-matrix: the arms' first links are made by `wz-arm --first-link`", flush=True)
+        return 2
+    said = {"layout": "own", "arms": arms}
     (out / "run-text.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: The transports arm X's cells run its one library by (`binary_name`: one probe, `perf_probe_X`, for each); the
+#: program transport has no probe of arm X.
+EXTERNAL_LAID_TRANSPORTS = ("tcp", "udp", "multicast")
+
+
+def external_trace_words(record: dict, probe: bytes) -> list[str]:
+    """What a trace of arm X runs besides its library, as the words of its list's key (`run_text.plan_key`): its
+    transports, the traced run's arguments, the probe's source `probe` and the config.h the probe was compiled against
+    (the external record's `config_h_sha256`), which decides which of the library's doors the probe calls."""
+    return [f"transports={','.join(EXTERNAL_LAID_TRANSPORTS)}", *(f"{flag}={value}" for flag, value in TRACE_RUN),
+            f"probe={hashlib.sha256(probe).hexdigest()}", f"config_h={record['config_h_sha256']}"]
+
+
+def cmd_lay_out_external(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
+    """Arm X, a library built for a deployment (OUT/external.json, `external-record`), laid out by a list of its own
+    trace (`lay_out_libraries`): the library the record names is a first link, keyed with `external_trace_words`,
+    traced, where no list is kept, by one run of arm X's probe (`run --external-record`), the list copied to
+    OUT/run-text-X.ld and what laid it out to OUT/run-text-X.json. The library is not linked again here: its build is
+    the deployment's (`scripts/lib/wz_package.py --run-text` for a package of wz's). Exit 0 the list there, 2 not."""
+    try:
+        record = json.loads((out / "external.json").read_text(encoding="utf-8"))
+        probe = PROBE_SOURCE.read_bytes()
+    except (OSError, ValueError) as why:
+        print(f"perf-matrix: NOT-MEASURED, arm X has no record to lay out (`external-record` first): {why}", flush=True)
+        return 2
+    if not isinstance(record, dict) or record.get("status") != "built":
+        why = record.get("why") if isinstance(record, dict) else record
+        print(f"perf-matrix: NOT-MEASURED, arm X was not built: {why}", flush=True)
+        return 2
+    laying = Laying(pathlib.Path(record["library"]), EXTERNAL_LAID_TRANSPORTS,
+                    tuple(external_trace_words(record, probe)))
+    arms = lay_out_libraries(out, store, {"X": laying}, "X",
+                             ["--reference-record", str(out / "reference.json"),
+                              "--external-record", str(out / "external.json")], client_cpus, server_cpus)
+    if arms is None:
+        return 2
+    said = {"layout": "own", "arms": arms}
+    (out / "run-text-X.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: The registered profiles a package of wz's is built by (`scripts/lib/wz_package.py --profile`).
+PROFILES_DIR = ROOT / "configs" / "profiles"
+
+
+def cargo_named_features(cargo_args: list[str]) -> list[str]:
+    """The features a build's cargo arguments name (`wz_config.cargo_args_of`), none where they name none."""
+    if "--features" not in cargo_args:
+        return []
+    return [f for f in cargo_args[cargo_args.index("--features") + 1].split(",") if f]
+
+
+def cmd_package_include(out: pathlib.Path, profile: str) -> int:
+    """The headers arm X's probe compiles against when arm X is a package of wz's built by the registered profile
+    `profile` (`scripts/lib/wz_package.py --profile`): the reference export's (`reference` first) in OUT/include-X,
+    with the config.h of that profile's build of the pico ABI in place of the reference's, rendered from the
+    build the package's own resolver names (`wz_config.build_of` of the profile), its limits and policies with
+    it, so the probe allocates the structs the package's library writes. Exit 0 written, 2 not."""
+    import wz_config
+
+    conf = PROFILES_DIR / f"{profile}.conf"
+    if not wz_config.PLATFORM_ID_RE.match(profile) or not conf.is_file():
+        print(f"perf-matrix: NOT-MEASURED, `{profile}` is no registered profile ({PROFILES_DIR})", flush=True)
+        return 2
+    reference_include = out / "include-P"
+    if not (reference_include / "zenoh-pico" / "config.h").is_file():
+        print(f"perf-matrix: NOT-MEASURED, {reference_include} holds no headers of the reference: run "
+              "`reference` first", flush=True)
+        return 2
+    try:
+        decl = wz_config.load_decl()
+        table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        cargo, env = wz_config.build_of(decl, "pico", [conf])
+        built_env = {**os.environ, **dict(line.partition("=")[::2] for line in env)}
+        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, cargo_named_features(cargo)),
+                                              built_env)
+    except (wz_config.PresetError, KeyError, ValueError, OSError) as error:
+        print(f"perf-matrix: NOT-MEASURED, the build of profile {profile}: {error}", flush=True)
+        return 2
+    conflicts = wz_config.pico_header_conflicts(decl, "pico", header)
+    if conflicts:
+        print(f"perf-matrix: NOT-MEASURED, the config.h of profile {profile} reads back as another build: "
+              f"{'; '.join(conflicts)}", flush=True)
+        return 2
+    inc = out / "include-X"
+    if inc.exists():
+        shutil.rmtree(inc)
+    shutil.copytree(reference_include, inc, symlinks=True)
+    (inc / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
+    print(f"perf-matrix: arm X's headers: profile {profile}'s build, {len(cargo_named_features(cargo))} feature(s) "
+          f"named, {len(env)} limit and policy value(s)", flush=True)
+    return 0
+
+
+#: What a side's record of its layout says when it states none: a build before the own layout was had.
+NO_LAYOUT_SAID = {"layout": "committed",
+                  "why": "states no layout (built before the arms were laid out by their own trace)"}
+
+
+def side_layout(path: pathlib.Path) -> dict:
+    """The layout a side of a pair was built with (its run-text.json, `perf_src_own`): `{"layout": "own", ...}` or
+    `{"layout": "committed", "why": ...}`, NO_LAYOUT_SAID for a build that wrote none or a record that is no object."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(NO_LAYOUT_SAID)
+    return said if isinstance(said, dict) and said.get("layout") in ("own", "committed") else dict(NO_LAYOUT_SAID)
+
+
+def pair_layout(head: dict, base: dict) -> dict:
+    """The one layout a pair reads both sides by: their own lists when both sides were laid out by them, else the
+    committed list for both, the sides that lack their own named (`said`). Never one side by each: the gain of the
+    layout would read as the step's (`layout_refusal`)."""
+    sides = {"head": head, "base": base}
+    lacking = [side for side in ("base", "head") if sides[side].get("layout") != "own"]
+    if not lacking:
+        return {"layout": "own", "said": "own both", "used": {"head": "own", "base": "own"}, "sides": sides}
+    return {"layout": "committed",
+            "said": f"committed both ({' and '.join(lacking)} {'lacks' if len(lacking) == 1 else 'lack'} own)",
+            "used": {"head": "committed", "base": "committed"}, "sides": sides}
+
+
+def layout_refusal(said: object) -> str:
+    """Why a run's record of its layout (`run --run-text-record`) cannot stand, or an empty text: a pair's record
+    whose two sides were read by different lists, or by another layout than the one it names. A record of one tree's
+    arms (`lay-out`) names no sides and stands."""
+    if not isinstance(said, dict):
+        return "is no record of a layout"
+    used = said.get("used")
+    if used is None:
+        return ""
+    if not isinstance(used, dict) or set(used) != {"head", "base"}:
+        return "names no layout of each side"
+    if used["head"] != used["base"]:
+        return (f"reads the step's side by the {used['head']} layout and the side before by the {used['base']} one, "
+                "so the layout's gain would read as the step's")
+    if used["head"] != said.get("layout"):
+        return f"reads both sides by the {used['head']} layout and names the {said.get('layout')} one"
+    return ""
+
+
+def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -> int:
+    """`pair-layout`: the layout of a pair (`pair_layout` of the sides' records HEAD and BASE) written to OUT and its
+    word printed, own or committed. Exit 0, 2 when OUT was not written."""
+    said = pair_layout(side_layout(head), side_layout(base))
+    try:
+        out.write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as why:
+        print(f"perf-matrix: the layout of the pair was not written to {out}: {why}", file=sys.stderr, flush=True)
+        return 2
+    print(f"perf-matrix: the pair is read by one layout, {said['said']}", file=sys.stderr, flush=True)
+    print(said["layout"], flush=True)
     return 0
 
 
@@ -2226,7 +2646,8 @@ def traced_arms(arms: tuple[str, ...], asked: list[str], tracing: bool) -> tuple
     if not asked:
         return arms
     if not tracing:
-        raise Refused("--arms narrows a run with --trace-text alone: a measured run reads every arm of a cell")
+        raise Refused("--arms narrows a run under a tracer alone (--trace-text, --fault-trace or --heap-shim): a "
+                      "measured run reads every arm of a cell")
     unknown = [arm for arm in asked if arm not in arms]
     if unknown:
         raise Refused(f"--arms names {', '.join(unknown)}, which this run does not build ({', '.join(arms)})")
@@ -2284,11 +2705,12 @@ UNSTATED_STDLIB = "std"
 PRESETS = ("zenoh-pico",)
 PAIR_NAMES = {"P": "W/P", "X": "W/X"}
 #: The figures the gate holds, per workload: the round trip at its middle and its tail, the CPU the
-#: answering side spent per answer, the delivered rate and the CPU a delivered message cost both sides, and
-#: the peak resident set. ping's CPU is not held: it holds the probe's own spin while it waits, so it is the
-#: round trip again. The two sides of cpu_ns_per_msg are held as their sum.
+#: answering side spent per answer, the delivered rate, the CPU a delivered message cost both sides and the
+#: receiving side alone, and the peak resident set. ping's CPU is not held: it holds the probe's own spin while
+#: it waits, so it is the round trip again. The receiving side is held beside the sum because the sum lets a
+#: sender's lead hide a receive that costs several times the reference's.
 GATED = {"rtt": ("rtt_p50_us", "rtt_p99_us", "pong_cpu_ns_per_rtt", "rss_kib"),
-         "thr": ("msgs_per_s", "cpu_ns_per_msg", "rss_kib")}
+         "thr": ("msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub", "rss_kib")}
 #: The measured repetitions each arm needs before a cell has an interval.
 MIN_REPS = 3
 #: The tolerance a new table of W over X is written with; a table states its own.
@@ -3172,9 +3594,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         doc = json.loads(pathlib.Path(args.result).read_text(encoding="utf-8"))
         if doc.get("schema") != SCHEMA:
             raise Refused(f"{args.result} is not a result of schema {SCHEMA}")
-        if (doc.get("record") or {}).get("text_trace"):
-            raise Refused(f"{args.result} is a run whose probes ran under a tracer (--trace-text): its figures are "
-                          "the tracer's, not the libraries'")
+        if traced_record(doc.get("record") or {}):
+            raise Refused(f"{args.result} is a run whose probes ran under a tracer (--trace-text, --fault-trace or "
+                          "--heap-shim): its figures are the tracer's, not the libraries'")
         cells = doc["cells"]
         engine = doc.get("record", {}).get("engine")
         if engine not in ENGINES:
@@ -3894,6 +4316,27 @@ def cmd_selftest() -> int:
     expect("a program's peak RSS is the last line it printed",
            peak_rss_kib("perf_probe usage peak_rss_kib=1234\n") == 1234
            and peak_rss_kib("perf_probe ping round_trips=4\n") is None)
+    heap_text = ("perf_probe pub sent=400 failed=0\nperf_probe heap blocks=1200 messages=400\n"
+                 "perf_probe usage peak_rss_kib=3100\n")
+    expect("a role's heap blocks are read as numbers, and a role that printed none has none",
+           heap_of(heap_text) == {"blocks": 1200, "messages": 400}
+           and heap_of("perf_probe pub sent=400 failed=0\n") is None
+           and heap_of("perf_probe heap blocks=3\n") is None)
+    expect("the heap line is not what a program said last",
+           last_words(heap_text) == "perf_probe pub sent=400 failed=0")
+    counted = process_figures(Usage(1.0, 0.5, 4000, None, {"blocks": 1200, "messages": 400}),
+                              Usage(0.25, 0.125, 6000, None, {"blocks": 50, "messages": 100}))
+    expect("each side's heap blocks are per message of its own window, and the cell's their sum",
+           counted["heap_blocks_per_msg_client"] == 3.0 and counted["heap_blocks_per_msg_server"] == 0.5
+           and counted["heap_blocks_per_msg"] == 3.5)
+    one_side = process_figures(Usage(1.0, 0.5, 4000, None, {"blocks": 7, "messages": 0}),
+                               Usage(0.25, 0.125, 6000, None, {"blocks": 50, "messages": 100}))
+    expect("a side whose window counted no message, or that printed no heap line, leaves the sum out and keeps "
+           "the other side's",
+           "heap_blocks_per_msg_client" not in one_side and "heap_blocks_per_msg" not in one_side
+           and one_side["heap_blocks_per_msg_server"] == 0.5
+           and not any(n.startswith("heap_") for n in process_figures(client, server))
+           and set(HEAP_FIGURES) <= set(METRICS) and all(METRICS[n] == "lower" for n in HEAP_FIGURES))
     unsaid = process_figures(Usage(1.0, 0.5, None), server)
     expect("a side that printed no peak RSS leaves the cell's sum out and keeps the other side's",
            unsaid["rss_kib"] is None and unsaid["rss_kib_client"] is None and unsaid["rss_kib_server"] == 6000)
@@ -4136,6 +4579,58 @@ def cmd_selftest() -> int:
            all(searches_no_drop(a, False) for a in REFERENCE_ARMS)
            and not any(searches_no_drop(a, True) for a in REFERENCE_ARMS)
            and not searches_no_drop("W", False))
+    expect("a run under any tracer is traced, one under none is measured, and only a record of none is judged",
+           all(under_tracer(argparse.Namespace(trace_text=t, fault_trace=f, heap_shim=h)) == bool(t or f or h)
+               for t in ("", "d") for f in ("", "d") for h in ("", "s.so"))
+           and traced_record({"fault_trace": True}) and traced_record({"text_trace": True})
+           and traced_record({"heap_count": True})
+           and not traced_record({})
+           and not traced_record({"text_trace": False, "fault_trace": False, "heap_count": False}))
+    shimmed = argparse.Namespace(heap_shim="/b/heap_peak.so", heap_sites=False)
+    expect("a probe of a run with the heap shim preloads it and counts beside its output, and one without adds "
+           "nothing",
+           probe_env(shimmed, pathlib.Path("/r"), "r1-W-tcp", "ping")
+           == {"LD_PRELOAD": "/b/heap_peak.so", "HEAP_PEAK_FILE": "/r/r1-W-tcp.ping.heap"}
+           and probe_env(argparse.Namespace(heap_shim="", heap_sites=False), pathlib.Path("/r"), "r1-W-tcp", "ping")
+           == {})
+    expect("a probe of a run that asks for the sites writes them beside its output, named in the arms' libraries",
+           probe_env(argparse.Namespace(heap_shim="/b/heap_peak.so", heap_sites=True), pathlib.Path("/r"),
+                     "r1-W-tcp-n-rtt-8", "ping")
+           == {"LD_PRELOAD": "/b/heap_peak.so", "HEAP_PEAK_FILE": "/r/r1-W-tcp-n-rtt-8.ping.heap",
+               "HEAP_SITES_FILE": "/r/r1-W-tcp-n-rtt-8.ping.sites",
+               "HEAP_SITES_OBJECTS": "libwz_capi_pico:libzenohpico"}
+           and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.sites")["transport"] == "tcp"
+           and SITES_NAME.fullmatch("r2-P-multicast-b-thr-64-paced100.sub.sites")["arm"] == "P"
+           and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.heap") is None)
+    sites_text = ("a 1000 4096 40,210,300\n"
+                  "a 2000 2048 40,300\n"
+                  "a 3000 1024 \n"
+                  "f 2000\n"
+                  "a 4000 8192 40,210,300\n"
+                  "a 50\n"
+                  "m\n"
+                  "a 5000 9999 40\n")
+    held = held_sites(sites_text)
+    expect("the blocks a role held at its mark are those obtained and not given back before it, a cut line unread",
+           held is not None
+           and sorted(held) == [(1024, []), (4096, [0x40, 0x210, 0x300]), (8192, [0x40, 0x210, 0x300])]
+           and held_sites("a 1000 4096 40\n") is None)
+    site_symbols = [(0x30, 0x20, "<wz_cdylib_runtime::c_heap::CHeap as core::alloc::global::GlobalAlloc>::alloc"),
+                    (0x200, 0x20, "wz_session_core::table::Rows::open"), (0x2f0, 0x20, "z_open")]
+    expect("a site is named past the allocator's own frames, innermost first, and a frame in no function is left out",
+           site_of([0x40, 0x210, 0x300], site_symbols) == "wz_session_core::table::Rows::open < z_open"
+           and site_of([0x40], site_symbols).endswith("::alloc") and site_of([0x500], site_symbols) == "unnamed"
+           and site_of([], site_symbols) == "unnamed")
+    expect("a site's name keeps its path and its types' kinds, and leaves out what each instantiation repeats",
+           short_name("<wz::SessionTables<a::CoopRows<b::Pico>, c::OnUse>>::declare")
+           == "<wz::SessionTables<CoopRows<..>, OnUse>>::declare"
+           and short_name("wz::lend_session::<a::IpLinks<b::X, c::Y>>") == "wz::lend_session::<IpLinks<..>>"
+           and short_name("<a::SlotMap<k::WriteFilter, r::Row<x::OnUse>> as t::Table>::insert")
+           == "<a::SlotMap<WriteFilter, Row<..>> as t::Table>::insert"
+           and short_name("z_open") == "z_open" and short_name("wz::f<a::B") == "wz::f<B")
+    expect("the blocks a role held are summed by site, the most bytes first",
+           sites_report(held or [], list(reversed(site_symbols)))
+           == [("wz_session_core::table::Rows::open < z_open", 12288, 2), ("unnamed", 1024, 1)])
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -4212,7 +4707,9 @@ def cmd_selftest() -> int:
                    for arm in ('"$as"', '"${as}app"', '"${as}udp"'))
            and f"-D{WZ_PROBE_SWITCH}" not in builds["P"]
            and wz_probes == {"W": '"$root/crates/wz-capi-core/include"',
-                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'},
+                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'}
+           and probe_builds(compare_script, "perf_wz_probes", '"$stage"')
+           == {"W": '"$tree/crates/wz-capi-core/include"'},
            (builds, wz_probes))
     windows = (HERE / "windows" / "perf_matrix.ps1").read_text(encoding="utf-8").splitlines()
     windows_arms = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("P", "W", "Wudp")}
@@ -4432,6 +4929,66 @@ def cmd_selftest() -> int:
                and said.get("layout") == "own"
                and all(said["arms"][arm]["traced"] is False for arm in LAID_ARMS)
                and not any(out.glob("trace-*")))
+        # Arm X, a deployment's first link: refused without a record of a built arm, and laid out by the list
+        # kept under its key, made of the library, the trace and the config.h its probe was compiled against.
+        built = {"status": "built", "library": str(pathlib.Path(scratch) / "libx.so"), "config_h_sha256": "c1"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            no_record = cmd_lay_out_external(out, store, "", "")
+            (out / "external.json").write_text(json.dumps({"status": "not-measured", "why": "unset"}),
+                                               encoding="utf-8")
+            not_built = cmd_lay_out_external(out, store, "", "")
+            (out / "external.json").write_text(json.dumps(built), encoding="utf-8")
+            unread = cmd_lay_out_external(out, store, "", "")
+            pathlib.Path(built["library"]).write_bytes(b"first link of X")
+            x_key = run_text.plan_key(b"first link of X", external_trace_words(built, PROBE_SOURCE.read_bytes()))
+            (store / f"{x_key}.ld").write_text("list kept for X\n", encoding="utf-8")
+            x_hit = cmd_lay_out_external(out, store, "", "")
+        x_said = json.loads((out / "run-text-X.json").read_text(encoding="utf-8")) if x_hit == 0 else {}
+        expect("arm X is laid out only once its record says it was built and its library is there, and then by the "
+               "list kept under its key, with no trace",
+               no_record == 2 and not_built == 2 and unread == 2 and x_hit == 0
+               and laid_list(out, "X").read_text(encoding="utf-8") == "list kept for X\n"
+               and x_said == {"layout": "own", "arms": {"X": {"key": x_key, "traced": False}}}
+               and not any(out.glob("trace-*")))
+        expect("arm X's list is keyed by the config.h its probe was compiled against too, and is not a wz arm's",
+               external_trace_words(built, b"probe") != external_trace_words({**built, "config_h_sha256": "c2"},
+                                                                            b"probe")
+               and external_trace_words(built, b"probe") != external_trace_words(built, b"probe, changed")
+               and all(external_trace_words(built, b"probe") != trace_words(arm, b"probe") for arm in LAID_ARMS)
+               and all(binary_name("X", transport, {}) == "perf_probe_X" for transport in EXTERNAL_LAID_TRANSPORTS))
+        with contextlib.redirect_stdout(io.StringIO()):
+            unregistered = [cmd_package_include(out, name) for name in ("no-such-profile", "../host-peer", "")]
+            no_reference = cmd_package_include(out, "host-peer")
+        expect("arm X's headers are a registered profile's alone, and over the reference's headers",
+               unregistered == [2, 2, 2] and no_reference == 2 and not (out / "include-X").exists()
+               and (PROFILES_DIR / "host-peer.conf").is_file())
+        expect("a build's features are read off its cargo arguments, none where they name none",
+               cargo_named_features(["--no-default-features", "--features", "os-host,query"]) == ["os-host", "query"]
+               and cargo_named_features(["--no-default-features"]) == [])
+        (out / "sideways.json").write_text('{"layout": "sideways"}', encoding="utf-8")
+        expect("a side that wrote no record of its layout, or one of no layout this tree knows, was laid out by the "
+               "committed list, and a side laid out by its own trace says so",
+               side_layout(out / "none.json") == NO_LAYOUT_SAID and side_layout(out / "sideways.json") == NO_LAYOUT_SAID
+               and side_layout(out / "run-text.json")["layout"] == "own")
+    own_side = {"layout": "own", "arms": {}}
+    lacking_side = {"layout": "committed", "why": "its tree's wz-arm links no first link"}
+    both, fell, fell_head = (pair_layout(own_side, own_side), pair_layout(own_side, lacking_side),
+                             pair_layout(lacking_side, own_side))
+    expect("a pair reads both sides by their own lists only when both have them, else both by the committed list, "
+           "naming the side that lacks its own",
+           both["layout"] == "own" and both["used"] == {"head": "own", "base": "own"}
+           and fell["layout"] == "committed" and fell["used"] == {"head": "committed", "base": "committed"}
+           and fell["said"] == "committed both (base lacks own)"
+           and fell_head["said"] == "committed both (head lacks own)"
+           and pair_layout(lacking_side, lacking_side)["said"] == "committed both (base and head lack own)"
+           and all(layout_refusal(said) == "" for said in (both, fell, fell_head)))
+    expect("a run refuses a pair whose sides were read by different lists, or by a layout other than the one its "
+           "record names, and takes the record of one tree's own layout",
+           layout_refusal({"layout": "own", "used": {"head": "own", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "committed", "used": {"head": "committed", "base": "own"}}) != ""
+           and layout_refusal({"layout": "own", "used": {"head": "committed", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "own", "used": {"head": "own"}}) != ""
+           and layout_refusal("own") != "" and layout_refusal({"layout": "own", "arms": {}}) == "")
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         (base / "inc" / "zenoh-pico").mkdir(parents=True)
@@ -4608,19 +5165,19 @@ def cmd_selftest() -> int:
            and parse_table(table(good), "W/P")[0] == good)
     expect("the default population of W over P holds tcp and multicast whatever arm W's build, of W over X udp "
            "too when arm W listens on udp/",
-           len(population("P", preset_absent)) == 2 * 2 * 3 * 7
+           len(population("P", preset_absent)) == 2 * 2 * 3 * 8
            and population("P", listening_absent) == population("P", preset_absent)
            == population("P", NOT_APPLICABLE)
-           and len(population("X", listening_absent)) == 3 * 2 * 3 * 7
-           and len(population("X", preset_absent)) == 2 * 2 * 3 * 7
+           and len(population("X", listening_absent)) == 3 * 2 * 3 * 8
+           and len(population("X", preset_absent)) == 2 * 2 * 3 * 8
            and all(key.split("/")[0] in ("tcp", "multicast") for key in population("P", preset_absent))
            and population("P", preset_absent) == sorted(population("P", preset_absent), key=key_order))
     expect("a path in a checkout is inside it, a path beside it is not",
            inside(ROOT / "deploy" / "x.json", [ROOT.resolve()])
            and not inside(ROOT.parent / "elsewhere.json", [ROOT.resolve()]))
 
-    thr = {"msgs_per_s": 200.0, "cpu_ns_per_msg": 1000.0, "rss_kib": 4000}
-    slow = {"msgs_per_s": 100.0, "cpu_ns_per_msg": 3000.0, "rss_kib": 8000}
+    thr = {"msgs_per_s": 200.0, "cpu_ns_per_msg": 1000.0, "cpu_ns_per_msg_sub": 500.0, "rss_kib": 4000}
+    slow = {"msgs_per_s": 100.0, "cpu_ns_per_msg": 3000.0, "cpu_ns_per_msg_sub": 1500.0, "rss_kib": 8000}
     run_cells = ([gcell("W", r, dict(thr, msgs_per_s=thr["msgs_per_s"] + r), workload="thr") for r in (1, 2, 3)]
                  + [gcell("P", r, dict(slow, msgs_per_s=slow["msgs_per_s"] + r), workload="thr") for r in (1, 2, 3)])
     keys = [row_key("tcp", False, "thr", 8, m) for m in GATED["thr"]]
@@ -4669,7 +5226,8 @@ def cmd_selftest() -> int:
     expect("a result of another schema is refused", gate(run_cells, no_x, locked, schema="wz-other/1") == 2)
     expect("a run whose probes ran under the tracer is refused, one that says it did not is judged",
            gate(run_cells, dict(no_x, text_trace=True), locked, without=True) == 2
-           and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0)
+           and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0
+           and gate(run_cells, dict(no_x, fault_trace=True), locked, without=True) == 2)
     # A run of a selection of cells: --cells names them, --only-debts reads them off an earlier run.
     expect("a cell's key is a row's key without its figure",
            cell_key(("tcp", "on", "thr", 64)) == "tcp/on/thr/64"
@@ -4701,7 +5259,7 @@ def cmd_selftest() -> int:
     no_reference = ([dict(c, transport="udp") for c in run_cells if c["arm"] == "W"]
                     + [dict(c, transport="udp", status="not-applicable", figures={}) for c in run_cells
                        if c["arm"] == "P"])
-    better = {"msgs_per_s": 400.0, "cpu_ns_per_msg": 500.0, "rss_kib": 2000}
+    better = {"msgs_per_s": 400.0, "cpu_ns_per_msg": 500.0, "cpu_ns_per_msg_sub": 250.0, "rss_kib": 2000}
     only_x = ([dict(c, transport="multicast") for c in run_cells]
               + [dict(gcell("X", r, dict(better, msgs_per_s=better["msgs_per_s"] + r), workload="thr"),
                       transport="multicast") for r in (1, 2, 3)])
@@ -4713,6 +5271,7 @@ def cmd_selftest() -> int:
     expect("a result of another schema, one traced, or one of no cells names no debts: it is refused",
            refused_call(lambda: debt_cells(dict(earlier, schema="wz-other/1")))
            and refused_call(lambda: debt_cells(dict(earlier, record={"text_trace": True})))
+           and refused_call(lambda: debt_cells(dict(earlier, record={"fault_trace": True})))
            and refused_call(lambda: debt_cells(dict(earlier, cells=[]))) and refused_call(lambda: debt_cells([])))
     elsewhere = "multicast/on/rtt/8/rtt_p50_us"
     judged_sel = judge(readings(run_cells, "P"), dict(locked, **{elsewhere: {"locked": True}}), 0.05)
@@ -5397,6 +5956,57 @@ def lost_value(call) -> bool:
     return False
 
 
+#: How many sites of each role `heap-sites` prints, the most bytes first.
+SITES_SHOWN = 12
+
+
+def site_library(perf: pathlib.Path, arm: str, transport: str) -> pathlib.Path | None:
+    """The library a probe of arm `arm` on `transport` loaded, in the arms' build directory `perf` (its `lib-<arm>`,
+    named as `binary_name` names the probe); None where none is there."""
+    probe = binary_name(arm, transport, {}) or ""
+    found = sorted(path for path in (perf / f"lib-{probe.removeprefix('perf_probe_')}").glob("lib*.so*")
+                   if path.name.startswith(SMAPS_ARM_LIBRARIES))
+    return found[0] if found else None
+
+
+def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path) -> int:
+    """The heap each role of a run made with --heap-sites held as it ended, by where its blocks were obtained
+    (`held_sites`, `sites_report`), each named in the library of its arm in `perf` (`site_library`): exit 0 when
+    read, 2 when a library's symbols did not read, 3 when the run holds no sites."""
+    files = sorted(run.glob(f"*{SITES_SUFFIX}"))
+    if not files:
+        print(f"perf-matrix: heap-sites NOT-MEASURED, {run} holds no {SITES_SUFFIX} file (a run with --heap-sites "
+              "writes them)", flush=True)
+        return 3
+    symbols_of: dict[pathlib.Path, list[tuple[int, int, str]]] = {}
+    for path in files:
+        named = SITES_NAME.fullmatch(path.name)
+        if named is None:
+            continue
+        blocks = held_sites(path.read_text(encoding="ascii", errors="replace"))
+        if blocks is None:
+            print(f"heap-sites {path.name}: no mark, so its role did not end", flush=True)
+            continue
+        library = site_library(perf, named["arm"], named["transport"])
+        if library is None:
+            print(f"heap-sites {path.name}: no library of arm {named['arm']} under {perf}", flush=True)
+            continue
+        if library not in symbols_of:
+            try:
+                listing = subprocess.run(["nm", "--defined-only", "-S", "-C", str(library)], capture_output=True,
+                                         text=True, check=True).stdout
+            except (OSError, subprocess.CalledProcessError) as why:
+                print(f"perf-matrix: heap-sites refused, the symbols of {library} did not read: {why}", flush=True)
+                return 2
+            symbols_of[library] = run_text.text_symbols(listing)
+        rows = sites_report(blocks, symbols_of[library])
+        print(f"heap-sites {path.name.removesuffix(SITES_SUFFIX)}: {sum(row[1] for row in rows)} byte(s) in "
+              f"{sum(row[2] for row in rows)} block(s) held as the role ended, named in {library.name}", flush=True)
+        for site, size, count in rows[:SITES_SHOWN]:
+            print(f"heap-sites   {size} B in {count} block(s): {site}", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
@@ -5424,6 +6034,8 @@ def main(argv: list[str]) -> int:
         return cmd_lengths(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
     if len(argv) == 3 and argv[1] == "phases":
         return cmd_phases(pathlib.Path(argv[2]))
+    if len(argv) == 4 and argv[1] == "heap-sites":
+        return cmd_heap_sites(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
     if len(argv) == 3 and argv[1] == "windows-counts":
         return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":
@@ -5458,14 +6070,19 @@ def main(argv: list[str]) -> int:
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
                           run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
-    if len(argv) >= 2 and argv[1] == "lay-out":
-        lay = argparse.ArgumentParser(prog="perf_matrix.py lay-out")
+    if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] == "--profile":
+        return cmd_package_include(pathlib.Path(argv[3]), argv[5])
+    if len(argv) == 5 and argv[1] == "pair-layout":
+        return cmd_pair_layout(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
+    if len(argv) >= 2 and argv[1] in ("lay-out", "lay-out-external"):
+        lay = argparse.ArgumentParser(prog=f"perf_matrix.py {argv[1]}")
         lay.add_argument("--out", required=True)
         lay.add_argument("--store", required=True)
         lay.add_argument("--client-cpus", default="")
         lay.add_argument("--server-cpus", default="")
         asked = lay.parse_args(argv[2:])
-        return cmd_lay_out(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
+        laying = cmd_lay_out if argv[1] == "lay-out" else cmd_lay_out_external
+        return laying(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
     if len(argv) >= 2 and argv[1] == "preset-arm":
         preset = argparse.ArgumentParser(prog="perf_matrix.py preset-arm")
         preset.add_argument("--out", required=True)
@@ -5502,6 +6119,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--external-record", default="")
     parser.add_argument("--base-record", default="")
     parser.add_argument("--trace-text", default="")
+    parser.add_argument("--fault-trace", default="")
+    parser.add_argument("--heap-shim", default="")
+    parser.add_argument("--heap-sites", action="store_true")
     parser.add_argument("--arms", default="")
     parser.add_argument("--run-text-record", default="")
     narrowed = parser.add_mutually_exclusive_group()

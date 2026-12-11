@@ -323,10 +323,7 @@ fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
     each_seed(|seed| {
         for (dialect, byte) in [(WireDialect::Zenoh, 3), (WireDialect::Pico, 2)] {
             let sim = Sim::new(seed);
-            let config = CoopConfig {
-                wire_dialect: dialect,
-                ..sim.config()
-            };
+            let config = sim.config().spoken_in(dialect);
             let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
             let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);

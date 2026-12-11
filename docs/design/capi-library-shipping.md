@@ -329,7 +329,12 @@ each by the three rules of a consumer's release check (`CORE_NAME_RULES`: `wz` a
 case, alone or after `lib`; `wz` or `Wz` as a word of a camel-case name; the repository's name in
 any case and spelling), a text line by line and a library or an import library in its maximal runs
 of `[A-Za-z0-9_.:$-]` of four bytes or more, as ASCII and as UTF-16LE, so its exports, imports and
-strings alike, and every file's path in the package. Only the package's own words are no finding:
+strings alike, and every file's path in the package. The code sections of a PE image, of an ELF
+and of each member of a static or an import library are not read (`outside_code`): instructions
+are no text, and x86 code spells `wz:L$$` (`ja`, then `cmp cl, [esp+0x24]`) where no name is. What
+follows the last section (an overlay) is read, and a file whose code cannot be told apart from the
+rest (its section table unreadable, code over the headers or another section, or a code section
+holding the export, import, resource or debug directory, as `/MERGE` makes one) is read whole. Only the package's own words are no finding:
 the names its maker gives it (libraries, header, crate, the package's name) and the licence it
 ships (`licence` in the manifest), whose files are read for their names alone. The Windows packager
 refuses such a package when it makes it, and `--test`, `--verify` and `--release` find one
@@ -534,9 +539,13 @@ not name `pinning-lock` and a `pinning-lock` that misses a feature (`wz-capi-pic
 `refused` for its documentation sets, as no build holds it), and a package wz patches cannot reach a
 dependent (its build is refused).
 
-`pico_windows_package.py` and `wz_package.py` call its Python function for their own builds, so the
-command a product runs and the one wz's release runs are one code path. It needs Python 3 and the
-pinned Kconfig interpreter, as `wz_config.py` does now.
+`pico_windows_package.py` composes its builds with `cargo_command`, and `wz_package.py` builds the
+library of a GNU/Linux platform in the form `form_items` gives, the one the size gate's release cases
+and `--release-form` read, less the packed relocations (`wz_package.PACKAGE_FORM_WITHOUT`): they need
+glibc 2.36, and the aarch64 board wz packages for runs 2.35. So the form a product ships, the form
+wz's package ships and the form the gate measures are one list; on any other target the form is
+empty and the package's build is its profile's alone. It needs Python 3 and the pinned Kconfig
+interpreter, as `wz_config.py` does now.
 
 ### 5.6 The fixture
 

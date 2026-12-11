@@ -1180,6 +1180,30 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// End the stream whose end is bound at `at` both ways on this thread's world, as
+/// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
+/// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
+/// sender waits for room on another.
+#[cfg(all(
+    feature = "publish-targets",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(super) fn end_stream_beside(at: SocketAddr) {
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let bound = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, _)| id);
+    if let Some(id) = bound {
+        net.end_stream(id);
+    }
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it
@@ -1214,6 +1238,17 @@ fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
             None
         }
     });
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
+/// Run what was set beside the pause of a put's admission retry (`Sim::beside_a_retry_pause`),
+/// once, on the publishing thread between two of the put's passes. Nothing on a thread no
+/// simulation runs on.
+#[cfg(all(feature = "admission-retry", feature = "listen"))]
+pub(crate) fn beside_a_retry_pause() {
+    let beside = WORLD.with(|world| world.beside_retry_pause.borrow_mut().take());
     if let Some(beside) = beside {
         beside();
     }
@@ -1852,6 +1887,10 @@ struct World {
     /// What the test runs inside the receive that leaves a datagram end none waiting
     /// (`Sim::beside_the_last_receive`).
     beside_receive: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs inside the next pause of a put's admission retry
+    /// (`Sim::beside_a_retry_pause`).
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    beside_retry_pause: RefCell<Option<Box<dyn FnOnce()>>>,
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
@@ -2834,6 +2873,22 @@ impl Sim {
         beside_the_next_withheld_room(beside);
     }
 
+    /// Run `beside` once, on this thread, inside the next pause a put that states an admission
+    /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
+    /// retry waits to offer the put again, as a peer that starts reading meanwhile.
+    #[cfg(all(
+        debug_assertions,
+        feature = "admission-retry",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places
+    ))]
+    pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside_retry_pause.borrow_mut() = Some(Box::new(beside)));
+    }
+
     /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
     /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
     /// to the peer, before the call that sent it returns.
@@ -3658,8 +3713,9 @@ fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
         RoomAnswer::at_once(LinkRoom::Free)
     );
     assert!(
-        end.try_reserve_room(Priority::DEFAULT).is_some(),
-        "room is promised"
+        end.try_reserve_room(Priority::DEFAULT)
+            .is_some_and(|room| !room.is_held()),
+        "the trivial room of a link with no queue is promised"
     );
     assert_eq!(sim.clock.now_us(), still, "and found at once");
 }

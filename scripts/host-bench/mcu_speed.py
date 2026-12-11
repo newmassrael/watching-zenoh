@@ -15,8 +15,9 @@ deploy/pico_perf_ceiling_mcu.json.
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
                      [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER] [--zephyr-tree TEXT]
                      [--zephyr-modules FILE] [--trace exec|alloc]
-        the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, --peer the
-        host probe (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
+        the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, and for the
+        hold cell W-<threads>-preset.elf (image_name), --peer the host probe
+        (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
         publisher that offers a stated rate (scripts/host-bench/paced_pub.c, built the same way), --zenohd the
         router both images dial. --qemu-machine, when given, must be the board's own machine. --router-log
         hands the router a log filter (its RUST_LOG), by default ROUTER_LOG_DEFAULT, which says when it
@@ -24,7 +25,10 @@ deploy/pico_perf_ceiling_mcu.json.
         --zephyr-tree is what the images were built from against the pinned Zephyr tree and its patch
         queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`; --zephyr-modules
         names the file of the workspace modules the images were built with, one path a line, kept as
-        `zephyr_modules` with the digest that compares two runs' sets.
+        `zephyr_modules` with the digest that compares two runs' sets. Each image read is refused unless its
+        <name>.source beside it, written when it was built, is the source the checkout builds now
+        (image_source over IMAGE_SOURCES): an image of another commit is not run as this one's. The source
+        is kept in the record as `image_source`.
         --offer-rate is OFFER_RATE (1000) unless stated, and TRACED_OFFER_RATE (20) in a traced run.
         --trace has QEMU log each cell into <stem>.qemu-trace for scripts/host-bench/mcu_profile.py:
         exec every block it ran (where the window's instructions go, function by function), alloc the
@@ -34,12 +38,15 @@ deploy/pico_perf_ceiling_mcu.json.
     mcu_speed.py --gate RESULT [--table TABLE] [--images DIR]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). The images' static RAM is the run's record of it, or
-        read from DIR's <arm>-<threads>.elf for a run that recorded none (a DIR whose images differ from
-        what the run recorded is refused). Exit 0 every row held, 1 a row failed, 2 an input refused, 3
+        read from DIR's images for a run that recorded none (a DIR whose images differ from what the
+        run recorded is refused). Exit 0 every row held, 1 a row failed, 2 an input refused, 3
         nothing failed but a row was not measured
     mcu_speed.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix of its
         platform
+    mcu_speed.py --image-source
+        the source the checkout builds the images from now (image_source), which scripts/mcu-speed.sh
+        writes beside each image it builds as <name>.source; exit 2 when git cannot name it
     mcu_speed.py --selftest
         the readers, the figures, the readings and the gate on synthetic consoles and runs
 
@@ -58,8 +65,8 @@ image with the cell on its command line (semihosting), the image opens a client 
 QEMU's user network and runs the workload against the host probe, which is a peer of the same router:
 
   * put  the probe subscribes (perf/thr), the image puts --puts samples as fast as the session takes them
-         once its publisher matches; figures: instructions per put (every thread but the idle thread, over
-         the loop and the network stack's tail), puts a second over the loop, and the share the probe got.
+         once its publisher matches; figures: instructions per put (the cycles the core was awake, every
+         thread's and interrupt's, over the loop and the network stack's tail), puts a second over the loop, and the share the probe got.
   * sub  the image subscribes, the pacer puts --offer-rate samples a second, held to --offer-bytes of
          the guest's link a second (size plus 64 bytes of headers a sample), once it matches; from the
          image's first sample it waits --warmup-ms, then counts over a --window-ms window: instructions
@@ -77,9 +84,12 @@ QEMU's user network and runs the workload against the host probe, which is a pee
          wz's reserved at the open. The --sizes list does not apply to them.
   * hold the frag-rel workload run by a program that first holds every payload block and config the
          preset holds for a program at once (HOLD), held by its RAM alone: the same promise in both arms.
+         Arm W runs it on an image of its own (image_name), which reserves the preset's values; every
+         other cell's image reserves what this matrix's program holds, as zenoh-pico's heap does.
   * rtt  the probe answers perf/ping on perf/pong; the image times --round-trips after
-         --warmup-round-trips, each waited for up to --timeout-ms: the percentiles in microseconds and the
-         instructions per round trip.
+         --warmup-round-trips, each waited for up to --timeout-ms: the percentiles of the instructions the
+         guest ran over a round trip (the cycles the core was awake), the instructions per round trip, and
+         the percentiles in microseconds, which carry the host side's real time and are read, not held.
 
 After its workload the image says the sum of every thread's stack high-water mark and the kernel heap's
 peak, and a cell's RAM is its heap's peak plus the image's static RAM (THE RAM). A cell whose image or probe did not give its figures is LOST with the reason. A cell in which QEMU
@@ -109,7 +119,8 @@ cell's: the gate holds one row per image, <machine>/<threads>/image/worst/ram_by
 ram_bytes of each repetition that ran every cell of the run on that threading arm but the hold cell. A
 cell's heap and RAM are read and reported, not held, since a cell compares the reservations one library
 makes at its open with what the other took for that cell alone; the hold cell, whose program holds what
-arm W reserves for, holds its RAM.
+its image of arm W reserves for, holds its RAM. Every image's own RAM is said beside them (image_lines),
+the preset's among them, compared with nothing.
 """
 
 from __future__ import annotations
@@ -161,6 +172,8 @@ FRAG_SIZE = 3072
 #: (deploy/zephyr-mcu-speed/src/main.c, run_hold), so the two libraries' RAM is read under the
 #: promise arm W reserves for at its open.
 HOLD = "hold"
+#: What the name of arm W's image of the pico preset's held values ends in (image_name).
+PRESET = "preset"
 #: How a run may have QEMU log its cells (--trace): not at all, or a mode of mcu_profile.py.
 TRACE_MODES = ("", "exec", "alloc")
 #: The samples a second the pacer offers when a run states none: the matrix's, and a traced run's. The
@@ -200,15 +213,20 @@ METRICS = {
     "sub_msgs_per_busy_s": "higher",
     "rtt_p50_us": "lower", "rtt_p90_us": "lower", "rtt_p99_us": "lower", "rtt_mean_us": "lower",
     "rtt_min_us": "lower", "rtt_max_us": "lower", "instr_per_rtt": "lower", "lost": "lower",
+    "rtt_p50_instr": "lower", "rtt_p90_instr": "lower", "rtt_p99_instr": "lower",
     "stack_bytes": "lower", "heap_peak_bytes": "lower", "ram_bytes": "lower", "nic_refused": "lower",
     "udp_drop": "lower",
 }
 #: The figures the gate holds, per workload. The share the probe got of a put loop is read, not held: a
-#: datagram the emulator's network drops is the network's, and both arms send into the same one.
+#: datagram the emulator's network drops is the network's, and both arms send into the same one. A round
+#: trip's microseconds are read, not held: an idle guest's clock follows the host's real time (sleep=on),
+#: so they hold the host side's scheduling as much as either library; its instructions are the guest's.
+#: Their 99th percentile is read too: work a timer starts lands in a few round trips, which ones the host's
+#: time chooses, so zenoh-pico's own spread over it was past the control docs/mcu-speed-matrix.md fixed.
 GATED = {
     "put": ("instr_per_put", "put_msgs_per_s", "stack_bytes"),
     "sub": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
-    "rtt": ("rtt_p50_us", "rtt_p99_us", "instr_per_rtt", "stack_bytes"),
+    "rtt": ("rtt_p50_instr", "instr_per_rtt", "stack_bytes"),
     "frag-rel": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
     "frag-be": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
     HOLD: ("ram_bytes",),
@@ -228,6 +246,14 @@ def image_workload(workload: str) -> str:
     return "sub" if workload in FRAG_WORKLOADS or workload == HOLD else workload
 
 
+def image_name(arm: str, threads: str, workload: str) -> str:
+    """The image a cell runs: its arm's of its threading arm, and for arm W's hold cell the one that
+    reserves the pico preset's held values, which its program holds at once (deploy/zephyr-mcu-speed,
+    arm_w_preset.conf). Zenoh-pico reserves for no held value, so arm P's one image runs every cell."""
+    name = f"{arm}-{threads}"
+    return f"{name}-{PRESET}" if arm == "W" and workload == HOLD else name
+
+
 def sizes_of(workload: str, sizes) -> tuple[int, ...]:
     """The payload sizes a workload's cells run at: a fragmenting one at FRAG_SIZE alone."""
     return (FRAG_SIZE,) if workload in FRAG_WORKLOADS or workload == HOLD else tuple(sizes)
@@ -237,7 +263,8 @@ RESULT_KEYS = {
     "put": ("size", "sent", "failed", "loop_cycles", "busy_cycles", "hz"),
     "sub": ("size", "received", "bytes", "window_cycles", "busy_cycles", "hz"),
     "rtt": ("size", "round_trips", "lost", "attempts", "p50_cycles", "p90_cycles", "p99_cycles", "min_cycles",
-            "max_cycles", "mean_cycles", "busy_cycles", "hz"),
+            "max_cycles", "mean_cycles", "busy_cycles", "busy_p50_cycles", "busy_p90_cycles", "busy_p99_cycles",
+            "hz"),
 }
 MEMORY_KEYS = ("stack_used", "heap_peak", "heap_size")
 NET_KEYS = ("bytes_received", "ipv4_recv", "ipv4_drop", "udp_recv", "udp_drop", "processing_error", "ipv4_sent",
@@ -426,18 +453,33 @@ def image_static_ram(path: pathlib.Path) -> int:
 
 
 def with_ram(cells: list[dict], statics: dict[str, int]) -> list[dict]:
-    """The cells, each measured one whose image's static RAM is known (by <arm>-<threads>) with its
+    """The cells, each measured one whose image's static RAM is known (by image_name) with its
     ram_bytes: that static RAM plus its heap's peak. The cells given are not changed."""
     out = []
     for cell in cells:
         figures = cell.get("figures")
-        static = statics.get(f"{cell.get('arm')}-{cell.get('threads')}")
+        static = statics.get(image_name(cell.get("arm"), cell.get("threads"), cell.get("workload")))
         heap = figures.get("heap_peak_bytes") if isinstance(figures, dict) else None
         if (cell.get("status") == "measured" and isinstance(static, int) and not isinstance(static, bool)
                 and isinstance(heap, (int, float)) and not isinstance(heap, bool)):
             cell = dict(cell, figures=dict(figures, ram_bytes=float(static + heap)))
         out.append(cell)
     return out
+
+
+def image_lines(cells: list[dict], statics: dict[str, int]) -> list[str]:
+    """Each image's RAM, said and compared with nothing: its static RAM, and the largest ram_bytes of the
+    cells it ran, where it ran one (`cells` as with_ram gives them)."""
+    worst: dict[str, float] = {}
+    for cell in cells:
+        ram = (cell.get("figures") or {}).get("ram_bytes")
+        if isinstance(ram, (int, float)) and not isinstance(ram, bool):
+            name = image_name(cell["arm"], cell["threads"], cell["workload"])
+            worst[name] = max(worst.get(name, 0.0), ram)
+    return [f"image {name}: static RAM {statics[name]} B"
+            + (f", at most {worst[name]:.0f} B with a cell's heap" if name in worst else "")
+            + (" (the pico preset's held values)" if name.endswith(f"-{PRESET}") else "")
+            for name in sorted(statics)]
 
 
 def put_figures(result: dict[str, int], memory: dict[str, int] | None, delivered: int | None,
@@ -489,6 +531,9 @@ def rtt_figures(result: dict[str, int], memory: dict[str, int] | None, shift: in
         "rtt_p50_us": micros(result["p50_cycles"], hz), "rtt_p90_us": micros(result["p90_cycles"], hz),
         "rtt_p99_us": micros(result["p99_cycles"], hz), "rtt_mean_us": micros(result["mean_cycles"], hz),
         "rtt_min_us": micros(result["min_cycles"], hz), "rtt_max_us": micros(result["max_cycles"], hz),
+        "rtt_p50_instr": instructions(result["busy_p50_cycles"], hz, shift),
+        "rtt_p90_instr": instructions(result["busy_p90_cycles"], hz, shift),
+        "rtt_p99_instr": instructions(result["busy_p99_cycles"], hz, shift),
         "instr_per_rtt": instructions(result["busy_cycles"], hz, shift) / result["attempts"],
         "lost": float(result["lost"]),
     }
@@ -1054,6 +1099,99 @@ def first_line(argv: list[str]) -> str:
     return lines[0] if lines else ""
 
 
+#: What the images are built from in this checkout (scripts/mcu-speed.sh): the program, the parts it shares
+#: with the pico C ABI image, the Zephyr patch queue, the crates with the generated code and the cargo
+#: settings they build with, the toolchain, and zenoh-pico. Each image records them as they were when it
+#: was built (<name>.source beside its ELF), and a run refuses an image whose record is not the checkout's.
+IMAGE_SOURCES = (".cargo", "crates", "deploy/zephyr-capi-pico", "deploy/zephyr-common", "deploy/zephyr-mcu-speed",
+                 "deploy/zephyr-patches", "out", "rust-toolchain.toml", "vendor/zenoh-pico")
+#: The object of a path whose content no object names: a submodule with changes of its own.
+UNNAMED = "unnamed"
+
+
+def source_lines(listing: str, status: str, object_of: Callable[[str], str]) -> list[str]:
+    """The lines `<object> <path>` of a source: one for each entry of `listing` (`git ls-tree HEAD` of
+    IMAGE_SOURCES), and one for each path `status` (`git status --porcelain=v1 -z` of them) names, its
+    content now by `object_of` (`deleted` for a path that is gone, a renamed one's origin among them), so
+    two checkouts that would build the same image give the same lines whatever their commits."""
+    objects = {}
+    for entry in listing.splitlines():
+        meta, _, path = entry.partition("\t")
+        objects[path] = meta.split()[2]
+    tokens = status.split("\0")
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if len(token) < 4:
+            continue
+        flags, path = token[:2], token[3:]
+        objects[path] = object_of(path)
+        if "R" in flags or "C" in flags:
+            if "R" in flags and i < len(tokens) and tokens[i]:
+                objects[tokens[i]] = "deleted"
+            i += 1
+    return sorted(f"{obj} {path}" for path, obj in objects.items())
+
+
+def image_source(root: pathlib.Path) -> str:
+    """The source an image built from `root` now is built from (source_lines). Raises OSError when git
+    cannot say, or when a path of IMAGE_SOURCES is not in the checkout's HEAD."""
+    def git(where: pathlib.Path, *argv: str) -> str:
+        try:
+            done = subprocess.run(["git", "-C", str(where), *argv], capture_output=True, text=True, timeout=120,
+                                  check=False)
+        except (OSError, subprocess.TimeoutExpired) as why:
+            raise OSError(f"git {argv[0]} in {where}: {why}") from why
+        if done.returncode != 0:
+            raise OSError(f"git {argv[0]} in {where}: {(done.stderr or done.stdout).strip()[:300]}")
+        return done.stdout
+
+    def object_of(path: str) -> str:
+        full = root / path
+        if not full.exists():
+            return "deleted"
+        if full.is_dir():
+            # A submodule checked out at another commit: named by it while it has no changes of its own.
+            if git(full, "status", "--porcelain").strip():
+                return UNNAMED
+            return git(full, "rev-parse", "HEAD").strip()
+        return git(root, "hash-object", "--", path).strip()
+
+    listing = git(root, "ls-tree", "HEAD", "--", *IMAGE_SOURCES)
+    named = {entry.partition("\t")[2] for entry in listing.splitlines()}
+    absent = [path for path in IMAGE_SOURCES if path not in named]
+    if absent:
+        raise OSError(f"HEAD has no {', '.join(absent)}, which the images are built from")
+    status = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *IMAGE_SOURCES)
+    return "\n".join(source_lines(listing, status, object_of))
+
+
+def source_differences(built: str, now: str) -> list[str]:
+    """The paths whose object differs between two sources, or that either names by no object."""
+    def objects(text: str) -> dict[str, str]:
+        return {path: obj for obj, _, path in (line.partition(" ") for line in text.splitlines() if line)}
+    a, b = objects(built), objects(now)
+    return sorted(path for path in set(a) | set(b) if a.get(path) != b.get(path) or a.get(path) == UNNAMED)
+
+
+def stale_images(images: pathlib.Path, names: set[str], now: str) -> list[str]:
+    """Why each image of `names` under `images` cannot be run against a checkout of source `now`: it
+    records no source, or another one (the paths that differ, the first six)."""
+    refusals = []
+    for name in sorted(names):
+        record = images / f"{name}.source"
+        if not record.is_file():
+            refusals.append(f"{name}.elf records no source it was built from (no {record.name}): build it again")
+            continue
+        differ = source_differences(record.read_text(encoding="utf-8"), now)
+        if differ:
+            more = f" and {len(differ) - 6} more" if len(differ) > 6 else ""
+            refusals.append(f"{name}.elf was built from another source than this checkout's ({', '.join(differ[:6])}"
+                            f"{more}): build it again")
+    return refusals
+
+
 def platform_of(board: str, shift: int) -> dict:
     return {"board": board, "qemu_machine": BOARDS[board].machine, "qemu_cpu": BOARDS[board].cpu,
             "icount_shift": shift}
@@ -1127,17 +1265,32 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"mcu-speed: refused: {', '.join(bad) or 'an empty list or no repetition'}", file=sys.stderr)
         return 2
     images = pathlib.Path(args.images)
-    missing = [f"{a}-{t}.elf" for a in ARMS for t in threads if not (images / f"{a}-{t}.elf").is_file()]
+    wanted = {image_name(a, t, w) for a in ARMS for t in threads for w in workloads}
+    missing = [f"{name}.elf" for name in sorted(wanted) if not (images / f"{name}.elf").is_file()]
     if missing:
         print(f"mcu-speed: refused: {images} holds no {', '.join(missing)}", file=sys.stderr)
         return 2
     statics: dict[str, int] = {}
-    for name in (f"{a}-{t}" for a in ARMS for t in threads):
+    for name in sorted(wanted | {image_name("W", t, HOLD) for t in threads}):
+        # The preset's image is read whether a cell of this run is its or not, and is not asked for.
+        if name not in wanted and not (images / f"{name}.elf").is_file():
+            continue
         try:
             statics[name] = image_static_ram(images / f"{name}.elf")
         except (OSError, ValueError) as why:
             print(f"mcu-speed: refused: {images / (name + '.elf')}: {why}", file=sys.stderr)
             return 2
+    # An image left by an earlier build of another commit runs as quietly as this one's: refuse it by name.
+    try:
+        source = image_source(ROOT)
+    except OSError as why:
+        print(f"mcu-speed: refused: the checkout's source cannot be named: {why}", file=sys.stderr)
+        return 2
+    stale = stale_images(images, set(statics), source)
+    if stale:
+        for why in stale:
+            print(f"mcu-speed: refused: {why}", file=sys.stderr)
+        return 2
     if args.trace not in TRACE_MODES:
         print(f"mcu-speed: refused: --trace is exec or alloc, not {args.trace}", file=sys.stderr)
         return 2
@@ -1172,6 +1325,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "timeout_ms": args.timeout_ms, "trace": args.trace, "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "zephyr": args.zephyr_tree,
         "zephyr_modules": modules_record(args.zephyr_modules),
+        "image_source": source.splitlines(),
     }
     try:
         router = start_router(args.zenohd, udp, tcp, run / "zenohd.log", args.router_log)
@@ -1204,8 +1358,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                                         cell["offered_rate"] = offered_rate(plan, size)
                                     stem = name if number == 1 else f"{name}-a{number}"
                                     try:
+                                        image = image_name(arm, thread_arm, workload)
                                         cell["figures"], cell["layers"] = run_cell(
-                                            plan, images / f"{arm}-{thread_arm}.elf", workload, size,
+                                            plan, images / f"{image}.elf", workload, size,
                                             run / stem, side)
                                         cell["status"] = "measured"
                                     except Invalid as why:
@@ -1235,11 +1390,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     finally:
         stop_process(router)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = summarize(with_ram(cells, statics))
+    read = with_ram(cells, statics)
+    rows = summarize(read)
+    lines = report_lines(rows) + image_lines(read, statics)
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
     (run / "mcu-speed.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (run / "report.txt").write_text("\n".join(report_lines(rows)) + "\n", encoding="utf-8")
-    print("\n".join(report_lines(rows)), flush=True)
+    (run / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines), flush=True)
     print(f"mcu-speed: {sum(c['status'] == 'measured' for c in cells)} of {len(cells)} cell(s) measured; "
           f"{run / 'mcu-speed.json'}", flush=True)
     return 0
@@ -1469,7 +1626,7 @@ def load_table(path: pathlib.Path) -> tuple[dict, float, dict]:
 
 
 def run_statics(doc: dict, images: pathlib.Path | None) -> dict[str, int]:
-    """The static RAM of a run's images by <arm>-<threads>: its record's, or read from `images` for a run
+    """The static RAM of a run's images by image_name: its record's, or read from `images` for a run
     that recorded none; images that differ from what the run recorded are refused."""
     recorded = doc.get("record", {}).get("static_ram_bytes")
     if recorded is not None and not (isinstance(recorded, dict) and all(
@@ -1478,7 +1635,7 @@ def run_statics(doc: dict, images: pathlib.Path | None) -> dict[str, int]:
     if images is None:
         return dict(recorded or {})
     given = {}
-    for name in sorted({f"{c['arm']}-{c['threads']}" for c in doc["cells"]}):
+    for name in sorted({image_name(c["arm"], c["threads"], c["workload"]) for c in doc["cells"]}):
         path = images / f"{name}.elf"
         try:
             given[name] = image_static_ram(path)
@@ -1503,9 +1660,12 @@ def gate(doc: dict, table: pathlib.Path, images: pathlib.Path | None = None) -> 
     if ran_on != platform:
         raise pm.Refused(f"the run was made on {json.dumps(ran_on)}, and {table} holds rows read on "
                          f"{json.dumps(platform)}: judge it against a table of its own platform")
-    cells = with_ram(doc["cells"], run_statics(doc, images))
+    statics = run_statics(doc, images)
+    cells = with_ram(doc["cells"], statics)
     judged = pm.judge(readings(cells, platform["qemu_machine"]), held_rows(rows), tolerance)
     outcome = pm.print_pair(f"{PAIR} on {platform['board']}", str(table), tolerance, judged)
+    for line in image_lines(cells, statics):
+        print(f"mcu-speed-gate: {line}", flush=True)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
         print("mcu-speed-gate: the same rows in this table's shape, each with its debt:", flush=True)
@@ -1750,6 +1910,9 @@ def cmd_selftest() -> int:
            math.isclose(figs["instr_per_put"], 50000.0))
     expect("a shift of 1 halves the instructions",
            math.isclose(cell_figures("put", put, "", 1)["instr_per_put"], 25000.0))
+    with_threads = put.replace("busy_cycles=1250000", "busy_cycles=1250000 thread_cycles=400000")
+    expect("the threads' count beside the awake cycles is read, and the figures are the awake cycles'",
+           cell_figures("put", with_threads, put_probe, 0) == figs)
     expect("puts a second are over the loop's cycles", math.isclose(figs["put_msgs_per_s"], 10000.0))
     expect("the share the probe got is read", math.isclose(figs["delivered_share"], 0.8))
     expect("a probe that printed no total leaves the share unknown",
@@ -1768,11 +1931,20 @@ def cmd_selftest() -> int:
     expect("a fragmenting cell is read from the image's sub lines, as a sub cell is",
            cell_figures("frag-rel", sub, "", 0) == figs and cell_figures("frag-be", sub, "", 0) == figs)
     rtt = _console("rtt", "round_trips=100 lost=0 attempts=100 p50_cycles=2500 p90_cycles=5000 p99_cycles=25000 "
-                          "min_cycles=2000 max_cycles=30000 mean_cycles=3000 busy_cycles=250000 hz=25000000")
+                          "min_cycles=2000 max_cycles=30000 mean_cycles=3000 busy_cycles=250000 busy_p50_cycles=500 "
+                          "busy_p90_cycles=600 busy_p99_cycles=900 hz=25000000")
     figs = cell_figures("rtt", rtt, "", 0)
     expect("a percentile is microseconds",
            math.isclose(figs["rtt_p50_us"], 100.0) and math.isclose(figs["rtt_p99_us"], 1000.0))
     expect("instructions per round trip are over every attempt", math.isclose(figs["instr_per_rtt"], 100000.0))
+    expect("a round trip's percentiles of instructions are its busy cycles at one instruction a nanosecond",
+           math.isclose(figs["rtt_p50_instr"], 20000.0) and math.isclose(figs["rtt_p90_instr"], 24000.0)
+           and math.isclose(figs["rtt_p99_instr"], 36000.0))
+    expect("a round trip is held by its median instructions, its 99th percentile and microseconds read",
+           "rtt_p50_instr" in GATED["rtt"]
+           and not {"rtt_p99_instr", "rtt_p50_us", "rtt_p99_us"} & set(GATED["rtt"]))
+    expect("an image that says no busy percentiles gives no result",
+           "no result" in lost(lambda: cell_figures("rtt", rtt.replace(" busy_p99_cycles=900", ""), "", 0)))
     expect("a failed image is lost with its reason",
            "open" in lost(lambda: cell_figures("put", "MCU-SPEED FAIL why=open\n", "", 0)))
     expect("a console with no result is lost",
@@ -1783,7 +1955,8 @@ def cmd_selftest() -> int:
         "sub", _console("sub", "received=0 bytes=0 window_cycles=10 busy_cycles=10 hz=25000000"), "", 0)))
     expect("a run that lost over a tenth of its round trips is lost", "were lost" in lost(lambda: cell_figures(
         "rtt", _console("rtt", "round_trips=80 lost=20 attempts=100 p50_cycles=1 p90_cycles=1 p99_cycles=1 "
-                               "min_cycles=1 max_cycles=1 mean_cycles=1 busy_cycles=1 hz=25000000"), "", 0)))
+                               "min_cycles=1 max_cycles=1 mean_cycles=1 busy_cycles=1 busy_p50_cycles=1 "
+                               "busy_p90_cycles=1 busy_p99_cycles=1 hz=25000000"), "", 0)))
     expect("a console with no memory line is lost", "memory" in lost(lambda: cell_figures(
         "put", put.replace("MCU-SPEED MEMORY", "MCU-SPEED SOMETHING"), "", 0)))
 
@@ -1931,6 +2104,24 @@ def cmd_selftest() -> int:
     expect("a lost cell, and a cell of an image whose static RAM is unknown, get no RAM",
            ram[1] == cells[1] and "ram_bytes" not in ram[2]["figures"])
     expect("the cells given are not changed", "ram_bytes" not in cells[0]["figures"])
+    expect("arm W's hold cell runs the image of the preset's held values, and no other cell does",
+           image_name("W", "mt", HOLD) == "W-mt-preset" and image_name("P", "mt", HOLD) == "P-mt"
+           and {image_name("W", "st", w) for w in WORKLOADS if w != HOLD} == {"W-st"})
+    held_cells = [{"arm": arm, "threads": "st", "workload": w, "size": FRAG_SIZE, "rep": 1, "status": "measured",
+                   "figures": {"heap_peak_bytes": 10.0}} for arm in ARMS for w in ("frag-rel", HOLD)]
+    statics = {"P-st": 100, "W-st": 200, "W-st-preset": 700}
+    ram = with_ram(held_cells, statics)
+    expect("each cell's RAM is that of the image it ran",
+           [c["figures"]["ram_bytes"] for c in ram] == [110.0, 110.0, 210.0, 710.0])
+    expect("every image's RAM is said, the preset's by what it is",
+           image_lines(ram, statics) == ["image P-st: static RAM 100 B, at most 110 B with a cell's heap",
+                                         "image W-st: static RAM 200 B, at most 210 B with a cell's heap",
+                                         "image W-st-preset: static RAM 700 B, at most 710 B with a cell's heap "
+                                         "(the pico preset's held values)"])
+    expect("an image no cell ran is said by its static RAM alone",
+           image_lines([], {"W-st-preset": 700}) == ["image W-st-preset: static RAM 700 B (the pico preset's held values)"])
+    expect("a cell of an image whose static RAM is unknown gets no other image's",
+           "ram_bytes" not in with_ram(held_cells, {"W-st": 200})[3]["figures"])
 
     def image_cells(wz: list[dict], ref: list[dict]) -> list[dict]:
         """Cells of the st image: per arm, a list of repetitions, each {(workload, size): ram or a reason}."""
@@ -2117,6 +2308,35 @@ def cmd_selftest() -> int:
     expect("a run on another platform is refused", "platform" in why_other)
     expect("a traced run is refused", "traced" in why_traced)
 
+    # The images' source: an image of another commit, or of none recorded, is refused by name.
+    listing = ("040000 tree aaa\tcrates\n100644 blob bbb\trust-toolchain.toml\n"
+               "160000 commit ccc\tvendor/zenoh-pico\n")
+    clean = source_lines(listing, "", lambda path: "x")
+    expect("a clean checkout's source is HEAD's object of each path",
+           clean == ["aaa crates", "bbb rust-toolchain.toml", "ccc vendor/zenoh-pico"])
+    edited = source_lines(listing, " M crates/a.rs\0?? crates/b.rs\0 M vendor/zenoh-pico\0R  crates/n.rs\0crates/o.rs\0",
+                          lambda path: UNNAMED if path == "vendor/zenoh-pico" else "h-" + path)
+    expect("a changed or new file is named by its content, a renamed one's origin is gone",
+           "h-crates/a.rs crates/a.rs" in edited and "h-crates/b.rs crates/b.rs" in edited
+           and "h-crates/n.rs crates/n.rs" in edited and "deleted crates/o.rs" in edited)
+    expect("a submodule with changes of its own is named by no object", f"{UNNAMED} vendor/zenoh-pico" in edited)
+    now = "\n".join(clean)
+    expect("the same source differs in nothing", source_differences(now, now) == [])
+    expect("another commit's crates differ by their path",
+           source_differences(now.replace("aaa crates", "zzz crates"), now) == ["crates"])
+    expect("an edit on top of HEAD differs by the file it changed",
+           source_differences(now, "\n".join(clean + ["h crates/a.rs"])) == ["crates/a.rs"])
+    unnamed = "\n".join(edited)
+    expect("a source with an unnamed path matches not even itself", "vendor/zenoh-pico" in source_differences(unnamed, unnamed))
+    with tempfile.TemporaryDirectory() as tmp:
+        images = pathlib.Path(tmp)
+        (images / "W-st.source").write_text(now + "\n", encoding="utf-8")
+        (images / "P-st.source").write_text(now.replace("aaa crates", "zzz crates"), encoding="utf-8")
+        stale = stale_images(images, {"W-st", "P-st", "W-mt"}, now)
+    expect("an image of this source runs, an old one and one that records none are refused",
+           len(stale) == 2 and stale[0].startswith("P-st.elf was built from another source")
+           and "(crates)" in stale[0] and stale[1].startswith("W-mt.elf records no source"))
+
     print(f"  mcu-speed selftest: {ok} passed, {bad} failed")
     return 1 if bad else 0
 
@@ -2124,6 +2344,13 @@ def cmd_selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
+    if argv[1:] == ["--image-source"]:
+        try:
+            print(image_source(ROOT))
+        except OSError as why:
+            print(f"mcu-speed: the checkout's source cannot be named: {why}", file=sys.stderr)
+            return 2
+        return 0
     if len(argv) == 3 and argv[1] == "--check-table":
         return check_table(pathlib.Path(argv[2]))
     if len(argv) >= 2 and argv[1] == "--gate":

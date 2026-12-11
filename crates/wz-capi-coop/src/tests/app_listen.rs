@@ -479,7 +479,7 @@ mod under_way {
     /// first wait is over, which asks the program nothing. Turned red by an open that does not
     /// read the policy (`LinkPlan::listen_behind` not asked), by a port it could not listen on that
     /// fails the open under the policy (`LinkPlan::goes_on_without`), and by a refused port that is
-    /// not listened on again (`LinkSupervisor::listen_again_at` keeping no port that never
+    /// not listened on again (`LinkSupervisor::port_refused` keeping no port that never
     /// listened, or `LinkSupervisor::port_due_again` not reading it).
     #[cfg(feature = "listen-in-background")]
     #[test]
@@ -603,11 +603,11 @@ mod under_way {
     /// and listening once the program reports the port listened on again up. A retry whose bound
     /// passes lets the port go, which ends the session that required it. The CONTROL is the step
     /// before the first wait is over, which asks the program nothing. Turned red by a refused port
-    /// judged at once whatever the retry (`LinkPlan::port_refused_at` letting it go), by a pace counted
-    /// anew at each refusal (`LinkSupervisor::port_pace` not kept), whose bound would never pass,
+    /// judged at once whatever the retry (`LinkPlan::port_refused` letting it go), by a pace counted
+    /// anew at each refusal (the pace the port's row keeps not read), whose bound would never pass,
     /// by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
     /// the port's time left out of the session's dues), and by a refused port's listener held
-    /// until the next replaces it (`LinkSupervisor::listen_again_at`), whose row the port's own
+    /// until the next replaces it (`LinkSupervisor::port_refused`), whose row the port's own
     /// reservation did not count.
     #[test]
     fn a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace() {
@@ -940,7 +940,7 @@ mod under_way {
     /// which asks the program nothing. Turned red by a refused join judged at once whatever the
     /// persistence (`Groups::group_refused` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (`Groups::upkeep_group` not taking `GroupFace::take_open_again`), by a
-    /// pace counted anew at each refusal (`GroupFace::carry_opening` not carrying it), whose
+    /// pace counted anew at each refusal (`GroupOpening::after` not carrying it), whose
     /// bound would never pass, and by one never joined again (`GroupPump::seat` holding back a
     /// refused join as one under way).
     #[cfg(feature = "group")]

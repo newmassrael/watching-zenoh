@@ -32,10 +32,10 @@ and sockets (Layer Qza). QEMU runs with `-icount shift=0,align=off,sleep=on`:
 
 - **Instructions are counted, not timed.** Under -icount the guest's clock advances 2^shift nanoseconds per
   instruction it executes, so the cycles the kernel's counter shows while a thread runs are a count of the
-  instructions that thread ran. Zephyr's runtime statistics (`CONFIG_THREAD_RUNTIME_STATS`) add up
-  the counter over every thread but the idle thread, so the busy cycles of a span are the instructions the
-  guest ran in it, the network stack's threads and the library's tasks with the program's. That figure is
-  the emulator's and does not move with the host's load: the same work gives the same count.
+  instructions that thread ran. The image counts the cycles the core was awake (below), so the busy
+  cycles of a span are the instructions the guest ran in it, the network stack's threads, the library's
+  tasks, the program's and every interrupt's. That figure is the emulator's and does not move with the
+  host's load: the same work gives the same count.
 - **Why shift 0.** At one instruction a nanosecond the emulated core is faster than QEMU emulates it, so a
   busy guest's clock runs behind the host's and no lease the guest holds runs out early; and the busy
   nanoseconds are the instructions themselves.
@@ -53,6 +53,66 @@ and sockets (Layer Qza). QEMU runs with `-icount shift=0,align=off,sleep=on`:
 So an instruction count is exact and repeatable, and a time is the guest's own work at one instruction a
 nanosecond plus the real time the host side took: the same router, the same probe and the same emulated
 network for both arms.
+
+**The busy cycles are the cycles the core was awake.** Zephyr's runtime statistics count the cycles of
+every thread but the idle thread, and bill an interrupt to the thread it interrupted: an interrupt over
+the idle thread is left out. On this board the receive interrupt copies each frame out of the card a word
+at a time (about 280 calls of `net_pkt_write` for a frame of 1,024 bytes), so a library that waits idle
+for a frame was not billed that copy and one that did not wait idle was, the same work counted for one arm
+and not the other. The image counts instead the cycles the core was awake: the kernel's tracing
+(`CONFIG_TRACING_USER`) calls the program where the idle thread is about to wait for an interrupt, with
+interrupts held off until the wait, and at the start of every interrupt, the first of which ends the wait;
+the span's cycles less those slept are every instruction any thread or interrupt ran in it. Every figure
+read off the busy cycles (`instr_per_put`, `instr_per_sample`, `sub_msgs_per_busy_s`, `instr_per_rtt`,
+`rtt_p50_instr`) is read so; the threads' count is on the result line beside it (`thread_cycles`), read,
+not held. The hooks cost both arms the same few instructions an interrupt and an idle wait.
+
+The control of that count, fixed before its first run: the same commit is run twice at three
+repetitions of every workload, and the count is adopted only when, for each held figure read off it, arm
+P's six repetitions of every cell lie within 5% (the largest at most 1.05 times the smallest). A figure
+that misses it stays read and not held, its rows unfilled, until the cause is placed.
+
+The two runs of the control (2026-12-11) kept every such figure: arm P's six repetitions lie within 1.2%
+in every cell (the widest 1.011, the multi-threaded hold cell's samples) and within 0.6% in every cell a
+row holds, so the count is adopted and every row of the table is the second run's reading. Arm W's
+round trip at 1,024 bytes, which the threads' count spread over 17% between repetitions, lies within
+0.2%. The stack rows the same run rewrote are filed under the thread that costs them most: in the
+single-threaded arm the main thread through the open, 1,100 to 1,250 bytes over zenoh-pico's, and in
+the multi-threaded arm the read task, 1,900 to 2,350 bytes over zenoh-pico's, beside a main thread
+1,300 to 1,700 bytes over.
+
+**A round trip is held by its instructions.** A round trip's time runs from the ping's put to the pong seen,
+and between the two the guest is idle while the host's network, router and probe answer, so its clock follows
+the host's real time there. On a host shared with other work that time is the host's scheduling: two runs
+of one commit read the single-threaded 8-byte p99 at 494 to 3,030 us for wz and 209 to 1,950 us for
+zenoh-pico, while the instructions per round trip of the same cells moved by under 1% for zenoh-pico.
+So the image reads, for each counted round trip, the cycles the core was awake between the same two
+points, and the gate holds their median (`rtt_p50_instr`); the 99th percentile and
+the microseconds are read and not held. What can still move them:
+
+1. Work a timer starts that falls inside a round trip: a keep-alive, a lease's check. Its time is the
+   guest's clock, which the host's idle time moves, so which round trips it lands in is the host's. At 500
+   counted round trips the 99th percentile is the 495th, so it holds while at most five round trips carry
+   such work.
+2. Work whose amount follows when a datagram arrives: a read task that wakes on a tick of its own, a wait
+   that polls instead of blocking, a retry. In the single-threaded arm the program steps the session
+   (`zp_spin_once()`) while it waits; a library whose step polls without blocking counts its waiting as
+   busy. That is the library's own cost and stays in its figure; it is to be made independent of the
+   arrival time in the library, not taken out of the figure.
+
+The control, fixed before the first run: the same commit is run twice at three repetitions, and the
+figure is adopted only when, in every rtt cell of both threading arms, arm P's six repetitions of
+`rtt_p50_instr` and of `rtt_p99_instr` lie within 5% (the largest at most 1.05 times the smallest).
+zenoh-pico does not change between the runs, so a wider spread of arm P is the instrument following the
+host, and its rows stay unfilled until that is mended. Arm W's spread is not the control: a spread of
+wz's is a cost of the second kind, and its own debt.
+
+The first run of the control (2026-12-11, three repetitions) kept arm P's medians within 0.3% in every
+cell and broke it at the 99th percentile in the single-threaded arm: 31,840 to 78,600 instructions at
+1,024 bytes and 17,360 to 21,760 at 8, the work of the first kind falling in more than five round trips of
+one repetition and in fewer of another. So the 99th percentile is read, not held, until that work is
+placed. The second run kept the medians within the same 5% (the widest 1.005, at 8 bytes in the
+single-threaded arm), so the median is held.
 
 **The network.** Each cell boots an image under QEMU's user network (`-nic user,model=lan9118`). The image
 is a client of a zenohd router on the host, reached at 10.0.2.2 over UDP; the host probe
@@ -104,8 +164,10 @@ perf/thr, a sequence number in the first eight bytes):
   payload block the preset holds for a program at once (128 payloads of 48 bytes, 8 of 1,024 and 4 of
   4,096, each the most its block holds past its head) and a config besides the open's
   (`run_hold` of src/main.c; a build assertion ties the counts to arm W's `CONFIG_WZ_LIMIT_HELD_*`).
-  Arm W reserves room for that promise at its open whatever the program does, and zenoh-pico takes from
-  its heap what the program holds, so this cell reads the two libraries' RAM under the same promise. The
+  Arm W reserves room for what its build says a program holds, whatever the program does, and zenoh-pico
+  takes from its heap what the program holds, so this cell reads the two libraries' RAM under the same
+  promise. Arm W runs it on an image of its own, of the pico preset's held values
+  (`arm_w_preset.conf`, `W-<threads>-preset.elf`); no other cell's program holds them. The
   image's command line says so in the sub workload's last argument (1). No sample is kept: a kept
   sample's payload takes a block of the same pools, all held already. `--sizes` does not apply.
 
@@ -130,8 +192,9 @@ After its workload every image reports every thread's stack high-water mark (Zep
 | `instr_per_sample` | sub | busy instructions over the window, per sample delivered in it | lower | yes |
 | `sub_msgs_per_busy_s` | sub | samples delivered in the window per second of busy time: the most the core could take if receiving were all it did | higher | yes |
 | `sub_msgs_per_s`, `sub_bytes_per_s` | sub | samples and payload bytes delivered per second of the window, which is at most the offered rate | higher | no |
-| `rtt_p50_us`, `rtt_p99_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock | lower | yes |
-| `rtt_p90_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | the same | lower | no |
+| `rtt_p50_instr` | rtt | the median, by nearest rank, of the busy instructions of each counted round trip: what the core ran, awake, from the ping's put to the pong seen | lower | yes |
+| `rtt_p90_instr`, `rtt_p99_instr` | rtt | the same at the 90th and 99th percentiles | lower | no |
+| `rtt_p50_us`, `rtt_p90_us`, `rtt_p99_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock, the host side's real time with them | lower | no |
 | `instr_per_rtt` | rtt | busy instructions over the counted round trips, per round trip attempted | lower | yes |
 | `stack_bytes` | every | the sum of every thread's stack high-water mark after the workload | lower | yes |
 | `heap_peak_bytes` | every | the kernel heap's peak over the boot | lower | no |
@@ -157,7 +220,17 @@ heap's pool, the threads' stacks and the network's buffers, configured alike in 
 heap and stack figures read. One image runs every cell, so the RAM it needs is its worst cell's: the row
 held is the image's, `<machine>/<threads>/image/worst/ram_bytes`. A cell's own heap and RAM compare the
 reservations one library makes at its open with what the other took for that cell alone, so they are
-read and not held, but in the hold cell, whose program holds what arm W reserves for.
+read and not held, but in the hold cell, whose program holds what its image of arm W reserves for.
+
+The values a program holds apart from its session (`CONFIG_WZ_LIMIT_HELD_*`: payloads, samples, replies,
+configs, ...) are in arm W's image a number the build states and a pool it reserves, and in zenoh-pico a
+heap block each while one is held. So the two images are of the same program only where arm W states what
+that program holds: arm_w.conf states one config and one payload, which is all src/main.c holds at once in
+every cell but hold. The pico preset states more (a hundred and forty payloads, five samples, ...), the
+held-values contract it ships with, and that reservation is read too and hidden nowhere: the hold cell runs
+the image of it against a zenoh-pico whose program holds as much, and every run and every judgement of one
+says each image's RAM beside the rows, the preset's among them, compared with nothing
+(`image W-st-preset: static RAM ... B`).
 
 ## 3. Running it
 
@@ -180,13 +253,13 @@ lost cell can then be read only by the lines the run printed.
 | `--qemu-machine` | the board's | refused unless it is the board's own machine |
 | `--reps` | 3 | repetitions, the least the gate reads |
 | `--sizes` | 8,64,1024 | payload sizes, 8 to 1,024 bytes |
-| `--no-build` | builds | run the images and probe already under target/mcu-speed |
+| `--no-build` | builds | run the images and probe already under target/mcu-speed; an image whose recorded source (`images/<name>.source`, written when it was built) is not the checkout's is refused by the paths that differ, so a run never reads another commit's image as this one's |
 | after `--` | | more options of `mcu_speed.py run` (`--threads`, `--workloads`, `--puts`, `--window-ms`, `--offer-rate`, `--offer-bytes`, `--round-trips`, `--router-log`, ...) |
 | `WZ_ZEPHYR_VENV`, `WZ_ZEPHYR_BASE` | under ~/zephyrproject | the Zephyr workspace |
 | `WZ_ZENOHD_BIN` | the oracle under the artifact root | the router |
 
 The script builds everything it runs under target/mcu-speed of the artifact root: the host probe (zenoh-pico
-from a copy of the submodule, so the submodule is only read), then the four images (`west build -p always`);
+from a copy of the submodule, so the submodule is only read), then the images, the four and arm W's two of the preset's held values (`west build -p always`);
 it runs the cells and ends with the gate, whose exit is its own. The selftest of the reader and the gate
 runs anywhere and builds nothing:
 
@@ -276,7 +349,9 @@ header says what each figure is and is not.
 **The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED STAGE stage=open` after the open and
 `MCU-SPEED STAGE stage=declared` once the workload's entities are declared (the main thread's stack
 high-water mark, every thread's summed, and the kernel heap's bytes held and peak so far: read, not held),
-`MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
+`MCU-SPEED READY`, one `MCU-SPEED SPAN at=begin` line per thread with its cycles since boot just before the
+measured span and one `MCU-SPEED SPAN at=end` just after it (the difference is which thread ran the span's
+busy instructions: read from the console, not held), one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then
 `MCU-SPEED DONE`, or `MCU-SPEED FAIL why=<reason>`. Nothing is printed while a span is measured. The host turns
 cycles into instructions and microseconds with the counter's rate and the -icount shift the run recorded.
@@ -395,8 +470,10 @@ board with this card, and the first IPv4 fragment of every datagram past the MTU
 (read at 584f5160ebfc); patch 0001 of deploy/zephyr-patches reads the frame into a packet of its own
 length and the sequence past it. The tree is a choice of the run, `scripts/mcu-speed.sh --zephyr-queue
 none|apply`: `none` builds on the provisioned pin, which loses every fragmenting sample, every run;
-`apply` builds on the pin with the queue, a tree of its own beside the provisioned one, which stays the
-pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
+`apply`, a run's default, builds on the pin with the queue, a tree of its own beside the provisioned one,
+which stays the pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
+A run of the matrix and Layer Qzp's build of arm W's images (`--images-only`, whose default stays
+`none`) so build from different trees.
 
 **The fragmenting cells with the driver fixed: the stack delivered the pieces out of order.** With
 patches 0001 and 0002, every split datagram reached the guest's UDP layer (`guest_udp_recv` =

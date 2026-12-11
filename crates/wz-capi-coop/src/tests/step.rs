@@ -20,6 +20,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
+#[cfg(feature = "threads")]
+use super::Command;
 use super::{CatchAll, ROUTER_ZID};
 use crate::CoopConfig;
 
@@ -201,6 +203,54 @@ fn a_step_bounded_at_nothing_waits_for_no_input() {
         Some(&100_000),
         "CONTROL: a read of no bound of its own waits up to 100 ms: {read:?}"
     );
+}
+
+/// A peer that lost the only link it held, and dials and listens on no port, waits on each read
+/// for the config's bound with nothing to wait for on its links, as zenoh-pico's read task waits
+/// 100 ms where its list of peers is empty (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `return _z_fut_fn_result_wake_up_after(100);`): a read that made no wait would be made again
+/// at once by the read task, for as long as the session lives. The CONTROL is the same read while
+/// the link is up, and the session going on past the loss. Turned red by a read whose links give
+/// nothing to wait for that makes no wait with time left in its bound (`LinkSupervisor::idle_wait`
+/// answering `IdleWait::None`).
+// The wait a read makes is recorded where the session's wake stands beside its links, as in a
+// build with a read task beside the program's calls.
+#[cfg(feature = "threads")]
+#[test]
+fn a_peer_with_no_link_left_waits_its_bound_on_each_read() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let peer = sim.open(CoopConfig {
+        whatami: wz_session_core::WhatAmI::Peer,
+        ..sim.config()
+    });
+    sim.rest(&peer);
+    let _settling = sim.take_waits();
+    SessionDrive::read(&*peer, false).expect("the peer reads");
+    let up = sim.take_waits();
+    assert_eq!(
+        up.iter().max(),
+        Some(&100_000),
+        "CONTROL: a read of the peer's link waits up to 100 ms: {up:?}"
+    );
+
+    router.send(Command::Close);
+    drop(router);
+    sim.reads_until(&peer, "the peer's link to go", || peer.faces_up() == 0);
+    assert!(
+        !SessionDrive::is_closed(&*peer),
+        "CONTROL: the peer's session goes on past the loss"
+    );
+    let _going = sim.take_waits();
+    for read in 0..3 {
+        SessionDrive::read(&*peer, false).expect("the peer reads");
+        let waits = sim.take_waits();
+        assert!(
+            waits.iter().any(|&us| us > 0),
+            "read {read}: a peer with no link left waits for time on a read: {waits:?}"
+        );
+    }
+    SessionDrive::close(&*peer);
 }
 
 /// An open taken only as far as its first dial returns with no link up, having waited for nothing,

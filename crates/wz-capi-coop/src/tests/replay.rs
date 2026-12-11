@@ -472,11 +472,15 @@ fn peer_on(port: u16) -> Router {
 }
 
 /// A peer session's config for `router` that ends a new face's replay with the Final of the
-/// initial interest as `initial_interest` says.
-fn peer_config(router: &Router, initial_interest: bool) -> CoopConfig {
+/// initial interest where `ends_with_final` says, over every peer link as zenoh's peer does.
+fn peer_config(router: &Router, ends_with_final: bool) -> CoopConfig {
     CoopConfig {
         whatami: WhatAmI::Peer,
-        initial_interest,
+        initial_final: if ends_with_final {
+            crate::InitialFinal::EVERY_PEER_LINK
+        } else {
+            crate::InitialFinal::NO_LINK
+        },
         ..config(router)
     }
 }
@@ -633,69 +637,71 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
     SessionDrive::close(&*engine);
 }
 
-/// No Final goes to a face the peer hat does not push to, nor from a session whose config does not
-/// end a push so: a client meeting a peer, a peer meeting a router and a peer meeting a peer with
-/// the switch off are each told the subscriber alone. A peer meeting a peer with the switch on is
-/// told the Final beside it under either dialect, a pico peer over the link it dialled with no
-/// port listening too: zenoh's reader waits for it before its open returns
-/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let wait_declares =`), and zenoh-pico's reader
-/// finds no interest 0 and takes it as nothing (`vendor/zenoh-pico/src/session/interest.c` @
-/// `if (intr == NULL) {`). Turned red by a Final sent without reading the switch
-/// (`config.initial_interest` in `owe_link_initial_final`) or the roles
-/// (`meets_remote_as_peer_hat`), or one left out of a dialed link.
+/// No Final goes to a face the peer hat does not push to, nor from a session whose rule tells no
+/// link one, nor over a zenoh-pico peer's first transport, which zenoh-pico opens with no push: a
+/// client meeting a peer, a peer meeting a router, a peer whose rule tells no link and a pico peer
+/// over the link it dialled with no port listening are each told the subscriber alone. The
+/// CONTROL is the peer meeting a peer under zenoh's rule, told the Final beside it. Turned red by
+/// a Final sent without reading the rule (`config.initial_final` in `start_link_replay`),
+/// the roles (`meets_remote_as_peer_hat`) or the place.
 #[cfg(wz_initial_final)]
 #[test]
-fn the_initial_final_goes_to_every_peer_face_while_the_switch_is_on() {
+fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
+    use crate::InitialFinal;
     use wz_session_core::wire_dialect::WireDialect;
     let cases = [
         (
             "a client meeting a peer",
             WhatAmI::Client,
             WhatAmI::Peer,
-            true,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a peer meeting a router",
             WhatAmI::Peer,
             WhatAmI::Router,
-            true,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
-            "a peer with the switch off",
+            "a peer whose rule tells no link",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            false,
+            InitialFinal::NO_LINK,
             WireDialect::Zenoh,
         ),
         (
-            "a pico peer over the link it dialled with no port listening",
+            "a pico peer over its first transport",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            true,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
         ),
         (
             "CONTROL: a peer meeting a peer",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            true,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
     ];
-    for (what, role, remote, initial_interest, dialect) in cases {
+    for (what, role, remote, rule, dialect) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-        let engine = open_with(CoopConfig {
-            whatami: role,
-            initial_interest,
-            wire_dialect: dialect,
-            ..config(&router)
-        });
+        let engine = open_with(
+            CoopConfig {
+                whatami: role,
+                initial_final: rule,
+                ..config(&router)
+            }
+            .spoken_in(dialect),
+        );
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
-        let owed = role == WhatAmI::Peer && remote == WhatAmI::Peer && initial_interest;
+        let owed = role == WhatAmI::Peer
+            && remote == WhatAmI::Peer
+            && rule == InitialFinal::EVERY_PEER_LINK;
         assert_eq!(
             initial_finals(&router).len(),
             usize::from(owed),
@@ -714,7 +720,7 @@ fn the_initial_final_goes_to_every_peer_face_while_the_switch_is_on() {
 /// Final of the initial interest: a peer meeting a peer with the switch on is told its subscriber
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
-/// `interest-answer` (`owe_link_initial_final` or the transfer's `Delta::Final` compiled into it).
+/// `interest-answer` (`start_link_replay` or the transfer's `Delta::Final` compiled into it).
 #[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
@@ -745,12 +751,13 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// the turn that brings what it waits for and each absence is read once the world rests, under
 /// each seed. A zenoh-pico peer's face taken off its port is told the Final as zenoh's is, as
 /// zenoh-pico pushes to each peer it accepts. Turned red by an accepted face whose replay is not
-/// ended with the Final (`owe_link_initial_final` not reached from `bring_up_with` for a link
+/// ended with the Final (`start_link_replay` not reached from `bring_up_with` for a link
 /// taken off a port, or its peer's role not read off that link, or the face read as the first
 /// transport), or ended with it twice.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
+    use crate::InitialFinal;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_session_core::wire_dialect::WireDialect;
 
@@ -766,21 +773,24 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
         (
             "a client that dials the listener",
             WhatAmI::Client,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a peer that dials a pico listener",
             WhatAmI::Peer,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
         ),
         (
             "CONTROL: a peer that dials the listener",
             WhatAmI::Peer,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
     ];
     each_seed(|seed| {
-        for (what, remote, dialect) in cases {
+        for (what, remote, rule, dialect) in cases {
             let sim = Sim::new(seed);
             let listener = sim.open_handed(
                 SESSION_HOST,
@@ -788,11 +798,11 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa4),
                     listen: vec![format!("tcp/{LISTENER_AT}")],
-                    initial_interest: true,
+                    initial_final: rule,
                     reply_keys: Default::default(),
-                    wire_dialect: dialect,
                     ..client_config()
-                },
+                }
+                .spoken_in(dialect),
             );
             subscribe(&*listener, "j/1");
             let dialler = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, ROUTER_ZID, remote);
@@ -819,6 +829,222 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                 told(),
                 2 + usize::from(owed),
                 "{what}: both subscribers, and the Final where it is owed"
+            );
+        }
+    });
+}
+
+/// The rule a session's ABI states tells the dial role's link, the first place, the Final only
+/// once the open has listened on a port, and tells every other peer link as the rule says: a rule
+/// that tells no link tells none even past a listener, zenoh's tells every link before and after,
+/// and zenoh-pico's tells all but the first place until a port was listened on, then every link.
+/// An open that listened on no port leaves each rule as it was, and the default is the rule that
+/// tells none. Turned red by `owes` reading the place under another rule than zenoh-pico's, or
+/// by `past_a_listener` moving a rule that tells no link or one past no listener.
+#[cfg(feature = "listen")]
+#[test]
+fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
+    use crate::InitialFinal;
+    let cases = [
+        (InitialFinal::NO_LINK, [false, false], [false, false]),
+        (InitialFinal::EVERY_PEER_LINK, [true, true], [true, true]),
+        (
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+            [false, true],
+            [true, true],
+        ),
+    ];
+    for (rule, before, past) in cases {
+        assert_eq!(
+            [rule.owes(0), rule.owes(1)],
+            before,
+            "{rule:?}: the first place and the next, no port listened on"
+        );
+        let mut unsettled = rule;
+        unsettled.past_a_listener(false);
+        assert_eq!(
+            unsettled, rule,
+            "{rule:?}: an open that listened on no port"
+        );
+        let mut settled = rule;
+        settled.past_a_listener(true);
+        assert_eq!(
+            [settled.owes(0), settled.owes(1)],
+            past,
+            "{rule:?}: the first place and the next, past a port listened on"
+        );
+    }
+    let mut none = InitialFinal::NO_LINK;
+    none.past_a_listener(true);
+    assert_eq!(
+        none,
+        InitialFinal::NO_LINK,
+        "a rule that tells no link past a port listened on"
+    );
+    assert_eq!(
+        InitialFinal::default(),
+        InitialFinal::NO_LINK,
+        "a config that states no rule tells no link"
+    );
+}
+
+/// What a peer stand-in that a peer session dials is told over that link, under the rule `rule`
+/// and the wire `dialect`, the session given what `given` writes into its config (a port to
+/// listen on, and the node of the world that holds that port where it is to be refused, kept
+/// through the session's life) and read by `opened` once open: how many `DeclareFinal`s of the
+/// initial interest, and how many declarations in all, once a subscriber declared after the link
+/// came up was told and the world rests, under `seed`.
+#[cfg(wz_initial_final)]
+fn finals_over_a_dialled_link(
+    seed: u64,
+    rule: crate::InitialFinal,
+    dialect: wz_session_core::wire_dialect::WireDialect,
+    given: impl FnOnce(&super::sim::Sim, &mut CoopConfig) -> Option<super::sim::StandIn>,
+    opened: impl FnOnce(&super::sim::HandedSession),
+) -> (usize, usize) {
+    use super::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+    use super::{client_config, config_zid};
+
+    let sim = Sim::new(seed);
+    let remote =
+        sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let mut config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa6),
+        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+        initial_final: rule,
+        ..client_config()
+    }
+    .spoken_in(dialect);
+    let _holder = given(&sim, &mut config);
+    let session = sim.open_handed(SESSION_HOST, config);
+    opened(&session);
+    sim.turns_until("the session to hold the peer's face", || {
+        session.faces_up() == 1
+    });
+    subscribe(&*session, "f/1");
+    sim.turns_until("the peer to be told the subscriber", || {
+        remote.seen(|seen| seen.subscribers.len()) == 1
+    });
+    sim.turns_to_rest();
+    remote.seen(|seen| (seen.initial_finals.len(), seen.declares))
+}
+
+/// A peer that dials a peer and listens on no port tells the link the Final of the initial
+/// interest as the rule of its API says: zenoh's peer tells every link, zenoh-pico's every link
+/// but its first transport, which is the dial role's link of a session that listens on nothing,
+/// and which zenoh-pico opens with no push (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),`).
+/// The CONTROL is zenoh's dialled link, told the subscriber and one Final. The sessions turn in
+/// the simulated world, so each absence is read once the world rests, under each seed. Turned red
+/// by a zenoh-pico first transport told the Final (`InitialFinal::owes` read without the place).
+#[cfg(wz_initial_final)]
+#[test]
+fn a_pico_peer_tells_its_first_transport_no_initial_final() {
+    use crate::InitialFinal;
+    use wz_session_core::wire_dialect::WireDialect;
+
+    let cases = [
+        (
+            "a pico peer over the link it dialled with no port to listen on",
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+            WireDialect::Pico,
+            false,
+        ),
+        (
+            "CONTROL: a zenoh peer over the link it dialled with no port to listen on",
+            InitialFinal::EVERY_PEER_LINK,
+            WireDialect::Zenoh,
+            true,
+        ),
+    ];
+    super::sim::each_seed(|seed| {
+        for (what, rule, dialect, owed) in cases {
+            let (finals, declares) =
+                finals_over_a_dialled_link(seed, rule, dialect, |_, _| None, |_| {});
+            assert_eq!(
+                finals,
+                usize::from(owed),
+                "{what}: a Final where the rule tells the link one, and only there"
+            );
+            assert_eq!(
+                declares,
+                1 + usize::from(owed),
+                "{what}: the subscriber, and the Final where it is owed"
+            );
+        }
+    });
+}
+
+/// The open settles zenoh-pico's first transport by the ports it listened on, as zenoh-pico opens
+/// a listener it is given before its connect locators and takes it as its first transport when it
+/// opened (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`):
+/// a link a pico peer dials beside a port it listens on is a peer zenoh-pico adds beside its
+/// listener, which it pushes to and tells the Final (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `(void)_z_interest_push_declarations_to_peer(`); a port it was given and could not listen on
+/// leaves the dial its first transport, told none, as zenoh-pico's open goes on to its connect
+/// locators past a listener it could not open (`vendor/zenoh-pico/src/net/session.c` @
+/// `if (listen_exit_on_failure) {`). The CONTROLs are the port listened on, read back from the
+/// session, the refused one held by another node of the world and read back as none, and the
+/// dialled link beside a port it listens on, told the subscriber and one Final. Turned red by a
+/// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::rest_or_require`),
+/// or by a port given and refused read as one listened on.
+#[cfg(feature = "listen")]
+#[test]
+fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
+    use crate::{InitialFinal, OpenPersistence, OpenRetry};
+    use std::net::SocketAddr;
+    use wz_session_core::wire_dialect::WireDialect;
+
+    use super::sim::SESSION_HOST;
+
+    /// The port the session is given.
+    const PORT_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+    let cases = [
+        (
+            "CONTROL: a pico peer over the link it dialled beside a port it listens on",
+            false,
+            true,
+        ),
+        (
+            "a pico peer over the link it dialled beside a port it could not listen on",
+            true,
+            false,
+        ),
+    ];
+    super::sim::each_seed(|seed| {
+        for (what, refused, owed) in cases {
+            let (finals, declares) = finals_over_a_dialled_link(
+                seed,
+                InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+                WireDialect::Pico,
+                |sim, config| {
+                    config.listen = vec![format!("tcp/{PORT_AT}")];
+                    config.persistence = OpenPersistence {
+                        listen: OpenRetry::Once,
+                        listen_required: false,
+                        ..OpenPersistence::default()
+                    };
+                    refused.then(|| sim.tcp_stand_in(PORT_AT, 0xc9, CatchAll::None))
+                },
+                |session| {
+                    assert_eq!(
+                        session.listening().len(),
+                        usize::from(!refused),
+                        "CONTROL: {what}: the ports the open listened on"
+                    );
+                },
+            );
+            assert_eq!(
+                finals,
+                usize::from(owed),
+                "{what}: a Final where the rule tells the link one, and only there"
+            );
+            assert_eq!(
+                declares,
+                1 + usize::from(owed),
+                "{what}: the subscriber, and the Final where it is owed"
             );
         }
     });

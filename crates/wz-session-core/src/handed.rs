@@ -514,9 +514,11 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
 
     /// Keep the publish of `payload` on `keyexpr` with `options`, dropped on `dropped_on`:
     /// `false`, keeping nothing, when no place is free or none can be taken, no row can be, the
-    /// publish is longer than a place, or its encoding's schema is longer than a kept encoding
-    /// holds. A place claimed for a publish not kept is given back. A key named by a write filter
-    /// keeps no text ([`HandedKey::Filter`]).
+    /// publish is longer than a place, its encoding's schema is longer than a kept encoding
+    /// holds, or it is addressed to a set of nodes, which it borrows for its call alone and a kept
+    /// copy would not hold, so the holder that sent it would send it to every face. A place claimed
+    /// for a publish not kept is given back. A key named by a write filter keeps no text
+    /// ([`HandedKey::Filter`]).
     pub fn keep<'k>(
         &mut self,
         keyexpr: impl Into<HandedKey<'k>>,
@@ -524,7 +526,7 @@ impl<const WORDS: usize, P: LegStorage> HandedLegs<WORDS, P> {
         options: &PublishOptions<'_>,
         dropped_on: FaceSlots<WORDS>,
     ) -> bool {
-        if dropped_on.is_every() {
+        if dropped_on.is_every() || options.target_nodes().is_some() {
             return false;
         }
         let (kept, encoding, attachment) = options.lend_apart();
@@ -680,6 +682,28 @@ mod tests {
         assert_eq!(second.filter(), None);
         assert_eq!(second.keyexpr(), "demo/b");
         handed.give_back(second);
+    }
+
+    /// A publish addressed to a set of nodes is not kept and takes no place, and the next publish
+    /// still finds one. Turned red by a kept copy of a publish whose set the copy drops.
+    #[cfg(feature = "publish-targets")]
+    #[test]
+    fn a_publish_addressed_to_a_set_of_nodes_is_not_kept() {
+        let mut arena = arena(1 << 14);
+        let mut handed = table(&mut arena, 1, 32);
+        let ids = [[0xc1; 16], [0xc2; 16]];
+        let nodes = crate::peer_target::TargetNodes::new(&ids).expect("two nodes");
+        assert!(!handed.keep(
+            "demo/a",
+            b"one",
+            &PublishOptions::put().with_target_nodes(nodes),
+            FaceSlots::none(0)
+        ));
+        assert!(handed.is_empty());
+        assert!(
+            handed.keep("demo/a", b"one", &PublishOptions::put(), FaceSlots::none(0)),
+            "CONTROL: the one place is still free"
+        );
     }
 
     /// A set written as words and read back is the set it was: its mark, its places, and whether it

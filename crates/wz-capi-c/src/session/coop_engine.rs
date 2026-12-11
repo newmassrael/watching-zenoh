@@ -1279,8 +1279,8 @@ fn open_planned(
         idle_wait_ms: if app_driven { 0 } else { READ_WAIT_MS },
         #[cfg(not(feature = "config-drive"))]
         idle_wait_ms: READ_WAIT_MS,
-        // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
-        initial_interest: true,
+        // zenoh-c's peer ends what it sends every new peer with the initial interest's Final.
+        initial_final: wz_capi_coop::InitialFinal::EVERY_PEER_LINK,
         reply_keys: ReplyKeyDialect::Zenoh,
         // zenoh's wire, where zenoh and zenoh-pico write an act apart.
         wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,

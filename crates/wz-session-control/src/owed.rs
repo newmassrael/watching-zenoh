@@ -110,7 +110,7 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
         names: Option<(ExprId, &'t str)>,
         key: Option<&'t str>,
     ) -> Self {
-        #[cfg(not(feature = "interest-answer"))]
+        #[cfg(not(any(feature = "interest-answer", feature = "key-wire-forms")))]
         let _ = key;
         Self::EntityGone {
             kind,
@@ -120,6 +120,8 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
             groups: None,
             #[cfg(feature = "interest-answer")]
             key,
+            #[cfg(feature = "key-wire-forms")]
+            whole: key,
         }
     }
 
@@ -152,9 +154,10 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     sink: &mut OwedSink<'_, F, P>,
 ) -> WriteEnd {
     let mut left = budget;
+    let mut from = 0;
     loop {
         let read: &SessionTables<F, P> = tables;
-        let Some((owed, change)) = read.next_owed(at, link) else {
+        let Some((owed, change)) = read.next_owed(at, link, &mut from) else {
             tables.owes_nothing(at);
             return WriteEnd::Done;
         };

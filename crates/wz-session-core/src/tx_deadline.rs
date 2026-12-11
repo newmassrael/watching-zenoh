@@ -153,7 +153,7 @@ pub struct PushDeadline {
     credits_fragments: bool,
     /// The sender that comes back for the message where it found no room ([`Self::of_sender`]),
     /// zero for one that does not.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-kept-chain")]
     sender: u64,
     /// Whether the sender spent the message's wait before it sent ([`Self::spent`]).
     #[cfg(feature = "alloc")]
@@ -177,7 +177,7 @@ impl PushDeadline {
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
                 credits_fragments: conf.fragment_credit,
-                #[cfg(feature = "alloc")]
+                #[cfg(feature = "tx-kept-chain")]
                 sender: 0,
                 #[cfg(feature = "alloc")]
                 spent: false,
@@ -195,7 +195,7 @@ impl PushDeadline {
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
                 credits_fragments: conf.fragment_credit,
-                #[cfg(feature = "alloc")]
+                #[cfg(feature = "tx-kept-chain")]
                 sender: 0,
                 #[cfg(feature = "alloc")]
                 spent: false,
@@ -214,18 +214,18 @@ impl PushDeadline {
     /// ([`Self::keeps_chain`]) and goes on with it when that sender comes back, so a chain is
     /// waited for between its fragments as upstream's queue waits for each fragment's batch, with
     /// nothing held. Zero names no sender.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-kept-chain")]
     pub fn of_sender(self, sender: u64) -> Self {
         Self { sender, ..self }
     }
 
     /// The sender that comes back for the message (`Self::of_sender`), zero for none.
     pub fn sender(&self) -> u64 {
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "tx-kept-chain")]
         {
             self.sender
         }
-        #[cfg(not(feature = "alloc"))]
+        #[cfg(not(feature = "tx-kept-chain"))]
         {
             0
         }
@@ -449,7 +449,7 @@ mod tests {
     /// none stays one too, and keeps no chain. Only a blocking spent deadline has waited out a
     /// kept chain. Red if `keeps_chain` drops its sender test or takes a droppable message's
     /// chain for one to cut, or if `next_fragment` ends the probe of a keeper.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-kept-chain")]
     #[test]
     fn only_a_probe_of_a_named_sender_keeps_its_chain() {
         let conf = blocking_conf(None);

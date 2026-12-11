@@ -254,6 +254,27 @@ fn pico_lease_ms(limits: &SessionLimits) -> u64 {
     limits.pico_lease_ms() as u64
 }
 
+/// How long a session of this ABI in `mode` waits to dial its endpoints again once its link was
+/// lost and a round of them failed, `None` for one that goes on without the node: a client
+/// reopens every 1000 ms, as pico's client reopen task does
+/// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`), and
+/// a peer or a router dials a lost node no more, as pico's lease task only drops an expired peer
+/// and its reopen task is the client's alone (`build_numbers` names each).
+#[cfg(feature = "peer")]
+fn pico_redial_ms(mode: WhatAmI) -> Option<u64> {
+    match mode {
+        WhatAmI::Client => Some(1000),
+        WhatAmI::Peer | WhatAmI::Router => None,
+    }
+}
+
+/// [`pico_redial_ms`] of a build without `peer`, which opens clients alone (`OpenRefused::Role`
+/// refuses every other mode): the client's, a constant the open reads no mode for.
+#[cfg(not(feature = "peer"))]
+fn pico_redial_ms(_: WhatAmI) -> Option<u64> {
+    Some(1000)
+}
+
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
 /// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
@@ -515,11 +536,18 @@ pub(crate) fn resolve_policy(
     policies.compose(opening_policy())
 }
 
+/// The wire this ABI's sessions write where zenoh and zenoh-pico write an act apart: zenoh-pico's,
+/// which no configuration moves. Its session's queue is built in it (`pico_link_policy`).
+const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
+    wz_session_core::wire_dialect::WireDialect::Pico;
+
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
+/// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
+/// zenoh-pico's close writes nothing on its transport.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
     (
-        TxQueueConf::pico_of_snapshot(policy, limits),
+        TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT),
         policy.sn_resolution(),
     )
 }
@@ -1021,6 +1049,12 @@ pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callba
 
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
+
+/// A write filter's row of the engine, lent under one hold of its session
+/// (`wz_capi_coop::Session::change_write_filter`).
+#[cfg(feature = "publisher-settings")]
+pub(crate) type HeldFilter<'a> =
+    wz_capi_coop::HeldWriteFilter<'a, PicoLinks, SessionClockOf, Callbacks>;
 
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
@@ -3016,17 +3050,14 @@ pub(crate) struct OpenRequest {
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
-/// Whether a session of this ABI ends the declarations it tells a new face with the
-/// `DeclareFinal` of the initial interest when the two meet as the peer hat's two north-bound
-/// peers, which a zenoh peer's open waits for: zenoh-pico ends its push to every peer link it adds
-/// as a peer, accepted or opened, with that Final
-/// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. Its first transport, to which
-/// zenoh-pico pushes nothing, is told the Final too, as a zenoh peer is: zenoh's reader waits for
-/// it before its open returns, and zenoh-pico's finds no interest 0 and takes it as nothing
-/// (`vendor/zenoh-pico/src/session/interest.c` @ `if (intr == NULL) {`).
-const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
+/// Which new face of a session of this ABI the declarations it tells are ended for with the
+/// `DeclareFinal` of the initial interest, when the two meet as the peer hat's two north-bound
+/// peers: zenoh-pico ends its push to every peer link it adds as a peer, accepted or opened, with
+/// that Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
+/// first transport, and sends none in client mode, which the rule does not either.
+const INITIAL_FINAL: wz_capi_coop::InitialFinal =
+    wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
 /// session on one (`time_base`), so an open the program has not reported up is given up when the
@@ -3380,13 +3411,13 @@ const fn dial_role_shape(
 
 /// The shapes the build holds besides the dial role's for a session whose config names no link
 /// and whose walk looks its node up (`crate::scout::look_ask`): one where the build scouts, whose
-/// region alone holds the place of the lookup's sockets, so a session that dials the endpoints its
-/// config lists, asked first, reserves none of it.
+/// region alone holds the place of the lookup's sockets where a transmit slot is too short for it,
+/// so a session that dials the endpoints its config lists, asked first, reserves none of it.
 #[cfg(any(wz_preset_regions, test))]
 const LOOKED_UP_SHAPES: usize = cfg!(any(feature = "scout", feature = "scout-mcu")) as usize;
 
 /// The shape of the dial role's session whose walk looks its node up ([`LOOKED_UP_SHAPES`]):
-/// the dial role's (`dial_role_shape`) with the place of the lookup's sockets.
+/// the dial role's (`dial_role_shape`) with room for the place of the lookup's sockets.
 #[cfg(all(
     any(wz_preset_regions, test),
     any(feature = "scout", feature = "scout-mcu")
@@ -4434,9 +4465,10 @@ mod preset_region_tests {
 
     /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
     /// endpoints its config lists first and the one whose walk looks its node up after it, and no
-    /// other shape looks up: the first region holds no place for the lookup's sockets and the
-    /// second does. Turned red by the looked-up shape asked first, which a session that lists its
-    /// endpoints would open by, or by a lookup's place laid out in every region.
+    /// other shape looks up: the second region takes no byte more than the first, its looks taking
+    /// a transmit slot, or holds the lookup's place whole where a slot is too short for it. Turned
+    /// red by the looked-up shape asked first, which a session that lists its endpoints would open
+    /// by, or by a lookup's place laid out in every region.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     #[test]
     fn the_dial_roles_shape_that_looks_up_follows_the_one_that_lists() {
@@ -4463,7 +4495,7 @@ mod preset_region_tests {
             let listed = listed.reserved_bytes().expect("the region's bytes");
             let looked = looked.reserved_bytes().expect("the region's bytes");
             assert!(
-                looked >= listed + crate::scout::LOOKUP_PLACE.size(),
+                looked == listed || looked >= listed + crate::scout::LOOKUP_PLACE.size(),
                 "{looked} B for the looked-up dial role, {listed} B for the listed one"
             );
         }
@@ -4997,13 +5029,11 @@ unsafe fn open_on_coop(
                 keep_alive: pico_keep_alive(&limits),
                 sn_resolution,
                 link_rx,
+                // Built in the dialect below (`pico_link_policy`).
                 tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
-                // pico tries again every 1000 ms while the reopen fails
-                // (`vendor/zenoh-pico/src/net/session.c` @
-                // `return _z_fut_fn_result_wake_up_after(1000);`).
-                redial_ms: Some(1000),
+                redial_ms: pico_redial_ms(dial_whatami),
                 dial_from: request.dial_from,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
@@ -5027,8 +5057,8 @@ unsafe fn open_on_coop(
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay (see the flag).
-                initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
+                // after its replay, but over its first transport (see the rule).
+                initial_final: INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
@@ -5036,7 +5066,7 @@ unsafe fn open_on_coop(
                 // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
                 // a peer's new link for its liveliness subscribers, and a close that tells the
                 // peers of its links nothing.
-                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
+                wire_dialect: PICO_WIRE_DIALECT,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -6981,6 +7011,28 @@ mod build_numbers {
         );
     }
 
+    /// A client whose link was lost reopens every second, as pico's lease task, on a failed
+    /// keepalive, spawns its client reopen task (`vendor/zenoh-pico/src/transport/unicast/lease.c`
+    /// @ `f._fut_fn = _z_client_reopen_task_fn;`), which wakes up again after 1000 ms while the
+    /// reopen fails. Turned red by `pico_redial_ms` giving a client another wait or none.
+    #[test]
+    fn a_client_redials_every_second_as_picos_client_reopen_task() {
+        assert_eq!(pico_redial_ms(WhatAmI::Client), Some(1000));
+    }
+
+    /// A peer, and a router, whose link to a node was lost dials that node no more, as pico's lease
+    /// task only takes an expired peer out of its list and reports it
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`) and its reopen task is the
+    /// client's alone. Turned red by `pico_redial_ms` giving a peer the client's redial. A build
+    /// without `peer` opens no peer.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_peer_dials_a_lost_node_no_more_as_picos_lease_task_drops_it() {
+        assert_eq!(pico_redial_ms(WhatAmI::Peer), None);
+        assert_eq!(pico_redial_ms(WhatAmI::Router), None);
+    }
+
     /// `PICO_LEASE_MS` with nothing stated: an open advertises the build's lease, and so does a
     /// group's Join.
     #[test]
@@ -7244,9 +7296,17 @@ mod build_numbers {
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:
-    /// the width its handshake advertises and the two policies its transmit queue carries.
+    /// the width its handshake advertises and the two policies its transmit queue carries. The
+    /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
+    /// its peer. Turned red by a queue built in no dialect (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
+        assert!(
+            !pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
+                .0
+                .tells_its_end,
+            "a link's end says nothing to its peer, as zenoh-pico's close"
+        );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
             SnResolution::Bits8
@@ -7261,7 +7321,10 @@ mod build_numbers {
         let limits = SessionLimits::defaults();
         let (queue, width) = pico_link_policy(&handed, &limits);
         assert_eq!(width, other);
-        assert_eq!(queue, TxQueueConf::pico_of_snapshot(&handed, &limits));
+        assert_eq!(
+            queue,
+            TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
+        );
         // Control: the open that resolves its own snapshot is given the build's width.
         let config = ConfigState::default();
         let resolved = resolve_policy(&config.policies).unwrap();

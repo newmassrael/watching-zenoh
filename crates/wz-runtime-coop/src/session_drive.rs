@@ -89,6 +89,15 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
+    /// The link wrote all it held and its stream's sending half has ended; it reads and lets go of
+    /// what its peer still sends until the peer's end of the stream, and gives up at `due_us`. A
+    /// connection let go of with its peer's bytes unread is reset by its stack, which discards
+    /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13): read to its peer's
+    /// end, it closes as that end did. A wait for it is a wait for the link's input.
+    Reads {
+        /// When the link's close gives up on its peer's end.
+        due_us: u64,
+    },
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
     /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
     /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
@@ -272,7 +281,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
-    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). The turns of
+    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]), then reads
+    /// what its peer still sends until the peer's end within the same wait ([`CloseTurn::Reads`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
     /// whose stack its session's end lets go of.
@@ -2091,6 +2101,15 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`LinkOpenError::Unsupported`].
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
 
+    /// The most rows the session takes of the stack: the `links` links it may hold at once and the
+    /// `ports` it opens (each endpoint it listens on, each group it joins), told at the open before
+    /// its buffers are lent ([`Self::lend_buffers`]), so a stack that keeps a table of them takes
+    /// its room once, there, and grows it for no link or port opened later. The default ignores
+    /// them, as a stack that keeps no such table does.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        let _ = (links, ports);
+    }
+
     /// Where the buffers of every link the stack opens from now on are taken, for the session the
     /// links serve ([`CountKind::Buffers`](crate::link_cells::CountKind::Buffers)): tables the
     /// session laid out in the memory it reserved when it opened, a receive buffer and outbound
@@ -2275,8 +2294,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_listener(at)
     }
 
-    /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
-    /// runs over, opened as the session's link when the session takes it. `group` is the endpoint
+    /// The multicast group `group` names, joined: the halves of the transport ([`Self::Group`]) a
+    /// group session runs over, made apart, opened as the session's link when the session takes it. `group` is the endpoint
     /// as `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
@@ -2289,7 +2308,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = (endpoint, group, options);
         Err(LinkOpenError::Unsupported)
     }
@@ -2350,7 +2369,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
         self.open_group(endpoint, group, options)
     }

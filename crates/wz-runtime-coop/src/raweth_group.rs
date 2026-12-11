@@ -32,8 +32,8 @@ use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
 
 use crate::group_transport::{
-    EitherGroup, GroupBuffer, GroupJoiner, GroupOptions, GroupReceive, GroupRx, GroupSend,
-    GroupTransport, SplitGroup,
+    EitherGroup, GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupRx,
+    GroupSend, GroupTransport, SplitGroup,
 };
 use crate::session_drive::WaitOn;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -81,8 +81,6 @@ pub struct RawEthGroup<D> {
     device: Option<Rc<RefCell<D>>>,
     endpoint: RethLocator,
     routes: RethRoutes,
-    /// The half that receives, until it is taken out ([`SplitGroup::split_receive`]).
-    receive: Option<RawEthReceive<D>>,
     /// What each frame is written into before it is sent.
     tx: Box<[u8]>,
 }
@@ -97,25 +95,27 @@ pub struct RawEthReceive<D> {
     rx: GroupRx<Box<[u8]>>,
 }
 
-impl<D: RawEthDevice> RawEthGroup<D> {
-    /// The group `endpoint` describes, on `device`, reading into what the session gave it: a
-    /// buffer it lent, or one of the group's own of the length it sized or of the largest frame.
-    /// `None` when the heap has no room for a buffer of the group's own.
-    pub fn new(device: D, endpoint: RethLocator, rx: GroupBuffer) -> Option<Self> {
+impl<D: RawEthDevice + 'static> RawEthGroup<D> {
+    /// The group `endpoint` describes, on `device`, its two halves made apart, reading into what
+    /// the session gave it: a buffer it lent, or one of the group's own of the length it sized or
+    /// of the largest frame. `None` when the heap has no room for a buffer of the group's own.
+    pub fn new(device: D, endpoint: RethLocator, rx: GroupBuffer) -> Option<GroupHalves<Self>> {
         let rx = GroupRx::given(rx, MAX_ETH_FRAME_SIZE, |len| {
             crate::link_storage::zeroed_bytes(len).map(alloc::vec::Vec::into_boxed_slice)
         })?;
         let device = Rc::new(RefCell::new(device));
-        Some(Self {
-            device: Some(Rc::clone(&device)),
-            receive: Some(RawEthReceive {
-                device: Some(device),
+        Some(GroupHalves {
+            receive: RawEthReceive {
+                device: Some(Rc::clone(&device)),
                 endpoint: endpoint.clone(),
                 rx,
-            }),
-            endpoint,
-            routes: RethRoutes::default(),
-            tx: alloc::vec![0u8; MAX_ETH_FRAME_SIZE].into_boxed_slice(),
+            },
+            transport: Self {
+                device: Some(device),
+                endpoint,
+                routes: RethRoutes::default(),
+                tx: alloc::vec![0u8; MAX_ETH_FRAME_SIZE].into_boxed_slice(),
+            },
         })
     }
 }
@@ -150,9 +150,6 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
 
     fn close(&mut self) {
         self.device = None;
-        if let Some(receive) = self.receive.as_mut() {
-            receive.device = None;
-        }
     }
 
     fn service(&self) {}
@@ -194,19 +191,9 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
             .and_then(|device| device.borrow().room_wait())
     }
 
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.receive.as_ref()?.input_wait()
-    }
-
-    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-        match self.receive.as_mut() {
-            Some(receive) => receive.receive(f),
-            None => false,
-        }
-    }
-
-    fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        self.receive.as_mut()?.rx.give_back()
+    // The half that receives is made apart ([`RawEthReceive`]): the half that sends reads nothing.
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        false
     }
 
     fn frame_budget(&self) -> Option<u16> {
@@ -216,10 +203,6 @@ impl<D: RawEthDevice + 'static> GroupTransport for RawEthGroup<D> {
 
 impl<D: RawEthDevice + 'static> SplitGroup for RawEthGroup<D> {
     type Receive = RawEthReceive<D>;
-
-    fn split_receive(&mut self) -> Option<RawEthReceive<D>> {
-        self.receive.take()
-    }
 }
 
 impl<D: RawEthDevice> GroupReceive for RawEthReceive<D> {
@@ -266,9 +249,9 @@ impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
         group: &GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer,
-    ) -> Result<Self::Transport, LinkOpenError> {
+    ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
-            return self.inner.join(group, options, rx).map(EitherGroup::Left);
+            return self.inner.join(group, options, rx).map(GroupHalves::left);
         };
         // A raw Ethernet group has no socket loopback to set, so a group that states one is not
         // joined without it.
@@ -277,7 +260,7 @@ impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
         }
         let device = self.raweth.open(endpoint.interface())?;
         RawEthGroup::new(device, endpoint.clone(), rx)
-            .map(EitherGroup::Right)
+            .map(GroupHalves::right)
             .ok_or(LinkOpenError::Exhausted)
     }
 
@@ -394,12 +377,13 @@ mod tests {
         )
     }
 
-    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> impl SplitGroup {
+    /// The halves of the reth group `endpoint` names, joined on `medium`.
+    fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> GroupHalves<impl SplitGroup> {
         let group = parse_group_locator(endpoint).expect("a group endpoint");
         let mut joined = joiner(medium)
             .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
             .expect("a reth group joins");
-        assert!(joined.open());
+        assert!(joined.transport.open());
         joined
     }
 
@@ -432,7 +416,8 @@ mod tests {
         let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
         let group = joiner
             .join(&reth, GroupOptions::default(), GroupBuffer::Unsized)
-            .expect("a reth group joins");
+            .expect("a reth group joins")
+            .transport;
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
         assert_eq!(group.frame_budget(), Some(1514 - 16));
         let udp = parse_group_locator("udp/224.0.0.224:7446").expect("udp");
@@ -472,7 +457,10 @@ mod tests {
     #[test]
     fn a_datagram_leaves_for_its_entry_and_a_named_source_is_read() {
         let medium = Rc::default();
-        let mut group = joined(
+        let GroupHalves {
+            transport: mut group,
+            receive: mut half,
+        } = joined(
             &medium,
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,\
              demo/b/x#02:00:00:00:00:bb#0005;whitelist=02:00:00:00:00:03",
@@ -497,12 +485,12 @@ mod tests {
             from([0x02, 0, 0, 0, 0, 0x03]),
         ]);
         let mut read = Vec::new();
-        assert!(group.recv_with(&mut |bytes, src| read.push((bytes.to_vec(), src))));
+        assert!(half.recv_with(&mut |bytes, src| read.push((bytes.to_vec(), src))));
         assert_eq!(
             read,
             [(b"hello".to_vec(), member_address([0x02, 0, 0, 0, 0, 0x03]))]
         );
-        assert!(!group.recv_with(&mut |_, _| panic!("nothing more is queued")));
+        assert!(!half.recv_with(&mut |_, _| panic!("nothing more is queued")));
 
         group.close();
         assert_eq!(group.try_send_to_group(&datagram), GroupSend::Failed);
@@ -510,19 +498,20 @@ mod tests {
     }
 
     /// The two halves of a group share its device: a datagram sent while the receive half lends a
-    /// frame (a reply its reader answers) leaves on the medium, and the half split out reads what
-    /// the transport no longer does. The CONTROL is the transport's own receive after the split,
-    /// which finds nothing. Turned red by a receive that holds the device while it lends, or a
-    /// split that leaves the transport receiving.
+    /// frame (a reply its reader answers) leaves on the medium, and the receive half reads what
+    /// the transport does not. The CONTROL is the transport's own receive, which finds nothing.
+    /// Turned red by a receive that holds the device while it lends, or a join that leaves the
+    /// transport receiving.
     #[test]
     fn a_datagram_sent_inside_the_split_receive_leaves_on_the_medium() {
         let medium = Rc::default();
-        let mut group = joined(
+        let GroupHalves {
+            transport: mut group,
+            receive: mut half,
+        } = joined(
             &medium,
             "reth/02:00:00:00:00:01#whitelist=02:00:00:00:00:03",
         );
-        let mut half = group.split_receive().expect("the receive half");
-        assert!(group.split_receive().is_none(), "taken out once");
         medium.borrow_mut().queued.push_back(
             frame(
                 &RawEthHeader::new(OWN, [0x02, 0, 0, 0, 0, 0x03], DEFAULT_ETHTYPE, 0),
@@ -544,7 +533,7 @@ mod tests {
         );
         assert!(
             !group.recv_with(&mut |_, _| panic!("the transport receives nothing")),
-            "CONTROL: the split transport reads nothing"
+            "CONTROL: the sending half reads nothing"
         );
     }
 
@@ -559,7 +548,7 @@ mod tests {
     #[test]
     fn a_fragment_a_full_device_left_goes_where_its_chain_went() {
         let medium = Rc::default();
-        let mut group = joined(&medium, MAPPED);
+        let mut group = joined(&medium, MAPPED).transport;
         // Reliable fragments: the first with more to come, the last without.
         let first = put(0x66, b"demo/b/x");
         let last = alloc::vec![0x26, 0x01, 0xaa, 0xbb];

@@ -164,9 +164,10 @@ fn a_session_crosses_the_boundary_with_every_cell_stated() {
     let doc = call_pcap(&session(4), WZ_DISSECT_LIMITS_NONE).expect("answers");
     let a = wz_session_core::zid_hex::zid_to_zenoh_hex(&ZID_A);
     let b = wz_session_core::zid_hex::zid_to_zenoh_hex(&ZID_B);
+    let head = opening(wz_capture::doc_revision::SESSION_TABLE);
     assert!(
         doc.starts_with(&format!(
-            "{{\"document\":{{\"name\":\"session_table\",\"revision\":18}},\"ok\":true,\
+            "{head},\"ok\":true,\
              \"sessions\":[{{\"initiator\":\"{a}\",\"acceptor\":\"{b}\",\"link\":\"udp\",\
              \"phase\":\"init_complete\",\"encrypted\":\"clear\","
         )),
@@ -442,6 +443,7 @@ fn the_keyed_session_table_can_be_bounded_and_says_what_the_bound_cost() {
 #[test]
 fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
     let full = session(3);
+    let head = opening(wz_capture::doc_revision::SESSION_TABLE);
     for (bytes, word) in [
         (
             &b"this is not a capture, and not close to one"[..],
@@ -454,7 +456,7 @@ fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
         let doc = call_pcap(bytes, WZ_DISSECT_LIMITS_NONE).expect("a refusal is answered");
         assert!(
             doc.starts_with(&format!(
-                "{{\"document\":{{\"name\":\"session_table\",\"revision\":18}},\"ok\":false,\
+                "{head},\"ok\":false,\
                  \"refusal\":\"{word}\",\"message\":"
             )),
             "{doc}"

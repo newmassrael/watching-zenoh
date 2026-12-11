@@ -72,6 +72,99 @@ Arm W's 3,368 bytes more (st) are, by symbol: `portable_atomic::imp::fallback::l
 (the lock table of the 64-bit atomics a Cortex-M3 lacks), `wz_capi_pico::process_pool::RESERVED` 680,
 `k_sem_area` 96 more and `k_mutex_area` 20 more, the rest small statics of the staticlib.
 
+### 1.3 After H4, H5, T1, T2, T5a and P1: run `20261211T103038`
+
+Run `20261211T103038` on `84881c8b6b` (H4, H5, T1, T2a, T2b, T5a and P1 landed, the 64-bit
+atomics' lock table gone, and `deploy/zephyr-mcu-speed/arm_w.conf` holding the program's own values),
+three repetitions, QEMU `mps2-an385`, on the Zephyr pin without the patch queue: every put, sub and
+rtt cell was measured three times in both arms, and every fragmenting and hold cell was lost in both,
+the guest's driver dropping the first IPv4 fragment of every datagram past the MTU
+(`docs/mcu-speed-matrix.md` section 8). Run `20261211T110507`, the same commit on the pin with the
+queue, measured all 144 cells; its put, sub and rtt rows are the first run's to the byte, and the
+fragmenting and hold rows below are its.
+
+| threads | workload | size | P heap | W heap | P ram | W ram | W/P ram |
+|---|---|---:|---:|---:|---:|---:|---:|
+| st | put | 8 | 8360 | 112 | 28212 | 37348 | 1.324 |
+| st | put | 64 | 8416 | 112 | 28268 | 37348 | 1.321 |
+| st | put | 1024 | 9376 | 112 | 29228 | 37348 | 1.278 |
+| st | sub | 8 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | sub | 64 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | sub | 1024 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | rtt | 8 | 9960 | 112 | 29812 | 37348 | 1.253 |
+| st | rtt | 64 | 9976 | 112 | 29828 | 37348 | 1.252 |
+| st | rtt | 1024 | 10936 | 112 | 30788 | 37348 | 1.213 |
+| mt | put | 8 | 8464 | 144 | 28556 | 38388 | 1.344 |
+| mt | put | 64 | 8520 | 144 | 28612 | 38388 | 1.342 |
+| mt | put | 1024 | 9480 | 144 | 29572 | 38388 | 1.298 |
+| mt | sub | 8 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | sub | 64 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | sub | 1024 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | rtt | 8 | 10072 | 144 | 30164 | 38388 | 1.273 |
+| mt | rtt | 64 | 10088 | 144 | 30180 | 38388 | 1.272 |
+| mt | rtt | 1024 | 11048 | 144 | 31140 | 38388 | 1.233 |
+| st | frag-rel, frag-be | 3072 | 12344 | 112 | 32196 | 37348 | 1.160 |
+| mt | frag-rel, frag-be | 3072 | 12440 | 144 | 32532 | 38388 | 1.180 |
+| st | hold | 3072 | 50096 | 112 | 69948 | 72692 | 1.039 |
+| mt | hold | 3072 | 50192 | 144 | 70284 | 73732 | 1.049 |
+
+The hold cells run arm W's image of the preset's held values; every other cell its image of the
+program's. The image rows the gate holds (`<threads>/image/worst/ram_bytes`) are each threading arm's
+worst cell but the hold, the fragmenting cell: st 37,348 against 32,196 (1.160), mt 38,388 against
+32,532 (1.180).
+
+Static RAM of the images, the same rule as section 1.2: P st 19,852, W st 37,236, P mt 20,092, W mt
+38,244; arm W's images of the preset's held values (`arm_w_preset.conf`, which only the hold cells
+run) st 72,580, mt 73,588. Arm W's session image and process pools are now static (P1), so its heap is
+what the open still takes (112, mt 144) and its RAM is the same in every cell of a threading arm.
+
+The places of st put 8 B, both arms. The static symbols are read with `arm-none-eabi-nm -S` from the
+images the same commit builds on the pin with the queue, whose static RAM is 16 B above the run's in all
+four images and whose library symbols are the same; arm P's parts are section 2.2's, the library
+being the same; the rows of arm W's image block are the plan's arithmetic at `arm_w.conf`'s limits,
+not read from the image, and its rest is the difference.
+
+| place | P | W | W - P |
+|---|---:|---:|---:|
+| the kernel, the network stack, the program (static, both images) | 19,852 | 19,855 | +3 |
+| receive buffer, the batch | 2,048 | 2,048 | 0 |
+| transmit buffer, the UDP link's MTU | 1,450 | 1,450 | 0 |
+| reassembly: P takes a reliability's buffer at its first fragment, W reserves one at its open | 0 | 4,096 | +4,096 |
+| key arena (`KEY_ARENA_BYTES`); arm P keeps keys in its declarations' blocks | 0 | 592 | +592 |
+| the session: P's session (3,056), transport (124), declarations and the rest (1,434); W's block's rest | 4,614 | 6,806 | +2,192 |
+| config and held values: P's config on its heap; W's process pools (`REGION_BLOCK` 1,168, `RESERVED` 680) | 248 | 1,848 | +1,600 |
+| arm W's other statics: `answering::HEADS` 100, `process_limits` 32, five words 17; the C library's and the POSIX layer's own (time zone, locks), 392 | 0 | 541 | +541 |
+| arm W's heap after its open | 0 | 112 | +112 |
+| **ram** | **28,212** | **37,348** | **+9,136** |
+
+The image block (`SESSION_IMAGES`) is 14,992 B in st and 15,776 B in mt. Of the 9,136 bytes, 4,096 are
+the reassembly buffer reserved at the open, the price of a contract section 3.1 names; 1,600 are the held
+values the program states (one config and one payload of at most 1,024 bytes); the session and its key
+arena are 2,784 more than zenoh-pico's session, transport and declarations. In the fragmenting cells
+arm P takes its reassembly buffer too (4,128), and the gap is 5,152.
+
+The places of the st hold cell, where both programs hold the preset's held values at once over a
+frag-rel window. Arm P's heap is its frag-rel cell's (12,344) and what the values take of it (37,752,
+the difference); arm W's static RAM is its preset image's, whose only symbol that differs from the
+program's image is the pools' region (`REGION_BLOCK` 36,512 against 1,168).
+
+| place | P | W | W - P |
+|---|---:|---:|---:|
+| the kernel, the network stack, the program (static, both images) | 19,852 | 19,855 | +3 |
+| receive buffer, the batch | 2,048 | 2,048 | 0 |
+| transmit buffer, the UDP link's MTU | 1,450 | 1,450 | 0 |
+| reassembly: one reliability's buffer, P at its first fragment, W at its open | 4,128 | 4,096 | -32 |
+| key arena | 0 | 592 | +592 |
+| the session: P's session, transport, declarations and the rest; W's block's rest | 4,470 | 6,806 | +2,336 |
+| config and held values: P on its heap (248 and 37,752); W's process pools (36,512 and 680) | 38,000 | 37,192 | -808 |
+| arm W's other statics | 0 | 541 | +541 |
+| arm W's heap after its open | 0 | 112 | +112 |
+| **ram** | **69,948** | **72,692** | **+2,744** |
+
+Under the same promise the held values and the reassembly buffer cost arm W 840 bytes less than arm P,
+which takes a block's head with each value; what loses the hold cell is the session and its key arena
+(2,928 more) and arm W's other statics and heap (653).
+
 ## 2. What holds each arm's heap
 
 ### 2.1 Arm W
@@ -361,13 +454,17 @@ though it never looks. It was 1,216 B in arm W's block before T2a; what T2a left
 
 Steps, in this order:
 
-- **T5a** the lookup's place lies over bytes of the dial role that hold nothing while it looks. A
-  look is that role's dial: it begins with no link held (`begin_look`) and ends, its sockets let
-  go of, before the link is dialled (`step_look`), so the receive buffer of that link, 2,048 B,
-  has no reader meanwhile. The plan states the place as lying over that row in a build that only
-  dials, whose one link has a buffer of its own, and holds it apart where links share a pool. The
-  two shapes then take one block, with no key and nothing a program loses. Read before the code:
-  who holds that buffer between two links, and what a step of the read writes into it.
+- **T5a** the lookup's place is a transmit slot of the session's links. A look is the dial role's
+  dial: it begins with no link of its own held (`begin_look`) and its answer is written to the
+  walk's rows before the link is dialled (`step_look`), so the slot counted for that link, 1,450 B
+  in arm W, has no reader meanwhile. Each look claims one of the links' slots from their own table
+  and gives it back once its answer is read (`Lookup::write_rows`) or it ends with none, so
+  nothing reads the bytes two ways and a build that listens is served too. The receive buffer is
+  not the one: a sample the program keeps may hold it past its link, and links that share a pool
+  hold none of their own. The plan lays a place of the look's own only where a slot is too short
+  (`ArenaPlan::lay_lookup`), as a host's 270-byte locators make it; where the tables take their
+  memory on use the place is the lookup's own, an allocation of the open's. The look reads its
+  place the same way in both; who holds it is all that differs (`PlaceHolder`).
 - **T5b** a key that names the shapes of session a program opens, all by default, from which the
   regions and so the block are laid out; an open of a shape left out is refused by name
   (`ShapeDiffersFromBuild`). Worth its key only where shapes differ after T5a: a peer's, whose

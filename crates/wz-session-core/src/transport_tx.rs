@@ -1772,7 +1772,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask(),
+                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
@@ -3511,7 +3511,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     // Asked only by the session's actions (`SessionLinkActions::keeps_chain_for`), which a build
     // has under its storage profile with unicast sessions.
     #[cfg(all(
-        feature = "alloc",
+        feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]
@@ -3534,7 +3534,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
     /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].
     #[cfg(all(
-        feature = "alloc",
+        feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]

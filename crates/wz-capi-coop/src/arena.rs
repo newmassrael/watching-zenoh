@@ -310,6 +310,8 @@ pub enum ArenaPart {
     /// The places of a table of the ABI's, and what counts them.
     AbiPlaces(PlacesPer),
     #[cfg(feature = "lookup-walk")]
+    LookupRecord,
+    #[cfg(feature = "lookup-walk")]
     Lookup,
     RuntimeState,
     LinkAdmissionState,
@@ -368,6 +370,8 @@ impl ArenaPart {
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::AbiPlaceRecord(per) => ("ABI place record", places_basis(per)),
             Self::AbiPlaces(per) => ("ABI places", places_basis(per)),
+            #[cfg(feature = "lookup-walk")]
+            Self::LookupRecord => ("lookup sockets record", ""),
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => ("lookup sockets", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
@@ -516,10 +520,11 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
 /// many as an ABI states at most: none where the tables take their memory on use, whose ABI takes
 /// each place of its own as it fills its tables.
 const ABI_PLACE_ROWS: usize = 2 * MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
-/// The place of the sockets a dial walk that looks its node up asks by
-/// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
-/// take a place of their own at the open.
-const LOOKUP_ROWS: usize = cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
+/// The record and the place of the sockets a dial walk that looks its node up asks by, which a
+/// plan lays out where no transmit slot of its links' holds them ([`ArenaPlan::lay_lookup`]): none
+/// where the tables take their memory on use, whose lookup takes a place of the allocator at the
+/// open.
+const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
 /// The place of the Requests a session that may open a stream keeps while its links owe answers
 /// (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose Requests lie
 /// in a place of their own taken at the open.
@@ -711,7 +716,7 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
             why: UnlentRows::NoCeiling,
         });
     }
-    // A region laid out for a session that looks its node up holds the place of the lookup's
+    // A region laid out for a session that looks its node up has room for the place of the lookup's
     // sockets, which one that dials the endpoints its config lists leaves unused.
     #[cfg(feature = "lookup-walk")]
     if shape.looks_up && !laid.looks_up {
@@ -1134,9 +1139,10 @@ impl HeldPlaces {
     };
 
     /// These places, with a place of `layout` for what the dial walk of a session that looks its
-    /// node up holds ([`crate::look_up::lookup_place`]): the sockets it asks by, opened in it
-    /// as each look begins and let go of as it ends, and the bytes each look reads into, so a look
-    /// takes no memory after the open. A `const fn`, so a build whose walk is known when it is
+    /// node up takes ([`crate::look_up::lookup_place`]): the sockets it asks by, opened in it
+    /// as each look begins and let go of as it ends, and the bytes each look reads into. A region
+    /// holds it in its links' transmit slots, or in a place of its own where they are too short,
+    /// so a look takes no memory after the open. A `const fn`, so a build whose walk is known when it is
     /// built states it as a constant.
     #[cfg(feature = "lookup-walk")]
     pub const fn with_lookup(mut self, layout: Layout) -> Self {
@@ -1869,7 +1875,8 @@ impl SessionRows {
 /// ([`ArenaPlan::places`], [`ArenaPlan::holding`]): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceRows {
-    /// The bytes of the place of the lookup's sockets ([`HeldPlaces::with_lookup`]), `0` for none.
+    /// The bytes of the place of the looks ([`HeldPlaces::with_lookup`]), `0` for none: one the plan
+    /// lays out, or, where the tables take their memory on use, one the open takes of the allocator.
     #[cfg(feature = "lookup-walk")]
     lookup_bytes: usize,
 }
@@ -1881,10 +1888,15 @@ impl PlaceRows {
         lookup_bytes: 0,
     };
 
-    /// The bytes of the place of the lookup's sockets ([`HeldPlaces::with_lookup`]), `0` for none.
+    /// The table each look takes its place from, lent by `lend` where the plan laid it out: a
+    /// table of one buffer, `None` for a plan that laid none, whose looks take a transmit slot
+    /// of the links' ([`ArenaPlan::lay_lookup`]).
     #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-    pub(crate) fn lookup_bytes(&self) -> usize {
-        self.lookup_bytes
+    pub(crate) fn lookup_from(
+        &self,
+        lend: &mut TableLender<'_>,
+    ) -> Option<LentByteCells<LinkCellFlag>> {
+        (self.lookup_bytes != 0).then(|| lend.byte_cells_of::<LinkCellFlag>(self.lookup_bytes, 1))
     }
 }
 
@@ -2740,22 +2752,35 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         Ok(())
     }
 
-    /// Lay out the place of the sockets of a dial walk that looks its node up, of `sockets`
+    /// Have room for the place of the sockets of a dial walk that looks its node up, of `sockets`
     /// (the place [`HeldPlaces::with_lookup`] names for a region whose shape looks up, or the
-    /// config's own where the open lays its plan out from it): once, and not again where the plan
-    /// holds one already. A session that dials the endpoints its config lists lays none out.
-    /// Refused as past the address space when the place asks for more alignment than a span of
-    /// the arena starts on ([`ARENA_ALIGN`]).
+    /// config's own where the open lays its plan out from it): the plan lays none out where a
+    /// transmit slot of its links' holds it, which each look then takes before the walk's link
+    /// does, and a table of one otherwise, once. A session that dials the endpoints its config
+    /// lists asks for none. Refused as past the address space when the place asks for more
+    /// alignment than a span of the arena starts on ([`ARENA_ALIGN`]).
     #[cfg(feature = "lookup-walk")]
     pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
         if sockets.align() > ARENA_ALIGN {
             return Err(ArenaRefused::TooLarge);
         }
-        if sockets.size() != 0 && self.places.lookup_bytes == 0 {
+        if sockets.size() == 0 || self.places.lookup_bytes != 0 {
+            return Ok(());
+        }
+        #[cfg(not(wz_on_use))]
+        {
+            let cell = crate::look_up::cell_holding(sockets);
+            // Only links whose buffers the arena lends have transmit slots in it.
+            if !cfg!(wz_links_lent) || self.transport.links == 0 || self.transport.slot_bytes < cell
+            {
+                self.places.lookup_bytes = cell;
+                self.put_table([ArenaPart::LookupRecord, ArenaPart::Lookup], 1, cell);
+            }
+        }
+        // Taken at the open apart from the arena.
+        #[cfg(wz_on_use)]
+        {
             self.places.lookup_bytes = sockets.size();
-            // Taken at the open apart from the arena where the tables take their memory on use.
-            #[cfg(not(wz_on_use))]
-            self.put(ArenaPart::Lookup, 1, sockets.size());
         }
         Ok(())
     }
@@ -2879,9 +2904,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::LinkAdmissionState, 1, bytes);
     }
 
-    /// The bytes of the place the plan holds for the lookup's sockets, `0` for none.
-    #[cfg(feature = "lookup-walk")]
-    pub fn lookup_bytes(&self) -> usize {
+    /// The bytes of the looks' place, which the open takes of the allocator, `0` for none.
+    #[cfg(all(feature = "lookup-walk", wz_on_use))]
+    pub(crate) fn lookup_bytes(&self) -> usize {
         self.places.lookup_bytes
     }
 
@@ -3650,6 +3675,13 @@ pub fn handles_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
         .checked_add(config.groups.len().checked_mul(2)?)
 }
 
+/// The ports a session `config` opens over its links: each endpoint it listens on and each group
+/// it joins, each a row of a stack that keeps one for each (`SessionLinks::count_rows`).
+#[cfg(feature = "app-transport")]
+pub fn ports_of(config: &CoopConfig<impl EndpointList>) -> usize {
+    config.listen.count().saturating_add(config.groups.len())
+}
+
 /// [`links_of`] of a session by its numbers: whether it dials, the faces it admits besides, the
 /// endpoints it listens on and the handshakes it admits at once while it listens.
 const fn links_for(
@@ -4301,9 +4333,10 @@ pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
     alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe { Arena::over(base, bytes) }))
 }
 
-/// A place a session's arena lends for a use of the engine's own (the lookup's sockets, the kept
-/// Requests): `bytes` bytes aligned to [`ARENA_ALIGN`], written by nothing at the open, which the
-/// engine reads and writes only through what it is handed to. It stands while the engine does.
+/// A place a session's arena lends for a use of the engine's own (the kept Requests), or an
+/// allocation's where the tables take their memory on use (the lookup's place too): `bytes` bytes
+/// aligned to [`ARENA_ALIGN`], written by nothing at the open, which the engine reads and writes
+/// only through what it is handed to. It stands while the engine does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandlePlace {
     base: NonNull<u8>,
@@ -4320,7 +4353,7 @@ unsafe impl Sync for HandlePlace {}
 impl HandlePlace {
     /// A place of `bytes`, lent by `lend` for the session's life: `None` for none, and for a
     /// refusal, which the lender answers once, after every table.
-    #[cfg(all(any(feature = "lookup-walk", feature = "queryable"), not(wz_on_use)))]
+    #[cfg(all(feature = "queryable", not(wz_on_use)))]
     pub(crate) fn lent_from(lend: &mut TableLender<'_>, bytes: usize) -> Option<Self> {
         if bytes == 0 {
             return None;
@@ -4339,9 +4372,10 @@ impl HandlePlace {
     }
 }
 
-/// A place the engine keeps where the tables take their memory on use (the lookup's sockets, the
-/// kept Requests): an allocation of its own of the plan's bytes, zeroed and aligned to [`ARENA_ALIGN`] as the arena's place is,
-/// taken at the open and given back when the session's state is let go.
+/// A place the engine keeps where the tables take their memory on use (the looks' sockets and
+/// record, the kept Requests): an allocation of its own of the plan's bytes, zeroed and aligned to
+/// [`ARENA_ALIGN`] as the arena's place is, taken at the open and given back when the session's
+/// state is let go.
 #[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
 #[derive(Debug)]
 pub(crate) struct OwnHandle {

@@ -1436,7 +1436,9 @@ pub enum FanoutError {
     /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
     /// and its caller is told, as the policy states. The face is up, so this is not the skip of
     /// a face that is down: a publish answered as sent there would never reach its peer. Under
-    /// upstream's behaviour the expiry closes the session and this is never answered.
+    /// upstream's behaviour the expiry closes the session and this is never answered. A publish
+    /// addressed to a set of nodes whose wait for every face's room is spent is answered so under
+    /// either: it was sent to no face, and the session is kept.
     Expired,
     /// The publish may not be dropped, a face's link had no room for it, and its sender may not
     /// wait for room: the session's reader, a callback's put on it among them, as the room its
@@ -1483,6 +1485,17 @@ pub enum StatementNotHonoured {
     /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
     /// `targeted-publication`) is addressed to.
     TargetPeer,
+    /// The set of nodes a publish is addressed to, all of them or none (policy
+    /// `targeted-publication`).
+    #[cfg(feature = "publish-targets")]
+    TargetNodes,
+    /// A publish addressed to a set of nodes, one of which no link it may use reached when it was
+    /// decided, or the session itself where the publish's destination or the session's policy
+    /// leaves its own subscribers out: sent to none of them, links and own subscribers alike,
+    /// rather than to some. Not a statement the engine lacks but the one call it could not carry
+    /// out whole now.
+    #[cfg(feature = "publish-targets")]
+    NodesUnreached,
     /// A report of what became of each send of a query, link by link: an engine that cannot tell
     /// one link's send from another's would leave it empty, which reads as a query that reached
     /// no link.
@@ -1502,7 +1515,24 @@ impl StatementNotHonoured {
             Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
             Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
             Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
+            #[cfg(feature = "publish-targets")]
+            Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
         }
+    }
+
+    /// The answer of an engine that does not address a publish to a set of nodes: a set `opts`
+    /// names is refused, and a publish that names none passes. A build without
+    /// `publish-targets` holds no set (the session core's feature of that name is turned on
+    /// through this one), so every publish passes, with nothing read.
+    #[inline(always)]
+    pub fn of_nodes(opts: &wz_session_core::publish_options::PublishOptions) -> Result<(), Self> {
+        #[cfg(feature = "publish-targets")]
+        if opts.target_nodes().is_some() {
+            return Err(Self::TargetNodes);
+        }
+        #[cfg(not(feature = "publish-targets"))]
+        let _ = opts;
+        Ok(())
     }
 
     /// The answer of an engine that honours none of a query's statements: the first one `query`
@@ -1544,6 +1574,16 @@ impl core::fmt::Display for StatementNotHonoured {
             Self::TargetPeer => {
                 "this engine does not address a query, a publish or a publisher to one node \
                  (policy targeted-query or targeted-publication)"
+            }
+            #[cfg(feature = "publish-targets")]
+            Self::TargetNodes => {
+                "this engine does not address a publish to a set of nodes \
+                 (policy targeted-publication)"
+            }
+            #[cfg(feature = "publish-targets")]
+            Self::NodesUnreached => {
+                "a node the publish is addressed to is reached by none of its links, \
+                 so it was sent to none"
             }
             Self::LinkReport => "this engine does not report a query's sends link by link",
         })
@@ -3633,6 +3673,25 @@ mod tests {
             StatementNotHonoured::of_publish(&PublishOptions::put().with_target_peer(node)),
             Err(StatementNotHonoured::TargetPeer)
         );
+        #[cfg(feature = "publish-targets")]
+        {
+            let ids = [[0xc7; 16]];
+            let nodes = wz_session_core::peer_target::TargetNodes::new(&ids).expect("one node");
+            let addressed = PublishOptions::put().with_target_nodes(nodes);
+            assert_eq!(
+                StatementNotHonoured::of_publish(&addressed),
+                Err(StatementNotHonoured::TargetNodes)
+            );
+            assert_eq!(
+                StatementNotHonoured::of_nodes(&addressed),
+                Err(StatementNotHonoured::TargetNodes)
+            );
+        }
+        assert_eq!(
+            StatementNotHonoured::of_nodes(&PublishOptions::put().with_target_peer(node)),
+            Ok(()),
+            "one node is no set"
+        );
         assert_eq!(StatementNotHonoured::of_query(&QueryAsk::PLAIN), Ok(()));
         assert_eq!(
             StatementNotHonoured::of_query(&QueryAsk {
@@ -3652,6 +3711,19 @@ mod tests {
             FanoutError::from(StatementNotHonoured::AtomicTx),
             FanoutError::NotHonoured(StatementNotHonoured::AtomicTx)
         );
+    }
+
+    /// A set of nodes the engine does not address and one it could not reach whole read apart:
+    /// the first names the policy, the second the nodes it left unsent. Turned red by the two
+    /// refusals sharing one text.
+    #[cfg(feature = "publish-targets")]
+    #[test]
+    fn a_set_not_honoured_and_a_set_not_reached_read_apart() {
+        let lacking = alloc::format!("{}", StatementNotHonoured::TargetNodes);
+        let unreached = alloc::format!("{}", StatementNotHonoured::NodesUnreached);
+        assert!(lacking.contains("targeted-publication"), "{lacking}");
+        assert!(unreached.contains("sent to none"), "{unreached}");
+        assert_ne!(lacking, unreached);
     }
 
     #[test]

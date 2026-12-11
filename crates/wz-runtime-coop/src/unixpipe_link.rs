@@ -163,6 +163,10 @@ impl<F: Fifo> StreamSocket for PipeStream<F> {
 
     const WRITES_NOW: bool = true;
 
+    // A FIFO has no connection to reset: what the link wrote stays in it for the peer whatever
+    // the link left unread, and the peer's end is read only when the peer lets go of its own link.
+    const CLOSE_WITH_UNREAD_RESETS: bool = false;
+
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Unixpipe {
             local: &self.read_node,
@@ -886,7 +890,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<S::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<S::Group>, LinkOpenError> {
         self.links.open_group(endpoint, group, options)
     }
 
@@ -1193,6 +1197,16 @@ mod tests {
             .pump()
             .recv_with(&mut |batch| got.extend_from_slice(batch)));
         assert_eq!(got, b"abc");
+    }
+
+    /// A link over a pair of FIFOs is let go of at its close with nothing of its peer read: a FIFO
+    /// has no connection a stack resets over unread input, and the peer's end of it is read only
+    /// once the peer lets go of its own link, which would hold the close for its whole wait.
+    /// Turned red by a FIFO stream that says its close resets
+    /// (`StreamSocket::CLOSE_WITH_UNREAD_RESETS` of `PipeStream`).
+    #[test]
+    fn a_fifo_stream_is_let_go_of_with_nothing_of_its_peer_read() {
+        const { assert!(!<PipeStream<TestFifo> as StreamSocket>::CLOSE_WITH_UNREAD_RESETS) };
     }
 
     /// A path no listener holds is refused, and so is a second listener on a held one. Turned red

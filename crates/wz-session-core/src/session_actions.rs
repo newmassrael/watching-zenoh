@@ -583,6 +583,7 @@ const HANDSHAKE_LANE: Priority = Priority::Control;
 /// OpenSyn admitted after it: no nonce is minted there, and the slot says that an accept is
 /// pending, so the configured cookie admits one OpenSyn per InitAck and none after the
 /// establishment (the admission spends the slot as it spends a nonce).
+#[cfg(feature = "session-unicast-accept")]
 const FIXED_COOKIE_PENDING: u64 = 0;
 
 /// `SessionLinkActions::peer_sync_bits`: this node accepted the link.
@@ -959,7 +960,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
     /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
     /// is.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "tx-kept-chain")]
     chain_sender: R::Word,
     /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
     /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
@@ -1346,6 +1347,7 @@ pub struct HandshakeFacts {
     /// two slots model the same wire field on opposite sides of
     /// the handshake — one slot per role keeps the dispatch
     /// unambiguous.
+    #[cfg(feature = "session-unicast-accept")]
     pub inbound_opensyn_cookie: Option<SessionBytes<COOKIE_MAX>>,
     /// R311y578 — the NEGOTIATED protocol patch level for this session
     /// (zenoh `TransportConfigUnicast::patch`). Seeded at
@@ -1706,6 +1708,7 @@ fact_doors! {
     fact_inbound_peer_zid => handshake.inbound_peer_zid: Option<SessionZid>,
     fact_remote_peer_zid => handshake.remote_peer_zid: Option<SessionZid>,
     fact_peer_whatami => handshake.peer_whatami: Option<u8>,
+    #[cfg(feature = "session-unicast-accept")]
     fact_inbound_opensyn_cookie => handshake.inbound_opensyn_cookie: Option<SessionBytes<COOKIE_MAX>>,
     fact_cookie_nonce => cookie_nonce: Option<u64>,
     #[cfg(feature = "session-extauth")]
@@ -4205,6 +4208,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         peer_whatami: None::<u8>,
                         inbound_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         inbound_peer_zid: None::<SessionZid>,
+                        #[cfg(feature = "session-unicast-accept")]
                         inbound_opensyn_cookie: None::<SessionBytes<COOKIE_MAX>>,
                         awaiting_open_ack: false,
                         inbound_peer_init_caps: None::<PeerInitCaps>,
@@ -4278,7 +4282,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-                #[cfg(feature = "alloc")]
+                #[cfg(feature = "tx-kept-chain")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
@@ -6367,9 +6371,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
-        let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
-        crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
-        before
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
+            crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+            before
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            0
+        }
     }
 
     /// Have a message of this session that may be dropped be dropped where its link has no room,
@@ -6391,10 +6403,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// no sender, is kept none.
     #[cfg(feature = "alloc")]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
-        if sender == 0 {
-            return false;
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            if sender == 0 {
+                return false;
+            }
+            self.tx.conduits.keeps_chain_for(sender)
         }
-        self.tx.conduits.keeps_chain_for(sender)
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            false
+        }
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -6403,15 +6423,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
     #[cfg(feature = "alloc")]
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
-        if sender == 0 {
-            return None;
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            if sender == 0 {
+                return None;
+            }
+            self.tx.conduits.kept_chain_sent(sender)
         }
-        self.tx.conduits.kept_chain_sent(sender)
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = sender;
+            None
+        }
     }
 
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
     /// the network dispatch, so compiled where it is.
-    #[cfg(all(feature = "alloc", wz_data_send))]
+    #[cfg(all(feature = "tx-kept-chain", wz_data_send))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
@@ -10973,8 +11001,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        }
-        .of_sender(self.chain_sender());
+        };
+        #[cfg(feature = "tx-kept-chain")]
+        let deadline = deadline.of_sender(self.chain_sender());
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -12249,7 +12278,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let answer = self
             .route()
             .with_conduit_link(reliability, priority, |link| match link.hold() {
-                Some(driver) => driver.wait_for_room_for(reliability, priority, deadline.ask()),
+                Some(driver) => driver.wait_for_room_for(
+                    reliability,
+                    priority,
+                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                ),
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
             });
         if answer.room != crate::link::LinkRoom::Congested || !self.tx_slot_claimable() {
@@ -15297,6 +15330,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What an entity's retraction names on this link, `names` being what it names as the session
+    /// names its key and `whole` the key whole: named by the link's key-wire form as
+    /// [`Self::named_on_link`] named its declaration, so the peer reads it by what it was told.
+    /// The declared form keeps `names`, the literal form names the key whole, and the shared form
+    /// by the dictionary's id and the rest after its entry. Under `on-use` `names` is kept: a
+    /// retraction declares nothing, and one whose declaration the link was not told is named
+    /// whole where it is sent (`Self::retraction_key`).
+    #[cfg(feature = "key-wire-forms")]
+    pub fn retraction_on_link<'k>(
+        &self,
+        names: (crate::wire_id::ExprId, &'k str),
+        whole: &'k str,
+    ) -> (crate::wire_id::ExprId, &'k str) {
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        if self.declares_on_use() {
+            return names;
+        }
+        match self.key_wire_on_link(whole) {
+            crate::shared_key_ids::KeyWire::Declared => names,
+            crate::shared_key_ids::KeyWire::Literal => (0, whole),
+            crate::shared_key_ids::KeyWire::Shared { id, suffix } => (id, suffix.unwrap_or("")),
+        }
+    }
+
     /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
     /// names it, the declaration it is named by sent first where the link was not told it yet,
     /// so the peer holds the declaration before the message that names it; whole where that
@@ -17462,13 +17519,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
     /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
     /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
-    /// ([`Self::end_link`] for this link alone). A link whose gate is closed already was told,
-    /// by this or by the machine's own close, or was lost: it is told nothing again.
+    /// ([`Self::end_link`] for this link alone). A link whose session says nothing at its end
+    /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
+    /// same. A link whose gate is closed already was told, by this or by the machine's own close,
+    /// or was lost: it is told nothing again.
+    // Out of line: two callers, each made again for every link set, share this one copy.
+    #[inline(never)]
     pub fn tell_link_end(&self, reason: CloseReason) {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
-        self.send_close_with_reason(reason);
+        // What is staged leaves ahead of the end whether a Close follows it or not, as the Close's
+        // own send drains it first (`Self::send_close_with_reason`).
+        #[cfg(feature = "transport-batching")]
+        self.flush_open_batch();
+        #[cfg(feature = "codec-close")]
+        if self.params.tx_queue.tells_its_end {
+            self.write_close_on_this_link(reason as u8);
+        }
+        #[cfg(not(feature = "codec-close"))]
+        let _ = reason;
         self.link.tx.transport_available.close();
     }
 
@@ -18128,7 +18198,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // hold of the facts.
             self.with_facts(|f| {
                 f.handshake.inbound_cookie = None;
-                f.handshake.inbound_opensyn_cookie = None;
+                #[cfg(feature = "session-unicast-accept")]
+                {
+                    f.handshake.inbound_opensyn_cookie = None;
+                }
                 // R2782 — a reopen awaits no OpenAck until its own OpenSyn is out;
                 // one left standing would admit a stray OpenAck into the new
                 // handshake.
@@ -19717,6 +19790,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// out and no OpenSyn has been admitted since), and the OpenSyn's cookie is exactly the
     /// configured one, an absent cookie reading as an empty one. Nothing is decoded: the
     /// acceptor holds the state the cookie would have carried.
+    #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
         let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
         if !pending {
@@ -19757,6 +19831,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// executed any dynamic check).
     pub fn cookie_valid(&self) -> bool {
         self.note_action(|t| t.cookie_valid_check = t.cookie_valid_check.saturating_add(1));
+        // A build without the accepting role keeps no echo, and no OpenSyn opens a session in it.
+        #[cfg(feature = "session-unicast-accept")]
         if self.fixed_cookie() {
             return self.fixed_cookie_echoed();
         }
@@ -19765,7 +19841,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// `cookie_valid` under `handshake-cookie = stateless`: the OpenSyn echoes the cookie this
     /// node minted for this handshake (`accept-cookie`).
-    #[cfg(feature = "accept-cookie")]
+    #[cfg(all(feature = "accept-cookie", feature = "session-unicast-accept"))]
     fn minted_cookie_echoed(&self) -> bool {
         // Defensive: any missing material rejects. A well-formed handshake
         // populates every slot before this guard runs. Each slot is read in
@@ -19811,8 +19887,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// A build without the stateless acceptor (`accept-cookie`) minted no cookie, so no echo is
-    /// one it minted; its accepts are all held (`Self::fixed_cookie`) and never ask this.
-    #[cfg(not(feature = "accept-cookie"))]
+    /// one it minted; its accepts are all held (`Self::fixed_cookie`) and never ask this. A build
+    /// without the accepting role holds no accept to ask it for.
+    #[cfg(not(all(feature = "accept-cookie", feature = "session-unicast-accept")))]
     fn minted_cookie_echoed(&self) -> bool {
         false
     }

@@ -94,6 +94,10 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
         Err(FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom) => {
             Z_ERR_TRANSPORT_TX_FAILED
         }
+        // A write to a set of nodes one of which nothing reached is sent to none, which its report
+        // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
+        #[cfg(feature = "publication-targets")]
+        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
         Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
@@ -1850,9 +1854,10 @@ impl PublisherQos {
 
 /// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
-/// with an encoding (bit 9), that encoding's packed id (bits 10 to 28), whether a record of the
-/// publisher's says more of what it sends (bit 29, `crate::publisher_record`), whether it
-/// timestamps its writes (bit 30) and whether its session lets a publish state a retry (bit 31).
+/// with an encoding (bit 9), that encoding's packed id (bits 10 to 27), whether its session lets a
+/// write be addressed to a set of nodes (bit 28), whether a record of the publisher's says more of
+/// what it sends (bit 29, `crate::publisher_record`), whether it timestamps its writes (bit 30)
+/// and whether its session lets a publish state a retry (bit 31).
 /// Changed only whole, and read with no lock: a put decides whether it may be dropped and whether
 /// it leaves the session before it takes any, so the facts it decides by have no other home. The
 /// encoding's schema, which no word holds, lies in the filter's row.
@@ -1875,9 +1880,13 @@ const TIMESTAMPS: u32 = 1 << (u32::BITS - 2);
 /// The bit that says the publisher's record says something of what it sends
 /// (`crate::publisher_record`), which a write then reads.
 const RECORDS: u32 = 1 << (u32::BITS - 3);
+/// The bit that says the publisher's session lets a write be addressed to a set of nodes (policy
+/// `targeted-publication`), read off the session's policy as the publisher is declared, as
+/// `ADMITS_RETRY` is. Its place is kept from the encoding's id in a build that never sets it.
+const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
-/// `RECORDS`.
-const ENCODING_BITS: u32 = u32::BITS - 3 - ENCODING_AT;
+/// `ADMITS_TARGETS`.
+const ENCODING_BITS: u32 = u32::BITS - 4 - ENCODING_AT;
 
 /// What a live publisher's settings change (`crate::publisher_settings`).
 #[cfg(feature = "publisher-settings")]
@@ -1896,10 +1905,17 @@ pub(crate) struct LiveSettings {
 struct Lending<'h> {
     /// The metadata it is sent with.
     #[cfg(feature = "publisher-settings")]
-    _metadata: Option<crate::publisher_record::Lent<'h>>,
+    _metadata: LentMetadata<'h>,
     #[cfg(not(feature = "publisher-settings"))]
     _engine: core::marker::PhantomData<&'h crate::session::EngineHold>,
 }
+
+/// The metadata a write of a publisher's is sent with, lent until it is let go
+/// (`crate::publisher_record::Lent`); none in a build that keeps none.
+#[cfg(feature = "publisher-metadata")]
+type LentMetadata<'h> = Option<crate::publisher_record::Lent<'h>>;
+#[cfg(all(feature = "publisher-settings", not(feature = "publisher-metadata")))]
+type LentMetadata<'h> = core::marker::PhantomData<&'h crate::session::EngineHold>;
 
 /// What a publisher sends its writes with, its word and its record read together.
 #[cfg(feature = "publisher-settings")]
@@ -1950,8 +1966,9 @@ impl PublisherBits {
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
     fn encoding(self) -> Option<u32> {
-        (self.0 & HAS_ENCODING != 0)
-            .then_some((self.0 & !(ADMITS_RETRY | TIMESTAMPS | RECORDS)) >> ENCODING_AT)
+        (self.0 & HAS_ENCODING != 0).then_some(
+            (self.0 & !(ADMITS_RETRY | TIMESTAMPS | RECORDS | ADMITS_TARGETS)) >> ENCODING_AT,
+        )
     }
 
     /// The same bits, each write of the publisher carrying the session's time where `stamps`.
@@ -1971,7 +1988,7 @@ impl PublisherBits {
     }
 
     /// The same bits, the publisher's record saying something of what it sends where `says`.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     fn recording(self, says: bool) -> Self {
         if says {
             Self(self.0 | RECORDS)
@@ -1981,7 +1998,7 @@ impl PublisherBits {
     }
 
     /// Whether the publisher's record says something of what it sends.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     fn records(self) -> bool {
         self.0 & RECORDS != 0
     }
@@ -2000,6 +2017,23 @@ impl PublisherBits {
     #[cfg(feature = "publish-retry")]
     fn admits_retry(self) -> bool {
         self.0 & ADMITS_RETRY != 0
+    }
+
+    /// The same bits, the publisher's session letting a write be addressed to a set of nodes where
+    /// `admits`.
+    #[cfg(feature = "publication-targets")]
+    fn admitting_targets(self, admits: bool) -> Self {
+        if admits {
+            Self(self.0 | ADMITS_TARGETS)
+        } else {
+            Self(self.0 & !ADMITS_TARGETS)
+        }
+    }
+
+    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    #[cfg(feature = "publication-targets")]
+    fn admits_targets(self) -> bool {
+        self.0 & ADMITS_TARGETS != 0
     }
 }
 
@@ -2094,6 +2128,21 @@ impl PlainPublisher {
         self.bits().admits_retry()
     }
 
+    /// The publisher, keeping whether its session lets a write be addressed to a set of nodes
+    /// (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn admitting_targets(mut self, admits: bool) -> Self {
+        let bits = self.bits().admitting_targets(admits);
+        *self.bits.get_mut() = bits.0;
+        self
+    }
+
+    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn admits_targets(&self) -> bool {
+        self.bits().admits_targets()
+    }
+
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
     /// carried, read off its own bits with no lock taken, its encoding when the call carried none,
     /// the session's time when it timestamps its writes and the call carried no time, and its retry
@@ -2113,7 +2162,7 @@ impl PlainPublisher {
         // wholly with those after it.
         #[cfg(feature = "publisher-settings")]
         let (sends, metadata) = self.sending(engine);
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(feature = "publisher-metadata")]
         if let Some(metadata) = &metadata {
             // SAFETY: the publisher stands for `'a`, and `opts` is read no more once what is
             // answered, which holds the metadata, is let go.
@@ -2373,65 +2422,70 @@ impl PlainPublisher {
     #[cfg(feature = "publisher-settings")]
     fn sends(&self, engine: &crate::session::EngineHold) -> Sends {
         let bits = self.bits();
+        #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, false).0;
         }
+        #[cfg(not(wz_publisher_record))]
+        let _ = engine;
         Sends { bits, retry: None }
     }
 
-    /// [`Self::sends`], and the metadata of a write sent with it, lent until it is let go; `None`
+    /// [`Self::sends`], and the metadata of a write sent with it, lent until it is let go; none
     /// for none.
     #[cfg(feature = "publisher-settings")]
-    fn sending<'h>(
-        &'h self,
-        engine: &'h crate::session::EngineHold,
-    ) -> (Sends, Option<crate::publisher_record::Lent<'h>>) {
+    fn sending<'h>(&'h self, engine: &'h crate::session::EngineHold) -> (Sends, LentMetadata<'h>) {
         let bits = self.bits();
+        #[cfg(wz_publisher_record)]
         if bits.records() {
             return self.recorded(engine, true);
         }
-        (Sends { bits, retry: None }, None)
+        #[cfg(not(wz_publisher_record))]
+        let _ = engine;
+        (Sends { bits, retry: None }, LentMetadata::default())
     }
 
     /// [`Self::sends`] for a publisher whose record says something, its metadata lent where the
     /// answer is to be sent (`lends`).
     // Out of line: only a publisher set to what its word has no bits for reads a record.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     #[inline(never)]
     fn recorded<'h>(
         &'h self,
         engine: &'h crate::session::EngineHold,
         lends: bool,
-    ) -> (Sends, Option<crate::publisher_record::Lent<'h>>) {
+    ) -> (Sends, LentMetadata<'h>) {
         let Some(record) = crate::publisher_record::Record::of(&self.filter, engine) else {
             let bits = self.bits();
-            return (Sends { bits, retry: None }, None);
+            return (Sends { bits, retry: None }, LentMetadata::default());
         };
         record.with(|fields| {
             let sends = Sends {
                 bits: self.bits(),
                 retry: fields.retry(),
             };
-            (sends, lends.then(|| record.lend(fields)).flatten())
+            #[cfg(feature = "publisher-metadata")]
+            let lent = lends.then(|| record.lend(fields)).flatten();
+            #[cfg(not(feature = "publisher-metadata"))]
+            let lent = {
+                let _ = lends;
+                LentMetadata::default()
+            };
+            (sends, lent)
         })
     }
 
     /// Store `next` over `seen`, the retry in `record` where either states one; whether what the
     /// publisher sends was still `seen`.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     fn store(
         &self,
         record: Option<crate::publisher_record::Record<'_>>,
         seen: Sends,
         next: Sends,
     ) -> bool {
-        let swap = |bits: PublisherBits| {
-            self.bits
-                .compare_exchange(seen.bits.0, bits.0, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        };
         let Some(record) = record else {
-            return swap(next.bits);
+            return self.swap(seen.bits, next.bits);
         };
         record.with(|fields| {
             let before = fields.retry();
@@ -2439,12 +2493,20 @@ impl PlainPublisher {
                 return false;
             }
             fields.keep_retry(next.retry);
-            let stored = swap(next.bits.recording(fields.says()));
+            let stored = self.swap(seen.bits, next.bits.recording(fields.says()));
             if !stored {
                 fields.keep_retry(before);
             }
             stored
         })
+    }
+
+    /// Store `next` over `seen`; whether the word was still `seen`.
+    #[cfg(feature = "publisher-settings")]
+    fn swap(&self, seen: PublisherBits, next: PublisherBits) -> bool {
+        self.bits
+            .compare_exchange(seen.0, next.0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     }
 
     /// What its settings have it send its writes with.
@@ -2455,32 +2517,50 @@ impl PlainPublisher {
 
     /// Send every write from the next on with what `change` makes of the settings it sends with,
     /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
-    /// its code is answered. Settings `change` leaves as they were change nothing. Otherwise the
-    /// plain form its filter's row keeps, worked out from the settings it was declared with, is
-    /// withdrawn before the word is stored, so a bare write made once this returns goes the
-    /// general way with the new ones, and one in flight is sent wholly with those it read.
-    /// Two changes on two threads are each laid over the other's, as the word is stored only over
-    /// the word `change` read, and with the record, where either says something, under the lock
-    /// they are read under. The record is made at the first change that needs one, which is refused
-    /// where the session has no room for it.
+    /// its code is answered. `change` is handed whether the publisher is addressed to one node.
+    /// Settings `change` leaves as they were change nothing. Otherwise the plain form its filter's
+    /// row keeps, worked out from the settings it was declared with, is withdrawn before the word
+    /// is stored, so a bare write made once this returns goes the general way with the new ones,
+    /// and one in flight is sent wholly with those it read.
     ///
-    /// A change of the destination is told to the filter's row too, which its matching listeners
-    /// and its status count by, once the word holds it: a write reads its reach in the word and
-    /// the engine judges it by that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`),
-    /// so the row only has to end at the destination the word ends at. Each telling reads the word
-    /// anew under the engine's hold, and is told again while the word moved past it, so of two
-    /// changes on two threads the row keeps the one the word keeps.
+    /// Every step is made under one hold of its session (`WriteFilter::change`): the record read
+    /// and made, the plain form withdrawn, the word stored, and a changed destination told to the
+    /// filter's row, which its matching listeners and its status count by; a write reads its reach
+    /// in the word and the engine judges it by that reach
+    /// (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two threads are
+    /// so made one after the other, and the row ends at the destination the word ends at. A change
+    /// of its metadata stores the word under the record's lock alone, so the word is stored only
+    /// over the word the change read, and read again where it moved. The record is made at the
+    /// first change that needs one, which is refused where the session has no room for it.
+    /// Refused with `Z_ERR_GENERIC` for a publisher of a closed session, as its row is.
     #[cfg(feature = "publisher-settings")]
     fn change_settings(
         &self,
         engine: &crate::session::EngineHold,
-        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
+        change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
-        let mut seen = self.sends(engine);
+        self.filter
+            .change(engine, |held| match self.change_held(held, &change) {
+                Ok(reach) => (Ok(()), reach),
+                Err(code) => (Err(code), None),
+            })
+            .unwrap_or(Err(Z_ERR_GENERIC))
+    }
+
+    /// [`Self::change_settings`] under the hold `held` is lent under: the destination its
+    /// filter's row is to be reached to where the change moved it.
+    #[cfg(feature = "publisher-settings")]
+    fn change_held(
+        &self,
+        held: &crate::session::HeldFilter<'_>,
+        change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
+    ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
+        let addressed = held.addressed();
+        let mut seen = self.sends_held(held);
         loop {
-            let next = change(seen.live())?;
+            let next = change(seen.live(), addressed)?;
             if next == seen.live() {
-                return Ok(());
+                return Ok(None);
             }
             let LiveSettings {
                 levels,
@@ -2491,41 +2571,59 @@ impl PlainPublisher {
             // fit their nine bits whatever they are, so the word always holds them.
             let bits = PublisherBits::of(levels, seen.bits.encoding())
                 .ok_or(Z_EINVAL)?
-                .timestamping(timestamps)
-                .recording(retry.is_some());
+                .timestamping(timestamps);
+            #[cfg(wz_publisher_record)]
+            let bits = bits.recording(retry.is_some());
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.bits.admits_retry());
+            // And whether it lets a write be addressed to a set of nodes.
+            #[cfg(feature = "publication-targets")]
+            let bits = bits.admitting_targets(seen.bits.admits_targets());
+            #[cfg(wz_publisher_record)]
             let record = if bits.records() || seen.bits.records() {
-                Some(crate::publisher_record::Record::kept(&self.filter, engine)?)
+                Some(crate::publisher_record::Record::kept_held(held)?)
             } else {
                 None
             };
-            self.filter.keep_plain(engine, None);
-            if self.store(record, seen, Sends { bits, retry }) {
-                if levels.destination != seen.bits.levels().destination {
-                    self.reach_as_the_word(engine);
-                }
-                return Ok(());
+            held.withdraw_plain();
+            // A build that keeps no record has no retry to keep: the change states none.
+            #[cfg(wz_publisher_record)]
+            let stored = self.store(record, seen, Sends { bits, retry });
+            #[cfg(not(wz_publisher_record))]
+            let stored = {
+                let _ = retry;
+                self.swap(seen.bits, bits)
+            };
+            if stored {
+                let destination = levels.destination;
+                return Ok((destination != seen.bits.levels().destination).then_some(destination));
             }
-            seen = self.sends(engine);
+            seen = self.sends_held(held);
         }
     }
 
-    /// Tell the filter's row the destination the word holds, until the word holds the one told:
-    /// a change on another thread that stored its word after this read it tells its own, or this
-    /// loop tells it again.
+    /// [`Self::sends`] under the hold `held` is lent under.
     #[cfg(feature = "publisher-settings")]
-    fn reach_as_the_word(&self, engine: &crate::session::EngineHold) {
-        let mut told = self.bits().levels().destination;
-        loop {
-            self.filter.reach(engine, told);
-            let now = self.bits().levels().destination;
-            if now == told {
-                return;
-            }
-            told = now;
+    fn sends_held(&self, held: &crate::session::HeldFilter<'_>) -> Sends {
+        let bits = self.bits();
+        #[cfg(wz_publisher_record)]
+        if bits.records() {
+            // The word read again under the record's lock, which a change stores it under.
+            return match crate::publisher_record::Record::of_held(held) {
+                Some(record) => record.with(|fields| Sends {
+                    bits: self.bits(),
+                    retry: fields.retry(),
+                }),
+                None => Sends {
+                    bits: self.bits(),
+                    retry: None,
+                },
+            };
         }
+        #[cfg(not(wz_publisher_record))]
+        let _ = held;
+        Sends { bits, retry: None }
     }
 
     /// The encoding of a put that states none: the one its metadata was changed to, or the one it
@@ -2539,17 +2637,21 @@ impl PlainPublisher {
         engine: &crate::session::EngineHold,
     ) -> Option<EncodingRef<'a>> {
         let bits = self.bits();
-        let changed = bits
+        #[cfg(feature = "publisher-metadata")]
+        if let Some(changed) = bits
             .records()
             .then(|| crate::publisher_record::Record::of(&self.filter, engine))
             .flatten()
             // SAFETY: the caller's; the publisher stands for `'a`.
-            .and_then(|record| record.with(|fields| unsafe { record.encoding(fields) }));
-        changed.or_else(|| self.encoding_of(bits, engine))
+            .and_then(|record| record.with(|fields| unsafe { record.encoding(fields) }))
+        {
+            return Some(changed);
+        }
+        self.encoding_of(bits, engine)
     }
 
     /// Where its metadata lies (`crate::publisher_metadata`); `None` for none.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     fn metadata(
         &self,
         engine: &crate::session::EngineHold,
@@ -2559,7 +2661,7 @@ impl PlainPublisher {
     }
 
     /// The room for its metadata it was declared with.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     fn metadata_room(
         &self,
         engine: &crate::session::EngineHold,
@@ -2574,7 +2676,7 @@ impl PlainPublisher {
     /// where the change is refused, and its code is answered. Every refusal is met before a byte is
     /// copied. The plain form its filter's row keeps is withdrawn before the change is seen, as a
     /// change of its settings withdraws it ([`Self::change_settings`]).
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     fn change_metadata(
         &self,
         engine: &crate::session::EngineHold,
@@ -2683,18 +2785,19 @@ impl PublisherHandle {
         self.publisher.admits_retry()
     }
 
-    /// Send the publisher's writes from the next on with what `change` makes of its settings
-    /// ([`PlainPublisher::change_settings`]).
+    /// Send the publisher's writes from the next on with what `change` makes of its settings and
+    /// whether it is addressed to one node ([`PlainPublisher::change_settings`]).
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn change_settings(
         &self,
-        change: impl Fn(LiveSettings) -> Result<LiveSettings, ZResult>,
+        change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
         self.publisher.change_settings(&self.engine, change)
     }
 
-    /// Whether every write of the publisher is addressed to one node, as it was declared.
-    #[cfg(feature = "publisher-settings")]
+    /// Whether every write of the publisher is addressed to one node, as it was declared: what a
+    /// write to a set of nodes is refused by. A change of settings reads it under its hold.
+    #[cfg(feature = "publication-targets")]
     pub(crate) fn addressed(&self) -> bool {
         self.publisher.filter.addressed(&self.engine)
     }
@@ -2710,25 +2813,25 @@ impl PublisherHandle {
     }
 
     /// Where the publisher's metadata lies ([`PlainPublisher::metadata`]).
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn metadata(&self) -> Option<crate::publisher_record::MetadataAt> {
         self.publisher.metadata(&self.engine)
     }
 
     /// The room for its metadata the publisher was declared with.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn metadata_room(&self) -> crate::publisher_record::MetadataRoom {
         self.publisher.metadata_room(&self.engine)
     }
 
     /// The matching listeners reserved for the publisher as it was declared.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn reserved_listeners(&self) -> u32 {
         self.publisher.filter.reserved_listeners(&self.engine)
     }
 
     /// Change the publisher's metadata ([`PlainPublisher::change_metadata`]).
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn change_metadata(
         &self,
         change: crate::publisher_record::MetadataChange<'_>,
@@ -4766,6 +4869,11 @@ unsafe fn send_on_session<'a>(
     if let Err(code) = stated.admitted(Some(&*opts), policy) {
         return code;
     }
+    #[cfg(feature = "publication-targets")]
+    if let Err(code) = stated.targets_admitted(|| state.ext.policy.targeted_publication(), || false)
+    {
+        return code;
+    }
     stated.apply(opts);
     let Some(ke) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
@@ -4774,18 +4882,27 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     let engine = engine_ref(state);
+    // A write to a set that names no node but the session's own is meant for its subscribers
+    // alone, as one of the `SessionLocal` locality is.
+    #[cfg(feature = "publication-targets")]
+    let remote = opts.allowed_destination.allows_remote()
+        && opts
+            .target_nodes()
+            .is_none_or(|nodes| nodes.names_another(engine.session_zid().as_slice()));
+    #[cfg(not(feature = "publication-targets"))]
+    let remote = opts.allowed_destination.allows_remote();
     // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
     // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
     // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
     // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
     // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
     // write meant for this session's subscribers alone sends nothing there either.
-    if opts.allowed_destination.allows_remote() && engine.is_closed() {
+    if remote && engine.is_closed() {
         return Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
     // A session the application drives refuses, and counts, a write made while no link of it is
     // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
-    if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
+    if remote && engine.write_unlinked() {
         return Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
     // A write addressed to a node no established link reaches is sent nothing, and is not widened
@@ -4847,6 +4964,14 @@ unsafe fn send_on_publisher<'a>(
     let opts = (carried || retry.is_some()).then_some(opts);
     // A publisher's write is admitted by no session's policy (`crate::publication`).
     if let Err(code) = stated.admitted(opts.as_deref(), None) {
+        return code;
+    }
+    // A set of nodes is admitted by what the publisher kept of its session's policy as it was
+    // declared, and refused on a publisher declared for one node, whose writes go to it alone.
+    #[cfg(feature = "publication-targets")]
+    if let Err(code) =
+        stated.targets_admitted(|| handle.publisher.admits_targets(), || handle.addressed())
+    {
         return code;
     }
     // As a session's put, on the key the publisher was declared on.
@@ -5181,9 +5306,11 @@ unsafe fn declare_publisher_into(
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
+    #[cfg(feature = "publication-targets")]
+    let publisher = publisher.admitting_targets(entity.handle.ext.policy.targeted_publication());
     // The room its door stated for its metadata, and the matching listeners, which are its own for
     // its life; either refused, the publisher goes as it came.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     if let Err(code) =
         crate::publisher_record::Record::reserve(&publisher.filter, session.engine, stated.metadata)
             .and_then(|()| {
@@ -6391,14 +6518,17 @@ mod tests {
             let stamping = bits.timestamping(true);
             assert_eq!((stamping.levels(), stamping.timestamps()), (levels, true));
             assert_eq!(stamping.encoding(), encoding);
-            assert!(!stamping.records(), "nor keeping a record");
-            let recording = stamping.recording(true);
-            assert!(recording.records() && recording.timestamps());
-            assert_eq!(
-                (recording.levels(), recording.encoding()),
-                (levels, encoding)
-            );
-            assert_eq!(recording.recording(false), stamping, "cleared again");
+            #[cfg(wz_publisher_record)]
+            {
+                assert!(!stamping.records(), "nor keeping a record");
+                let recording = stamping.recording(true);
+                assert!(recording.records() && recording.timestamps());
+                assert_eq!(
+                    (recording.levels(), recording.encoding()),
+                    (levels, encoding)
+                );
+                assert_eq!(recording.recording(false), stamping, "cleared again");
+            }
             #[cfg(feature = "publish-retry")]
             assert!(!stamping.admits_retry());
             assert_eq!(stamping.timestamping(false), bits, "cleared again");
@@ -6432,6 +6562,41 @@ mod tests {
                 (levels, encoding)
             );
             assert_eq!(admitting.admitting_retry(false), bits, "cleared again");
+        }
+    }
+
+    /// Whether a publisher's session lets a write be addressed to a set of nodes is kept in a bit
+    /// of its own: set and cleared, it leaves the QoS, the encoding (the widest id the bits keep
+    /// among them), the retry bit and the record bit as they were, and it is read back as it was
+    /// set. Turned red by the bit laid over the encoding's id (`ENCODING_BITS`) or another bit,
+    /// or an encoding read with the bit in it.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_publishers_set_of_nodes_bit_lies_apart_from_its_other_settings() {
+        let levels = QosLevels::stated(
+            crate::qos::Z_PRIORITY_DEFAULT,
+            crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            true,
+            Z_RELIABILITY_RELIABLE,
+            Locality::Remote,
+        );
+        for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
+            let bits = PublisherBits::of(levels, encoding).expect("fits");
+            assert!(
+                !bits.admits_targets(),
+                "a publisher is declared admitting none"
+            );
+            let admitting = bits.admitting_targets(true);
+            assert!(admitting.admits_targets());
+            assert_eq!(
+                (admitting.levels(), admitting.encoding()),
+                (levels, encoding)
+            );
+            #[cfg(feature = "publisher-settings")]
+            assert!(!admitting.timestamps() && !admitting.records());
+            #[cfg(feature = "publish-retry")]
+            assert!(!admitting.admits_retry());
+            assert_eq!(admitting.admitting_targets(false), bits, "cleared again");
         }
     }
 
