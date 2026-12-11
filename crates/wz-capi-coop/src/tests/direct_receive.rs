@@ -2196,7 +2196,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// and is made once: once the rest is written, the reads wait on their kept set for input alone,
 /// so a session at rest after a full stream sleeps. The CONTROLs are the write owed across the
 /// reads that gather such a wait, and the waits on the kept set after it. Turned red by a set kept
-/// with an entry that asks for room (`KeptWaits::steady`), whose every wait the stream's room ends
+/// with an entry that asks for room (`KeptWaits::settle`), whose every wait the stream's room ends
 /// at once.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[test]
