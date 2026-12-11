@@ -182,6 +182,9 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
 /// stream takes the first's frame or owes it, and a put after it asks for room it does not find.
 const PUT_AT_MOST: usize = 8;
 
+/// How long a blocking put of the listener's waits for room in all, in microseconds.
+const WAIT_US: u64 = 200_000;
+
 /// The keys a subscriber heard, in order.
 type Keys = Arc<Mutex<Vec<String>>>;
 
@@ -220,7 +223,13 @@ impl TwoClients {
         let (engine, endpoint) = world_listener_under(
             sim,
             SESSION_HOST,
-            |config| config.max_faces = 2,
+            |config| {
+                config.max_faces = 2;
+                // A blocking put's wait, spent well within the lease: a client the listener
+                // sends nothing to closes its link once the lease is out, which the put would
+                // find lost rather than short of room.
+                config.tx_queue.wait_before_close_us = WAIT_US;
+            },
             super::delivering_locally,
         );
         let listener = sim.hand(engine);
