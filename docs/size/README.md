@@ -12,13 +12,13 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 30,170 to 73,350 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 38,070 to 87,450 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
 | doors | doors | PM | 120,028 | 74,440 | 1.61 | 45,588 | edge-DR1 (branch), edge-DR2 (branch), edge-DR3 (branch), edge-DR4 (branch), edge-DK1 (withdrawn), edge-AV2 (branch), edge-AV3 (branch), D3-left (folded), img-S3 (folded) |
 | sessions | declare | PM | 40,196 | 5,544 | 7.25 | 34,652 | rem-P1 (landed), rem-P4 (withdrawn), rem-P1r (branch), rem-fold (branch), abi-6a-1 (branch), rem-U1 (branch), rem-U2 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (branch), S2-3 (not-started), S2-3a2 (not-started), S2-4 (branch), irb-R2 (not-started), D3-left (folded), D4-left (not-started), D9-left (withdrawn), img-S4 (folded) |
-| sessions | multicast | W | 30,273 | 83 | 364.73 | 30,190 | D2-left (branch), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
+| sessions | multicast | W | 30,273 | 83 | 364.73 | 30,190 | D2-left (branch), GK4 (branch), GK2 (branch), GK3 (branch), GKN-1 (branch), GKN-2 (branch), GKN-3 (branch), GKN-4 (not-started), GKN-5 (not-started), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
 | sessions | publish-tx | P | 29,307 | 534 | 54.88 | 28,773 | rem-P3 (folded), S3-1 (folded), S3-2 (branch), S3-1a (folded), S3-1b (folded), S3-1c (branch), S3-1d (folded), S3-1e (landed), edge-LK2 (folded), ltx-S5 (branch), ltx-R1 (branch), ltx-R2 (branch), ltx-R3 (folded), ltx-R4 (branch), ltx-R5 (branch), ltx-S5r (not-started), e2d-T2-5 (landed), pp-F2 (landed), AX-4 (folded) |
 | codec | codec | P | 58,762 | 36,707 | 1.60 | 22,055 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C5 (folded), codec-C6 (branch), codec-C8 (not-started), codec-C9 (branch), codec-C10 (landed), codec-C11 (landed), codec-C12 (not-started), D7-G2 (withdrawn), D7-G3 (landed), D7-R2 (folded), img-S8 (folded), AX-2b (not-started) |
 | sessions | read-turn | P | 21,038 | 3 | 7012.67 | 21,035 | D1.5c (landed), rem-E5 (branch), rem-P7 (folded), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S1R-2 (branch), S1R-3 (branch), S1R-4 (not-started), S1R-5 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (not-started), img-S1 (folded), AX-1 (folded) |
@@ -27,7 +27,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | sessions | inbound | P | 15,739 | 3,143 | 5.01 | 12,596 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (not-started), D7-R2 (folded), img-S1 (folded), AX-2a (landed), rx-route (withdrawn) |
 | driver | read-turn | P | 11,794 | 953 | 12.38 | 10,841 | D1.5c (landed), rem-E5 (branch), rem-P7 (folded), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S1R-2 (branch), S1R-3 (branch), S1R-4 (not-started), S1R-5 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (not-started), img-S1 (folded), AX-1 (folded) |
 | sessions | peers | P | 13,034 | 2,924 | 4.46 | 10,110 | cfg-L1 (not-started), rem-P8 (withdrawn), B1a (branch), census-A1p (branch), S1R-1 (withdrawn), S1R-2 (branch), S1R-4 (not-started), S1R-6 (not-started), S1R-7 (not-started), S1R-8 (not-started), e2d-T2-3 (landed), e2d-T2-4 (withdrawn), e2d-T2-5 (landed), pp-F2 (landed) |
-| driver | multicast | W | 13,219 | 4,159 | 3.18 | 9,060 | D2-left (branch), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
+| driver | multicast | W | 13,219 | 4,159 | 3.18 | 9,060 | D2-left (branch), GK4 (branch), GK2 (branch), GK3 (branch), GKN-1 (branch), GKN-2 (branch), GKN-3 (branch), GKN-4 (not-started), GKN-5 (not-started), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
 | driver | peers | P | 9,325 | 605 | 15.41 | 8,720 | cfg-L1 (not-started), rem-P8 (withdrawn), B1a (branch), census-A1p (branch), S1R-1 (withdrawn), S1R-2 (branch), S1R-4 (not-started), S1R-6 (not-started), S1R-7 (not-started), S1R-8 (not-started), e2d-T2-3 (landed), e2d-T2-4 (withdrawn), e2d-T2-5 (landed), pp-F2 (landed) |
 | sessions | advanced | W | 7,417 | 942 | 7.87 | 6,475 | abi-6a-1d (branch), edge-AV2 (branch), edge-AV3 (branch), img-S9 (folded) |
 | sessions | text | P | 6,317 | 0 | - | 6,317 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
@@ -83,7 +83,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | transport | peers | P | 3,097 | 4,145 | 0.75 | -1,048 | cfg-L1 (not-started), rem-P8 (withdrawn), B1a (branch), census-A1p (branch), S1R-1 (withdrawn), S1R-2 (branch), S1R-4 (not-started), S1R-6 (not-started), S1R-7 (not-started), S1R-8 (not-started), e2d-T2-3 (landed), e2d-T2-4 (withdrawn), e2d-T2-5 (landed), pp-F2 (landed) |
 | driver | rest | unread | 2,462 | 4,048 | 0.61 | -1,586 | rem-P8 (withdrawn), D8-left (branch), img-S7 (folded) |
 | driver | platform | P | 2,692 | 4,309 | 0.62 | -1,617 | irb-R1 (branch), D6-left (not-started), img-S6 (folded) |
-| transport | multicast | W | 5,580 | 7,378 | 0.76 | -1,798 | D2-left (branch), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
+| transport | multicast | W | 5,580 | 7,378 | 0.76 | -1,798 | D2-left (branch), GK4 (branch), GK2 (branch), GK3 (branch), GKN-1 (branch), GKN-2 (branch), GKN-3 (branch), GKN-4 (not-started), GKN-5 (not-started), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
 | driver | text | P | 1,555 | 3,751 | 0.41 | -2,196 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
 | sessions | liveliness | P | 2,142 | 4,400 | 0.49 | -2,258 | irb-R1 (branch), D3-left (folded) |
 | keyexpr | keyexpr | P | 9,722 | 14,439 | 0.67 | -4,717 | kx-C1 (branch), kx-M1 (branch), kx-M2 (not-started) |
@@ -341,6 +341,12 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | D2-left: multicast the session's one transport: the steps its design's state still leaves | branch `sized-d2-1210` | multicast | * | 1,100 to 2,500 | - | [docs/design/d2-multicast-one-transport.md 8.3](../design/d2-multicast-one-transport.md) | sized-1210 |
 | D5-left: the open a layout the build writes: the steps its design's state still leaves | branch `sized-d5l2-1210` | open-close, heap | * | 0 to 2,500 | pico-api-coop-nostd=-4311, pico-client-coop-nostd=-1466 | [docs/design/d5-build-time-open.md 9](../design/d5-build-time-open.md) | sized-1210 |
 | D8-left: the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves | branch `sized-d8l3-1210` | residue, rest | * | 0 to 5,383 | pico-api-coop-nostd=-635, pico-client-coop-nostd=+0 | [docs/design/d8-rust-residue.md 7](../design/d8-rust-residue.md) | sized-1210 |
+| GK2: a group's look, step and telling the Group arm of S1R-4's row turn | branch `group1-1212` | multicast | pico-api-coop-nostd | 2,000 to 3,000 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GK3: the facts of a group's join written where they lie in its row | branch `group1-1212` | multicast | pico-api-coop-nostd | 800 to 1,500 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GK4: a member's owed answer the face records' owed answer, after S1R-4 | branch `group1-1212` | multicast | pico-api-coop-nostd | 500 to 1,200 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GKN-1: a group's open read against zenoh-pico's by line: one selector, no copies | branch `group1-gkn1-open` | multicast | pico-api-coop-nostd | 400 to 700 | - | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
+| GKN-2: the group step read against zenoh-pico's receive and lease by line | branch `group1-1212` | multicast | pico-api-coop-nostd | 1,600 to 2,100 | - | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
+| GKN-3: an endpoint's key=value span walked by one body for every reader | branch `group1-gkn1` | multicast | pico-api-coop-nostd | 100 to 300 | pico-api-coop-nostd=-158 | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
 | S1-4: one bound of the dues: the engine's bounds over the core's due words the core's alone | branch `sz-dleft-1210` | lease | * | 150 to 300 | - | [steps/s1-link-life-owner.md 7](steps/s1-link-life-owner.md) | sz-dleft-1210 |
 | S1R-2: one reader and one dialler of a face's link, the supervisor's | branch `s1life-1212` | peers, read-turn | * | 100 to 300 | - | [steps/s1-link-life-owner.md 8.4](steps/s1-link-life-owner.md) | s1life-1212 |
 | S1R-3: one trait between the life and its I/O | branch `s1life-1212` | read-turn | * | 50 to 250 | - | [steps/s1-link-life-owner.md 8.4](steps/s1-link-life-owner.md) | s1life-1212 |
@@ -402,6 +408,8 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | D1-left: the receive: one reader a session, one dispatch: the steps its design's state still leaves | not-started | read-turn, inbound, transport | * | 2,000 to 5,000 | pico-api-coop-nostd=-255, pico-client-coop-nostd=+0 | [docs/design/receive-one-reader.md 8.9](../design/receive-one-reader.md) | sized-1210 |
 | D4-left: declarations once, replayed on an Interest: the steps its design's state still leaves | not-started | declare, interest-replay, matching | * | - | - | [docs/design/d4-declarations-once.md 7](../design/d4-declarations-once.md) | perfdecl |
 | D6-left: one raw lock and one session monitor: the steps its design's state still leaves | not-started | platform, tasks, admin | * | 200 to 800 | - | [docs/design/d6-one-lock.md 13](../design/d6-one-lock.md) | sized-1210 |
+| GKN-4: a group's transmit state framed by the link's one framer | not-started | multicast | pico-api-coop-nostd | 1,500 to 2,400 | - | [steps/group-face-kind.md 6.1](steps/group-face-kind.md) | size |
+| GKN-5: the member table as zenoh-pico's peer list, the groups laid by the plan | not-started | multicast | pico-api-coop-nostd | 1,000 to 2,900 | - | [steps/group-face-kind.md 6.1](steps/group-face-kind.md) | size |
 | S1R-4: one walk of the faces per turn, each place reached once | not-started | read-turn, peers | * | 1,500 to 3,000 | - | [steps/s1-link-life-owner.md 8.9](steps/s1-link-life-owner.md) | s1life-1212 |
 | S1R-5: one wait read off the one due word and the faces' sockets | not-started | read-turn | * | 800 to 1,500 | - | [steps/s1-link-life-owner.md 8.9](steps/s1-link-life-owner.md) | s1life-1212 |
 | S1R-6: a port is a place of the face table whose life listens | not-started | peers | * | 1,000 to 2,000 | - | [steps/s1-link-life-owner.md 8.9](steps/s1-link-life-owner.md) | s1life-1212 |
@@ -493,6 +501,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | [steps/face-site-lends.md](steps/face-site-lends.md) | the key's naming and the site's lends read by line, and the waker's take in one body | - |
 | [steps/fixed-socket-calls.md](steps/fixed-socket-calls.md) | a socket read as its one type where the place names one, with no table between | - |
 | [steps/get-one-life.md](steps/get-one-life.md) | One get life: its legs owed at once, one end walk | - |
+| [steps/group-face-kind.md](steps/group-face-kind.md) | A multicast group as a face kind of the one L2 and L3: the group engine replaced | - |
 | [steps/handshake-sieve.md](steps/handshake-sieve.md) | The handshake sieve: a cell zenoh-pico counts no body for | - |
 | [steps/heap-native.md](steps/heap-native.md) | Migration lane heap-native: the storage policy is the storage shape | - |
 | [steps/keyexpr-one-pass.md](steps/keyexpr-one-pass.md) | Key expressions: the canonical form in one pass, the three relations over one programme | - |
