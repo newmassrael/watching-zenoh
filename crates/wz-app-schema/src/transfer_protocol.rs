@@ -66,9 +66,10 @@
 //! * `results` and `reasons` call the values of those roles by name. A result is one of the
 //!   words of [`OfferResult`]: `accepted` takes the transfer, and is required with an answer;
 //!   `busy` asks to be asked again; the others refuse it, each for its own cause, and a receiver
-//!   says none the protocol does not name. Of the `reasons`,
-//!   `broken` is why an endpoint gives up a message that cannot become whole, and `lease` one that
-//!   was silent for longer than it may.
+//!   says none the protocol does not name. Of the `reasons`, the words of [`AbortReason`] are
+//!   those an endpoint gives a transfer up for: `broken` a message that cannot become whole, or
+//!   that the program will not take, and `lease` one that was silent, or that the program said
+//!   nothing of, for longer than it may.
 //! * `target` says whose name the `target` role's number is: the table of keys called `keys`, which
 //!   the whole message is read under once it is joined. The `key` role says which instance of that
 //!   message a transfer moves: transfers of one target under two keys are two transfers, and a
@@ -104,15 +105,6 @@ pub const MAX_CHANNELS: usize = 8;
 
 /// The most values one protocol names.
 pub const MAX_NAMED: usize = 32;
-
-/// The reason of an abort for a message that cannot become whole.
-pub const BROKEN: &str = "broken";
-
-/// The reason of an abort for a transfer silent for longer than it may.
-pub const LEASE: &str = "lease";
-
-/// The reason of an abort for a transfer whose other side no link reaches any more.
-pub const GONE: &str = "gone";
 
 /// One class of a channel's messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,9 +333,7 @@ impl TransferProtocol {
             id_count: self.id_count,
             results,
             refused: self.results.iter().map(|(_, value)| *value).find(refuses),
-            broken: value_called(&self.reasons, BROKEN),
-            lease: value_called(&self.reasons, LEASE),
-            gone: value_called(&self.reasons, GONE),
+            reasons: AbortReason::ALL.map(|reason| value_called(&self.reasons, reason.word())),
             version: self.version,
             total_max: self.total_max,
         }

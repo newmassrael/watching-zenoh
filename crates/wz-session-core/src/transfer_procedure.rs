@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(state, ReceivingState::Receiving);
         assert!(only(asked, Receiving::COUNT_TIME));
         let (state, asked) = after!(Receiving, [Re::OfferTaken, Re::MessageWhole]);
-        assert_eq!(state, ReceivingState::Held);
+        assert_eq!(state, ReceivingState::Kept);
         assert!(only(asked, Receiving::TELL_PROGRAM));
         let returned = [Re::OfferTaken, Re::MessageWhole, Re::MessageReturned];
         let (state, asked) = after!(Receiving, returned);
@@ -467,7 +467,7 @@ mod tests {
             Re::PieceTaken,
         ] {
             let (state, asked) = after!(Receiving, [Re::OfferTaken, Re::MessageWhole, late]);
-            assert_eq!(state, ReceivingState::Held, "{late:?}");
+            assert_eq!(state, ReceivingState::Kept, "{late:?}");
             assert!(asked.is_empty(), "{late:?}");
         }
     }
@@ -500,6 +500,81 @@ mod tests {
         ] {
             let (state, asked) = after!(Receiving, [Re::OfferAsked, late]);
             assert_eq!(state, ReceivingState::Deciding, "{late:?}");
+            assert!(asked.is_empty(), "{late:?}");
+        }
+    }
+
+    /// A message whole that the program judges is told once, its time counted; its end, asked
+    /// while the program judges, is answered once, when the program takes the message, and a
+    /// message rejected or not judged in time fails and its sender is told. Turned red by
+    /// `Judging` answering an end before the program says, or a move inside `Held` telling the
+    /// program again.
+    #[test]
+    fn a_message_the_program_judges_is_not_there_until_it_takes_it() {
+        let asked_whole = [Re::OfferTaken, Re::MessageAsked];
+        let (state, asked) = after!(Receiving, asked_whole);
+        assert_eq!(state, ReceivingState::Quiet);
+        assert!(only(asked, Receiving::TELL_PROGRAM | Receiving::COUNT_TIME));
+        let (state, asked) = after!(
+            Receiving,
+            asked_whole.into_iter().chain([Re::MessageJudged])
+        );
+        assert_eq!(state, ReceivingState::Kept);
+        assert!(asked.is_empty(), "told once, and asked nothing");
+
+        let (mut place, _) = Receiving::new();
+        for step in asked_whole {
+            place.drive(step);
+        }
+        for _ in 0..2 {
+            assert!(place.drive(Re::EndAsked).is_empty(), "not yet there");
+            assert_eq!(place.state(), ReceivingState::EndAsked);
+        }
+        assert!(only(
+            place.drive(Re::OfferRepeated),
+            Receiving::ANSWER_OFFER
+        ));
+        assert!(only(
+            place.drive(Re::SenderAborted),
+            Receiving::ANSWER_ABORT
+        ));
+        assert_eq!(place.state(), ReceivingState::EndAsked, "the message stays");
+        assert!(only(place.drive(Re::MessageJudged), Receiving::ANSWER_END));
+        assert_eq!(place.state(), ReceivingState::Kept);
+        assert!(only(place.drive(Re::EndAsked), Receiving::ANSWER_END));
+        assert!(only(
+            place.drive(Re::MessageReturned),
+            Receiving::COUNT_TIME
+        ));
+        assert_eq!(place.state(), ReceivingState::Lingering);
+
+        for given_up in [Re::MessageRejected, Re::JudgeOver] {
+            for before in [&[][..], &[Re::EndAsked][..]] {
+                let (mut place, _) = Receiving::new();
+                for step in asked_whole.iter().chain(before) {
+                    place.drive(*step);
+                }
+                let asked = place.drive(given_up);
+                assert_eq!(place.state(), ReceivingState::Failed, "{given_up:?}");
+                let duties = Receiving::SEND_ABORT | Receiving::TELL_PROGRAM;
+                assert!(only(asked, duties), "{given_up:?}");
+            }
+        }
+        // Only the program's word, or its time, moves it; a message kept is not judged again.
+        for late in [
+            Re::MessageReturned,
+            Re::PieceTaken,
+            Re::LeaseOver,
+            Re::MessageWhole,
+        ] {
+            let (state, asked) = after!(Receiving, asked_whole.into_iter().chain([late]));
+            assert_eq!(state, ReceivingState::Quiet, "{late:?}");
+            assert!(asked.is_empty(), "{late:?}");
+        }
+        let kept = [Re::OfferTaken, Re::MessageWhole];
+        for late in [Re::MessageJudged, Re::MessageRejected, Re::JudgeOver] {
+            let (state, asked) = after!(Receiving, kept.into_iter().chain([late]));
+            assert_eq!(state, ReceivingState::Kept, "{late:?}");
             assert!(asked.is_empty(), "{late:?}");
         }
     }

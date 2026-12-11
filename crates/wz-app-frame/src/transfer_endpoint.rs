@@ -37,7 +37,8 @@ use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
 use crate::transfer_message::{
-    self, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To, TransferPlan,
+    self, AbortReason, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To,
+    TransferPlan,
 };
 
 pub use receiving::{Failure, PlaceSlot};
@@ -93,6 +94,13 @@ pub struct Options {
     /// How long the program has to judge a transfer offered, when it judges them, before the
     /// sender is told the receiver is busy. At least 1 then.
     pub decide_ms: u64,
+    /// Whether the program judges each message received whole before its sender is told it is
+    /// there: it is told [`Event::Received`] that asks, and answers with [`Endpoint::judge`].
+    /// `false`: every message whole is kept.
+    pub judges: bool,
+    /// How long the program has to judge a message, when it judges them, before the message is
+    /// given up and its sender told the reason `lease`. At least 1 then.
+    pub judge_ms: u64,
 }
 
 impl Default for Options {
@@ -115,6 +123,8 @@ impl Default for Options {
             linger_ms: 5000,
             decides: false,
             decide_ms: 500,
+            judges: false,
+            judge_ms: 500,
         }
     }
 }
@@ -147,6 +157,8 @@ pub enum NewRefused {
     StallMs,
     /// The options' `decide_ms` is 0 where the program judges what is offered.
     DecideMs,
+    /// The options' `judge_ms` is 0 where the program judges what is received.
+    JudgeMs,
 }
 
 /// A node a message goes to.
@@ -226,6 +238,25 @@ pub enum Admission {
     Take,
     /// It is refused, for this cause.
     Refuse(Refusal),
+}
+
+/// What the program says of a message received whole that it judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is kept, and its sender may be told it is there.
+    Keep,
+    /// It is given up, and its sender told this reason.
+    Reject(AbortReason),
+}
+
+/// Why the program's word on a message it judges is turned away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unjudged {
+    /// No message there awaits the program's word: none is received there, it is not judged, the
+    /// program has said, or its time is over.
+    NotJudging,
+    /// The protocol names no value for the reason of a rejection, so no abort could say it.
+    Unnamed,
 }
 
 /// Why a transfer offered is refused: each the answer's result of its own, and none of them
@@ -354,6 +385,9 @@ pub enum Event {
         place: usize,
         /// The transfer that moved it.
         offer: Offer,
+        /// Whether the program is to keep or reject it with [`Endpoint::judge`] before its sender
+        /// is told it is there; it is not given back until then.
+        asks: bool,
     },
     /// A message being received never became whole.
     Failed {
@@ -481,6 +515,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         }
         if options.decides && options.decide_ms == 0 {
             return Err(NewRefused::DecideMs);
+        }
+        if options.judges && options.judge_ms == 0 {
+            return Err(NewRefused::JudgeMs);
         }
         if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
