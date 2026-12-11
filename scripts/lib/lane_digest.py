@@ -313,7 +313,7 @@ import tempfile
 import time
 import weakref
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 #: This file, resolved once at import: `lanes` plans inside a checkout (`_chdir`), where a
 #: `__file__` given relative names another file.
@@ -5026,7 +5026,7 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         found = _held(ctx, lane, canon, part)
         if found is None:
             start = time.monotonic()
-            made = _analyse(ctx, lane, part)
+            made = _shared(_analyse(ctx, lane, part))
             _note((lane, part), time.monotonic() - start, 0)
             _made(commit, lane, canon, part, made)
         else:
@@ -5320,8 +5320,11 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     def work(i: int) -> tuple | None:
         return tuple(_analyse(ctx, *wanted[i]))
 
-    for i, (fields, pid, seconds) in _forked(work, 1, len(wanted), jobs).items():
-        out[i] = None if fields is None else _shared(Analysis(*fields))
+    def take(fields: tuple) -> Analysis:
+        return _shared(Analysis(*fields))
+
+    for i, (a, pid, seconds) in _forked(work, 1, len(wanted), jobs, take).items():
+        out[i] = a
         _note(wanted[i], seconds, pid)
     made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
     _spent_making(len(wanted), started)
@@ -5362,16 +5365,17 @@ def _prescan(ctx: Ctx, jobs: int, floor: int = _POOL_FLOOR) -> None:
     SPENT["scanning"] += time.monotonic() - started
 
 
-def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, wz_jobs.Made]:
-    """`wz_jobs.forked` of `work` in `jobs` workers. One worker starts first: what it holds once it
-    has made an analysis is what one analysis costs. A worker holds at most `_RETIRE_MB` and one
-    analysis more before it ends and a fresh fork takes its place, so the rest start as many as the
-    tool's room holds of that (`tool_memory.room_for`)."""
+def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int,
+            take: Callable[[Any], object] = lambda value: value) -> dict[int, wz_jobs.Made]:
+    """`wz_jobs.forked` of `work` in `jobs` workers, what is kept of each value `take` of it. One
+    worker starts first: what it holds once it has made an analysis is what one analysis costs. A
+    worker holds at most `_RETIRE_MB` and one analysis more before it ends and a fresh fork takes
+    its place, so the rest start as many as the tool's room holds of that (`tool_memory.room_for`)."""
     def room(more: int, pids: list[int]) -> int:
         return tool_memory.room_for(more, _RETIRE_MB + max([tool_memory.pss_mb(p) for p in pids] + [1]))
 
     out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
-                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB)
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=take)
     POOLS.append(started)
     return out
 
@@ -5404,7 +5408,7 @@ def _timed(ctx: Ctx, lane: str, part: str | None, pid: int) -> tuple[Analysis | 
 
 def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
     try:
-        return _analyse(ctx, lane, part)
+        return _shared(_analyse(ctx, lane, part))
     except (DigestError, lane_graph.GraphError):
         return None
 
@@ -5634,19 +5638,45 @@ def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Ana
     return out
 
 
-def _shared(a: Analysis) -> Analysis:
-    """An analysis read from the store or made by another process, each string of it the one every
-    other analysis holds: the analyses of a tree's lanes name the same files, thousands each."""
-    def of(value):
-        if isinstance(value, str):
-            return sys.intern(value)
-        if isinstance(value, dict):
-            return {of(k): of(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple, set, frozenset)):
-            return type(value)(map(of, value))
-        return value
+#: The collections of the analyses, by their type and a hash of what they hold: `_same`'s.
+_SAME: dict[tuple[type, int], list] = {}
+#: Past this many hashes `_SAME` starts over: an analysis keeps what it has, and shares it no more.
+#: The 493 analyses of a tree hold 5,200 different collections.
+_SAME_MOST = 1 << 16
 
-    return Analysis(*map(of, a))
+
+def _same(value):
+    """The one value equal to `value` every analysis holds, read and never written."""
+    if isinstance(value, str):
+        return sys.intern(value)
+    made: Any
+    if isinstance(value, dict):
+        made = {_same(k): _same(v) for k, v in value.items()}
+        # What it holds is held once, so what tells it from another is which objects they are.
+        told = hash(frozenset((id(k), id(v)) for k, v in made.items()))
+    elif isinstance(value, (list, tuple)):
+        made = type(value)(map(_same, value))
+        told = hash(tuple(map(id, made)))
+    elif isinstance(value, (set, frozenset)):
+        made = type(value)(map(_same, value))
+        told = hash(frozenset(made))
+    else:
+        return value
+    if len(_SAME) > _SAME_MOST:
+        _SAME.clear()
+    held = _SAME.setdefault((type(made), told), [])
+    # An id is another object's once its own has ended: the hash finds, and equality tells.
+    for one in held:
+        if one == made:
+            return one
+    held.append(made)
+    return made
+
+
+def _shared(a: Analysis) -> Analysis:
+    """An analysis, each string and collection of it the one every other analysis holds: the
+    analyses of a tree's lanes name the same files for the same reasons, thousands each."""
+    return Analysis(*map(_same, a))
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
@@ -9384,6 +9414,9 @@ def selftest() -> int:
             # Red if the store loses a field, or its analysis is not carried to the next tree.
             expect("a stored analysis is read back as made and carried to a tree it did not read",
                    back == made and back is not made, (back, made))
+            # Red if what two analyses hold alike is held twice.
+            expect("analyses that hold the same thing hold it once",
+                   all(one is other for one, other in zip(back, made)), (back, made))
             STORE = None
         # Red if a unit is told unmoved where its analysis stands at both trees but a file it
         # lists changed, or told at all where its analysis does not stand.

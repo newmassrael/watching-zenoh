@@ -319,10 +319,12 @@ Made = tuple[Any, int, float]
 
 def forked(work: Callable[[int], Any], start: int, stop: int, most: int,
            room: Callable[[int, list[int]], int] = lambda more, _pids: more,
-           full: Callable[[], bool] = lambda: False) -> tuple[dict[int, Made], int]:
+           full: Callable[[], bool] = lambda: False,
+           take: Callable[[Any], Any] = lambda value: value) -> tuple[dict[int, Made], int]:
     """(`work(i)` for each i from `start` to `stop`, in at most `most` forks of this process, each
     given the next i as it ends one; how many forks it started). Each value comes back pickled, so
-    it is plain data. An i whose worker died is missing.
+    it is plain data. An i whose worker died is missing. What is kept of a value is `take` of it,
+    made as it arrives: the values as they came are not held together.
 
     One worker starts first; once it has made an item, `room(most - 1, the pids running)` is how
     many more start. A worker `full()` after an item ends, and a fresh fork takes its place.
@@ -380,7 +382,7 @@ def forked(work: Callable[[int], Any], start: int, stop: int, most: int,
                     if not running:
                         add()
                     continue
-                out[i] = (value, worker.pid, seconds)
+                out[i] = (None if value is None else take(value), worker.pid, seconds)
                 if not sized:
                     sized = True
                     for _ in range(room(most - 1, [w.pid for w, _ in running.values()]) if most > 1 else 0):
@@ -553,6 +555,11 @@ def selftest() -> int:
 
         alone, wide = forked(made, 1, 6, 1), forked(made, 1, 6, 3)
         want = {1: 101, 2: 102, 3: None, 4: 104, 5: 105}
+        order: list[int] = []
+        taken = forked(lambda i: len(order), 0, 3, 1, full=lambda: True, take=lambda v: order.append(v) or v)
+        # Red if a value is kept as it came, or taken only once every item is made.
+        expect("what is kept of a value is made as it arrives",
+               [v for v, _, _ in taken[0].values()] == [0, 1, 2], taken)
         few = forked(made, 1, 4, 3)
         expect("as many forks as items start where the room holds them", few[1] == 3, few)
         # Red if a fork does not start from what this process holds, an item is lost or made twice, or
