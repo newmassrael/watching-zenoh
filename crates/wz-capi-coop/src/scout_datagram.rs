@@ -30,19 +30,23 @@ use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 
 use crate::scout_port::{AskSockets, LookupSockets};
 
-/// Read every datagram `socket` holds into `buffer`, handing each to `on_datagram`. A read that
-/// fails marks the socket `lost`.
+/// Read the datagrams `socket` holds into `buffer`, handing each to `on_datagram` while it answers
+/// `true`. A read that fails marks the socket `lost`.
 fn drain_socket<U: DatagramSocket>(
     socket: &U,
     lost: &mut bool,
     buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(&[u8]),
+    on_datagram: &mut dyn FnMut(&[u8]) -> bool,
 ) {
     loop {
         match socket.try_recv(buffer) {
             // A datagram longer than the buffer was read, and none of it is handed on.
             Ok(Some(got)) if got.cut => {}
-            Ok(Some(got)) => on_datagram(buffer.get(..got.len).unwrap_or_default()),
+            Ok(Some(got)) => {
+                if !on_datagram(buffer.get(..got.len).unwrap_or_default()) {
+                    break;
+                }
+            }
             Ok(None) => break,
             Err(_) => {
                 *lost = true;
@@ -77,7 +81,7 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
         self.socket.send_to(self.group, scout).is_ok()
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
         drain_socket(&self.socket, &mut self.lost, buffer, on_datagram);
     }
 
@@ -206,10 +210,26 @@ mod tests {
         let mut buffer = [0u8; 4];
         let mut seen = Vec::new();
         drain_socket(&socket, &mut lost, &mut buffer, &mut |datagram| {
-            seen.push(datagram.to_vec())
+            seen.push(datagram.to_vec());
+            true
         });
         assert_eq!(seen, [b"ok".to_vec()]);
         assert!(!lost, "a cut datagram is no failed read");
+    }
+
+    /// A drain whose reader wants no more ends there: the buffer is left as that datagram was read
+    /// and the one behind it stays in the socket. Turned red by a drain that reads on past a
+    /// reader's `false`.
+    #[test]
+    fn a_drain_ends_at_the_datagram_its_reader_takes() {
+        let socket = Queued::default();
+        socket.0.borrow_mut().push_back(b"one".to_vec());
+        socket.0.borrow_mut().push_back(b"two".to_vec());
+        let mut lost = false;
+        let mut buffer = [0u8; 4];
+        drain_socket(&socket, &mut lost, &mut buffer, &mut |_| false);
+        assert_eq!(&buffer[..3], b"one");
+        assert_eq!(socket.0.borrow().len(), 1, "the one behind it stays");
     }
 
     /// The window's socket is of the group's family, unbound to any one address of it, and on a

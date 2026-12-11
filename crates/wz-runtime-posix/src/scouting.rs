@@ -306,6 +306,19 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     /// whose read fails is read no more ([`ReadableAmong::ignore_entry`]), and the others keep
     /// their places.
     pub fn drain(&mut self, buffer: &mut [u8], mut on_datagram: impl FnMut(&[u8])) -> bool {
+        self.drain_while(buffer, |datagram| {
+            on_datagram(datagram);
+            true
+        })
+    }
+
+    /// [`Self::drain`], the round ended at the datagram `on_datagram` answers `false` to, which
+    /// `buffer` is left as it was read.
+    pub fn drain_while(
+        &mut self,
+        buffer: &mut [u8],
+        mut on_datagram: impl FnMut(&[u8]) -> bool,
+    ) -> bool {
         let mut any = false;
         for (member, entry) in self.members.iter_mut().zip(self.readable.iter_mut()) {
             if member.lost {
@@ -330,7 +343,9 @@ impl<S: ReadableAmong> ScoutMembers<S> {
                 Ok(Some(Some(got))) => match buffer.get(..got.len) {
                     Some(datagram) => {
                         any = true;
-                        on_datagram(datagram);
+                        if !on_datagram(datagram) {
+                            break;
+                        }
                     }
                     None => {
                         wz_session_core::diag_debug!("scout: a member read past its buffer");
@@ -751,6 +766,23 @@ mod tests {
         assert_eq!(round(), [b"b".to_vec()]);
         assert_eq!(round(), [b"c".to_vec()]);
         assert!(round().is_empty());
+    }
+
+    /// A round whose reader wants no more ends there: the buffer is left as that datagram was
+    /// read and the members behind are not read. Turned red by a round that reads on past a
+    /// reader's `false`.
+    #[test]
+    fn a_round_ends_at_the_datagram_its_reader_takes() {
+        let mut members = ScoutMembers::asking([
+            scripted(1, false, false, &["a"]),
+            scripted(2, false, false, &["x"]),
+        ]);
+        let mut buffer = [0u8; 16];
+        assert!(members.drain_while(&mut buffer, |_| false));
+        assert_eq!(buffer[0], b'a');
+        let mut seen = Vec::new();
+        assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
+        assert_eq!(seen, [b"x".to_vec()], "the member behind it was not read");
     }
 
     /// A member whose read says it wrote more than the buffer holds hands nothing on and is read

@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::hello_wire;
+use super::super::{hello_wire, window::ScoutWindow, ScoutParams};
 use super::*;
 
 /// The zid's first byte of each Hello, in the order `hellos` yields them.
@@ -262,29 +262,52 @@ fn hellos_of_different_lengths_are_delivered_last_first_each_whole() {
     );
 }
 
-/// Stage and commit `bytes` in `record` as a window that ends at its first Hello does: whether
-/// it was staged.
-fn take_first(record: &mut FirstHello, bytes: &[u8]) -> bool {
-    let staged = record.stage(bytes, true);
-    if staged {
-        record.commit();
+/// Read `arriving` in turn into `record` for a window that ends at its first Hello, over a socket
+/// that hands a datagram longer than its buffer to nobody: how many were handed on.
+fn read_first(record: &mut FirstHello, arriving: &[&[u8]]) -> usize {
+    let mut window = ScoutWindow::new(ScoutParams {
+        what: 0b011,
+        zid: None,
+        timeout_ms: 1_000,
+        exit_on_first: true,
+    });
+    let _ = window.open();
+    window.sent(0, true);
+    let mut read = 0;
+    let (mark, room) = record.reading();
+    for datagram in arriving {
+        let Some(head) = room.get_mut(..datagram.len()) else {
+            continue;
+        };
+        read += 1;
+        head.copy_from_slice(datagram);
+        window.datagram(mark, head);
+        if window.resolved() {
+            break;
+        }
     }
-    staged
+    read
 }
 
-/// A lookup's record keeps the first Hello it takes whole and passes over every later one, and a
-/// cleared record keeps none and takes the next. Turned red by a later Hello that replaces the
-/// first, or a clear that keeps it.
+/// A lookup's record keeps the first Hello it takes whole, reading none after it, and a cleared
+/// record keeps none and takes the next. Turned red by a later Hello read over the first, or a
+/// clear that keeps it.
 #[test]
 fn a_lookups_record_keeps_the_first_hello_and_passes_over_the_rest() {
     let mut record = FirstHello::new();
     assert!(record.hello().is_none(), "none before a window took one");
     let first = hello_wire(1, &[0x42], &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"]);
-    assert!(take_first(&mut record, &first));
-    assert!(!take_first(
-        &mut record,
-        &hello_wire(1, &[0x43], &["tcp/10.0.0.3:7447"])
-    ));
+    let later = hello_wire(1, &[0x43], &["tcp/10.0.0.3:7447", "tcp/10.0.0.4:7447"]);
+    assert_eq!(
+        read_first(&mut record, &[&first, &later]),
+        1,
+        "the later is not read"
+    );
+    assert_eq!(
+        read_first(&mut record, &[&later]),
+        0,
+        "nor by a later round"
+    );
     let hello = record.hello().expect("the first is kept");
     assert_eq!(hello.bytes(), first.as_slice());
     let mut views = [""; 2];
@@ -293,10 +316,7 @@ fn a_lookups_record_keeps_the_first_hello_and_passes_over_the_rest() {
     assert_eq!(views, ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"]);
     record.clear();
     assert!(record.hello().is_none());
-    assert!(take_first(
-        &mut record,
-        &hello_wire(1, &[0x43], &["tcp/10.0.0.3:7447"])
-    ));
+    assert_eq!(read_first(&mut record, &[&later]), 1);
     assert_eq!(
         record
             .hello()
@@ -324,23 +344,26 @@ fn a_lookups_record_holds_one_hello_of_the_builds_largest() {
 
 /// A lookup's record does not advance its window on a Hello it cannot use or keep: one with no
 /// locator, one naming a zero zid, and one longer than its bytes, so the window waits for one it
-/// can keep; the CONTROL, a Hello that fits, is taken. Turned red by a record that stages a Hello
-/// longer than `FIRST_HELLO_BYTES`, which would end the window with nothing kept.
+/// can keep; the CONTROL, a Hello that fits, is taken. Turned red by a record that keeps any of
+/// them.
 #[test]
 fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let mut record = FirstHello::new();
-    assert!(!record.stage(&hello_wire(0, &[0x33], &[]), true));
-    assert!(!record.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), true));
     // Each locator's length fits the one byte the wire writes it in, and the Hello holds one past
     // the locators with their lengths the record's bytes hold, whatever the build's bounds.
     let long = String::from("tcp/") + &"a".repeat(100) + ":7447";
     let many = alloc::vec![long.as_str(); FIRST_HELLO_BYTES / (long.len() + 1) + 1];
     let too_long = hello_wire(0, &[0x34], &many);
     assert!(too_long.len() > FIRST_HELLO_BYTES);
-    assert!(!record.stage(&too_long, true), "longer than the record");
+    let unusable = [
+        hello_wire(0, &[0x33], &[]),
+        hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]),
+        too_long,
+    ];
+    let unusable: Vec<&[u8]> = unusable.iter().map(|wire| &wire[..]).collect();
+    assert_eq!(read_first(&mut record, &unusable), 2, "the long one is not");
     assert!(record.hello().is_none());
-    assert!(
-        take_first(&mut record, &hello_wire(0, &[0x35], &["tcp/10.0.0.1:7447"])),
-        "CONTROL"
-    );
+    let fits = hello_wire(0, &[0x35], &["tcp/10.0.0.1:7447"]);
+    assert_eq!(read_first(&mut record, &[&fits]), 1);
+    assert!(record.hello().is_some(), "CONTROL");
 }

@@ -343,7 +343,9 @@ and limits) was 30,288 B at `73b479cbca`: the arena 14,336, the application's ro
 engine's head 14,032, whose largest field is the store of Requests read while a link owes its
 answers (`parked::KeptRequests`), 6,312 B. The rows of T2, each a commit of its own:
 
-- **T2a** the lookup reads one buffer and no record beside it: -560 (est.).
+- **T2a** the lookup reads each datagram into the record it keeps the first Hello in
+  (`FirstHello::reading`), so its place holds one Hello's bytes and no buffer beside them. Arm W's
+  block after it, on main 6b77a485e6: 23,664 to 23,136 B, -528.
 - **T2b** the kept Requests are a place of the plan, laid out for a session that may open a stream
   (`PlanShape::streams`) and for no other: a session of datagram links leaves a Request in its
   datagram while it owes (`docs/design/reader-stops-for-room.md`, section 5). Arm W's block after
