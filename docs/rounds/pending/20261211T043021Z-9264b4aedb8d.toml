@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane that finds one leg red runs the legs after it, so one run names every red.
+'''
+changes = '''
+- fix(ci): Run every leg a lane can, past a red or an absent need.
+- fix(verify): Refuse an early ledger close and a loop that stops.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
