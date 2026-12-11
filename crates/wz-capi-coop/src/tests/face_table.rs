@@ -6,13 +6,12 @@
 //! each router declares counts, and a query is answered to the router it came from. The session
 //! has one face everywhere else in these tests; these are what the face table decides with two.
 //!
-//! The get's test runs in the simulated world (`tests::sim`) under each seed of its list, its two
-//! routers the world's stand-ins; the others still run over the host's loopback.
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list, its two
+//! routers the world's stand-ins.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
@@ -24,8 +23,8 @@ use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleRef;
 
 use super::get::{ask, ask_told, remote_get, settle};
-use super::sim::{each_seed, Sim};
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::sim::{each_seed, IpEngine, Sim};
+use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
 /// The second router is another node: a session holds one face for each zid, and two routers of
@@ -35,78 +34,74 @@ const SECOND_ROUTER_ZID: u8 = 0xc4;
 /// Where the world's second stand-in accepts, beside the first's address.
 const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
 
-/// A session opened to `first`, which then dials `second` as a face of its own and waits for both
-/// links to complete their handshakes.
-fn on_two_faces(first: &Router, second: &Router) -> EngineHold<Engine> {
-    let engine = open(first);
+/// A session of `sim` opened to its stand-in, which then dials the second, at [`SECOND_AT`], as a
+/// face of its own and waits for both links to complete their handshakes.
+fn on_two_faces(sim: &Sim) -> EngineHold<IpEngine> {
+    let engine = sim.open_ip(sim.config());
     engine
-        .attach_face(&second.endpoint())
-        .expect("the second router is dialled");
-    until(&engine, "both faces to be up", || engine.faces_up() == 2);
+        .attach_face(&format!("udp/{SECOND_AT}"))
+        .expect("the second stand-in is dialled");
+    sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
     engine
-}
-
-/// Step the session for `ms` milliseconds, for a test of what does NOT happen.
-fn step_for(engine: &Engine, ms: u64) {
-    let until = std::time::Instant::now() + Duration::from_millis(ms);
-    while std::time::Instant::now() < until {
-        let _ = SessionDrive::read(engine, false);
-    }
 }
 
 /// A subscriber declared before the second face came up is told to its router by the replay; one
 /// declared after is told to both; and a put reaches both routers.
 #[test]
 fn a_declaration_and_a_put_reach_every_face() {
-    let first = Router::start(CatchAll::Held);
-    let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::Held);
-    let engine = open(&first);
-    let subscribe = |keyexpr: &str| {
-        engine.declare_entity_on_wire(
-            keyexpr,
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-    };
-    subscribe("demo/early/**").expect("a session with ids left declares");
-    until(&engine, "the first router to see it", || {
-        first.seen(|s| s.declares) >= 1
-    });
-    assert_eq!(
-        second.seen(|s| s.declares),
-        0,
-        "CONTROL: the second router is not yet a face"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let subscribe = |keyexpr: &str| {
+            engine.declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+        };
+        subscribe("demo/early/**").expect("a session with ids left declares");
+        sim.reads_until(&engine, "the first router to see it", || {
+            first.seen(|s| s.declares) >= 1
+        });
+        assert_eq!(
+            second.seen(|s| s.declares),
+            0,
+            "CONTROL: the second router is not yet a face"
+        );
 
-    engine
-        .attach_face(&second.endpoint())
-        .expect("the second router is dialled");
-    until(&engine, "the replay to tell the second router", || {
-        second.seen(|s| s.declares) >= 1
-    });
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second router is dialled");
+        sim.reads_until(&engine, "the replay to tell the second router", || {
+            second.seen(|s| s.declares) >= 1
+        });
 
-    let (before_first, before_second) = (first.seen(|s| s.declares), second.seen(|s| s.declares));
-    subscribe("demo/late/**").expect("a session with ids left declares");
-    until(&engine, "both routers to see the later one", || {
-        first.seen(|s| s.declares) > before_first && second.seen(|s| s.declares) > before_second
-    });
+        let (before_first, before_second) =
+            (first.seen(|s| s.declares), second.seen(|s| s.declares));
+        subscribe("demo/late/**").expect("a session with ids left declares");
+        sim.reads_until(&engine, "both routers to see the later one", || {
+            first.seen(|s| s.declares) > before_first && second.seen(|s| s.declares) > before_second
+        });
 
-    engine
-        .publish_on_wire_all(
-            "demo/p",
-            &WireKey::literal(),
-            b"v",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the links carry");
-    until(&engine, "both routers to receive the put", || {
-        [&first, &second]
-            .iter()
-            .all(|router| router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/p")))
+        engine
+            .publish_on_wire_all(
+                "demo/p",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the links carry");
+        sim.reads_until(&engine, "both routers to receive the put", || {
+            [&first, &second]
+                .iter()
+                .all(|router| router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/p")))
+        });
     });
 }
 
@@ -252,69 +247,74 @@ fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
 /// changed alone would flip to "no match" when the first router retracted.
 #[test]
 fn a_filter_and_a_listener_count_the_peers_of_every_face() {
-    let first = Router::start(CatchAll::None);
-    let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = on_two_faces(&first, &second);
-    let plane = FilterPlane::Queryables {
-        complete_required: false,
-    };
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let into = told.clone();
-    engine
-        .declare_matching_listener(
-            plane,
-            "demo/m/x",
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
-            false,
-        )
-        .expect("a session with rows left declares");
-    let filter = engine
-        .declare_write_filter(
-            plane,
-            "demo/m/x",
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some("demo/m/x"),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    until(&engine, "both routers to see the Interest", || {
-        first.seen(|s| s.interests) >= 1 && second.seen(|s| s.interests) >= 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = on_two_faces(&sim);
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = told.clone();
+        engine
+            .declare_matching_listener(
+                plane,
+                "demo/m/x",
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+                false,
+            )
+            .expect("a session with rows left declares");
+        let filter = engine
+            .declare_write_filter(
+                plane,
+                "demo/m/x",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/m/x"),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.reads_until(&engine, "both routers to see the Interest", || {
+            first.seen(|s| s.interests) >= 1 && second.seen(|s| s.interests) >= 1
+        });
+        assert!(
+            engine.write_filter_holds_back(filter),
+            "CONTROL: no peer holds a queryable yet"
+        );
+
+        first.send(Command::DeclareQueryable(1, "demo/m/**", false));
+        sim.reads_until(&engine, "the listener to match", || {
+            *told.lock().unwrap() == [true]
+        });
+        assert!(!engine.write_filter_holds_back(filter));
+
+        second.send(Command::DeclareQueryable(1, "demo/m/**", false));
+        sim.rest(&engine);
+        assert_eq!(*told.lock().unwrap(), [true], "a second match is no flip");
+
+        first.send(Command::UndeclareQueryable(1));
+        sim.rest(&engine);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [true],
+            "the first router let go and the second still holds its queryable"
+        );
+        assert!(!engine.write_filter_holds_back(filter));
+
+        second.send(Command::UndeclareQueryable(1));
+        sim.reads_until(&engine, "the listener to stop matching", || {
+            *told.lock().unwrap() == [true, false]
+        });
+        assert!(engine.write_filter_holds_back(filter));
     });
-    assert!(
-        engine.write_filter_holds_back(filter),
-        "CONTROL: no peer holds a queryable yet"
-    );
-
-    first.send(Command::DeclareQueryable(1, "demo/m/**", false));
-    until(&engine, "the listener to match", || {
-        *told.lock().unwrap() == [true]
-    });
-    assert!(!engine.write_filter_holds_back(filter));
-
-    second.send(Command::DeclareQueryable(1, "demo/m/**", false));
-    step_for(&engine, 150);
-    assert_eq!(*told.lock().unwrap(), [true], "a second match is no flip");
-
-    first.send(Command::UndeclareQueryable(1));
-    step_for(&engine, 150);
-    assert_eq!(
-        *told.lock().unwrap(),
-        [true],
-        "the first router let go and the second still holds its queryable"
-    );
-    assert!(!engine.write_filter_holds_back(filter));
-
-    second.send(Command::UndeclareQueryable(1));
-    until(&engine, "the listener to stop matching", || {
-        *told.lock().unwrap() == [true, false]
-    });
-    assert!(engine.write_filter_holds_back(filter));
 }
 
 /// A query is answered to the router it came in on: the second router asks, and only it hears the
@@ -322,70 +322,73 @@ fn a_filter_and_a_listener_count_the_peers_of_every_face() {
 /// session goes on over the other.
 #[test]
 fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
-    let first = Router::start(CatchAll::None);
-    let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = on_two_faces(&first, &second);
-    engine
-        .declare_entity_on_wire(
-            "demo/q/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::queryable(
-                Locality::Remote,
-                false,
-                false,
-                crate::tests::answering(&engine, move |query, out| {
-                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                        query.keyexpr,
-                        b"mine",
-                    ))
-                    .expect("a reply on the query's own key");
-                }),
-            ),
-        )
-        .expect("the engine has queryables in this build");
-    until(&engine, "both routers to see the queryable", || {
-        first.seen(|s| s.declares) >= 1 && second.seen(|s| s.declares) >= 1
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = on_two_faces(&sim);
+        engine
+            .declare_entity_on_wire(
+                "demo/q/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, out| {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"mine",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "both routers to see the queryable", || {
+            first.seen(|s| s.declares) >= 1 && second.seen(|s| s.declares) >= 1
+        });
 
-    second.send(Command::Query(7, "demo/q/a"));
-    until(&engine, "the reply and the final", || {
-        second.seen(|s| s.answers.len()) >= 2
-    });
-    assert_eq!(second.seen(|s| s.answers.clone()), ["reply", "final"]);
-    assert!(
-        first.seen(|s| s.answers.is_empty()),
-        "the router that asked nothing was answered nothing"
-    );
+        second.send(Command::Query(7, "demo/q/a"));
+        sim.reads_until(&engine, "the reply and the final", || {
+            second.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(second.seen(|s| s.answers.clone()), ["reply", "final"]);
+        assert!(
+            first.seen(|s| s.answers.is_empty()),
+            "the router that asked nothing was answered nothing"
+        );
 
-    // The router that was dialled FIRST asks while both links stand: its query arrives on the
-    // older link, not the one dialled last, and is answered to it.
-    first.send(Command::Query(8, "demo/q/b"));
-    until(&engine, "the first router to be answered", || {
-        first.seen(|s| s.answers.len()) >= 2
-    });
-    assert_eq!(first.seen(|s| s.answers.clone()), ["reply", "final"]);
-    assert_eq!(
-        second.seen(|s| s.answers.len()),
-        2,
-        "and the second router was told nothing of it"
-    );
+        // The router that was dialled FIRST asks while both links stand: its query arrives on the
+        // older link, not the one dialled last, and is answered to it.
+        first.send(Command::Query(8, "demo/q/b"));
+        sim.reads_until(&engine, "the first router to be answered", || {
+            first.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(first.seen(|s| s.answers.clone()), ["reply", "final"]);
+        assert_eq!(
+            second.seen(|s| s.answers.len()),
+            2,
+            "and the second router was told nothing of it"
+        );
 
-    second.send(Command::Close);
-    drop(second);
-    until(&engine, "the second face to be lost", || {
-        engine.faces_up() == 1
+        second.send(Command::Close);
+        drop(second);
+        sim.reads_until(&engine, "the second face to be lost", || {
+            engine.faces_up() == 1
+        });
+        assert!(
+            SessionDrive::read(&*engine, false).is_ok(),
+            "the session goes on over the face that is left"
+        );
+        first.send(Command::Query(9, "demo/q/c"));
+        sim.reads_until(&engine, "the first router to be answered again", || {
+            first.seen(|s| s.answers.len()) >= 4
+        });
+        assert_eq!(
+            first.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final"]
+        );
     });
-    assert!(
-        SessionDrive::read(&*engine, false).is_ok(),
-        "the session goes on over the face that is left"
-    );
-    first.send(Command::Query(9, "demo/q/c"));
-    until(&engine, "the first router to be answered again", || {
-        first.seen(|s| s.answers.len()) >= 4
-    });
-    assert_eq!(
-        first.seen(|s| s.answers.clone()),
-        ["reply", "final", "reply", "final"]
-    );
 }

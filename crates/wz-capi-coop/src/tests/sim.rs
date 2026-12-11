@@ -2229,6 +2229,16 @@ impl Sim {
             .expect("the session opens")
     }
 
+    /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn open_ip_under(
+        &self,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`Session::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
@@ -2240,10 +2250,7 @@ impl Sim {
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
         Session::open_with_key_ids(
-            IpLinks::new(host, SimTcpDial::on(host))
-                .counted_by::<crate::LinkCount>()
-                .waited_by_owner()
-                .closed(),
+            self.ip_links(host),
             self.clock(),
             self.entropy_on(host),
             config,
@@ -2251,6 +2258,15 @@ impl Sim {
             key_ids,
         )
         .inspect(|engine| opened_on(engine, host))
+    }
+
+    /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
+    /// owner, as [`Self::open_ip`] opens a session over.
+    pub(super) fn ip_links(&self, host: IpAddr) -> SimIpLinks {
+        IpLinks::new(host, SimTcpDial::on(host))
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
