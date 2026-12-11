@@ -3441,12 +3441,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             chains: &mut *chains,
         };
         let outcome = match step.begin(input, &mut parts, stats) {
-            Ok(begun) => {
+            Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
                 reader.end(&mut |events| reads.settle(events));
                 None
             }
+            // A reader that reads nothing is handed only the stop's step, which ends at its begin
+            // (`StepReader::READS`): one begun for it is left unended, its due read anew at the
+            // next step, as `begin` marked it.
+            Ok(_) => None,
             Err(outcome) => Some(outcome),
         };
         if let Some(outcome) = &outcome {
@@ -3461,6 +3465,11 @@ impl<T: GroupTransport> GroupPlace<T> {
 /// hand, which walks them as a face's reads are walked, or nothing, for the stop of
 /// `GroupPump::leave`, whose step reads nothing.
 pub(super) trait StepReader {
+    /// Whether the reader walks a begun step's reads and ends the step. One that does not, the
+    /// stop's (`GroupPump::leave`), is handed only a step that ends at its begin, which a stop
+    /// asked makes (`GroupStep::begin`), so the step made for it carries no reading.
+    const READS: bool = true;
+
     /// Walk `reads`, the step's reads as a face's receive, at the step's reading `now_ms`.
     fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64);
 
@@ -3484,6 +3493,8 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 
 // A stopped step reads nothing and judges nothing: it is begun alone.
 impl StepReader for wz_session_core::driver_loop::Unread {
+    const READS: bool = false;
+
     fn walk<X: FaceRx>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
     fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
@@ -6153,6 +6164,52 @@ mod place_tests {
             Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
+    }
+
+    /// A step made for the reader that reads nothing, the stop's (`GroupPump::leave`), carries no
+    /// reading: one begun for it, no stop asked, beacons as every begun step does and is left
+    /// unended, its next due not held but read anew at the next step; the stop's step made for
+    /// it sends its Close and ends the session. The CONTROL is the same first step made for a
+    /// reader that reads, which ends it and holds the next beacon. Turned red by a step that ends a
+    /// begun step for a reader that reads nothing (`StepReader::READS`), or a stop that sends no
+    /// Close for it.
+    #[test]
+    fn a_step_begun_for_the_reader_that_reads_nothing_is_left_unended() {
+        use wz_session_core::driver_loop::Unread;
+        let shell = Shell::new();
+        let control = Rc::new(RefCell::new(Wire::default()));
+        let control_cells = join_cells();
+        let mut read = GroupPlace::empty();
+        build(&mut read, seed(&control, &control_cells));
+        assert!(shell.step(&mut read).is_none());
+        assert_eq!(
+            held_due(&read),
+            Some(1_000),
+            "CONTROL: a reader that reads ends the step"
+        );
+
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = join_cells();
+        let mut place = GroupPlace::empty();
+        build(&mut place, seed(&wire, &shared));
+        let unread = |place: &mut GroupPlace<Socket>| {
+            place.step(
+                &shell.clock,
+                core::num::NonZeroUsize::MIN,
+                shell.now_us.get(),
+                &mut Beacon,
+                &mut *shell.router.borrow_mut(),
+                &mut Unread,
+            )
+        };
+        assert!(unread(&mut place).is_none());
+        assert_eq!(taken(&wire), ["join"], "the begun step beacons");
+        assert_eq!(held_due(&place), None, "left unended: its due is read anew");
+
+        shared.stop.set(true);
+        assert_eq!(unread(&mut place), Some(MulticastOutcome::Stopped));
+        assert_eq!(taken(&wire), ["join", "close"]);
+        assert!(wire.borrow().closed, "the stop released the link");
     }
 
     /// Each session's step bounds the members' messages in the Router it is lent, the group's
