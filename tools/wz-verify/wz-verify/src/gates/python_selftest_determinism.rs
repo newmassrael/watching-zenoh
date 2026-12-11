@@ -58,7 +58,8 @@
 //!    the interpreter the unit names (`--python`), and answers an unchanged member from it on any
 //!    machine, so no verdict is kept here. `--table` judges the table against the population and
 //!    runs nothing. `--units` prints the units of both, each member's kept under the paths the
-//!    planner reads its selftest reading (`Digester::program_inputs`) and the table.
+//!    planner reads its selftest reading in the work tree (`Digester::program_inputs`) and the
+//!    table; no commit is read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -94,7 +95,6 @@ pub const READS: Reads = Reads {
         "the clock",
         "the location of the tree",
         "the variables a member's run is given",
-        "the commit the check units' inputs are read at",
     ],
 };
 
@@ -1616,6 +1616,13 @@ const GATE_NAME: &str = "python_selftest_determinism";
 const LANE: &str = "C0det";
 /// The longest name bx gives a check unit (bx RFC 0004).
 const UNIT_NAME_MAX: usize = 128;
+/// The variables of the caller a check unit is given, and its kept verdict keyed by (bx RFC 0020,
+/// 4.4): the words of the language and the zone, which a member's output may follow. The rest of
+/// [`GIVEN`] says where the account and the machine keep things (the home, the path, the tools),
+/// which the run's own account on the machine it lands on gives it and the caller's would mislead;
+/// a variable of the tree's own (`WZ_`) or of the machine's grant is left to the run, so a member's
+/// verdict follows no caller.
+const UNIT_ENV: &[&str] = &["LANG", "LANGUAGE", "TZ"];
 
 /// The interpreter of `pin_text`, the text of [`PYTHON_PIN`], at the place bx's store keeps it.
 fn unit_python(pin_text: &str) -> Result<String, String> {
@@ -1653,14 +1660,15 @@ fn unit_argv(mode: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The check units of the fleet (bx RFC 0020) at `rev`, one JSON object a line: one per member,
-/// which runs it twice by the pinned interpreter ([`member_check`]) and is kept under what its
-/// selftest reads at `rev` and the table, and one that judges the table ([`table_check`]). A
-/// member whose reads the planner cannot list all of runs every time (`cache` false), as the
-/// finding on stderr says. A unit run on a checkout that differs from `rev` reads what bx traces
-/// its run reading, so a read the listing does not hold breaks its verdict instead of passing it
-/// (bx RFC 0020, 5.2).
-fn units_check(cx: &Context, rev: &str) -> Report {
+/// The check units of the fleet (bx RFC 0020), one JSON object a line: one per member, which runs
+/// it twice by the pinned interpreter ([`member_check`]) and is kept under the table and what its
+/// selftest reads in the work tree as the disk holds it, and one that judges the table
+/// ([`table_check`]). No commit is read: a plan's key holds the files it reads and no commit, so
+/// units read at one would be kept for a tree they were not read from (bx RFC 0020, 3.1). A member
+/// whose reads the planner cannot list all of runs every time (`cache` false), as the finding on
+/// stderr says; a read the listing misses breaks the unit's verdict, which bx traces, instead of
+/// passing it (bx RFC 0020, 5.2).
+fn units_check(cx: &Context) -> Report {
     let fail = |e: &dyn std::fmt::Display| {
         Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
     };
@@ -1682,12 +1690,17 @@ fn units_check(cx: &Context, rev: &str) -> Report {
     };
     let given: Env = host_given(cx).into_iter().collect();
     let mut digester = Digester::new(cx.root());
+    let tree = match digester.work_tree_context() {
+        Ok(tree) => tree,
+        Err(e) => return fail(&format!("the work tree cannot be read: {e}")),
+    };
     let mut report = Report::default();
     let mut units = vec![json!({
         "name": format!("{LANE}:table"),
         "argv": unit_argv(&["--table"]),
         "cache": true,
         "inputs": [TABLE, format!("{SCOPE}/**")],
+        "env": UNIT_ENV,
         "uses": [PRODUCT_ACTION],
     })];
     let mut unnamed = Vec::new();
@@ -1700,11 +1713,12 @@ fn units_check(cx: &Context, rev: &str) -> Report {
             continue;
         };
         let argv: Vec<String> = vec!["python3".into(), path.clone(), SELFTEST.into()];
-        let read = digester.program_inputs(rev, path, &argv, "", &given);
+        let read = digester.program_inputs(&tree, path, &argv, "", &given);
         hold::got_further();
         let mut unit = json!({
             "name": name,
             "argv": unit_argv(&["--member", path.as_str(), "--python", python.as_str()]),
+            "env": UNIT_ENV,
             "uses": [PRODUCT_ACTION],
             "tools": ["python3"],
         });
@@ -2119,9 +2133,6 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--units"], "units").help(
         "print the check units of the fleet, one JSON object a line: one per member, one for the          table",
     ),
-    Arg::value(&["--rev"], "rev")
-        .default("HEAD")
-        .help("the commit --units reads what each member reads at (default HEAD)"),
     Arg::value(&["--python"], "python")
         .default("python3")
         .help("the interpreter the members run under, first on their PATH (default python3)"),
@@ -2185,7 +2196,7 @@ impl Gate for PythonSelftestDeterminism {
             return table_check(cx);
         }
         if args.flag("units") {
-            return units_check(cx, args.value("rev").unwrap_or("HEAD"));
+            return units_check(cx);
         }
         let guard = args
             .value("stall")
@@ -2763,6 +2774,10 @@ mod tests {
         );
         assert_eq!(units[1]["cache"], json!(true));
         assert_eq!(words(&units[1], "uses"), ["wz-verify"]);
+        // Red when a unit is keyed by where the caller's account keeps things, or by a variable
+        // bx gives every run differently.
+        assert_eq!(words(&units[1], "env"), ["LANG", "LANGUAGE", "TZ"]);
+        assert_eq!(words(&units[0], "env"), ["LANG", "LANGUAGE", "TZ"]);
         assert_eq!(words(&units[1], "tools"), ["python3"]);
         // Red when what a member reads, its own text or the table is not an input, or what it
         // does not read is one.
@@ -2781,6 +2796,22 @@ mod tests {
             report.stderr.contains("scripts/runs.py runs every time: "),
             "{}",
             report.stderr
+        );
+        // Red when the units are read at the commit and not in the work tree: a read a change not
+        // committed adds is an input.
+        let reads_other = selftest("print(open(\"docs/other.md\").read())");
+        std::fs::write(fx.root().join("scripts/lib/b.py"), reads_other).expect("a change");
+        let report = run_member(fx.root(), &["--units"]);
+        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
+        let b: Value = report
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("a unit"))
+            .find(|u| u["name"] == "C0det:lib:b.py")
+            .expect("the unit of b.py");
+        assert!(
+            words(&b, "inputs").iter().any(|p| p == "docs/other.md"),
+            "{b}"
         );
     }
 }

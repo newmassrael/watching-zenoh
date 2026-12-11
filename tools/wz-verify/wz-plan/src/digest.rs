@@ -87,10 +87,13 @@ fn object_id(rev: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// The commit a tree of the digest was read at: every tree it reads is a commit's.
+/// What names the work tree of the checkout ([`Digester::work_tree_context`]) where a tree's
+/// commit names it, in the caches and the messages: one digester reads the work tree once.
+pub const WORK_TREE: &str = "work-tree";
+
+/// What names a tree of the digest: the commit it was read at, or [`WORK_TREE`].
 fn commit_of(tree: &Corpus) -> &str {
-    tree.commit_id()
-        .expect("the digest reads the trees of commits")
+    tree.commit_id().unwrap_or(WORK_TREE)
 }
 
 /// The object id of a path the tree lists (`tree.entries[path].oid`).
@@ -2127,9 +2130,34 @@ impl Digester {
     }
 
     fn read_context(&self, rev: &str, commit: &str) -> Result<Base, Error> {
-        let tree = Corpus::commit(&self.root, commit)?;
+        self.base_of(Corpus::commit(&self.root, commit)?, rev)
+    }
+
+    /// The work tree of the checkout at the root as the disk holds it, each path of the index
+    /// ([`Corpus::work_tree`]), under the declaration it holds: what a plan whose key holds the
+    /// files and no commit reads (bx RFC 0020, 3.1). Read once; [`WORK_TREE`] names it.
+    pub fn work_tree_context(&mut self) -> Result<Ctx, Error> {
+        let base = match self.bases.get(WORK_TREE) {
+            Some(base) => base.clone(),
+            None => {
+                let tree = Corpus::work_tree(&self.root)?;
+                let base = Rc::new(self.base_of(tree, "the work tree")?);
+                self.bases.insert(WORK_TREE.to_string(), base.clone());
+                base
+            }
+        };
+        Ok(Ctx {
+            decls: base.decls.clone(),
+            base,
+            borrowed: BTreeSet::new(),
+        })
+    }
+
+    /// The tree `tree`, read as `at` names it, with what the dispatch script and the declarations
+    /// in it say.
+    fn base_of(&self, tree: Corpus, at: &str) -> Result<Base, Error> {
         let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
-            return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
+            return Err(digest_error(format!("{RUNCI} is not in the tree of {at}")));
         };
         // A dispatch script that does not split is no key of any lane: bash cannot run it either.
         let (funcs, preamble) = match runci_plan::parse_runci(&text) {
@@ -2137,7 +2165,7 @@ impl Digester {
             Err(err) => {
                 return Err(digest_error(format!(
                 "{RUNCI} at {} does not parse ({}): no lane of it can run, so none has a digest",
-                short(commit),
+                short(commit_of(&tree)),
                 err.0
             )))
             }
@@ -3858,20 +3886,20 @@ impl Digester {
             .map(|rec| sha(canon(&rec).as_bytes())))
     }
 
-    /// The paths of the tree a run of the python program `path` reads, in an environment that is
-    /// `given` alone, as a check unit of bx declares its `inputs` (bx RFC 0020, 4.2): each file
+    /// The paths of the tree of `ctx` (a commit's, or the work tree's) a run of the python program
+    /// `path` reads, in an environment that is `given` alone, as a check unit of bx declares its `inputs` (bx RFC 0020, 4.2): each file
     /// [`Digester::given_program_digest`] keys the run by, a path it reads for being there among
     /// them (its text with it), each gitlink, and `<dir>/` for each directory it names, whose entries
     /// decide what it reads there. Sorted; None where that digest has none.
     pub fn program_inputs(
         &mut self,
-        rev: &str,
+        ctx: &Ctx,
         path: &str,
         argv: &[String],
         cwd: &str,
         given: &Env,
     ) -> Result<Option<Vec<String>>, Error> {
-        let Some((b, r)) = self.run_reach(rev, path, argv, cwd, Some(given))? else {
+        let Some((b, r)) = self.reach_in(ctx.base.clone(), path, argv, cwd, Some(given))? else {
             return Ok(None);
         };
         let read = run_paths(&b, &r);
@@ -3972,8 +4000,19 @@ impl Digester {
         cwd: &str,
         given: Option<&Env>,
     ) -> Result<Option<(Rc<Base>, Reach)>, Error> {
-        let ctx = self.context(rev, None)?;
-        let b = ctx.base.clone();
+        let b = self.context(rev, None)?.base;
+        self.reach_in(b, path, argv, cwd, given)
+    }
+
+    /// [`Digester::run_reach`] in the tree `b`.
+    fn reach_in(
+        &mut self,
+        b: Rc<Base>,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        given: Option<&Env>,
+    ) -> Result<Option<(Rc<Base>, Reach)>, Error> {
         let tree = &b.tree;
         let refused = (path.to_string(), argv.to_vec(), cwd.to_string());
         if !tree.entries().contains_key(path) {

@@ -2811,11 +2811,13 @@ fn digest_a_program_lists_what_it_reads_as_a_units_inputs() {
     let base = fx.commit(&first_files, &links);
     let mut dg = Digester::new(fx.root());
     let env = Env::from([("PATH".to_string(), "/bin".to_string())]);
-    let inputs = |dg: &mut Digester, path: &str| {
+    let at_base = dg.context(&base, None).expect("a context");
+    let inputs_at = |dg: &mut Digester, ctx: &Ctx, path: &str| {
         let argv: Vec<String> = vec!["python3".into(), path.into()];
-        dg.program_inputs(&base, path, &argv, "", &env)
+        dg.program_inputs(ctx, path, &argv, "", &env)
             .expect("a program's inputs")
     };
+    let inputs = |dg: &mut Digester, path: &str| inputs_at(dg, &at_base, path);
     let q = inputs(&mut dg, "scripts/lib/q.py").expect("q.py has inputs");
     // Red if the program, a file it names or a manifest of the graph it reads is not an input, or
     // a source it does not read is one.
@@ -2834,6 +2836,17 @@ fn digest_a_program_lists_what_it_reads_as_a_units_inputs() {
     // Red if a path that is no python program of the tree has inputs.
     assert_eq!(inputs(&mut dg, "scripts/lib/none.py"), None);
     assert_eq!(inputs(&mut dg, "docs/other.md"), None);
+    // Red if the work tree is read at its commit and not as the disk holds it: a file a change not
+    // committed names is an input there, and not at the commit.
+    std::fs::write(
+        fx.root().join("scripts/lib/d.py"),
+        format!("{in_dir}print(open(\"docs/notes/a.md\").read())\n"),
+    )
+    .expect("a change not committed");
+    let worked = dg.work_tree_context().expect("the work tree");
+    let d_now = inputs_at(&mut dg, &worked, "scripts/lib/d.py").expect("d.py has inputs");
+    assert!(d_now.iter().any(|p| p == "docs/notes/a.md"), "{d_now:?}");
+    assert!(!d.iter().any(|p| p == "docs/notes/a.md"), "{d:?}");
 }
 
 #[test]
