@@ -265,6 +265,21 @@ range. SCE takes both, with `PROVEN_READ` judging that no panic and no failure p
 the stack after SR11's, beside SR13. Until that pin, the pin that carries SR11 reads keys by calls;
 its size and speed against the pin before it go to SCE with the pin.
 
+**SR15 (sent). A C11 machine brings its tables and its behaviour; the engine is in the image
+once.** Carries out ADR 0064 decision 8 for C11, with what ADRs 0068, 0074, 0135 and 0142 gave
+Rust since. Every generated `<machine>_sm.c` states its own static event queue, main loop, event
+processing, microstep, start and stop. Measured with the generator of SCE `342dd46f7f2` (Cortex-M4,
+`-Os`, sections collected, five entry points): one machine 3,174 bytes, two 6,358, so the second
+costs 3,184, and 1,976 under link-time optimization; of the first machine's 3,038 bytes 1,618 are
+the second's but for names, and its `init_construct` (796) differs in five constants. Asked:
+(1) one engine over the same rows in one translation unit of the library, freestanding and with no
+heap; (2) a machine's file that holds its tables, its behaviour and its typed doors, and pays for no
+queue, delayed send or payload it does not use; (3) storage that stays static, sized by the document
+(ADRs 0076, 0132); (4) one body for each diagnostic that no run of a correct machine reaches.
+Accepted by a probe that links one machine and then two, with vectors and traces unchanged. Not
+asked: the header-only runtime, whose functions may stay `static inline`; what Layer Bc weighs of
+them is each header's own row and not a cost of every unit that includes it.
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
