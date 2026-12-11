@@ -13052,39 +13052,51 @@ layer_c1own_own_space_witnesses() {
 # length and a red arm hides none after it.
 layer_c1h_arbitrary_subset_matrix() {
     local subsets=(
-        "build -p wz-session-core --no-default-features --features alloc"
-        "build -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp"
-        "build -p wz-session-core --no-default-features --features alloc,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
-        "build -p wz-session-core --no-default-features --features alloc,codec-push,codec-response,codec-response-final,pubsub-put,pubsub-delete"
-        "build -p wz-session-core --no-default-features --features alloc,codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
-        "build -p wz-session-core --no-default-features --features alloc,codec-declare"
-        "clippy -p wz-session-core --no-default-features --features alloc,session-unicast,declare-interest,codec-frame --all-targets"
-        "clippy -p wz-session-core --no-default-features --features alloc,session-unicast,codec-declare --all-targets"
-        "build -p wz-session-core --no-default-features --features alloc,transport-batching"
-        "build -p wz-session-core --no-default-features"
-        "build -p wz-session-core --no-default-features --features codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
-        "build -p wz-session-core --no-default-features --features codec-push,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp"
-        "build -p wz-session-core --no-default-features --features codec-request,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
-        "build -p wz-session-core --no-default-features --features codec-response,codec-response-final,query-reply"
-        "build -p wz-session-core --no-default-features --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,query-reply,liveliness-token,liveliness-subscriber,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,pubsub-source-info,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
-        "clippy -p wz-session-core --no-default-features --features session-extqos,codec-init-body"
-        "clippy -p wz-session-core --no-default-features --features codec-open-body"
-        "clippy -p wz-session-core --no-default-features --features codec-init-body,session-unicast-open"
-        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,codec-push,codec-declare,codec-request,codec-response,codec-response-final,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-fragment,reassembly,codec-linkstate"
-        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,codec-push,codec-declare,codec-request,codec-response,codec-response-final,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-fragment,reassembly,codec-linkstate,session-unicast"
-        "clippy -p wz-session-core --no-default-features --features session-slot,liveliness-token --lib"
-        "clippy -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib"
-        "clippy -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets"
-        "clippy -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --lib"
-        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-accept,codec-open-body --lib"
-        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
-        "clippy -p wz-session-core --no-default-features --features session-slot,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
+        "build --no-default-features --features alloc"
+        "build --no-default-features --features alloc,codec-push,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp"
+        "build --no-default-features --features alloc,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
+        "build --no-default-features --features alloc,codec-push,codec-response,codec-response-final,pubsub-put,pubsub-delete"
+        "build --no-default-features --features alloc,codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
+        "build --no-default-features --features alloc,codec-declare"
+        "clippy --no-default-features --features alloc,session-unicast,declare-interest,codec-frame --all-targets"
+        "clippy --no-default-features --features alloc,session-unicast,codec-declare --all-targets"
+        "build --no-default-features --features alloc,transport-batching"
+        "build --no-default-features"
+        "build --no-default-features --features codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
+        "build --no-default-features --features codec-push,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp"
+        "build --no-default-features --features codec-request,query-queryable,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
+        "build --no-default-features --features codec-response,codec-response-final,query-reply"
+        "build --no-default-features --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,query-reply,liveliness-token,liveliness-subscriber,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp,pubsub-source-info,query-attachment,query-selector-parameters,query-reply-err,query-source-info"
+        "clippy --no-default-features --features session-extqos,codec-init-body"
+        "clippy --no-default-features --features codec-open-body"
+        "clippy --no-default-features --features codec-init-body,session-unicast-open"
+        "clippy --no-default-features --features alloc,codec-frame,codec-push,codec-declare,codec-request,codec-response,codec-response-final,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-fragment,reassembly,codec-linkstate"
+        "clippy --no-default-features --features alloc,codec-frame,codec-push,codec-declare,codec-request,codec-response,codec-response-final,codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-fragment,reassembly,codec-linkstate,session-unicast"
+        "clippy --no-default-features --features session-slot,liveliness-token --lib"
+        "clippy --no-default-features --features session-slot,session-unicast,liveliness-token --lib"
+        "clippy --no-default-features --features session-slot,liveliness-token --all-targets"
+        "clippy --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --lib"
+        "clippy --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-accept,codec-open-body --lib"
+        "clippy --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
+        "clippy --no-default-features --features session-slot,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
     )
     # Each subset is a leg of its own, numbered in the list's order; the leg names its command,
-    # so a red one is read by what it ran, and it hides no subset after it.
-    _c1h_cargo() {
-        echo "  C1h: cargo $*"
-        (cd crates && cargo "$@")
+    # so a red one is read by what it ran, and it hides no subset after it. Every subset is of
+    # wz-session-core, spelled at the cargo calls so scripts/lib/lane_digest.py reads what the
+    # lane builds off them (a subcommand a word computes would leave the lane reading the whole
+    # tree).
+    _c1h_cargo() { # <build|clippy> <cargo's words after the package>...
+        local verb="$1"
+        shift
+        echo "  C1h: cargo $verb -p wz-session-core $*"
+        case "$verb" in
+        build) (cd crates && cargo build -p wz-session-core "$@") ;;
+        clippy) (cd crates && cargo clippy -p wz-session-core "$@") ;;
+        *)
+            echo "  C1h: a subset is a build or a clippy, not '$verb'" >&2
+            return 2
+            ;;
+        esac
     }
     local subset n=0
     local -a words
