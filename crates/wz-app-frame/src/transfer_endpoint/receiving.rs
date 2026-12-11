@@ -196,6 +196,11 @@ impl PlaceSlot {
 
     /// Whether it names the transfer `called`.
     fn names(&self, called: &Called) -> bool {
+        !self.renamed && self.named(called)
+    }
+
+    /// Whether its terms are those of the transfer `called`, the place renamed or not.
+    fn named(&self, called: &Called) -> bool {
         let offer = &self.terms.offer;
         // A number one side does not state tells nothing apart.
         let same = |one: Option<u64>, other: Option<u64>| match (one, other) {
@@ -203,7 +208,6 @@ impl PlaceSlot {
             _ => true,
         };
         self.state() != ReceivingState::Free
-            && !self.renamed
             && offer.id == called.id
             && same(offer.sender, called.sender)
             && same(offer.target, called.target)
@@ -305,7 +309,7 @@ impl Endpoint<'_, '_> {
         }
     }
 
-    /// A reply of `class` to `message`, whose transfer no place names.
+    /// A reply of `class` to `message`, whose transfer no place names; its result is the caller's.
     fn reply_to(&self, message: &Message<'_, '_>, from: Option<Node>, class: Class) -> Reply {
         Reply {
             class,
@@ -315,7 +319,6 @@ impl Endpoint<'_, '_> {
             sender: message.role(Role::Sender).unwrap_or(0),
             receiver: self.options.me,
             node: from,
-            result: self.plan.refused.unwrap_or(0),
             room: self.place_bytes as u64,
             ..Reply::NONE
         }
@@ -325,6 +328,16 @@ impl Endpoint<'_, '_> {
     fn is_addressed(&self, message: &Message<'_, '_>) -> bool {
         let row = self.plan.class(message.class);
         message.role(Role::Receiver).is_some() || row.is_some_and(|row| row.to == To::Node)
+    }
+
+    /// Whether a place renamed by the pieces of another message holds `message`'s name.
+    fn renamed_place_of(&self, message: &Message<'_, '_>) -> bool {
+        let called = Called::of(message);
+        let renamed = |slot: &Option<PlaceSlot>| {
+            slot.as_ref()
+                .is_some_and(|place| place.renamed && place.named(&called))
+        };
+        self.places.iter().any(renamed)
     }
 
     /// The place that names the transfer `message` is of.
@@ -778,11 +791,26 @@ impl Endpoint<'_, '_> {
     ) {
         match self.place_of(message) {
             Some(at) => self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms),
-            None if self.is_addressed(message) => {
+            None if !self.is_addressed(message) => {}
+            // Under the name of the message a place holds, whose pieces were another's and were
+            // not kept: that one is not there.
+            None if self.renamed_place_of(message) => {
                 let reply = self.reply_to(message, from, Class::EndAnswer);
-                self.reply(reply);
+                let result = self.plan.refused.unwrap_or(0);
+                self.reply(Reply { result, ..reply });
             }
-            None => {}
+            // A transfer this side has let go of, or never held: there is nothing more to say of
+            // it, so its sender may end it as done.
+            None => {
+                let reply = self.reply_to(message, from, Class::EndAnswer);
+                let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+                let moved = message.role(Role::Moved).unwrap_or(0);
+                self.reply(Reply {
+                    result,
+                    moved,
+                    ..reply
+                });
+            }
         }
     }
 

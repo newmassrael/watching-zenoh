@@ -603,8 +603,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         for_me: bool,
     ) {
         let sent = sends != Some(false) && self.receiver_aborted(message, from);
-        if !sent && for_me {
-            self.sender_aborted(message, from, now_ms);
+        match sends {
+            _ if sent => {}
+            // It names this node its sender, and a node never hears its own puts.
+            Some(true) => self.aborted_unknown(message, from),
+            _ if for_me => self.sender_aborted(message, from, now_ms),
+            _ => {}
         }
     }
 

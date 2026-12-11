@@ -745,6 +745,49 @@ fn a_receiver_no_link_reaches_is_gone() {
     assert_eq!(net.member(2).received, [whole(60)]);
 }
 
+/// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
+/// end a receiver is asked, and an abort of either side; one for another node is answered by none.
+/// An end under the name of a message a place holds, whose pieces it did not keep, is not done
+/// (`a_message_under_an_id_used_before_is_another`).
+/// Turned red by `asked_for_end` answering such an end refused, or `aborted` saying nothing to
+/// a receiver that gives up a transfer its sender has let go of.
+#[test]
+fn a_transfer_no_side_holds_is_ended_as_done() {
+    let (plan, mut receiver) = judging(1);
+    let named = [(Role::Id, 9), (Role::Sender, 1), (Role::Receiver, 2)];
+    let moved = [named[0], named[1], named[2], (Role::Moved, 30)];
+    for (class, given) in [(Class::End, &moved[..]), (Class::Abort, &named[..])] {
+        let asked = said(&plan, class, given, &[]);
+        assert_eq!(receiver.receive(0, &asked, Some(node(1)), 0), Ok(()));
+    }
+    let done = [
+        (Class::EndAnswer, Some(1), None),
+        (Class::AbortAnswer, None, None),
+    ];
+    assert_eq!(answers(&plan, &mut receiver), done);
+    assert!(receiver.next_event().is_none());
+
+    let mut sender = endpoint(plan, options(1), 2, (0, 0));
+    let given_up = [named[0], named[1], named[2], (Role::Reason, 7)];
+    let abort = said(&plan, Class::Abort, &given_up, &[]);
+    assert_eq!(sender.receive(0, &abort, Some(node(2)), 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut sender),
+        [(Class::AbortAnswer, None, None)]
+    );
+    assert!(sender.next_event().is_none());
+
+    // CONTROL: of another sender, to another receiver, it is none of this node's.
+    let other = [(Role::Id, 9), (Role::Sender, 7), (Role::Receiver, 8)];
+    for class in [Class::End, Class::Abort] {
+        let asked = said(&plan, class, &other, &[]);
+        assert_eq!(sender.receive(0, &asked, Some(node(7)), 0), Ok(()));
+        assert_eq!(receiver.receive(0, &asked, Some(node(7)), 0), Ok(()));
+    }
+    assert_eq!(answers(&plan, &mut sender), []);
+    assert_eq!(answers(&plan, &mut receiver), []);
+}
+
 /// What was asked to be put and not settled is asked again.
 #[test]
 fn a_put_is_pending_until_it_is_settled() {

@@ -859,6 +859,25 @@ impl<'w> Endpoint<'_, 'w> {
         });
     }
 
+    /// A receiver gives up a transfer this node does not send to it, or sends it no more: there
+    /// is nothing to give up, so it is answered as done.
+    pub(super) fn aborted_unknown(&mut self, message: &Message<'_, '_>, from: Option<Node>) {
+        let by = message
+            .role(Role::Receiver)
+            .or(message.role(Role::Initiator));
+        self.reply(Reply {
+            class: Class::AbortAnswer,
+            id: message.role(Role::Id).unwrap_or(0),
+            target: message.role(Role::Target).unwrap_or(0),
+            key: message.role(Role::Key).unwrap_or(0),
+            sender: self.options.me,
+            receiver: by.unwrap_or(0),
+            node: from,
+            result: self.plan.result(OfferResult::Accepted).unwrap_or(0),
+            ..Reply::NONE
+        });
+    }
+
     /// A receiver says whether it has the message.
     pub(super) fn ended(&mut self, message: &Message<'_, '_>) {
         let Some(at) = self.sent_as(message) else {
