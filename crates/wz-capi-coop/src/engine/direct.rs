@@ -96,6 +96,8 @@ use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
 use wz_session_core::driver_loop::DriverLoopOutcome;
+#[cfg(wz_push_runs)]
+use wz_session_core::driver_loop::RepeatSink;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1748,7 +1750,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // A link's read hands the Pushes it knows by their bytes as a run (`repeats`).
     #[cfg(wz_push_runs)]
+    #[inline(never)]
+    fn walk_lent(
+        &mut self,
+        walk: wz_session_core::driver_loop::LentWalk<'_>,
+    ) -> Result<(usize, bool), wz_session_core::parse_error::InboundParseError> {
+        wz_session_core::driver_loop::walk_lent_repeats(walk, self)
+    }
+
+    /// A run of a link's units ends once a callback closed the session. One that left the link
+    /// owing answers it had no room for does not end it in a session of streams: the read goes on,
+    /// so the peer's stream drains and the peer finds room for what it owes in turn
+    /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
+    /// Request was left in would be read again at once (`Self::leaves_request`).
+    fn reads_on(&self) -> bool {
+        #[cfg(feature = "queryable")]
+        if self.owes_unkept() {
+            return false;
+        }
+        !self.engine.closed.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(wz_push_runs)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> RepeatSink
+    for DirectSink<'_, L, C, Abi>
+{
     fn take_repeats(
         &mut self,
         rest: &[u8],
@@ -1783,28 +1812,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read
     }
 
-    #[cfg(wz_push_runs)]
     fn asks_repeats(&self) -> bool {
         self.kept_left != 0 && self.reads_repeats()
     }
 
-    #[cfg(wz_push_runs)]
     fn read_alone(&mut self, wire: &[u8]) {
         self.kept_left = self.kept_left.saturating_sub(1);
         self.records.repeats.keep(wire);
-    }
-
-    /// A run of a link's units ends once a callback closed the session. One that left the link
-    /// owing answers it had no room for does not end it in a session of streams: the read goes on,
-    /// so the peer's stream drains and the peer finds room for what it owes in turn
-    /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
-    /// Request was left in would be read again at once (`Self::leaves_request`).
-    fn reads_on(&self) -> bool {
-        #[cfg(feature = "queryable")]
-        if self.owes_unkept() {
-            return false;
-        }
-        !self.engine.closed.load(Ordering::Acquire)
     }
 }
 
