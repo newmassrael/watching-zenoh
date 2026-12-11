@@ -206,6 +206,29 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
     );
 }
 
+/// An entity that takes the session's own traffic alone is told to no face, and its undeclaration
+/// owes none a retraction. The CONTROL is the one beside it that takes a peer's, which the face is
+/// told. Turned red by `told_entity` reading no origin.
+#[test]
+fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
+    let mut tables: Tables = of_build();
+    let own = tables
+        .declare_subscriber("demo/own", Locality::SessionLocal, KeyForm::default(), 0)
+        .expect("a row");
+    let peers = tables
+        .declare_subscriber("demo/peers", Locality::Remote, KeyForm::default(), 0)
+        .expect("a row");
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [Owed::Declared(sub_row(&peers))],
+        "CONTROL: the one that takes a peer's alone is told"
+    );
+    assert!(tables.tells(sub_row(&peers), LINK), "CONTROL");
+    assert!(!tables.tells(sub_row(&own), LINK));
+    retract(&mut tables, &own);
+    assert_eq!(owed_to(&tables, 0), None, "nothing it was told went");
+}
+
 /// An entity's retraction is owed to the faces told its declaration alone, and goes once each
 /// of them took it; a declaration retracted before any face was told it is owed to none. The
 /// CONTROL is the debt owed to the told face. Turned red by a retraction owed to a face never

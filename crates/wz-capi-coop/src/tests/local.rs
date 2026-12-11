@@ -61,7 +61,9 @@ fn put(engine: &IpEngine, key: &str, destination: Locality) {
 /// A put reaches the session's own subscribers inside the call, with nothing stepped, and the
 /// router's too: the one that admits any origin and the one that admits only the session's
 /// own, and not the one that admits only a peer's. The destination decides the legs: the
-/// session alone reaches no router, a peer alone reaches no subscriber of the session.
+/// session alone reaches no router, a peer alone reaches no subscriber of the session. The router
+/// is told of the subscribers that admit a peer's alone. Turned red by a declaration told of the
+/// one that admits only the session's own (`told_entity`).
 #[test]
 fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     each_seed(|seed| {
@@ -72,7 +74,7 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
         let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
         let (_, remote) = subscribe(&engine, "demo/l/**", Locality::Remote);
         sim.reads_until(&engine, "the router to hold the subscribers", || {
-            router.seen(|s| s.declares) >= 3
+            router.seen(|s| s.declares) >= 2
         });
 
         put(&engine, "demo/l/a", Locality::Any);
@@ -115,6 +117,11 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
                 .collect::<Vec<_>>()),
             ["demo/l/a", "demo/l/c"],
             "CONTROL: the session-only put went to no router"
+        );
+        assert_eq!(
+            router.seen(|s| s.declares),
+            2,
+            "the subscriber of the session's own puts alone was declared to no router"
         );
     });
 }
@@ -189,9 +196,11 @@ fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
         let engine = sim.open_ip(sim.config());
         let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
         let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
-        sim.reads_until(&engine, "the router to hold the subscribers", || {
-            router.seen(|s| s.declares) >= 2
-        });
+        sim.reads_until(
+            &engine,
+            "the router to hold the one subscriber it is told of",
+            || router.seen(|s| s.declares) == 1,
+        );
         put(&engine, "demo/l/a", Locality::Any);
         put(&engine, "demo/l/b", Locality::SessionLocal);
         assert_eq!(
