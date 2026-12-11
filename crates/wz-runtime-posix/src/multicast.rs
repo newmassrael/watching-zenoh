@@ -262,29 +262,6 @@ fn unresolved(iface: &str) {
     );
 }
 
-/// The `#iface=` of an IPv4 group: an address literal is the selector itself; a name is its
-/// interface's first IPv4 address, once the interface is shown to be there, up and running.
-fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
-    if let Some(address) = read_ipv4_addr(iface.as_bytes()) {
-        return Ok(Some(address));
-    }
-    if read_ipv6_addr(iface.as_bytes()).is_some() {
-        return Err(PlanError::IfaceFamily);
-    }
-    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
-    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv4, &mut first) {
-        Ok(kept) => first_kept(&first, kept)
-            .and_then(v4_of)
-            .map(Some)
-            .ok_or(PlanError::IfaceHoldsNoAddress),
-        Err(IfaceResolveError::Undetermined) => {
-            unresolved(iface);
-            Ok(None)
-        }
-        Err(e) => Err(PlanError::Iface(e)),
-    }
-}
-
 /// The one interface that holds `address`, by its index, with the address itself: refused when
 /// none or several hold it, and left on the system's interface, after `unresolved`, where this
 /// host cannot tell. Inlined, so the locator's reading of an address literal is the code it was
@@ -309,35 +286,59 @@ fn pinned_by_holder(
     }
 }
 
-/// The `#iface=` of an IPv6 group, as the index its join and its egress take and the address of
-/// it a link sends from: an address literal is the one interface that holds it, with the address
-/// itself; a name is that interface's own index, once the interface is shown to be there, up,
-/// running and holding an IPv6 address, with the first such address.
-fn iface_selector_v6(iface: &str) -> Result<Option<PinnedV6>, PlanError> {
-    if read_ipv4_addr(iface.as_bytes()).is_some() {
-        return Err(PlanError::IfaceFamily);
+/// The `#iface=` of a group of the family `v6` names, as the address of the interface its join
+/// and its egress take and, for an IPv6 group, that interface's index (0 for an IPv4 one, whose
+/// join names the address): an address literal of the group's family is the selector itself, an
+/// IPv6 one pinned to the one interface that holds it, and one of the other family is refused; a
+/// name is its interface's first address of the family, once the interface is shown to be there,
+/// up and running, with its index for an IPv6 group. One reader for both families: each family
+/// carried a copy of its own of the literal's reading and of the interface's walk.
+fn iface_selector(iface: &str, v6: bool) -> Result<Option<(IpAddr, u32)>, PlanError> {
+    let text = iface.as_bytes();
+    let literal = read_ipv4_addr(text)
+        .map(IpAddr::V4)
+        .or_else(|| read_ipv6_addr(text).map(IpAddr::V6));
+    match literal {
+        Some(address) if address.is_ipv6() != v6 => return Err(PlanError::IfaceFamily),
+        Some(IpAddr::V6(address)) => {
+            return pinned_by_holder(address, || unresolved(iface))
+                .map(|pinned| pinned.map(|pinned| (IpAddr::V6(pinned.address), pinned.index)));
+        }
+        Some(address) => return Ok(Some((address, 0))),
+        None => {}
     }
-    if let Some(address) = read_ipv6_addr(iface.as_bytes()) {
-        return pinned_by_holder(address, || unresolved(iface));
-    }
-    let mut first = [IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
-    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv6, &mut first) {
-        Ok(kept) => match first_kept(&first, kept).and_then(v6_of) {
-            Some(address) => match interfaces::interface_index_of_name(iface) {
-                Ok(index) => Ok(Some(PinnedV6 { index, address })),
-                Err(IfaceResolveError::Undetermined) => {
-                    unresolved(iface);
-                    Ok(None)
-                }
-                Err(e) => Err(PlanError::Iface(e)),
-            },
-            None => Err(PlanError::IfaceHoldsNoAddress),
-        },
-        Err(IfaceResolveError::Undetermined) => {
+    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let family: &dyn Fn(&IpAddr) -> bool = if v6 {
+        &IpAddr::is_ipv6
+    } else {
+        &IpAddr::is_ipv4
+    };
+    let address = match interfaces::unicast_addresses_of_interface(iface, family, &mut first) {
+        Ok(kept) => first_kept(&first, kept)
+            .filter(|address| address.is_ipv6() == v6)
+            .ok_or(PlanError::IfaceHoldsNoAddress)?,
+        Err(e) => return left_unresolved(iface, e),
+    };
+    let index = if v6 {
+        match interfaces::interface_index_of_name(iface) {
+            Ok(index) => index,
+            Err(e) => return left_unresolved(iface, e),
+        }
+    } else {
+        0
+    };
+    Ok(Some((address, index)))
+}
+
+/// What a lookup of `iface` the host refused leaves: the system's interface, after
+/// `unresolved`, where the host cannot tell, else the refusal.
+fn left_unresolved(iface: &str, e: IfaceResolveError) -> Result<Option<(IpAddr, u32)>, PlanError> {
+    match e {
+        IfaceResolveError::Undetermined => {
             unresolved(iface);
             Ok(None)
         }
-        Err(e) => Err(PlanError::Iface(e)),
+        e => Err(PlanError::Iface(e)),
     }
 }
 
@@ -351,21 +352,21 @@ fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
 impl<'a> Plan<'a> {
     /// Resolve `#iface=` and `#join=` against the group's family, the interface first.
     fn resolve(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
+        let selected = match cfg.iface {
+            Some(iface) => iface_selector(iface, group.is_ipv6())?,
+            None => None,
+        };
         Ok(match group {
             IpAddr::V4(group) => Self::V4 {
                 group,
-                iface: match cfg.iface {
-                    Some(iface) => iface_selector_v4(iface)?,
-                    None => None,
-                },
+                iface: selected.and_then(|(address, _)| v4_of(address)),
                 joins: joins_of(cfg.extra_joins, v4_of)?,
             },
             IpAddr::V6(group) => Self::V6 {
                 group,
-                iface: match cfg.iface {
-                    Some(iface) => iface_selector_v6(iface)?,
-                    None => None,
-                },
+                iface: selected.and_then(|(address, index)| {
+                    v6_of(address).map(|address| PinnedV6 { index, address })
+                }),
                 joins: joins_of(cfg.extra_joins, v6_of)?,
             },
         })
@@ -2394,6 +2395,28 @@ mod tests {
         assert_eq!(
             Plan::resolve(IpAddr::V4(GROUP), &other_family),
             Err(PlanError::Join)
+        );
+    }
+
+    /// The one selector reads an address literal for either family: of the group's family it is
+    /// the selector itself, an IPv4 one with no index; of the other family it is refused before
+    /// anything is looked up. Turned red by a selector that reads a literal of one family only,
+    /// or that looks an address of the other family up as a name.
+    #[test]
+    fn one_selector_reads_a_literal_of_either_family() {
+        assert_eq!(
+            iface_selector("127.0.0.1", false),
+            Ok(Some((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)))
+        );
+        assert_eq!(
+            iface_selector("127.0.0.1", true),
+            Err(PlanError::IfaceFamily)
+        );
+        assert_eq!(iface_selector("::1", false), Err(PlanError::IfaceFamily));
+        assert_eq!(
+            iface_selector("ff02::1", false),
+            Err(PlanError::IfaceFamily),
+            "a group's literal is an address of its family whatever it names"
         );
     }
 
