@@ -449,11 +449,9 @@ pub(crate) const PAGE_BYTES: usize = 4096;
 /// the most that fit in [`PAGE_BYTES`], and one for a row as large or larger, so a place's page and
 /// its place in it are a shift and a mask.
 pub(crate) const fn page_shift(size: usize) -> u32 {
-    let rows = PAGE_BYTES / size;
-    if rows <= 1 {
-        0
-    } else {
-        rows.ilog2()
+    match PAGE_BYTES.checked_div(size) {
+        Some(rows) if rows > 1 => rows.ilog2(),
+        _ => 0,
     }
 }
 
