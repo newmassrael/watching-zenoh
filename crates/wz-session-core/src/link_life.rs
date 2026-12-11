@@ -2118,30 +2118,30 @@ mod state_look_tests {
     /// state no longer holds.
     #[test]
     fn the_carrier_takes_a_gone_face_out_only_where_faces_are_taken_and_stops_at_a_gone_face() {
-        let mut state = state_of(1, TIMES, LinkRole::Taken, 1);
+        let mut taken = state_of(1, TIMES, LinkRole::Taken, 1);
         let mut io = Recording::<true>::default();
-        assert_eq!(io.give(&mut state, LinkInput::Taken), Ok(Some(2000 * MS)));
-        assert_eq!(io.give(&mut state, LinkInput::Ended), Ok(None));
+        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut taken, LinkInput::Ended), Ok(None));
         assert_eq!(io.asked, [Asked::EndHandshake(0), Asked::TakeOut]);
 
-        let mut state = state_of(1, TIMES, LinkRole::Taken, 1);
+        let mut taken = state_of(1, TIMES, LinkRole::Taken, 1);
         let mut io = Recording::<false>::default();
-        assert_eq!(io.give(&mut state, LinkInput::Taken), Ok(Some(2000 * MS)));
-        assert_eq!(io.give(&mut state, LinkInput::Ended), Ok(None));
+        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut taken, LinkInput::Ended), Ok(None));
         assert_eq!(io.asked, [Asked::EndHandshake(0)]);
 
         // The face goes while its dial is made, after the look told the life the open: a face
         // gone before the look is told nothing (`a_look_at_a_face_with_no_life_asks_nothing`).
-        let mut state = state(1, 1);
+        let mut dialled = state(1, 1);
         let mut io = Recording::<false> {
             goes_at_dial: true,
             ..Recording::default()
         };
-        assert_eq!(io.give(&mut state, LinkInput::Open), Ok(None));
+        assert_eq!(io.give(&mut dialled, LinkInput::Open), Ok(None));
         assert_eq!(io.asked, [Asked::Dial(0), Asked::Now(10)]);
-        state.faces.1 = false;
+        dialled.faces.1 = false;
         assert_eq!(
-            phase(&mut state),
+            phase(&mut dialled),
             Some(LinkPhase::Dialing { row: 0 }),
             "the made dial was told to no life"
         );
