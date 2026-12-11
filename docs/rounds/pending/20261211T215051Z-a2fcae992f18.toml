@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The upstream program runner builds the host library under the artifact root whenever one is set, so a read-only checkout is never written.
+'''
+changes = '''
+- fix(pico-upstream): Build the host library under the artifact root.
+'''
+verification = '''
+- pico_upstream_programs --selftest 257/257 with two new arms (red on the old non-sanitizer branch); 4 static gates
+'''
+carry = '''
+- None.
+'''
