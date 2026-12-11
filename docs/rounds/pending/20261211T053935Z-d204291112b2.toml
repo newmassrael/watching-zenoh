@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two tests of the coop engine declare on a filtered key, so what they read is what a declaration writes.
+'''
+changes = '''
+- test(capi-coop): Declare on a filter's key where a service is read.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
