@@ -404,26 +404,29 @@ not wait. Carrying the read value in the ABI's group join (`wz_capi_port::group:
 that each ABI reads it where it reads its config, changes the contract of three ABIs and is not
 taken here.
 
-### 8.3 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+### 8.3 What is left, read on main `de42310a00` (lane sized-1210, 2026-12-11)
 
-Read by the source at that commit, not by a build. D2-1, both halves of D2-2a, D2-3, D2-4a,
-D2-4b, both halves of D2-7 and D2-8 are on main (8.1). Left:
+Read by the source at that commit, not by a build. D2-1, D2-2a, D2-2b (`2140746971`,
+`0d70e4eb7e`), D2-3, D2-4a, D2-4b, D2-7 and D2-8 are on main (8.1). D2-5 is on main too, as U5-2
+and U5-3 of `u456-advanced-group-kinds.md`: a declaration is told to the group by the one telling.
+MP2 and MP3 of D2-6 are on main: a member's receive row is a link's (`peer_rx::PeerRx`) and a member
+is a peer row of the face table (`registry.rs` @ `fn note_member`). Left:
 
-| step | what stands on main | change | test, red when | estimate (twin, 8.2) |
+| step | what stands on main | change | test, red when | estimate (twin) |
 |---|---|---|---|---|
-| D2-2b | the group joined at the open by its own walk (`join_groups` and `join_group_face`, once a form, `engine.rs`), the group's row a `GroupSlot` with drop glue (`engine/group.rs`, 1,561 B in d8 2.3) and its place a `GroupPlace` | the carrier as one value fixed at open (2.1), laid in the region by the plan, joined in two phases (2.7) | `a_group_session_lays_one_group_and_no_link_rows` (red when the plan lays a link's L2 slot for a group session); `a_refused_join_leaves_no_carrier` | 1,000 to 3,000 |
-| D2-5 | a declaration told to the group by `send_join_on_groups` and the groups' arms beside the faces' (`engine.rs`, two forms) | one telling: the group is told as the session's one transport is | a declaration reaches the group once (red when told twice or by a second walk) | 2,000 to 4,000 |
-| D2-6 | a member's rows apart from the session's remote declarations | the member rows (MP2, MP3, MP11) | MP2's, MP3's and MP11's tests | read again before code: 8.2's 6,100 to 8,500 were read on bodies U1 and D7 have since rewritten |
+| D2-6, MP11 | a member's ids written again in its row of the group's table (`MemberDeclarations::held`, `MemberKeyexprs`), the rows of the departed (`MulticastDispatcher::departed`) and two marks on each record for a member past its rows | the session's rows of remote declarations are the one record of what a member declared: the walk puts the member's tag in an id and keeps nothing, and a member's departure, which names its tag, is what the observer walks its rows by (`MemberRows`) | `two_members_one_id_stay_two_declarations`, `a_departed_member_retracts_kind_by_kind_in_id_order`: red when the rows are keyed by the id alone, or a departure leaves a row or takes another member's | 1,100 to 2,500 |
+| U5-7 | the group's machines beside the table engine's | the machines on the table engine | u456's | u456's, after SCE ADR 0168 stage 1 |
 | report | 8.1a's label of a member's link | the label written from the plan's text | the member report's test names the config in zenoh-pico's order | 0 |
 
-**Why the cells stand.** The sessions cell of the api twin (30,273 B against zenoh-pico's 83: W, as
-zenoh-pico counts its group's work in its transport, whose cell wz wins at 5,580 against 7,378) is
-the group kept as a second transport beside the links: its own walk at the open, its own row type
-with its own drop, its own telling. 2.1's structure, one carrier fixed at open, is what removes it;
-D2-2b is the step that makes it, and D2-5 and D2-6 read the carrier it leaves.
+**Why the cells stand.** The sessions cell of the api twin is W, as zenoh-pico counts its group's
+work in its transport; what is left of the group as a second transport is the member's second record
+of its declarations, which MP11 removes.
 
-Order: D2-2b, D2-5, D2-6, the label. D2-2b lays the carrier through the session's arena as D5-left
-leaves it (section 10's memory provider row), so it follows D5-left's region step.
+**MP11's bounds.** What a member may hold of one kind is what one peer may (`MAX_REMOTE_DECLS`),
+which the table its rows are in holds and counts as it does a link's peer's; a build whose table has
+no room bound has none for a member either, as zenoh-pico's list of a session's declarations has
+none. A member's keyexprs stay `MAX_MEMBER_KEYEXPRS`, counted over the rows its tag is in, so one
+member cannot take the room of the others.
 
 ## 9. Documents this design amends, with the step that amends them
 
