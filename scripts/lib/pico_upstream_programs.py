@@ -68,7 +68,8 @@ their own tasks, when they are built against the library under test. Where a pro
 private layer, the read is replaced by exact match with the
 public call that means the same: the client test's reads, the integration lane's own replacements
 read from its file. Every program left out is in `NOT_RUN` with its reason, and the selftest holds
-the table to the vendored tree, so a program upstream adds is a red there until it is placed.
+the table to the vendored tree, so a program upstream adds is a red there until it is placed. An arm
+of a program that is played in another arm is in `ARMS_NOT_JUDGED` with why it cannot be judged.
 
 THE SCRIPTS of zenoh-pico's `tests/` (the `scripts` set, `SCRIPT_CASES`) are played case by case as
 each script plays its programs: the same arguments, order, pauses and stops, beside the router its
@@ -858,18 +859,24 @@ FRAGMENT_GOT = (r"\[rx\]: Received packet on test/zenoh-pico-fragment, len: 1000
 PERF_COUNTED = r"(?m)^End test for pkt len: [0-9]+, msg nb: [0-9]+, time ms: [0-9]+$"
 PERF_ENDED = r"(?m)^End of test$"
 PERF_UP = "Start listening."
-# Any argument puts the perf pair in its peer arm, both sides in the group below with no router. Its
-# client arm (no argument) is not played: there the stock router stops forwarding to the receiving
-# side partway through, with zenoh-pico on both sides, so the end packet never arrives. Measured in
-# this runner (11 of 12 control plays of Platform runs 47994178989, 48069704321 and 48121151063 on
-# Windows; 2 of 2 of Nightly run 48298372495 on Linux) and outside it, zenoh-pico's own `make` build
-# of the pin and zenohd 1.10.2 on its defaults started by hand: 4 of the 4 client plays that opened
-# their sessions stalled, the router's link to the receiver idle with nothing queued either way and
-# every router thread asleep after the sender had exited 0, while 6 of 6 peer plays of the same build
-# counted every length from 262144 down and ended. The pair puts with zenoh-pico's default congestion
-# control, which lets a router drop the samples, the end packet among them.
+# Any argument puts the perf pair in its peer arm, both sides in the group below with no router; its
+# client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
 PERF_PEER = ("peer",)
 PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
+_PERF_CLIENT_ARM = ("the stock zenohd 1.10.2 stops forwarding to the receiving side partway through, under the drop "
+                    "congestion control the pair puts with (zenoh-pico's default), so the end packet never arrives: "
+                    "with zenoh-pico on both sides it stalled in this runner (11 of 12 control plays of Platform runs "
+                    "47994178989, 48069704321 and 48121151063 on Windows; 2 of 2 of Nightly run 48298372495 on "
+                    "Linux) and outside it (zenoh-pico's own make build of the pin and the router on its defaults, "
+                    "started by hand: 4 of the 4 plays that opened their sessions, the router's link to the receiver "
+                    "idle with nothing queued either way and every router thread asleep after the sender exited 0), "
+                    "while the peer arm of the same build ended 6 of 6")
+# The arm of a program that no scenario plays, by scenario id, where the scenario plays it in another
+# arm, each with why that arm cannot be judged.
+ARMS_NOT_JUDGED = {
+    ("tests/z_perf_tx", "client"): _PERF_CLIENT_ARM,
+    ("tests/z_perf_rx", "client"): _PERF_CLIENT_ARM,
+}
 # The second half of `z_test_peer_unicast`, which it prints only after the first half's asserts held.
 PEER_CONNECTIONS = r"Test connections\.\.\. Ok"
 # What each node of `z_test_peer_multicast` prints as it receives from the others.
@@ -4480,6 +4487,8 @@ def cmd_list() -> int:
         print(f"not run: {path}: {why}")
     for path, why in sorted(SCRIPTS_NOT_PLAYED.items()):
         print(f"not played: {path}: {why}")
+    for (sc_id, arm), why in sorted(ARMS_NOT_JUDGED.items()):
+        print(f"not judged: {sc_id} in its {arm} arm: {why}")
     return 0
 
 
@@ -4938,6 +4947,13 @@ def selftest() -> int:
                                   and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
                                   and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf)
            and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
+    expect("the perf pair's client arm is the arm not judged, with its reason",
+           set(ARMS_NOT_JUDGED) == {("tests/z_perf_tx", "client"), ("tests/z_perf_rx", "client")})
+    for (sc_id, arm), why in ARMS_NOT_JUDGED.items():
+        playing = [sc for sc in SCENARIOS if sc.id == sc_id]
+        expect(f"{sc_id} is not judged in its {arm} arm, a scenario plays it in another, and says why",
+               arm == "client" and playing != [] and not any(sc.router for sc in playing) and len(why) > 40,
+               (sc_id, arm))
     expect("a router port fixed with no router, or with no network of its own, is a finding",
            any("fixes the port of a router" in f for f in scenario_findings(
                Scenario(Proc("tests/z_perf_tx.c"), router=False, router_port=7447, own_network=FIXED_ROUTER)))
