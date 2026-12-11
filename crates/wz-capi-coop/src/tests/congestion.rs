@@ -2047,10 +2047,11 @@ mod stalled_link {
 
     /// A blocking get whose link has no room for its request waits for that room with nothing of
     /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
-    /// the session's lock is free to another thread's take, and the room given there for one write takes the waiting request, so the get is issued and its peer reads it once the
-    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
-    /// a get whose request waits for its link's room under the session's lock, in its own send:
-    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
+    /// the session's lock is free to another thread's take, and the room given there for one write
+    /// takes the waiting request, so the get is issued and its peer reads it once the link has
+    /// room again. CONTROL: blocking publishes filled the link's queue first. Turned red by a get
+    /// whose request waits for its link's room under the session's lock, in its own send: the
+    /// wait is spent there, the get refused with its link's expiry, and any other thread's
     /// take of the session waits it out.
     #[cfg(feature = "query")]
     #[test]
