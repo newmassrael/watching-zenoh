@@ -256,6 +256,30 @@ fn a_scout_for_another_role_is_read_and_not_answered() {
     assert_eq!(session.counts().answered, 0);
 }
 
+/// A Scout sent to an address of the host on the group's port, and not to the group, is not the
+/// group's and goes unanswered, as a socket bound to the group is never handed it; the session's
+/// socket on Windows is bound to the wildcard and is handed it, and reads it past. The CONTROL is
+/// the same survey asked of the group, which hears the peer. Turned red by an answering that reads
+/// a socket bound to the wildcard without each datagram's destination.
+#[test]
+fn a_scout_sent_to_the_hosts_address_and_not_the_group_is_not_answered() {
+    let group = group();
+    let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
+    let to_host = (IpAddr::from([127, 0, 0, 1]), group.1);
+    assert_eq!(
+        heard(to_host, ASKS_PEER, 400),
+        None,
+        "a Scout to the host's address was answered: {:?}",
+        session.counts()
+    );
+    assert_eq!(session.counts().answered, 0, "{:?}", session.counts());
+    assert!(
+        heard(group, ASKS_PEER, 5_000).is_some(),
+        "CONTROL: a survey of the group hears the peer: {:?}",
+        session.counts()
+    );
+}
+
 /// A session asked to answer on an interface this host does not hold opens nothing: the group's
 /// socket cannot leave by it. Turned red by an open that drops the refusal and opens a peer no
 /// scout finds.

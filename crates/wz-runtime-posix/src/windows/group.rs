@@ -58,15 +58,15 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::make_nonblocking(self)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = true;
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn receive_destination(&self) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::receive_destination(self)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn try_recv_to(
         &self,
         buf: &mut [u8],
@@ -74,7 +74,7 @@ impl MulticastSocket for WindowsUdpSocket {
         self.receive_to(buf, false)
     }
 
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     fn recv_waiting_to(
         &self,
         buf: &mut [u8],
@@ -127,6 +127,13 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
 
     fn ignore_entry(entry: &mut ws::WSAPOLLFD) {
         WindowsUdpSocket::ignore_entry(entry)
+    }
+
+    fn try_recv_told(
+        &self,
+        buf: &mut [u8],
+    ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
+        self.receive_to(buf, false)
     }
 }
 
@@ -350,6 +357,28 @@ mod tests {
             talk.first_heard_its_own && talk.second_heard_its_own,
             "CONTROL: each link reads its own group: {talk:?}"
         );
+    }
+
+    /// A scouting window's group socket on this Windows host, bound to the wildcard since Windows
+    /// binds no group, reads the datagram sent to its group and not one sent to the host's own
+    /// address on its port, which the wildcard bind is handed: what a socket bound to its group
+    /// reads on every other host. Turned red by a group socket read without each datagram's
+    /// destination. CONTROL: the datagram sent to the group is read.
+    #[cfg(all(feature = "host-multicast", feature = "scout-group-socket"))]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_scouting_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
+        let probe = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+            .expect("a port");
+        let port = probe.local().port();
+        drop(probe);
+        let (to_host, to_group) = crate::scouting::group_socket_reads::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 40)),
+            port,
+            500,
+        );
+        assert!(to_group, "CONTROL: the datagram sent to the group is read");
+        assert!(!to_host, "a datagram sent to the host's address is not");
     }
 
     /// A link on this Windows host whose joined socket also holds another group's membership on

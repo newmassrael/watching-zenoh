@@ -30,7 +30,7 @@ use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
-#[cfg(feature = "group-destinations")]
+#[cfg(feature = "host-multicast")]
 use crate::group::Arrival;
 
 use super::{
@@ -51,7 +51,7 @@ pub struct WindowsUdpSocket {
     posted: super::Standing,
     /// The `WSARecvMsg` of the socket's provider as a word, once the destination of each
     /// datagram was asked for (`receive_destination`); 0 before, when a receive tells none.
-    #[cfg(feature = "group-destinations")]
+    #[cfg(feature = "host-multicast")]
     recv_msg: core::sync::atomic::AtomicUsize,
 }
 
@@ -102,7 +102,7 @@ impl WindowsUdpSocket {
             wait_ms: AtomicI32::new(SERVICE_WAIT_MS),
             nonblocking: AtomicBool::new(false),
             posted: super::Standing::datagram(socket),
-            #[cfg(feature = "group-destinations")]
+            #[cfg(feature = "host-multicast")]
             recv_msg: core::sync::atomic::AtomicUsize::new(0),
         };
         ignore_unreachable_reports(socket).map_err(WindowsNetError::ResetReport)?;
@@ -352,7 +352,7 @@ impl WindowsUdpSocket {
     }
 }
 
-#[cfg(feature = "group-destinations")]
+#[cfg(feature = "host-multicast")]
 impl WindowsUdpSocket {
     /// Ask Winsock for each datagram's destination and arrival interface, and keep the function
     /// that reads them (`wz_dgram_dest::ask_destination`). Asked before the socket joins any group.

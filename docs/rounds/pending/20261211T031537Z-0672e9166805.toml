@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Windows scouting window reads its group alone: a datagram sent to the host on the group's port is read past, as a socket bound to the group never hands it.
+'''
+changes = '''
+- feat(land): Say how long each part of the preflight took.
+- fix(land): End the preflight in seconds, and build nothing in it.
+- feat(land): Validate the round's commit beside the preflight.
+- test(land): Read the submit steps in the order land.sh runs them.
+- test(scouting): Assert a Windows scouting socket keeps its group alone.
+- fix(scouting): Keep a Windows scouting socket to its own group.
+- test(scouting): Name the host group test a module of its own.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

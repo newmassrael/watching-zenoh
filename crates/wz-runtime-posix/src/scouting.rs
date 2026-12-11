@@ -32,10 +32,10 @@ use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps::MAX_SCOUT_INTERFACES;
 
-use crate::group::MulticastSocket;
+use crate::group::{Arrival, MulticastSocket};
 #[cfg(feature = "scout-group-socket")]
-use crate::multicast::bind_scout_group;
-use crate::multicast::AskAddress;
+use crate::multicast::{bind_scout_group, ScoutGroupSocket};
+use crate::multicast::{AskAddress, Destinations};
 
 /// One socket of a window: where it reads, where the Scout goes from it, and whether it asks.
 pub struct ScoutMember<S> {
@@ -46,6 +46,9 @@ pub struct ScoutMember<S> {
     /// when the window has no ask member.
     #[cfg(feature = "scout-group-socket")]
     asks: bool,
+    /// The datagrams the window keeps of those the socket is handed: every one an ask member is
+    /// sent, and the group's alone of what the group's socket is handed.
+    keeps: Destinations,
     /// A read of the socket failed: the window reads it no more, and its entry of the set is out
     /// of the waits.
     lost: bool,
@@ -59,6 +62,7 @@ impl<S> ScoutMember<S> {
             peer,
             #[cfg(feature = "scout-group-socket")]
             asks: true,
+            keeps: Destinations::unjudged(),
             lost: false,
         }
     }
@@ -91,6 +95,14 @@ pub trait ReadableAmong: DatagramSocket {
     /// Leave `entry` in the set but out of its waits: the socket of a member the window reads no
     /// more, whose error would otherwise end every wait at once.
     fn ignore_entry(entry: &mut Self::Entry);
+    /// [`DatagramSocket::try_recv`], with what the host told of where the datagram was sent
+    /// ([`MulticastSocket::try_recv_to`] on a host's socket), which a window keeps its group
+    /// socket's datagrams by. The provided form tells nothing.
+    fn try_recv_told(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .try_recv(buf)?
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
+    }
 }
 
 /// The rows a window holds its members in: one for each interface it asks on, and the group's
@@ -154,7 +166,7 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
         }
         #[cfg(feature = "scout-group-socket")]
         let members = match on_group.then(|| bind_scout_group::<S>(group, port)) {
-            Some(Ok(bound)) => members.listening_on_group(bound.socket, bound.peer),
+            Some(Ok(joined)) => members.listening_on_group(joined),
             _ => members,
         };
         #[cfg(not(feature = "scout-group-socket"))]
@@ -233,17 +245,18 @@ impl<S: ReadableAmong> ScoutMembers<S> {
         self.left_out
     }
 
-    /// The window with `socket`, joined to the scouting group, as a member that reads what the
-    /// group carries; it writes the Scout to `peer` too when no member of the window asks, the
-    /// floor a host that lists no interface still scouts on. Taken after the ask members, so that
-    /// it is known whether one does.
+    /// The window with `group`'s socket, joined to the scouting group, as a member that reads what
+    /// the group carries, keeping what `group` keeps; it writes the Scout to the group too when no
+    /// member of the window asks, the floor a host that lists no interface still scouts on. Taken
+    /// after the ask members, so that it is known whether one does.
     #[cfg(feature = "scout-group-socket")]
-    pub fn listening_on_group(mut self, socket: S, peer: SocketAddr) -> Self {
+    pub fn listening_on_group(mut self, group: ScoutGroupSocket<S>) -> Self {
         let asks = self.askers() == 0;
         self.admit(ScoutMember {
-            socket,
-            peer,
+            socket: group.socket,
+            peer: group.peer,
             asks,
+            keeps: group.keeps,
             lost: false,
         });
         self
@@ -298,16 +311,23 @@ impl<S: ReadableAmong> ScoutMembers<S> {
             if member.lost {
                 continue;
             }
-            match member.socket.try_recv(buffer) {
+            match member
+                .socket
+                .try_recv_told(buffer)
+                .map(|told| told.map(|arrival| member.keeps.judge(arrival)))
+            {
                 Ok(None) => {}
+                // A datagram sent to no group the member keeps, which a socket bound to the
+                // wildcard is handed: read past, and the window reads on.
+                Ok(Some(None)) => any = true,
                 // A datagram longer than the buffer is no answer the scout can read: none of it is.
                 // It was read all the same, so the window reads on.
-                Ok(Some(got)) if got.cut => {
+                Ok(Some(Some(got))) if got.cut => {
                     any = true;
                     wz_session_core::diag_debug!("scout: a datagram longer than the buffer");
                 }
                 // A read that says it wrote more than the buffer holds failed.
-                Ok(Some(got)) => match buffer.get(..got.len) {
+                Ok(Some(Some(got))) => match buffer.get(..got.len) {
                     Some(datagram) => {
                         any = true;
                         on_datagram(datagram);
@@ -336,6 +356,54 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     }
 }
 
+/// What a window's group socket, alone in its window, read of two datagrams sent to its port from
+/// a socket of this host: one to the loopback address of the group's family (`.0`), one to the
+/// group (`.1`), read for `window_ms`. A socket bound to its group is never handed the first; one
+/// bound to the wildcard is, and keeps the second alone by where each was sent.
+#[cfg(all(test, feature = "scout-group-socket"))]
+pub(crate) fn group_socket_reads<S: MulticastSocket + ReadableAmong>(
+    group: IpAddr,
+    port: u16,
+    window_ms: u64,
+) -> (bool, bool) {
+    use std::time::{Duration, Instant};
+    let mut members = ScoutMembers::<S>::open(
+        group,
+        port,
+        core::iter::empty::<core::net::Ipv4Addr>(),
+        true,
+    );
+    assert_eq!(members.askers(), 1, "the group's socket, alone, which asks");
+    let (any, host) = match group {
+        IpAddr::V4(_) => (
+            IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(core::net::Ipv4Addr::LOCALHOST),
+        ),
+        IpAddr::V6(_) => (
+            IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6(core::net::Ipv6Addr::LOCALHOST),
+        ),
+    };
+    let sender =
+        S::bind(&(), SocketAddr::new(any, 0)).unwrap_or_else(|_| panic!("a sending socket"));
+    for (to, payload) in [(host, &b"to-host"[..]), (group, &b"to-group"[..])] {
+        sender
+            .send_to(SocketAddr::new(to, port), payload)
+            .unwrap_or_else(|_| panic!("sent to {to}"));
+    }
+    let mut read = (false, false);
+    let mut buffer = [0u8; 64];
+    let deadline = Instant::now() + Duration::from_millis(window_ms);
+    while Instant::now() < deadline {
+        members.wait(5);
+        while members.drain(&mut buffer, |datagram| {
+            read.0 |= datagram == b"to-host";
+            read.1 |= datagram == b"to-group";
+        }) {}
+    }
+    read
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -353,19 +421,32 @@ mod tests {
         ScoutMember::new(loopback(), peer)
     }
 
+    /// `socket` as a window's group socket writing to `peer`, keeping every datagram it is handed.
+    #[cfg(feature = "scout-group-socket")]
+    fn unjudged_group(
+        socket: PosixUdpSocket,
+        peer: SocketAddr,
+    ) -> crate::multicast::ScoutGroupSocket<PosixUdpSocket> {
+        crate::multicast::ScoutGroupSocket {
+            socket,
+            peer,
+            keeps: Destinations::unjudged(),
+        }
+    }
+
     /// With no ask member the group socket asks; with ask members it only listens. Turned red by
     /// a group socket that asks beside an ask member, or stays silent when it is the only member.
     #[cfg(feature = "scout-group-socket")]
     #[test]
     fn the_group_socket_asks_only_when_nothing_else_can() {
         let responder = loopback();
-        let alone =
-            ScoutMembers::asking(Vec::new()).listening_on_group(loopback(), responder.local());
+        let alone = ScoutMembers::asking(Vec::new())
+            .listening_on_group(unjudged_group(loopback(), responder.local()));
         assert_eq!(alone.askers(), 1);
         assert!(alone.send(b"scout"), "the group socket asked");
 
         let both = ScoutMembers::asking([asking(responder.local())])
-            .listening_on_group(loopback(), responder.local());
+            .listening_on_group(unjudged_group(loopback(), responder.local()));
         assert_eq!(
             both.askers(),
             1,
@@ -825,5 +906,32 @@ mod tests {
             assert_eq!(member.peer, SocketAddr::new(group, 47_478));
         }
         assert!(members.askers() <= kept.len.max(1));
+    }
+}
+
+/// The group socket as the host joins it: the host's multicast is this module's subject.
+#[cfg(all(test, unix, feature = "scout-group-socket"))]
+mod host_group_tests {
+    use super::*;
+    use crate::net::PosixUdpSocket;
+    use core::net::Ipv4Addr;
+
+    /// A window's group socket reads its group and not a datagram sent to the host's address on its
+    /// port, which a socket bound to its group is never handed. Turned red by a group socket bound
+    /// to the wildcard here. CONTROL: the datagram sent to the group is read.
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
+        let free = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("a free port")
+            .port();
+        let (to_host, to_group) = group_socket_reads::<PosixUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78)),
+            free,
+            500,
+        );
+        assert!(to_group, "CONTROL: the datagram sent to the group is read");
+        assert!(!to_host, "a datagram sent to the host's address is not");
     }
 }
