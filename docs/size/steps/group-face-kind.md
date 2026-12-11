@@ -318,10 +318,11 @@ the start of the step:
 
 | item | change | what goes | target |
 |---|---|---|---:|
-| O1 | one interface selector for both families: `iface_selector_v4`, `iface_selector_v6` and `pinned_by_holder` as one walk of the stated interface | two of the three selectors | -150 to -250 |
-| O2 | `open_group`'s own 886 B read against `_z_multicast_transport_create` and `_z_multicast_open_peer`: the transport made where it lies, the first JOIN owed by the step and not sent by the open | the by-value parts of the open | -400 to -800 |
+| O1 | one interface selector for both families: `iface_selector_v4` and `iface_selector_v6` as one reading of the literal and one walk of the stated interface (`iface_selector`), `pinned_by_holder` kept for an IPv6 literal and the scout's pinning | the two per-family selectors | -50 to -150 |
+| O2 | `open_group`'s own 886 B read against `_z_multicast_transport_create` and `_z_multicast_open_peer`: the stack's open hands the two halves apart (`GroupJoiner::join` and `SessionLinks::open_group` answer `GroupHalves`), so no half is put in its transport to be taken out (`SplitGroup::split_receive`, 347 B in `wz-runtime-posix`) and built again (`state.rs`'s `Ok(GroupHalves { transport, receive })`, 811 B) | `split_receive`, the `Option` of the receive half in each stack's transport, the open's rebuilding of the halves | -400 to -700 |
 
-O3, the receive half split only by a build with a read task, is withdrawn: the coop engine sends a
+The halves written into the group's row where they lie, with no value of them returned, are
+GK3's, which owns `GroupRow::place`. O3, the receive half split only by a build with a read task, is withdrawn: the coop engine sends a
 member's answer from inside the read (`TransportState::open_group`), so the halves are apart in
 every build that answers a member.
 
@@ -378,7 +379,7 @@ choreography is built once (section 8).
 |---|---|---|---|---:|
 | GKN-2 | section 6.2: R1, R2, R3 | the unrolled `let_go_every`, the second fragment arm, the inlined lifecycle copies | `face_rejoin`'s (`a_member_that_leaves_gives_its_buffers_back`, `a_member_past_the_fixed_rows_rejoins_in_a_grown_row`, `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once`), `group_step`'s and `multicast_dispatch`'s by name, a new one that every fixed and grown row is let go | 1,600 to 2,100 |
 | GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`, `an_empty_pair_of_either_span_is_passed_over`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 100 to 300 (measured 158) |
-| GKN-1 | section 6.2: O1, O2 | two interface selectors, the open's by-value parts | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 400 to 700 |
+| GKN-1 | section 6.2: O1, O2 | two interface selectors, `split_receive` and the open's rebuilding of the halves | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 400 to 700 |
 | GK4 | one owed answer: a member's query and Interest answered through the face's records, its owed answer the records' `owed_answer` | `RowReplies`, `StageReplies` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 500 to 1,200 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value | `build_answered_join`, `first_group_steps`, `GroupRow::place`'s by-value parts | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due` | 800 to 1,500 |
 | GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,000 to 3,000 |
