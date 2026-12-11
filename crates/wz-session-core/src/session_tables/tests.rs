@@ -13037,7 +13037,7 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
 fn stepped_by<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: own_key::NameAsk<'_>,
-) -> Result<own_key::KeyNamed, own_key::NameRefused> {
+) -> Result<own_key::KeyNamed, own_key::DeclareRefused> {
     let mut named = own_key::KeyNamed::default();
     tables.name_key(&ask, &mut named, |_| true).map(|()| named)
 }
@@ -13161,8 +13161,12 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     tables.entity_ids_from(None);
     let refused = stepped_by(&mut tables, ask(own, false, true));
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| refused.at),
-        Err(RefusedAt::Id)
+        refused.map(|_| ()).map_err(|refused| (
+            refused.at,
+            refused.gone.map(|gone| gone.map(|gone| gone.told))
+        )),
+        Err((RefusedAt::Id, [None, None, None, Some(false)])),
+        "its key's declaration answered gone, with nothing to retract"
     );
     assert!(
         tables.keyexprs().is_empty(),
@@ -13210,7 +13214,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         tables
             .give_back_named(&named, (None, None))
             .map(|gone| gone.map(|gone| gone.told)),
-        [None, None, Some(false)],
+        [None, None, None, Some(false)],
         "untold: it goes with nothing to retract"
     );
     assert!(tables.keyexprs().is_empty());
