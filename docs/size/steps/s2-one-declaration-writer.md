@@ -231,6 +231,14 @@ call, then over `declare`).
   other's `engine.rs` lines (six there, three in `direct.rs`).
 - **S3** (the put) reads the verdicts through the view; `judge_filters` is the one judgement it
   meets.
+- **perfdecl**, at its merge: `SessionTables::owe_every` is replaced there by
+  `owe_declared(row)` and `Replays::owe_every_face` by `owe_declared(declared)`; this lane's
+  callers of the first move to the second.
+- **rxcpu** (the receive's routes made at the declaration): the core marks the place of each
+  listener row written or retired (`SessionTables::mark_route_moved`, where
+  `subscriber_epoch` moves) and `SessionTables::reroute_moved(sides)` sets the routes of every
+  face's aliases. Whichever lands first puts the marks and the call; the other moves them into
+  `declare` and `undeclare` at its merge. Neither epoch counter changes.
 
 ## 6. Steps on the branch
 
