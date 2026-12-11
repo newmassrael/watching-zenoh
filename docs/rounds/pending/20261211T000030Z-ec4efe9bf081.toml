@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Bound the interface segments a flow keeps when it crosses two taps, close a gap's return, and run the trace replays as fleet actions.
+'''
+changes = '''
+- test(coop): Hear a group member again from its return after a gap.
+- build(formal): Write the transport chart's modules by a bx action.
+- build(formal): State the memory range of the formal judge's lane.
+- fix(capture): Let go of interfaces no held message names.
+- build(formal): Run the formal lane by its own tool install.
+- test(capture): Let go of the bytes the interface bound reads.
+'''
+verification = '''
+- 7 capture tests and 4 gap-return tests pass; wz-capture clippy and 14 static gates rc 0.
+'''
+carry = '''
+- The trace actions themselves have not run yet.
+'''
