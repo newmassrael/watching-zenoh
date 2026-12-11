@@ -54,7 +54,8 @@ checked file by file.
   word of a camel-case name; and the repository's name in any case and spelling. A text is read line
   by line, any other file (a library, an import library) in its maximal runs of the characters a
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
-  its imports and its strings alike. Only the package's own words are no finding: the names its
+  its imports and its strings alike; a PE image's code sections are not read, its instructions
+  being no text (`outside_code`). Only the package's own words are no finding: the names its
   maker gives it (its libraries, its header, its crate) and the licence it ships.
 * In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
   design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
@@ -439,16 +440,60 @@ def is_text(data: bytes) -> bool:
     return True
 
 
+#: The characteristics of a PE section that say it holds the machine's instructions
+#: (`IMAGE_SCN_CNT_CODE`, `IMAGE_SCN_MEM_EXECUTE`).
+PE_CODE_FLAGS = 0x00000020 | 0x20000000
+
+
+def pe_code_spans(data: bytes) -> list[tuple[int, int]]:
+    """Where the stored bytes of each code section (`PE_CODE_FLAGS`) of the PE image `data` lie in
+    the file, as (start, end); none for bytes that are no PE image (no `MZ` header pointing at the
+    PE signature, or a section table that runs past the file)."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return []
+    pe = int.from_bytes(data[0x3C:0x40], "little")
+    if data[pe:pe + 4] != b"PE\0\0":
+        return []
+    coff = pe + 4
+    count = int.from_bytes(data[coff + 2:coff + 4], "little")
+    table = coff + 20 + int.from_bytes(data[coff + 16:coff + 18], "little")
+    if table + 40 * count > len(data):
+        return []
+    spans = []
+    for i in range(count):
+        row = data[table + 40 * i:table + 40 * (i + 1)]
+        if int.from_bytes(row[36:40], "little") & PE_CODE_FLAGS:
+            start = int.from_bytes(row[20:24], "little")
+            spans.append((start, min(start + int.from_bytes(row[16:20], "little"), len(data))))
+    return spans
+
+
+def outside_code(data: bytes) -> bytes:
+    """`data` with the stored bytes of each code section of a PE image (`pe_code_spans`) made NUL:
+    the machine's instructions are no text, and a run of them that spells a name (x86's `ja` and
+    `cmp cl, [esp+0x24]` are `wz:L$$`) names nothing. Every other byte stays where it was: the headers,
+    the constants and strings, the import and export tables, the resources and the debug directory.
+    Bytes that are no PE image are returned as they are."""
+    spans = pe_code_spans(data)
+    if not spans:
+        return data
+    out = bytearray(data)
+    for start, end in spans:
+        out[start:end] = bytes(max(end - start, 0))
+    return bytes(out)
+
+
 def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, content: bool = True) -> list[str]:
     """The core's names in the shipped file named `what` (its path in the package): in that name,
     and, when `content` (not for a file whose words are its maker's own, as the licence it ships),
-    in its bytes, a text line by line and any other file in its token runs (`token_runs`). The
-    package's own words `own` apart; past `SHOWN` counted."""
+    in its bytes, a text line by line and any other file in its token runs (`token_runs`), a PE
+    image's less its code (`outside_code`). The package's own words `own` apart; past `SHOWN`
+    counted."""
     own = tuple(own)
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
-    units = data.decode("utf-8").splitlines() if is_text(data) else token_runs(data)
+    units = data.decode("utf-8").splitlines() if is_text(data) else token_runs(outside_code(data))
     found = [(name, unit) for unit in units for name in core_names(unit, own)]
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
@@ -952,6 +997,33 @@ def selftest() -> int:
            [len(core_name_findings(binary + extra, "bin/p.dll", ("pinned_pico",)))
             for extra in (b"\x00wz_open\x00", b"\x00wz_capi_pico.dll\x00", b"\x00by watching-zenoh\x00",
                           "WzCore".encode("utf-16-le"))] == [1, 1, 1, 1])
+    def pe_image(sections: list[tuple[bytes, int, bytes]]) -> bytes:
+        """A PE image of the sections (name, characteristics, stored bytes), with no optional header,
+        each section's bytes after the section table in order."""
+        head = bytearray(b"MZ" + b"\0" * 0x3E)
+        head[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        head += b"PE\0\0" + (0x014C).to_bytes(2, "little") + len(sections).to_bytes(2, "little") + b"\0" * 16
+        at = len(head) + 40 * len(sections)
+        rows, body = b"", b""
+        for name, flags, stored in sections:
+            rows += (name.ljust(8, b"\0") + b"\0" * 8 + len(stored).to_bytes(4, "little")
+                     + (at + len(body)).to_bytes(4, "little") + b"\0" * 12 + flags.to_bytes(4, "little"))
+            body += stored
+        return bytes(head) + rows + body
+
+    # x86's `ja +0x7a` and `cmp cl, [esp+0x24]`, whose bytes are `wz:L$$`.
+    spelled = b"\x90\x77\x7a\x3a\x4c\x24\x24\x90"
+    code, rdata = 0x60000020, 0x40000040
+    expect("a run of a PE image's code that spells the core's name is no finding",
+           core_name_findings(pe_image([(b".text", code, spelled), (b".rdata", rdata, b"\0z_open\0")]),
+                              "bin/p.dll") == []
+           and pe_code_spans(pe_image([(b".text", code, spelled)])) == [(0x40 + 24 + 40, 0x40 + 24 + 40 + 8)])
+    expect("the same bytes, and a name, in a PE image's constants are each a finding",
+           [len(core_name_findings(pe_image([(b".text", code, b"\x90" * 8), (b".rdata", rdata, stored)]),
+                                   "bin/p.dll")) for stored in (spelled, b"\0wz_open\0")] == [1, 1])
+    expect("bytes that are no PE image are read whole, and an image's other bytes stay where they were",
+           pe_code_spans(binary) == [] and outside_code(binary) == binary
+           and len(outside_code(pe_image([(b".text", code, spelled)]))) == len(pe_image([(b".text", code, spelled)])))
     expect("a file whose words are its maker's, as the licence it ships, is read for its name alone",
            core_name_findings(b"wz\n", "LICENSE", content=False) == []
            and len(core_name_findings(b"x\n", "wz-LICENSE", content=False)) == 1)
