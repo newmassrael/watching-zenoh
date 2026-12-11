@@ -1,0 +1,1183 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- the performance of main read after each landing, on every board,
+and what a landing made worse written under its name.
+
+    perf_landings.py [--board NAME]... [--since COMMIT] [--land | [--at COMMIT] [--write]]
+    perf_landings.py --boards
+    perf_landings.py --check
+    perf_landings.py --selftest
+
+The size of main's images is read after each landing (scripts/lib/size_landings.py); this is the same
+reading for what a landing costs in time, rate, CPU, memory and instructions. No landing waits for it
+and none is refused by it: main is read after it has moved, and each landing that made a figure worse
+is a row of what is owed (deploy/perf_landings.json).
+
+## The boards
+
+A board is one measurement of the tree (BOARDS): the bx command that makes it, what its run leaves,
+read into rows, and the files that are its instrument. Each row is a figure of a cell, in one of two
+kinds:
+
+- a COUNT (instructions per operation, read by callgrind): deterministic, one run reads it. Two counts
+  differ when they differ by more than scripts/host-bench/opcount_agree.py's tolerance, and only
+  counts of one instrument (the tools a count depends on besides the tree, as each run records them)
+  are compared: a reading of another instrument is no reading of the same thing.
+- a COST RATIO of a sampled figure (a time, a rate, CPU or resident memory), wz's over the reference
+  measured in the same run (zenoh-pico, the other engine), with its 95% bootstrap interval: below 1 is
+  wz ahead. The reference is the run's own control, so what the machine did to the run is in both
+  arms and out of the ratio. Two ratios differ only when their intervals do not meet: worse when the
+  later interval lies wholly above the earlier one. Anything else is no difference, never a retry.
+
+A board whose run cannot yet be made by bx says why (its gap) and is not read.
+
+## What is read
+
+The landings are main's first parents. A board reads a landing that changed something the measured
+build is made from (BUILT_FROM) or the board's instrument. A landing that changed the instrument begins
+the board anew: the rows are read against its reading from then on, and nothing across it is compared.
+Only the newest landing is measured, against the board's last reading; where a row is worse, the
+landings between are halved, the half that is worse halved again, until each worsening is one
+landing's. A span whose halves are each no difference, or with a landing between that could not be
+measured, is written with `since`, unnamed. Every reading is kept by tree and board, so no tree is
+measured twice.
+
+## What is owed
+
+A row holds a figure from `before` to `after` of one board's row: for a count the two counts, for a
+ratio the upper end of the earlier interval and the lower end of the later one, the part the two
+readings prove. The rows of a figure are a stack over the best it was read at: a landing that makes it
+worse puts its part on the stack, a reading proven better (its upper end, or its count) takes off the
+top, whichever landing it is. A row a person accepted (`accepted`, the reason) keeps its part out of what
+is owed. A repetition wz lost (a defect, not noise) is a row with `lost`, gone when a reading measures
+the cell again.
+
+## The sheriff
+
+`--land` commits the register alone and lands it as an item (scripts/land.sh) when a row changes, and
+waits for the item's end. What was read last is `landings.jsonl` beside the readings
+(`$WZ_PERF_RECEIPTS`). `--write` writes the register in the checkout for a session to commit; with neither,
+a run says what it would write and keeps nothing. `--at` reads main at COMMIT. The first run reads the
+newest landing against main before it; `--since` reads from the landing that brought COMMIT. A commit is
+measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
+`bx --command`; `$WZ_PERF_HOST` names the machine of the sampled boards (with its reason in
+`$BX_HOST_REASON`), and bx chooses otherwise.
+
+Exit status: 0 read, or nothing to read; 1 the queue returned the item; 2 the checkout or the register
+cannot be used; 3 a board's newest landing could not be measured.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host-bench"))
+
+import opcount_agree  # noqa: E402
+import perf_matrix as pm  # noqa: E402
+import red_life  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+REGISTER = "deploy/perf_landings.json"
+SCHEMA = "wz-perf-landings/1"
+RECEIPT_SCHEMA = "wz-perf-landing-reading/1"
+JOURNAL = "landings.jsonl"
+#: What a measured build is made from: the sources, the pins, the declared features and the scripts
+#: that build it. A path that ends in `/` is everything under it.
+BUILT_FROM = (
+    "crates/", "out/", "vendor/", "third-party/", "configs/", ".cargo/", "rust-toolchain.toml",
+    "deploy/wz-config.toml", "scripts/lib/capability_cost_gate.py", "scripts/lib/build_normalization.py",
+    "scripts/lib/wz_config.py",
+)
+#: How many landings a run looks back over.
+DEPTH = 400
+COUNT, RATIO = "count", "ratio"
+LOST = "wz-lost"
+WORSE, BETTER, SAME, UNKNOWN = "worse", "better", "same", "unknown"
+EXIT_OK, EXIT_RETURNED, EXIT_USAGE, EXIT_UNREAD = 0, 1, 2, 3
+LAND_SUBJECT = "chore(perf): Write what main's landings owe in time and Ir"
+OWED_KEYS = {"board": str, "row": str, "landing": str, "subject": str, "date": str}
+OWED_OPTIONAL = {"before": (int, float), "after": (int, float), "lost": str, "since": str, "instrument": str,
+                 "accepted": str, "owner": str}
+
+
+class Unread(Exception):
+    """A commit's board could not be measured, or a row is not in its reading."""
+
+
+@dataclass(frozen=True)
+class Row:
+    """One figure of a reading: a count (`lo`, `point` and `hi` the count) or a cost ratio with its
+    interval, or a state with no figure (`why`)."""
+
+    state: str
+    point: float = 0.0
+    lo: float = 0.0
+    hi: float = 0.0
+    why: str = ""
+
+    def figure(self) -> bool:
+        return self.state in (COUNT, RATIO)
+
+    def doc(self) -> dict:
+        return {"state": self.state, "point": self.point, "lo": self.lo, "hi": self.hi, "why": self.why}
+
+
+def row_of(doc: dict) -> Row:
+    return Row(doc["state"], float(doc["point"]), float(doc["lo"]), float(doc["hi"]), doc.get("why", ""))
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What one run of a board read at one commit: its rows, the instrument it read them with, and the run."""
+
+    board: str
+    commit: str
+    instrument: str
+    rows: dict[str, Row]
+    run: str = ""
+
+    def doc(self) -> dict:
+        return {"schema": RECEIPT_SCHEMA, "board": self.board, "commit": self.commit, "instrument": self.instrument,
+                "run": self.run, "rows": {k: r.doc() for k, r in sorted(self.rows.items())}}
+
+
+def reading_of(doc: dict) -> Reading:
+    if doc.get("schema") != RECEIPT_SCHEMA:
+        raise Unread(f"a kept reading is not of schema {RECEIPT_SCHEMA}")
+    return Reading(doc["board"], doc["commit"], doc["instrument"],
+                   {k: row_of(v) for k, v in doc["rows"].items()}, doc.get("run", ""))
+
+
+#: Reads a board's run: (its log, the directory its files were brought back to, the commit) to a reading's
+#: instrument and rows.
+Reader = Callable[[str, Path, str], "tuple[str, dict[str, Row]]"]
+
+
+@dataclass(frozen=True)
+class Board:
+    """One measurement of the tree: `command` of bx.toml makes it, `read` reads what its run leaves,
+    `instrument` are the files whose change begins the board anew, `sampled` whether its run takes the
+    measurement machine, `artifacts` what its run leaves that bx brings back (bx RFC 0008 4.7), and `gap`, when
+    set, what bx cannot yet do that the run needs."""
+
+    name: str
+    kind: str
+    command: str
+    read: Reader
+    instrument: tuple[str, ...]
+    sampled: bool
+    artifacts: tuple[str, ...] = ()
+    timeout: str = "4h"
+    gap: str = ""
+
+
+def digest(fields: dict[str, object]) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# -- the readers ---------------------------------------------------------------------------------------------
+
+
+def read_opcount(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """pico-opcount: the run's record.txt and per-op.tsv, which bx brings back under
+    target/pico-compare/opcount-last/<host>/ with the rest of the run's files; the one of `commit`. A row is arm W's instructions per
+    operation of an operation and a role (`<op>/<role>`), and arm P's beside it as `ref/<op>/<role>`, so a
+    move of the reference is seen apart. The instrument is what opcount_agree.py names a count's
+    instrument and its settings, less the tree and wz's engine, which the tree decides."""
+    runs = []
+    for record in sorted((files / "target/pico-compare/opcount-last").glob("*/record.txt")):
+        run = opcount_agree.read_run(record.parent)
+        if run.record.get("tree") == commit:
+            runs.append(run)
+    if len(runs) != 1:
+        raise Unread(f"{len(runs)} opcount run(s) of {commit[:12]} under target/pico-compare/opcount-last")
+    run = runs[0]
+    said = {key: value for key, value in run.record.items()
+            if (key in opcount_agree.INSTRUMENT or key in opcount_agree.SETTINGS
+                or key.startswith(opcount_agree.SETTING_PREFIXES)) and key not in ("tree", "wz", "rustc")}
+    rows: dict[str, Row] = {}
+    for (op, role, arm, figure), value in run.cells.items():
+        if figure != "per":
+            continue
+        key = f"{op}/{role}" if arm == "W" else f"ref/{op}/{role}"
+        rows[key] = Row(COUNT, value, value, value)
+    return digest(said), rows
+
+
+def read_perf_reading(platform: str) -> Reader:
+    """A board of the pico ABI performance matrix: the reading line its gate printed in the run's log
+    (perf_matrix.py, `perf-gate reading: `), of `platform`, of the commit, of a tree without changes. Each
+    row is the matrix's row, its cost ratio of W over P with its interval, or the state it was read in. The
+    instrument is the build arm W was measured as: the platform, the engine, the standard library and the
+    preset."""
+
+    def read(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+        try:
+            doc = pm.reading_of_log(log.splitlines())
+            found = pm.readings_of(doc)
+        except pm.Refused as why:
+            raise Unread(str(why)) from None
+        run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+        if doc.get("platform") != platform:
+            raise Unread(f"the reading is of the platform {doc.get('platform')}, and the board's is {platform}")
+        if run.get("tree") != commit or run.get("tree_dirty") is not False:
+            raise Unread(f"the reading is of the tree {run.get('tree')} (changes: {run.get('tree_dirty')}), "
+                         f"not of {commit}")
+        rows = {key: (Row(RATIO, r.point, r.lo, r.hi) if r.state == "ratio" else Row(r.state, why=r.why))
+                for key, r in found.items()}
+        return digest({k: doc.get(k) for k in ("platform", "engine", "stdlib", "preset")}), rows
+
+    return read
+
+
+#: The files of the pico ABI performance matrix's instrument: the program, its runners and the gate.
+PERF_MATRIX_INSTRUMENT = (
+    "scripts/host-bench/perf_probe.c", "scripts/host-bench/perf_matrix.py", "scripts/host-bench/cpu_layout.py",
+    "scripts/host-bench/windows/", "scripts/pico-compare.sh", "scripts/lib/kit_compare.py",
+    "scripts/lib/sequential_rates.py",
+)
+WINDOWS_GAP = ("bx places no run of this repository on Windows yet: the Windows machine is no host of bx's registry "
+               "(bx debt 272), and a command of platform windows needs bx.toml in the form of platform tables (bx RFC "
+               "0002 section 7), where it is in the short form of one Linux platform")
+
+BOARDS: dict[str, Board] = {board.name: board for board in (
+    Board("pico-ir", COUNT, "pico-opcount", read_opcount,
+          ("scripts/host-bench/op_probe.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_stages.py",
+           "scripts/host-bench/op_stages.tsv", "scripts/host-bench/opcount_agree.py", "scripts/pico-compare.sh"),
+          sampled=False, artifacts=("target/pico-compare/opcount-last", "target/pico-compare/last/opprofile")),
+    Board("pico-linux", RATIO, "pico-perf", read_perf_reading("linux"), PERF_MATRIX_INSTRUMENT, sampled=True,
+          artifacts=("target/pico-compare/last/perf",)),
+    Board("pico-windows-x64", RATIO, "pico-perf-windows-x64", read_perf_reading("windows-x64"),
+          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
+    Board("pico-windows-x86", RATIO, "pico-perf-windows-x86", read_perf_reading("windows-x86"),
+          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
+)}
+
+
+# -- comparing -----------------------------------------------------------------------------------------------
+
+
+def moved(before: Row, after: Row) -> str:
+    """Whether a row is worse, better or the same from one reading to the next, or cannot be said (UNKNOWN).
+    Counts by the tolerance of opcount_agree.py, ratios by intervals that do not meet, and a repetition wz
+    lost is worse than any figure."""
+    if before.figure() and after.state == LOST:
+        return WORSE
+    if before.state == LOST and after.figure():
+        return BETTER
+    if before.state != after.state or not before.figure():
+        return UNKNOWN
+    if before.state == COUNT:
+        if opcount_agree.within(before.point, after.point, opcount_agree.REL, opcount_agree.ABS):
+            return SAME
+        return WORSE if after.point > before.point else BETTER
+    if after.lo > before.hi:
+        return WORSE
+    if after.hi < before.lo:
+        return BETTER
+    return SAME
+
+
+class Step(NamedTuple):
+    """A stretch of the landings, from one commit to another, with the row read at both."""
+
+    start: str
+    end: str
+    before: Row
+    after: Row
+    whole: bool
+    worse: bool
+
+
+def stretches(points: list[str], before: Row, after: Row, read: Callable[[str], Row]) -> Iterator[Step]:
+    """The stretches of `points` (a commit and the landings after it, oldest first) that make up the way from
+    `before`, read at the first, to `after`, read at the last, in order. A stretch that is worse is halved
+    until it is one landing's; one whose halves are each no worse, or with a landing inside that could not
+    be read, is worse as a whole and not one landing's (`whole` false)."""
+    worse = moved(before, after) == WORSE
+    if len(points) == 2 or not worse:
+        yield Step(points[0], points[-1], before, after, True, worse)
+        return
+    mid = len(points) // 2
+    try:
+        between = read(points[mid])
+    except Unread as why:
+        print(f"perf-landings: {points[mid][:12]} could not be read: {why}")
+        yield Step(points[0], points[-1], before, after, False, True)
+        return
+    halves = [*stretches(points[:mid + 1], before, between, read), *stretches(points[mid:], between, after, read)]
+    if not any(step.worse for step in halves):
+        yield Step(points[0], points[-1], before, after, False, True)
+        return
+    yield from halves
+
+
+# -- what is owed --------------------------------------------------------------------------------------------
+
+
+def level_of(row: Row) -> float:
+    """What a reading proves a figure is at most: a count itself, a ratio the upper end of its interval."""
+    return row.hi
+
+
+def settled(owed: list[dict], board: str, key: str, row: Row, instrument: str) -> list[dict]:
+    """The rows once a figure is read as `row`: the part above what it proves is gone, and a lost repetition is
+    gone once the cell is measured. Rows of another instrument are not touched."""
+    out = []
+    for got in owed:
+        if got["board"] == board and got["row"] == key and got.get("instrument") == instrument:
+            if "lost" in got:
+                if row.figure():
+                    continue
+            elif row.figure() and got["after"] > level_of(row):
+                if got["before"] >= level_of(row):
+                    continue
+                got = {**got, "after": level_of(row)}
+        out.append(got)
+    return out
+
+
+def owed_after(owed: list[dict], board: str, key: str, instrument: str, steps: list[Step],
+               row_for: Callable[[Step], dict]) -> list[dict]:
+    """The rows after the stretches of one figure's way, first to last. A row made anew for a landing that had
+    one keeps what a person wrote in it."""
+    said = {got["landing"]: {k: got[k] for k in ("owner", "accepted") if k in got}
+            for got in owed if got["board"] == board and got["row"] == key}
+    out = settled(owed, board, key, steps[0].before, instrument)
+    for step in steps:
+        out = settled(out, board, key, step.after, instrument)
+        if step.worse:
+            made = row_for(step)
+            out.append({**made, **said.get(made["landing"], {})})
+    return sorted(out, key=owed_order)
+
+
+def owed_order(got: dict) -> tuple:
+    """A figure's rows from the bottom of its stack up; a lost repetition, which has no figure, below them."""
+    return (got["board"], got["row"], got.get("before", -math.inf), got["landing"])
+
+
+def made_row(board: str, key: str, instrument: str, step: Step, subject: str, today: dt.date) -> dict:
+    got = {"board": board, "row": key, "landing": step.end, "subject": subject, "date": today.isoformat(),
+           "instrument": instrument}
+    if step.after.state == LOST:
+        got["lost"] = step.after.why
+    elif step.before.state == COUNT:
+        got.update(before=step.before.point, after=step.after.point)
+    else:
+        got.update(before=step.before.hi, after=step.after.lo)
+    if not step.whole:
+        got["since"] = step.start
+    return got
+
+
+ABOUT = ("What main's landings owe in performance, written by scripts/lib/perf_landings.py after each landing and "
+         "never by hand but for `accepted` and `owner`: each row a figure of one board (a count of instructions, "
+         "or a cost ratio of a time, a rate, CPU or memory against the reference of the same run) that the landing "
+         "named made worse, from `before` to `after`, the part the two readings prove; `since` when the worsening "
+         "could not be given to one landing, `lost` when wz lost a repetition of the cell. A later reading proven "
+         "better takes the part off the top. docs/pico-perf-matrix.md section 7.")
+
+
+def render(owed: list[dict]) -> str:
+    return json.dumps({"about": ABOUT, "schema": SCHEMA, "owed": sorted(owed, key=owed_order)},
+                      indent=2, ensure_ascii=False) + "\n"
+
+
+def parse_register(text: str, table: dict[str, Board] | None = None) -> tuple[list[dict] | None, list[str]]:
+    """The owed rows of the register, and what is wrong with it."""
+    try:
+        doc = json.loads(text)
+    except ValueError as why:
+        return None, [f"not JSON: {why}"]
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA or not isinstance(doc.get("owed"), list):
+        return None, [f"not a register of schema {SCHEMA} with a list of owed rows"]
+    found: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for at, got in enumerate(doc["owed"]):
+        where = f"owed[{at}]"
+        if not isinstance(got, dict):
+            found.append(f"{where}: not an object")
+            continue
+        for name, kind in OWED_KEYS.items():
+            if not isinstance(got.get(name), kind) or not got.get(name):
+                found.append(f"{where}: no {name}")
+        for name in got:
+            if name not in OWED_KEYS and name not in OWED_OPTIONAL:
+                found.append(f"{where}: {name} is no field of a row")
+            elif name in OWED_OPTIONAL and (not isinstance(got[name], OWED_OPTIONAL[name])
+                                           or isinstance(got[name], bool)):
+                found.append(f"{where}: {name} is not of its type")
+        if found and found[-1].startswith(where):
+            continue
+        if got["board"] not in (BOARDS if table is None else table):
+            found.append(f"{where}: no board {got['board']}")
+        if ("lost" in got) == ("before" in got or "after" in got) or ("before" in got) != ("after" in got):
+            found.append(f"{where}: a row holds either a figure from before to after or a lost repetition")
+        elif "before" in got and not got["after"] > got["before"]:
+            found.append(f"{where}: after ({got['after']}) is not above before ({got['before']})")
+        if "accepted" in got and not got["accepted"].strip():
+            found.append(f"{where}: accepted gives no reason")
+        mark = (got["board"], got["row"], got["landing"])
+        if mark in seen:
+            found.append(f"{where}: {'/'.join(mark)} twice")
+        seen.add(mark)
+    if not found and render(doc["owed"]) != text:
+        found.append("not written as perf_landings.py writes it (sorted rows, the about, indent 2)")
+    return (doc["owed"] if not found else None), found
+
+
+def owed_line(got: dict) -> str:
+    what = (f"lost a repetition ({got['lost']})" if "lost" in got
+            else f"{got['before']:g} -> {got['after']:g}")
+    span = f" since {got['since'][:12]}" if "since" in got else ""
+    return f"{got['board']} {got['row']}: {what} at {got['landing'][:12]}{span} ({got['subject']})"
+
+
+# -- the landings --------------------------------------------------------------------------------------------
+
+
+git = red_life.git
+
+
+def touches(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path.startswith(p) if p.endswith("/") else path == p for p in prefixes)
+
+
+def changed(root: Path, commit: str) -> list[str]:
+    return git(root, "diff", "--name-only", f"{commit}^1", commit).splitlines()
+
+
+def landing_of(root: Path, chain: list[str], commit: str) -> str:
+    """The landing of `chain` (newest first) that brought `commit`; ValueError when none did."""
+    sha = git(root, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+    brought = None
+    for landing in chain:
+        if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", sha, landing],
+                          check=False).returncode != 0:
+            break
+        brought = landing
+    if brought is None:
+        raise ValueError(f"main holds no {commit}")
+    return brought
+
+
+def subject_of(root: Path, landing: str, paths: tuple[str, ...]) -> str:
+    """What a landing says it did: the newest of its commits that changed what the board reads."""
+    said = git(root, "log", "--no-merges", "-1", "--format=%s", f"{landing}^1..{landing}", "--", *paths).strip()
+    return said or git(root, "log", "-1", "--format=%s", landing).strip()
+
+
+# -- the reading ---------------------------------------------------------------------------------------------
+
+
+def receipts() -> Path:
+    return Path(os.environ.get("WZ_PERF_RECEIPTS") or Path.home() / ".cache/watching-zenoh/perf-receipts")
+
+
+def base_worktree(root: Path) -> Path:
+    if os.environ.get("WZ_PERF_BASE_WT"):
+        return Path(os.environ["WZ_PERF_BASE_WT"])
+    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    return common.parent / ".claude/worktrees/perf-base"
+
+
+def bx_argv(board: Board) -> list[str]:
+    host = os.environ.get("WZ_PERF_HOST", "") if board.sampled else ""
+    brought = [word for path in board.artifacts for word in ("--artifact", path)]
+    return ["bx", "--timeout", board.timeout, *(["--host", host] if host else []), *brought, "--command", board.command]
+
+
+#: Measures a board at a commit.
+Measure = Callable[[Board, str], Reading]
+
+
+def log_of_run(said: str) -> Path | None:
+    """The full log a bx run names (`full log: <path>`), the last it names."""
+    found = re.findall(r"full log: (\S+)", said)
+    return Path(found[-1]) if found else None
+
+
+def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Reading:
+    """A board's run of `commit` (tree `tree`), whose bx log is `log`, kept under the store: its log, the files bx
+    brought back for it (`<log>.artifacts`, bx RFC 0008 4.7) under `<tree>/<board>.files`, and its reading, so
+    what the run left is read on this machine after its run directory on the machine that ran it is gone."""
+    if not log.is_file():
+        raise Unread(f"{board.name} at {commit[:12]}: the run's log {log} is not on this machine")
+    files = store / tree / f"{board.name}.files"
+    if files.exists():
+        shutil.rmtree(files)
+    files.mkdir(parents=True)
+    shutil.copy2(log, files / "run.log")
+    brought = Path(f"{log}.artifacts")
+    if brought.is_dir():
+        shutil.copytree(brought, files, dirs_exist_ok=True)
+    instrument, rows = board.read(log.read_text(encoding="utf-8", errors="replace"), files, commit)
+    if not rows:
+        raise Unread(f"{board.name} at {commit[:12]} read no row from {log}")
+    got = Reading(board.name, commit, instrument, rows, str(log))
+    (store / tree / f"{board.name}.json").write_text(json.dumps(got.doc(), indent=1) + "\n", encoding="utf-8")
+    return got
+
+
+def measure(root: Path, store: Path) -> Measure:
+    """A board's reading of a commit: the one kept for the commit's tree, or the run of its command in the base
+    worktree moved to the commit, under that worktree's lock, kept by tree (`kept_run`)."""
+
+    def read(board: Board, commit: str) -> Reading:
+        if board.gap:
+            raise Unread(f"{board.name} is not read: {board.gap}")
+        tree = git(root, "rev-parse", f"{commit}^{{tree}}").strip()
+        kept = store / tree / f"{board.name}.json"
+        if kept.is_file():
+            return reading_of(json.loads(kept.read_text(encoding="utf-8")))
+        wt = base_worktree(root)
+        if not wt.is_dir():
+            raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
+        store.mkdir(parents=True, exist_ok=True)
+        with (store / f"base.{wt.name}.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            git(wt, "checkout", "-q", "--detach", commit)
+            subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
+            done = subprocess.run(bx_argv(board), cwd=wt, check=False, capture_output=True, text=True,
+                                  env={**os.environ, "BX_CLASS": "background"})
+        log = log_of_run(done.stdout + done.stderr)
+        if log is None:
+            raise Unread(f"{board.name} at {commit[:12]}: bx named no log (exit {done.returncode}): "
+                         f"{(done.stdout + done.stderr).strip()[-300:]!r}")
+        return kept_run(store, board, commit, tree, log)
+
+    return read
+
+
+# -- the sheriff ---------------------------------------------------------------------------------------------
+
+
+def last_read(journal: Path, board: str, chain: list[str]) -> tuple[str | None, set[str]]:
+    """The last landing of `chain` the journal read for a board, and those it could not measure after it."""
+    base: str | None = None
+    unread: set[str] = set()
+    for line in (journal.read_text(encoding="utf-8").splitlines() if journal.is_file() else []):
+        entry = json.loads(line)
+        if entry.get("board") != board or entry["commit"] not in chain:
+            continue
+        if "unread" in entry:
+            unread.add(entry["commit"])
+        else:
+            base, unread = entry["commit"], set()
+    return base, unread
+
+
+def keep(journal: Path, entry: dict) -> None:
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    with journal.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+class Read(NamedTuple):
+    """What one board's reading made of the rows, and what to keep in the journal."""
+
+    owed: list[dict]
+    entry: dict | None
+    rc: int
+
+
+def read_board(root: Path, board: Board, chain: list[str], journal: Path, read: Measure, owed: list[dict],
+               today: dt.date, since: str | None) -> Read:
+    """One board over the landings since its last reading (module doc)."""
+    reaches = BUILT_FROM + board.instrument
+    base, unread = last_read(journal, board.name, chain)
+    if since is not None:
+        base = git(root, "rev-parse", f"{landing_of(root, chain, since)}^1").strip()
+    if base is not None and base in chain:
+        landings = [c for c in reversed(chain[:chain.index(base)]) if any(touches(p, reaches) for p in changed(root, c))]
+    elif base is not None:
+        print(f"perf-landings: {board.name}: {base[:12]} lies more than {DEPTH} landings back", file=sys.stderr)
+        return Read(owed, None, EXIT_USAGE)
+    else:
+        newest = next((c for c in chain[:-1] if any(touches(p, reaches) for p in changed(root, c))), None)
+        landings = [newest] if newest is not None else []
+        base = git(root, "rev-parse", f"{newest}^1").strip() if newest is not None else None
+    if not landings or base is None:
+        print(f"perf-landings: {board.name}: no landing since the last reading changed what it reads")
+        return Read(owed, None, EXIT_OK)
+    tip = landings[-1]
+    if tip in unread:
+        print(f"perf-landings: {board.name}: {tip[:12]} could not be measured before, and nothing landed on it since")
+        return Read(owed, None, EXIT_OK)
+    anew = [c for c in landings if any(touches(p, board.instrument) for p in changed(root, c))]
+    if anew:
+        # A landing that changed the instrument begins the board anew: nothing across it is compared.
+        print(f"perf-landings: {board.name}: {anew[-1][:12]} changed the instrument; read from it anew")
+        base, landings = anew[-1], landings[landings.index(anew[-1]) + 1:]
+        if not landings:
+            try:
+                got = read(board, base)
+            except Unread as why:
+                return Read(owed, {"board": board.name, "commit": base, "unread": str(why)}, EXIT_UNREAD)
+            return Read(owed, {"board": board.name, "commit": base, "instrument": got.instrument}, EXIT_OK)
+        tip = landings[-1]
+    try:
+        after = read(board, tip)
+        before = read(board, base)
+    except Unread as why:
+        print(f"perf-landings: {board.name}: {tip[:12]} against {base[:12]} could not be measured: {why}",
+              file=sys.stderr)
+        return Read(owed, {"board": board.name, "commit": tip, "unread": str(why)}, EXIT_UNREAD)
+    if after.instrument != before.instrument:
+        print(f"perf-landings: {board.name}: {tip[:12]} was read with another instrument than {base[:12]} "
+              f"({after.instrument} against {before.instrument}); read from it anew")
+        return Read(owed, {"board": board.name, "commit": tip, "instrument": after.instrument}, EXIT_OK)
+    points = [base, *landings]
+
+    def row_at(key: str) -> Callable[[str], Row]:
+        def at(commit: str) -> Row:
+            got = read(board, commit)
+            if got.instrument != after.instrument or key not in got.rows:
+                raise Unread(f"{key} is not in a reading of the same instrument")
+            return got.rows[key]
+        return at
+
+    worse = 0
+    for key in sorted(set(before.rows) & set(after.rows)):
+        steps = list(stretches(points, before.rows[key], after.rows[key], row_at(key)))
+        owed = owed_after(owed, board.name, key, after.instrument, steps,
+                          lambda step: made_row(board.name, key, after.instrument, step,
+                                                subject_of(root, step.end, reaches), today))
+        worse += sum(step.worse for step in steps)
+    print(f"perf-landings: {board.name}: {base[:12]} to {tip[:12]}, {len(landings)} landing(s), "
+          f"{len(set(before.rows) & set(after.rows))} row(s) read at both, {worse} worse")
+    return Read(owed, {"board": board.name, "commit": tip, "instrument": after.instrument}, EXIT_OK)
+
+
+def land_message(before: list[dict], after: list[dict]) -> str:
+    """The message of the sheriff's item: the rows it adds and the rows that went, a function of the change."""
+    def marks(rows: list[dict]) -> set[tuple[str, str, str]]:
+        return {(r["board"], r["row"], r["landing"]) for r in rows}
+
+    added, gone = marks(after) - marks(before), marks(before) - marks(after)
+    bullets = []
+    if added:
+        landings = sorted({landing[:10] for _, _, landing in added})
+        more = f" and {len(landings) - 3} more" if len(landings) > 3 else ""
+        bullets.append(f"- {len(added)} row(s) worse at {', '.join(landings[:3])}{more}")
+    if gone:
+        bullets.append(f"- {len(gone)} row(s) read better again")
+    return LAND_SUBJECT + "\n\n" + "\n".join(bullets or ["- the rows as read again"]) + "\n"
+
+
+def land_register(root: Path, text: str, message: str, submit: Callable[[Path, str], int]) -> tuple[int, str]:
+    """The register written as `text`, committed alone on a branch named for the commit it is read at, and
+    submitted, when it differs from the checkout's. The checkout must be clean."""
+    path = root / REGISTER
+    if git(root, "status", "--porcelain").strip():
+        return EXIT_USAGE, "the checkout is not clean, so its change would not be the sheriff's alone"
+    if (path.read_text(encoding="utf-8") if path.is_file() else "") == text:
+        return EXIT_OK, "no row changes: nothing to land"
+    base = git(root, "rev-parse", "HEAD").strip()
+    git(root, "switch", "-q", "-C", f"perf-sheriff-{base[:12]}")
+    path.write_text(text, encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="perf-sheriff-") as scratch:
+        msg = Path(scratch) / "message"
+        msg.write_text(message, encoding="utf-8")
+        git(root, "commit", "-q", "-F", str(msg), "--", REGISTER)
+    rc = submit(root, git(root, "rev-parse", "HEAD").strip())
+    return rc, f"submitted the rows read at {base[:12]} to the landing queue (land.sh exit {rc})"
+
+
+def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: list[str] | None = None,
+            since: str | None = None, at: str = "HEAD", write: bool = False,
+            submit: Callable[[Path, str], int] | None = None, table: dict[str, Board] | None = None) -> int:
+    """One run (module doc) on the checkout `root`, of main at `at`, over `boards` (all when None): the rows
+    landed by `submit`, or written in the checkout (`write`), or said."""
+    path = root / REGISTER
+    text = path.read_text(encoding="utf-8")
+    was, found = parse_register(text, BOARDS if table is None else table)
+    if was is None:
+        print(f"perf-landings: {REGISTER} does not read: {'; '.join(found)}", file=sys.stderr)
+        return EXIT_USAGE
+    chain = git(root, "rev-list", "--first-parent", f"--max-count={DEPTH}", at).split()
+    owed, entries, rc = list(was), [], EXIT_OK
+    table = BOARDS if table is None else table
+    for name in boards or list(table):
+        board = table[name]
+        if board.gap:
+            print(f"perf-landings: {name}: not read: {board.gap}")
+            continue
+        got = read_board(root, board, chain, journal, read, owed, today, since)
+        owed = got.owed
+        rc = max(rc, got.rc)
+        if got.entry is not None:
+            entries.append(got.entry)
+    for row in owed:
+        if row not in was and "accepted" not in row:
+            print(f"perf-landings: OWED {owed_line(row)}")
+    if submit is None and not write:
+        print("perf-landings: read alone (--land lands the rows, --write writes them)")
+        return rc
+    after = render(owed)
+    if after != text and submit is None:
+        path.write_text(after, encoding="utf-8")
+        print(f"perf-landings: {REGISTER} written")
+    elif after != text:
+        landed, why = land_register(root, after, land_message(was, owed), submit)
+        print(f"perf-landings: {why}")
+        if landed != 0:
+            return landed if landed == EXIT_USAGE else EXIT_RETURNED
+    for entry in entries:
+        keep(journal, entry)
+    return rc
+
+
+def bx_commands(text: str) -> set[str]:
+    return set(re.findall(r"^\[commands\.([A-Za-z0-9_-]+)\]\s*$", text, re.M))
+
+
+def check(root: Path) -> list[str]:
+    """The committed register reads, every board's command is declared in bx.toml unless the board names its
+    gap, and every instrument file of a board is in the tree."""
+    _, found = parse_register((root / REGISTER).read_text(encoding="utf-8"))
+    declared = bx_commands((root / "bx.toml").read_text(encoding="utf-8"))
+    for board in BOARDS.values():
+        if not board.gap and board.command not in declared:
+            found.append(f"{board.name}: bx.toml declares no command {board.command}")
+        for path in board.instrument:
+            if not (root / path).exists():
+                found.append(f"{board.name}: its instrument {path} is not in the tree")
+    return found
+
+
+# -- selftest ------------------------------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    failures: list[str] = []
+    arms = 0
+
+    def expect(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal arms
+        arms += 1
+        if not ok:
+            failures.append(name)
+            print(f"  perf-landings selftest: FAIL {name}: {detail}", file=sys.stderr)
+
+    def count(value: float) -> Row:
+        return Row(COUNT, value, value, value)
+
+    def ratio(lo: float, hi: float) -> Row:
+        return Row(RATIO, (lo + hi) / 2, lo, hi)
+
+    # Comparing two readings of a row.
+    expect("two counts within the tolerance are the same", moved(count(10_000), count(10_009)) == SAME)
+    expect("a count past the tolerance is worse", moved(count(10_000), count(10_011)) == WORSE)
+    expect("a count past it the other way is better", moved(count(10_000), count(9_989)) == BETTER)
+    expect("a small count is held to half an instruction", moved(count(165), count(165.4)) == SAME
+           and moved(count(165), count(165.6)) == WORSE)
+    expect("ratios whose intervals meet are the same", moved(ratio(0.9, 1.1), ratio(1.05, 1.3)) == SAME)
+    expect("a ratio wholly above the earlier interval is worse", moved(ratio(0.9, 1.1), ratio(1.11, 1.3)) == WORSE)
+    expect("a ratio wholly below it is better", moved(ratio(0.9, 1.1), ratio(0.7, 0.89)) == BETTER)
+    expect("a repetition wz lost is worse than a figure", moved(ratio(0.9, 1.1), Row(LOST, why="r2")) == WORSE)
+    expect("a figure again after a lost repetition is better", moved(Row(LOST, why="r2"), ratio(2, 3)) == BETTER)
+    expect("a figure of another kind, or none, cannot be compared",
+           moved(count(1), ratio(1, 2)) == UNKNOWN and moved(Row("too-few"), ratio(1, 2)) == UNKNOWN
+           and moved(ratio(1, 2), Row("reference-lost")) == UNKNOWN)
+
+    # Halving a worsening into one landing's.
+    def walked(rows: list[Row | None]) -> tuple[list[tuple], list[str]]:
+        points = [f"p{at}" for at in range(len(rows))]
+        asked: list[str] = []
+
+        def at(point: str) -> Row:
+            asked.append(point)
+            got = rows[points.index(point)]
+            if got is None:
+                raise Unread("no build")
+            return got
+
+        steps = list(stretches(points, rows[0], rows[-1], at))  # type: ignore[arg-type]
+        return [(s.start, s.end, s.whole, s.worse) for s in steps], asked
+
+    flat = walked([count(100), count(500), count(101), count(100)])
+    expect("a count no worse at the newest landing is looked into no further",
+           flat == ([("p0", "p3", True, False)], []), flat)
+    one = walked([count(100), count(100), count(100), count(150), count(150)])
+    expect("a worsening is its one landing's, found by halving",
+           one == ([("p0", "p2", True, False), ("p2", "p3", True, True), ("p3", "p4", True, False)], ["p2", "p3"]),
+           one)
+    spread = walked([ratio(1.0, 1.1), ratio(1.05, 1.15), ratio(1.12, 1.2)])
+    expect("a ratio worse only across its halves is not named one landing's",
+           spread[0] == [("p0", "p2", False, True)], spread)
+    gap = walked([count(100), count(100), None, count(100), count(150)])
+    expect("a landing between that could not be read leaves the span unnamed",
+           gap[0] == [("p0", "p4", False, True)], gap)
+
+    # The stack of what is owed.
+    def owed_by(rows: list[dict], *steps: Step) -> list[tuple]:
+        out = owed_after(rows, "b", "r", "i", list(steps),
+                         lambda s: made_row("b", "r", "i", s, "subject", dt.date(2026, 12, 11)))
+        return [(r["row"], r["landing"], r.get("before"), r.get("after"), r.get("lost"), r.get("accepted"))
+                for r in out]
+
+    def step(a: Row, b: Row, end: str = "l") -> Step:
+        return Step("s", end, a, b, True, moved(a, b) == WORSE)
+
+    first = {"board": "b", "row": "r", "landing": "l1", "subject": "x", "date": "2026-12-01", "instrument": "i",
+             "before": 100.0, "after": 112.0}
+    other = {**first, "row": "q", "before": 1.0, "after": 900.0}
+    old = {**first, "instrument": "h", "landing": "l0"}
+    expect("a worse count is put on the stack, from count to count",
+           owed_by([first], step(count(112), count(115), "l2"))
+           == [("r", "l1", 100.0, 112.0, None, None), ("r", "l2", 112.0, 115.0, None, None)])
+    expect("a better reading takes off the top, and a row read under its start goes",
+           owed_by([first, other], step(count(112), count(105))) == [("q", "l1", 1.0, 900.0, None, None),
+                                                                      ("r", "l1", 100.0, 105.0, None, None)]
+           and owed_by([first], step(count(112), count(99))) == [])
+    expect("a worse ratio owes the part its two intervals prove",
+           owed_by([], step(ratio(0.9, 1.1), ratio(1.2, 1.4), "l3")) == [("r", "l3", 1.1, 1.2, None, None)])
+    expect("a ratio is taken back only as far as the upper end of a reading",
+           owed_by([{**first, "before": 1.1, "after": 1.2}], step(ratio(1.2, 1.4), ratio(1.0, 1.15)))
+           == [("r", "l1", 1.1, 1.15, None, None)])
+    lost = owed_by([], step(ratio(0.9, 1.1), Row(LOST, why="r2: open failed"), "l4"))
+    expect("a lost repetition is a row of its own", lost == [("r", "l4", None, None, "r2: open failed", None)], lost)
+    lost_row = {k: v for k, v in first.items() if k not in ("before", "after")}
+    expect("a lost row goes when a figure is read, and no count is put",
+           owed_by([{**lost_row, "lost": "r2"}], step(Row(LOST, why="r2"), ratio(0.9, 1.0))) == [])
+    expect("a row of another instrument is left as it was",
+           owed_by([old], step(count(112), count(50))) == [("r", "l0", 100.0, 112.0, None, None)])
+    expect("a landing read again keeps what a person wrote in its row",
+           owed_by([{**first, "accepted": "a feature"}], step(count(100), count(112), "l1"))
+           == [("r", "l1", 100.0, 112.0, None, "a feature")])
+
+    # The register.
+    good = render([first, other, {**lost_row, "landing": "l9", "lost": "r2", "accepted": "known"}])
+    expect("a register as written reads", parse_register(good, {"b": BOARDS["pico-ir"]})[1] == [],
+           parse_register(good, {"b": BOARDS["pico-ir"]})[1])
+
+    def refused(rows: list[dict], text: str | None = None) -> list[str]:
+        return parse_register(text if text is not None else render(rows), {"b": BOARDS["pico-ir"]})[1]
+
+    expect("a row without a landing is refused", refused([{**first, "landing": ""}]) != [])
+    expect("a row of no board is refused", any("no board" in f for f in refused([{**first, "board": "z"}])))
+    expect("a row with a figure and a lost repetition is refused", refused([{**first, "lost": "r1"}]) != [])
+    expect("a row whose after is not above before is refused", refused([{**first, "after": 100.0}]) != [])
+    expect("an acceptance without a reason is refused", refused([{**first, "accepted": " "}]) != [])
+    expect("a row twice is refused", any("twice" in f for f in refused([first, dict(first)])))
+    expect("a field no row has is refused", refused([{**first, "note": "x"}]) != [])
+    expect("a register not as written is refused", refused([], good.replace("\n  ", "\n ")) != [])
+
+    message = land_message([first], [{**first, "landing": "f" * 40}, other])
+    expect("the item says what its rows add, in lines a commit may hold",
+           message.splitlines()[0] == LAND_SUBJECT and "2 row(s) worse at ffffffffff" in message
+           and "1 row(s) read better again" in message
+           and all(len(line.encode()) <= 72 for line in message.splitlines()), message)
+    many = land_message([], [{**first, "landing": f"{n}" * 40} for n in range(1, 9)])
+    expect("an item of many rows keeps to a commit's lines",
+           all(len(line.encode()) <= 72 for line in many.splitlines()) and "and 5 more" in many, many)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+
+        # pico-ir: the run of the commit, among the runs bx brought back.
+        files = base / "files"
+        record = ("tree={tree}\nhost=h\nkernel=k\nvalgrind=valgrind-3.22.0\nvalgrind_cpuid=avx2\nglibc=glibc 2.39\n"
+                  "cc=cc 13\nrustc=rustc 1.90\nops=put size=8 seconds=20 guard_ms=1000\ntransport=tcp\n"
+                  "separate_threads=0\nget_link=relay\ncounts put=1000 3000\nwz=coop\nsha256 a=1\n")
+        for host, tree in (("h1", "a" * 40), ("h2", "b" * 40)):
+            run = files / "target/pico-compare/opcount-last" / host
+            run.mkdir(parents=True)
+            (run / "record.txt").write_text(record.format(tree=tree), encoding="utf-8")
+            (run / "per-op.tsv").write_text("put\tP\top\t2389.0\t-\nput\tW\top\t2506.0\t-\nget\tW\tpeer\t9.0\t4.0\n",
+                                            encoding="utf-8")
+        instrument, rows = read_opcount("", files, "a" * 40)
+        expect("an opcount run is read as W's count of each operation and role, P's apart",
+               rows == {"put/op": count(2506.0), "ref/put/op": count(2389.0), "get/peer": count(9.0)}, rows)
+        other_instrument, _ = read_opcount("", files, "b" * 40)
+        expect("the tree is no part of the instrument", other_instrument == instrument)
+        (files / "target/pico-compare/opcount-last/h2/record.txt").write_text(
+            record.format(tree="b" * 40).replace("3.22.0", "3.23.0"), encoding="utf-8")
+        expect("valgrind is", read_opcount("", files, "b" * 40)[0] != instrument)
+        try:
+            read_opcount("", files, "c" * 40)
+            missing = False
+        except Unread:
+            missing = True
+        expect("a commit no run is of is unread", missing)
+
+        # The pico ABI matrix: the reading line its gate printed.
+        found = {"tcp/off/rtt/8/rtt_p50_us": pm.Reading("ratio", point=1.1, lo=1.0, hi=1.2, verdict="TIE"),
+                 "tcp/off/rtt/8/rss_kib": pm.Reading("too-few", "2 repetition(s)")}
+
+        def line(platform: str = "linux", tree: str = "a" * 40, dirty: bool = False) -> str:
+            doc = pm.reading_document(found, platform, "coop", "nostd", "zenoh-pico",
+                                      {"tree": tree, "tree_dirty": dirty, "host": "h", "started": "t"})
+            return "noise\n" + pm.reading_line(doc) + "\n"
+
+        linux = read_perf_reading("linux")
+        said_instrument, said = linux(line(), files, "a" * 40)
+        expect("a matrix run is read as its rows' cost ratios and states",
+               said == {"tcp/off/rtt/8/rtt_p50_us": Row(RATIO, 1.1, 1.0, 1.2),
+                        "tcp/off/rtt/8/rss_kib": Row("too-few", why="2 repetition(s)")}, said)
+
+        def unread(call: Callable[[], object]) -> bool:
+            try:
+                call()
+            except Unread:
+                return True
+            return False
+
+        expect("a reading of another platform, tree or a tree with changes is unread",
+               unread(lambda: linux(line("windows-x64"), files, "a" * 40))
+               and unread(lambda: linux(line(tree="b" * 40), files, "a" * 40))
+               and unread(lambda: linux(line(dirty=True), files, "a" * 40))
+               and unread(lambda: linux("no line\n", files, "a" * 40)))
+
+        # A run kept: its log and the files bx brought back, read on this machine.
+        log = base / "logs/run.log"
+        brought = base / "logs/run.log.artifacts/target/pico-compare/opcount-last/h1"
+        brought.mkdir(parents=True)
+        log.write_text("BX_REMOTE_ARTIFACTS files=3\n", encoding="utf-8")
+        for name in ("record.txt", "per-op.tsv"):
+            shutil.copy2(files / "target/pico-compare/opcount-last/h1" / name, brought / name)
+        (brought / "put-W-3000.callgrind").write_text("events: Ir\n", encoding="utf-8")
+        store = base / "store"
+        got = kept_run(store, BOARDS["pico-ir"], "a" * 40, "t" * 40, log)
+        kept_files = store / ("t" * 40) / "pico-ir.files"
+        expect("a kept run holds its log, every file bx brought back, and its reading",
+               (kept_files / "run.log").is_file()
+               and (kept_files / "target/pico-compare/opcount-last/h1/put-W-3000.callgrind").is_file()
+               and reading_of(json.loads((store / ("t" * 40) / "pico-ir.json").read_text(encoding="utf-8"))) == got
+               and got.rows["put/op"] == count(2506.0))
+        expect("a log not on this machine is unread",
+               unread(lambda: kept_run(store, BOARDS["pico-ir"], "a" * 40, "t" * 40, base / "none.log")))
+        expect("the log a bx run names is its last", log_of_run("x\nfull log: /a\nfull log: /b c\n") == Path("/b"))
+        os.environ.pop("WZ_PERF_HOST", None)
+        argv = bx_argv(BOARDS["pico-ir"])
+        expect("a board's run asks bx for what it leaves, and its command by name",
+               argv[-2:] == ["--command", "pico-opcount"]
+               and argv.count("--artifact") == 2 and "target/pico-compare/last/opprofile" in argv
+               and "--host" not in argv, argv)
+        os.environ["WZ_PERF_HOST"] = "m"
+        expect("a sampled board goes to the machine named, a count to any",
+               bx_argv(BOARDS["pico-linux"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(BOARDS["pico-ir"]))
+        os.environ.pop("WZ_PERF_HOST", None)
+
+        # The sheriff, on a repository whose landings move one count.
+        repo, journal = base / "repo", base / "receipts" / JOURNAL
+        repo.mkdir()
+
+        def g(*args: str) -> str:
+            return git(repo, *args).strip()
+
+        git(base, "init", "-q", "-b", "main", str(repo))
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"),
+                           ("core.hooksPath", "/dev/null")):
+            g("config", key, value)
+        for directory in ("deploy", "crates", "scripts"):
+            (repo / directory).mkdir()
+        (repo / REGISTER).write_text(render([]), encoding="utf-8")
+        (repo / "scripts/probe.c").write_text("one\n", encoding="utf-8")
+
+        def landing(value: str, subject: str, path: str = "crates/image") -> str:
+            (repo / path).write_text(f"{value}\n{subject}\n", encoding="utf-8")
+            g("add", path, REGISTER, "scripts/probe.c")
+            g("commit", "-q", "-m", subject)
+            return g("rev-parse", "HEAD")
+
+        def reader(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+            raise AssertionError("the sheriff's test measures by its own reader")
+
+        test_board = Board("b", COUNT, "c", reader, ("scripts/probe.c",), sampled=False)
+        gapped = Board("w", RATIO, "d", reader, ("scripts/probe.c",), sampled=True, gap="no such machine")
+        table = {"b": test_board, "w": gapped}
+        asked: list[str] = []
+        memo: dict[str, Reading] = {}
+
+        def measured(board: Board, commit: str) -> Reading:
+            if commit in memo:
+                return memo[commit]
+            asked.append(commit)
+            value = g("show", f"{commit}:crates/image").splitlines()[0]
+            if value == "None":
+                raise Unread("does not build")
+            probe = g("show", f"{commit}:scripts/probe.c").splitlines()[0]
+            memo[commit] = Reading(board.name, commit, probe, {"put/op": count(float(value))})
+            return memo[commit]
+
+        answers: list[int] = []
+        submitted: list[str] = []
+
+        def submit(_root: Path, commit: str) -> int:
+            submitted.append(commit)
+            rc = answers.pop(0) if answers else 0
+            g("checkout", "-q", "main")
+            if rc == 0:
+                g("merge", "-q", "--no-ff", "-m", "Merge the item", commit)
+            return rc
+
+        def run(**how) -> int:
+            asked.clear()
+            return sheriff(repo, journal, measured, dt.date(2026, 12, 11), table=table, **how)
+
+        def rows() -> list[tuple]:
+            got_rows, _ = parse_register((repo / REGISTER).read_text(encoding="utf-8"), table)
+            return [(r["landing"], r.get("before"), r.get("after"), r["subject"]) for r in got_rows or []]
+
+        landing("1000", "feat: the image")
+        grew = landing("1100", "feat: more")
+        expect("a run that lands nothing reads the newest landing against main before it, and keeps nothing",
+               run() == EXIT_OK and rows() == [] and not submitted and not journal.exists()
+               and asked == [grew, g("rev-parse", grew + "^")], asked)
+        expect("the first run that lands lands its row, the register alone",
+               run(submit=submit) == EXIT_OK and rows() == [(grew, 1000.0, 1100.0, "feat: more")]
+               and len(submitted) == 1 and g("show", "--name-only", "--format=", submitted[0]).split() == [REGISTER],
+               rows())
+        expect("its own landing is not read, nor a board with a gap",
+               run(submit=submit) == EXIT_OK and asked == [] and len(submitted) == 1, asked)
+        landing("0", "docs: nothing read", path="deploy/other")
+        expect("nor a landing that changes nothing a board reads", run(submit=submit) == EXIT_OK and asked == [])
+        landing("1101", "fix: within the tolerance")
+        twice = landing("1200", "feat: twice")
+        landing("1200", "docs: beside", path="deploy/other")
+        answers.append(1)
+        expect("an item the queue returned is no reading",
+               run(submit=submit) == EXIT_RETURNED and rows() == [(grew, 1000.0, 1100.0, "feat: more")], rows())
+        expect("and is made again, the worsening found among the landings between",
+               run(submit=submit) == EXIT_OK
+               and rows() == [(grew, 1000.0, 1100.0, "feat: more"), (twice, 1101.0, 1200.0, "feat: twice")], rows())
+        landing("1050", "fix: most of it")
+        expect("a better reading takes off the top",
+               run(submit=submit) == EXIT_OK
+               and rows() == [(grew, 1000.0, 1050.0, "feat: more")], rows())
+        (repo / "scripts/probe.c").write_text("two\n", encoding="utf-8")
+        anew = landing("5000", "build: another probe")
+        expect("a landing that changes the instrument begins the board anew and owes nothing",
+               run(submit=submit) == EXIT_OK and asked == [anew] and rows() == [(grew, 1000.0, 1050.0, "feat: more")],
+               (asked, rows()))
+        later = landing("5100", "feat: on the new probe")
+        expect("the next landing is read against the reading the instrument began with",
+               run(submit=submit) == EXIT_OK and asked == [later]
+               and rows()[-1] == (later, 5000.0, 5100.0, "feat: on the new probe"), (asked, rows()))
+        broken = landing("None", "feat: broken")
+        expect("a landing that does not build is said once",
+               run(submit=submit) == EXIT_UNREAD and run(submit=submit) == EXIT_OK and asked == [], asked)
+        fixed = landing("5300", "fix: builds, more")
+        expect("the next one is read, and a span over one that could not be read is not named one landing's",
+               run(submit=submit) == EXIT_OK and broken in asked
+               and [r[:3] for r in rows()][-1] == (fixed, 5100.0, 5300.0), (asked, rows()))
+        text = (repo / REGISTER).read_text(encoding="utf-8")
+        expect("the register says the span", '"since"' in text, text)
+        kept, landed = journal.read_text(encoding="utf-8"), len(submitted)
+        expect("main is read at a commit, the register written in the checkout and not landed",
+               run(since=twice, at=twice, write=True) == EXIT_OK and g("status", "--porcelain") == f"M {REGISTER}"
+               and len(submitted) == landed and twice in [r[0] for r in rows()], (g("status", "--porcelain"), rows()))
+        g("checkout", "-q", "--", REGISTER)
+        journal.write_text(kept, encoding="utf-8")
+        (repo / "crates/dirty").write_text("x\n", encoding="utf-8")
+        g("add", "crates/dirty")
+        landing("6000", "feat: worse again")
+        (repo / "crates/stray").write_text("x\n", encoding="utf-8")
+        expect("a checkout that is not clean lands nothing", run(submit=submit) == EXIT_USAGE)
+
+    found_here = check(ROOT)
+    expect("the committed register reads, every board's command is declared or its gap named, and every "
+           "instrument is in the tree", found_here == [], found_here)
+    expect("every board reads by a kind this module compares", all(b.kind in (COUNT, RATIO) for b in BOARDS.values()))
+    script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
+    declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
+    expect("what a board asks bx to bring back is a place its run leaves and its command declares",
+           all(f'"{path}"' in declared and (path.startswith("target/pico-compare/last/") or path in script)
+               for board in BOARDS.values() for path in board.artifacts)
+           and "bench_keep_last" in script)
+
+    if failures:
+        print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)
+        return 1
+    print(f"perf-landings selftest: {arms} arm(s) OK")
+    return 0
+
+
+# -- main ----------------------------------------------------------------------------------------------------
+
+
+def cmd_keep(board: str, commit: str, log: Path) -> int:
+    """A run of a board's command made by hand (`bx --command <command>`, which names its full log): kept with its
+    files and read, so a later reading finds it by tree."""
+    try:
+        sha = git(ROOT, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+        tree = git(ROOT, "rev-parse", f"{sha}^{{tree}}").strip()
+        got = kept_run(receipts(), BOARDS[board], sha, tree, log)
+    except (Unread, ValueError, OSError) as why:
+        print(f"perf-landings: --keep refused: {why}", file=sys.stderr)
+        return EXIT_UNREAD
+    print(f"perf-landings: kept {board} at {sha[:12]}: {len(got.rows)} row(s), instrument {got.instrument}, "
+          f"under {receipts() / tree}")
+    return EXIT_OK
+
+
+def cmd_boards() -> int:
+    for board in BOARDS.values():
+        state = f"NOT READ: {board.gap}" if board.gap else "read"
+        machine = "the measurement machine ($WZ_PERF_HOST)" if board.sampled else "any machine"
+        print(f"{board.name}: {board.kind}, bx --command {board.command} on {machine}; {state}")
+        print(f"  instrument: {', '.join(board.instrument)}")
+    return EXIT_OK
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--boards", action="store_true")
+    mode.add_argument("--keep", nargs=3, metavar=("BOARD", "COMMIT", "LOG"))
+    mode.add_argument("--land", action="store_true")
+    parser.add_argument("--board", action="append", choices=sorted(BOARDS))
+    parser.add_argument("--since")
+    parser.add_argument("--at", default="HEAD")
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.check:
+        found = check(ROOT)
+        for line in found:
+            print(f"perf-landings check: FAIL {line}", file=sys.stderr)
+        print(f"perf-landings check: {'FAIL' if found else 'OK'} ({len(BOARDS)} boards)")
+        return 1 if found else 0
+    if args.boards:
+        return cmd_boards()
+    if args.keep:
+        if args.keep[0] not in BOARDS:
+            print(f"perf-landings: no board {args.keep[0]} (--boards lists them)", file=sys.stderr)
+            return EXIT_USAGE
+        return cmd_keep(args.keep[0], args.keep[1], Path(args.keep[2]))
+    if args.land and (args.write or args.at != "HEAD"):
+        print("perf-landings: --land reads the checkout's main and lands; --write and --at are for a session",
+              file=sys.stderr)
+        return EXIT_USAGE
+    store = receipts()
+    return sheriff(ROOT, store / JOURNAL, measure(ROOT, store), dt.date.today(), boards=args.board,
+                   since=args.since, at=args.at, write=args.write,
+                   submit=red_life.submit_item if args.land else None)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -345,6 +345,28 @@ bench_run_dir() {
     echo "$out/$1-runs/host-$(date -u +%Y%m%dT%H%M%S)-$$"
 }
 
+# bench_keep_last <mode> <run>: when this script ends, however it ends, the files of the run are copied to
+# target/pico-compare/last/<mode>/<host>/, emptied first. A run on a build machine leaves its directory in a slot the
+# next run takes, so a bx command names that place as its artifact (bx RFC 0008, 4.7) and gets the whole run back,
+# its callgrind files and tables too: the time-stamped directory cannot be named before the run, and naming the
+# directory of every run would bring back every earlier run the slot still holds.
+bench_last_mode="" bench_last_run=""
+bench_keep_last() {
+    bench_last_mode="$1"
+    bench_last_run="$2"
+    trap bench_copy_last EXIT
+}
+
+bench_copy_last() {
+    local last
+    [ -n "$bench_last_run" ] && [ -d "$bench_last_run" ] || return 0
+    last="$out/last/$bench_last_mode/$(hostname)"
+    rm -rf "$last"
+    mkdir -p "$last"
+    cp -R "$bench_last_run/." "$last/"
+    echo "pico-compare: the run's files are also in $last"
+}
+
 # Every run reads the shared builds under the lock held shared from here, a run that builds nothing too; a build
 # below converts it.
 [ "${1:-}" = selftest ] || bench_lock -s
@@ -791,6 +813,7 @@ rtt_tool() {
     [ "$count" -gt "$base" ] \
         || { echo "pico-compare: NOT-MEASURED, PICO_CMP_RTT_PINGS $count is not above PICO_CMP_RTT_BASE $base"; exit 2; }
     run="$(bench_run_dir rtt)"
+    bench_keep_last rtt "$run"
     mkdir -p "$run"
     {
         echo "tree=$(git rev-parse HEAD)"
@@ -1775,6 +1798,7 @@ subprofile() {
         || { echo "pico-compare: NOT-MEASURED, PICO_CMP_SUBPROF_TRIES is 0, and a run needs one try"; exit 2; }
     bench_transport_ok || exit 2
     run="$(bench_run_dir subprofile)"
+    bench_keep_last subprofile "$run"
     mkdir -p "$run"
     : >"$run/per-message.tsv"
     : >"$run/per-message-io.tsv"
@@ -2623,6 +2647,7 @@ opprofile() {
         fi
     done
     run="$(bench_run_dir opprofile)"
+    bench_keep_last opprofile "$run"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
     last="$root/target/pico-compare/opcount-last/$(hostname)"
@@ -3299,6 +3324,7 @@ perf_matrix() {
         external_args=(--external-record "$dir/external.json")
     fi
     run="$(bench_run_dir perf)"
+    bench_keep_last perf "$run"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$run" --reps "$reps" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
@@ -3374,6 +3400,7 @@ batch_control() {
         stamped_engine "$(recorded_engine "$dir/reference.json")"
     fi
     run="$(bench_run_dir batch)"
+    bench_keep_last batch "$run"
     python3 -I "$root/scripts/host-bench/batch_control.py" run --bin-dir "$dir/bin" --lib-dir "$dir" --run "$run" \
         --sizes "$sizes" --count "$count"
 }
@@ -3446,6 +3473,7 @@ fanin() {
         PARITY_NOTES="arms=${arms[*]}: P upstream's zenoh, W the family on the tokio engine, C the family on the cooperative engine"
     fi
     run="$(bench_run_dir fanin)"
+    bench_keep_last fanin "$run"
     python3 -I "$root/scripts/host-bench/fanin.py" --bin-dir "$dir/bin" --run "$run" --rounds "$rounds" \
         --publishers "$pubs" --size "$size" --hz "$hz" --seconds "$seconds" --cc "$cc" --pairs "$pairs"
     rc=$?
