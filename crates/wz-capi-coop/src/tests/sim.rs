@@ -2619,10 +2619,14 @@ impl Sim {
         self.net.state().dialled_from(host, to)
     }
 
-    /// End the stream whose dialling end is bound at `at` both ways, as a network that drops the
+    /// End the stream whose end is bound at `at` both ways, as a network that drops the
     /// connection: each end reads what was written to it, then the end. What a test that loses
-    /// one link of several to a peer cuts, whose faces join the links (`wz_face_joins`).
-    #[cfg(all(wz_face_joins, feature = "connectivity"))]
+    /// one link of several to a peer cuts, whose faces join the links (`wz_face_joins`), and what
+    /// a test of a send on an ended stream ends, at the stand-in's end of it.
+    #[cfg(any(
+        all(wz_face_joins, feature = "connectivity"),
+        all(feature = "query", feature = "declaration-refusal-excludes")
+    ))]
     pub(super) fn end_stream_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
         let dialling = net

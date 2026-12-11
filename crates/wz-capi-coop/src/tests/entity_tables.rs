@@ -25,11 +25,10 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::client_config;
-use super::sim::{each_seed, Sim, SimEngine};
+use super::sim::{each_seed, SetClock, Sim, SimEngine};
 use super::CatchAll;
 use crate::arena::ArenaPlan;
-use crate::CoopConfig;
-use crate::EngineHold;
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The build's limits with `select` applied. Every build these tests run in lets a test lower a
 /// limit; one that keeps a limit to its own value (`WZ_LIMIT_DOMAINS=defaults`, a target with no
@@ -71,8 +70,8 @@ fn subscriber_sink(dropped: &Arc<AtomicUsize>) -> SubscriberSink {
     })
 }
 
-fn declare_subscriber(
-    engine: &SimEngine,
+fn declare_subscriber<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
@@ -1450,6 +1449,59 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
             engine.peer_identities().is_empty()
         });
     }
+}
+
+/// A declaration a stream that ended refuses fails whole in a client's session and stands in a
+/// peer's, as one a datagram link refuses does
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]), and leaves
+/// the stream to its receive: no face leaves the view for it. The CONTROL is the declaration made
+/// before the end. Turned red by a refusal of an ended stream the operation is not told of, in a
+/// form that writes it under the session's lock (`Replays::tell_owed`), and by one answered as a
+/// link's that writes is, which excludes the face (`replay::ended_stream`).
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a_peers() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            let sim = Sim::new(seed);
+            let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(CoopConfig {
+                whatami,
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            let dropped = Arc::new(AtomicUsize::new(0));
+            assert!(
+                declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
+                "{whatami:?}: CONTROL: the declaration before the end is made"
+            );
+            sim.end_stream_at(STAND_IN_AT);
+            // The write that finds the stream ended.
+            let _ = declare_subscriber(&engine, "demo/r/b", &dropped);
+            let before = dropped.load(Ordering::SeqCst);
+            let refused = declare_subscriber(&engine, "demo/r/c", &dropped);
+            if whatami == WhatAmI::Client {
+                assert_eq!(
+                    refused,
+                    Err(Refusal::ExceedsCapacity),
+                    "the client's one link refused it"
+                );
+            } else {
+                assert!(refused.is_ok(), "{whatami:?}: the declaration stands");
+            }
+            assert_eq!(
+                dropped.load(Ordering::SeqCst) - before,
+                usize::from(whatami == WhatAmI::Client),
+                "{whatami:?}: a callback is let go of where its declaration failed"
+            );
+            assert_eq!(
+                engine.excluded_faces(),
+                0,
+                "{whatami:?}: the ended stream's face is left to its receive"
+            );
+        }
+    });
 }
 
 /// A key expression declaration a link refuses fails whole in a client's session and stands in a

@@ -2133,7 +2133,7 @@ struct LegRefused {
     /// Refused for want of room by a writer that may not wait for it, and not by the link
     /// (`refused_for_room`): the face is not excluded for it.
     for_room: bool,
-    /// Refused by a link whose sends had ended, its writer gone: the face's replay is given up and
+    /// Refused by a stream whose sends had ended, its writer gone: the face's replay is given up and
     /// the link left to its receive (`Session::leg_refused`).
     ended: bool,
 }
@@ -2229,8 +2229,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 whole: fails_whole,
                 whole_refused: fails_whole,
                 for_room: false,
-                // A write that finds the link's writer gone closes its sends.
-                ended: !actions.sends_open(),
+                ended: super::replay::ended_stream(actions),
             });
         }
     }
@@ -12948,7 +12947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &mut live.0;
-        // A link whose sends ended under the write is told nothing more, and is not ended here:
+        // A stream whose sends ended under the write is told nothing more, and is not ended here:
         // its receive ends it once it has read what its peer sent before its end, which an end
         // asked of it now would lose.
         if refused.ended {
