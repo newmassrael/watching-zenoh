@@ -9946,6 +9946,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5286": {
+      "decision_summary": "The analyzer reads a whole transferred message by the key its sender announced.",
+      "changes_bullets": [
+        "feat(capture): Read a moved message's values under its own key."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
