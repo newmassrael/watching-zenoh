@@ -151,6 +151,17 @@
 #                                             (perf_matrix.py run-text): arm P's bytes printed, arm W's written
 #                                             into crates/wz-capi-pico/link/run-text.ld of this tree. Left under
 #                                             target/pico-compare/perf-runs/trace-<time>/ (run/, profiles/)
+#   scripts/pico-compare.sh text-faults
+#                                             the functions whose native run faulted a page of arm W's code in
+#                                             outside the code its run-text list laid out, which the callgrind
+#                                             trace runs too slowly to take: the arms built and laid out as `perf`
+#                                             builds them, every cell of arm W run once at its own pace with each
+#                                             probe under perf's record of its page faults (perf_matrix.py run
+#                                             --fault-trace), read by scripts/lib/text_faults.py report. Left under
+#                                             target/pico-compare/perf-runs/faults-<time>/ (run/, profiles/); exit 0
+#                                             when none lies outside, 1 when one does, 2 refused, 3 none read; with
+#                                             PICO_CMP_RUN_TEXT=committed PICO_CMP_FAULT_ADD=1 those outside are
+#                                             appended to crates/wz-capi-pico/link/run-text.ld (text_faults.py add)
 #   scripts/pico-compare.sh batch [sizes] [count]
 #                                             the unicast batch size on the wire: zenoh-pico built once per size
 #                                             (BATCH_UNICAST_SIZE, default sizes 512,2048,8192) against one
@@ -261,7 +272,7 @@ case "${1:-}" in
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
-    parity | perf | perf-pair | run-text)
+    parity | perf | perf-pair | run-text | text-faults)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
@@ -3835,6 +3846,63 @@ perf_run_text() {
         "$root/crates/wz-capi-pico/link/run-text.ld" "$trace/profiles"/*
 }
 
+# perf_text_faults: the functions whose native run faulted a page of a wz arm's code in outside the code its run-text
+# list laid out (docs/size/win-budget/rss.md section 5.4): a path a probe takes only at its own pace (a wait that
+# ends at its bound, a send that meets a full stream, a peer already gone), which the callgrind trace of `run-text`
+# and of the own layout runs too slowly to take. The arms are built and laid out as `perf` builds them
+# (perf_build_laid); every cell of arm W runs once, at the measured run's pace and length, with each probe under
+# perf's record of its page faults (perf_matrix.py run --fault-trace: nothing judges the figures); then each library's
+# faults are read from the profiles of the cells that loaded it (scripts/lib/text_faults.py report): lib-W of tcp and
+# multicast, lib-Wudp of udp, lib-Wapp of program. With PICO_CMP_FAULT_ADD=1 the functions outside are appended to
+# the committed list, crates/wz-capi-pico/link/run-text.ld (text_faults.py add), which only the committed layout
+# links by. The exit is 2 when an input was refused, else 1 when a function outside a library's run faulted (0 once
+# the list was written), else 0 when a profile named a library's code, else 3.
+perf_text_faults() {
+    local dir="$out/perf" trace pair transport profile held verdict=3 profiles mode=report
+    local list="$root/crates/wz-capi-pico/link/run-text.ld"
+    if [ "${PICO_CMP_FAULT_ADD:-0}" = 1 ]; then
+        [ "${PICO_CMP_RUN_TEXT:-own}" = committed ] \
+            || perf_fail "PICO_CMP_FAULT_ADD=1 widens the committed list, which only PICO_CMP_RUN_TEXT=committed links by"
+        mode=add
+    fi
+    bench_build_locked perf_build_laid "$dir"
+    trace="$out/perf-runs/faults-$(date -u +%Y%m%dT%H%M%S)-$$"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$trace/run" --reps 1 \
+        --sizes "${PICO_CMP_FAULT_SIZES:-8,64,1024}" --transports tcp,udp,multicast,program --batching off,on \
+        --workloads rtt,thr --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
+        --pings "${PICO_CMP_PINGS:-20000}" --reference-record "$dir/reference.json" --arms W \
+        --fault-trace "$trace/profiles" \
+        || perf_fail "the run under the fault record was refused (perf_matrix.py run said why above)"
+    for pair in "W:tcp multicast" "Wudp:udp" "Wapp:program"; do
+        profiles=()
+        for transport in ${pair#*:}; do
+            for profile in "$trace/profiles"/r*-W-"$transport"-*; do
+                [ -e "$profile" ] && profiles+=("$profile")
+            done
+        done
+        if [ "${#profiles[@]}" -eq 0 ]; then
+            echo "pico-compare: no fault profile of the cells of lib-${pair%%:*} under $trace/profiles"
+            continue
+        fi
+        echo "pico-compare: lib-${pair%%:*} (${pair#*:})"
+        held=0
+        if [ "$mode" = add ]; then
+            python3 -I "$root/scripts/lib/text_faults.py" add "$dir/lib-${pair%%:*}/libwz_capi_pico.so" "$list" \
+                "${profiles[@]}" || held=$?
+        else
+            python3 -I "$root/scripts/lib/text_faults.py" report "$dir/lib-${pair%%:*}/libwz_capi_pico.so" \
+                "${profiles[@]}" || held=$?
+        fi
+        case "$held" in
+            0) if [ "$verdict" -eq 3 ]; then verdict=0; fi ;;
+            1) if [ "$verdict" -ne 2 ]; then verdict=1; fi ;;
+            3) ;;
+            *) verdict=2 ;;
+        esac
+    done
+    return "$verdict"
+}
+
 # batch_probe_build <dir> <arm> <library name> [compiler words...]: the batch probe against an arm's library and
 # headers, as perf_probe_build builds the performance probe.
 batch_probe_build() {
@@ -4305,11 +4373,12 @@ case "$mode" in
     perf-base-arms) perf_src_arms "${1:-}" "${2:-}" B ;;
     perf-pair) perf_pair "$@" ;;
     run-text) perf_run_text ;;
+    text-faults) perf_text_faults ;;
     batch) batch_control "$@" ;;
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

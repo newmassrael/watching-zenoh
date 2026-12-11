@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{LegColumn, LegOwes, OwedLegs};
+use super::{first_bit_from, LegColumn, LegOwes, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
@@ -75,4 +75,21 @@ fn the_walk_of_the_owing_places_finds_each_from_where_it_starts() {
         from = at + 1;
     }
     assert_eq!((seen, walked), (3, [3, 64, 127]));
+}
+
+/// The first bit set at or after a place is found in its own word and in the words after it, from
+/// the place's own bit on, and none past the last word. The CONTROL is the first bit from place 0.
+/// Turned red by a shift that keeps a bit below `from` in its word, a walk that does not go on to
+/// the next word, or a place not put back together from its word and bit.
+#[test]
+fn the_first_bit_from_a_place_is_found_across_the_words() {
+    let owed: [u64; 3] = [0x8000_0000_0000_0008, 0, 0x20];
+    assert_eq!(first_bit_from(&owed, 0), Some(3), "CONTROL");
+    assert_eq!(first_bit_from(&owed, 3), Some(3));
+    assert_eq!(first_bit_from(&owed, 4), Some(63));
+    assert_eq!(first_bit_from(&owed, 64), Some(133), "past an empty word");
+    assert_eq!(first_bit_from(&owed, 134), None);
+    assert_eq!(first_bit_from(&owed, 192), None, "past the words");
+    assert_eq!(first_bit_from(&owed, usize::MAX), None);
+    assert_eq!(first_bit_from(&[], 0), None);
 }

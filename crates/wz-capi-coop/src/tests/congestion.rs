@@ -3599,16 +3599,29 @@ mod stalled_link {
         });
     }
 
-    /// Under the pico profile a droppable publish beside a blocking one that is sending on one
-    /// face is dropped at once on that face, and its caller is told, as pico's put fails when its
-    /// held transmit lock drops the message; the session's other face is still sent it, once, as
-    /// the tokio engine sends a put the other faces of a held one.
+    /// Under the pico queue profile and `held-publish-drop = held-faces`, the policy's default, a
+    /// droppable publish beside a blocking one that is sending on one face is dropped at once on
+    /// that face alone, as each of upstream's transports drops on its own queue; the session's
+    /// other face is still sent it, once, and its caller is answered as sent, as a caller told of
+    /// the drop would send again and hand that face a second copy (`SendWait::answer`). Turned
+    /// red by a drop told though the other face took the put, in any form of the engine's locks.
     #[cfg(feature = "listen")]
     #[test]
     fn under_the_pico_profile_a_publish_held_on_one_face_still_reaches_the_other() {
+        use wz_session_core::policy::{HeldPublishDrop, SessionPolicy};
+
+        assert_eq!(
+            SessionPolicy::defaults().held_publish_drop(),
+            HeldPublishDrop::HeldFaces,
+            "CONTROL: the tests' sessions open under held-faces"
+        );
         each_seed(|seed| {
             let seen = beside_a_blocking_publish(seed, picos());
-            assert_eq!(seen.dropped.answer, Err(FanoutError::HeldConduit));
+            assert_eq!(
+                seen.dropped.answer,
+                Ok(0),
+                "dropped on the held face alone, and answered as sent: the other face took it"
+            );
             assert_eq!(
                 seen.dropped.took_us, 0,
                 "the droppable publish asked the full link for room"

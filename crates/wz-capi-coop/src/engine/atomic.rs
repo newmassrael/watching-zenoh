@@ -4,7 +4,9 @@
 //! A publish carried to all of the faces it reaches or to none (policy `multi-route-atomic-tx`):
 //! the passes this engine makes of the two phases `wz_session_core::atomic_tx` decides, apart
 //! from the faces they ask, so that the order of the asking, the sending and the giving back is
-//! one function a test drives without a link.
+//! one function a test drives without a link. A publish to a set of nodes (`publish-targets`) is
+//! sent under the same promises, every face of the set or none, each pass judged by
+//! `wz_session_core::atomic_tx::decide_set`.
 //!
 //! Upstream has no such form: its router sends a publish to each face on its own terms. The
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
@@ -12,8 +14,11 @@
 use alloc::vec::Vec;
 
 use wz_capi_port::FanoutError;
+#[cfg(wz_atomic_tx)]
 use wz_session_core::admission_retry::AdmissionRetry;
-use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
+use wz_session_core::atomic_tx::LegRoom;
+#[cfg(wz_atomic_tx)]
+use wz_session_core::atomic_tx::{decide, AllOrNone};
 use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
@@ -114,7 +119,8 @@ impl<H> Default for Asked<H> {
 }
 
 impl<H> Asked<H> {
-    /// Whether a face had too little room: the pass ends there, and no further face is asked.
+    /// Whether the last face asked had too little room: an all-or-none pass ends there, and no
+    /// further face is asked.
     pub(super) fn short(&self) -> bool {
         self.rooms.last() == Some(&LegRoom::NoRoom)
     }
@@ -127,6 +133,7 @@ impl<H> Asked<H> {
 /// anything else, and ends the publish as `None`, sent to no face, unless `retry` states further
 /// passes: `wait` is then asked for its delay and the faces are asked again. A refusal from
 /// `ask` or `send` ends the publish with it.
+#[cfg(wz_atomic_tx)]
 pub(super) fn passes<H>(
     retry: Option<AdmissionRetry>,
     mut ask: impl FnMut() -> Result<Asked<H>, FanoutError>,
@@ -151,7 +158,71 @@ pub(super) fn passes<H>(
     }
 }
 
-#[cfg(test)]
+/// How a pass of a publish sent under promises reads its faces
+/// (`Session::promise_faces`, `Session::promise_links`).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Promising {
+    /// All of the faces the publish reaches or none (`atomic-tx`): the first face short of room
+    /// ends the pass, and a face whose link is not lent takes no part.
+    #[cfg(wz_atomic_tx)]
+    AllOrNone,
+    /// Every face of a set of nodes or none (`publish-targets`): every face is asked, for the
+    /// wait to know each face short of room; one a wait ahead of the publish stands on, or whose
+    /// link is not lent now, is short of room and asked again after the wait.
+    #[cfg(feature = "publish-targets")]
+    Set,
+}
+
+impl Promising {
+    /// Whether the first face short of room ends the pass.
+    pub(super) fn ends_short(self) -> bool {
+        !self.waits_in_line()
+    }
+
+    /// Whether the publish waits in the line of each face and is short of room behind a wait
+    /// ahead of it.
+    pub(super) fn waits_in_line(self) -> bool {
+        match self {
+            #[cfg(wz_atomic_tx)]
+            Self::AllOrNone => false,
+            #[cfg(feature = "publish-targets")]
+            Self::Set => true,
+        }
+    }
+
+    /// What a face whose link is not lent now answers.
+    #[cfg(not(wz_face_places))]
+    pub(super) fn unlent(self) -> LegRoom {
+        if self.waits_in_line() {
+            LegRoom::NoRoom
+        } else {
+            LegRoom::Absent
+        }
+    }
+}
+
+/// What a publish to a set of nodes came to over its passes (`Session::nodes_on_faces`,
+/// `Session::nodes_on_links`).
+#[cfg(feature = "publish-targets")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodesPass {
+    /// Every face of the set was sent its Push under its promise, or a refusal ended the publish
+    /// before any was sent (a Push no face could carry): what the sends came to.
+    Ended(Result<usize, FanoutError>),
+    /// A face had too little room on the last pass the publish's wait allowed: nothing was sent.
+    Short,
+    /// A droppable publish found another sender holding a face's place on its first pass, and
+    /// was dropped on every face: whether its caller is told (`FanoutError::HeldConduit`). Where
+    /// the faces share one send place a droppable put is dropped behind its holder whole, before
+    /// any face is asked.
+    #[cfg(wz_face_places)]
+    Held(bool),
+    /// A face of a node of the set was lost since the take that judged it, or its link's egress
+    /// gate refused the Push: nothing was sent.
+    Lost,
+}
+
+#[cfg(all(test, wz_atomic_tx))]
 mod tests {
     use super::*;
     use core::cell::{Cell, RefCell};

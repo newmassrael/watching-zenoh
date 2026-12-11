@@ -104,7 +104,7 @@ committed rows.
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
-                       [--trace-text DIR] [--arms ARM,...] [--run-text-record FILE]
+                       [--trace-text DIR | --fault-trace DIR] [--arms ARM,...] [--run-text-record FILE]
                        [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --base-record FILE (the reference.json of the build
@@ -114,8 +114,12 @@ committed rows.
         gate reports W over B (`base_report`). With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
         such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it; --arms narrows such a
-        run to the arms named (`traced_arms`). --run-text-record puts what laid arm W out (`lay-out`'s
-        run-text.json) in the run's record (`run_text`). The cells are the
+        run to the arms named (`traced_arms`). With --fault-trace every probe runs at its own pace under perf's record
+        of its page faults (`text_faults.FAULT_TRACE_TOOL`), its profile written to DIR by cell, role and count, for
+        `text_faults.py report` and `add`: the functions whose native run faulted a page of the library's code in
+        outside the code its list laid out, which a callgrind trace runs too slowly to take; its record says so
+        (`fault_trace`), the gate refuses it as it refuses a traced run, and --arms narrows it too.
+        --run-text-record puts what laid arm W out (`lay-out`'s run-text.json) in the run's record (`run_text`). The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
         <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
         the cells of the earlier run RESULT (a perf.json) that are not WIN (`debt_cells`: a row of W over P, or of
@@ -315,6 +319,7 @@ from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import run_text  # noqa: E402  (the list a library's code is laid out by: the `run-text` commands)
+import text_faults  # noqa: E402  (the functions a native run faulted in: --fault-trace)
 from run_text import (  # noqa: E402
     ELF_PHDR, ELF_PT_LOAD, FAULT_AROUND_BYTES, RUN_TEXT_SCRIPT, RUN_TEXT_SECTION, TEXT_TRACE_TOOL, Refused,
     exec_segment, run_section, run_text_body, text_symbols, traced_command,
@@ -1195,6 +1200,18 @@ def run_stands(foreign: float, traced: bool) -> bool:
     return traced or foreign <= FOREIGN_LIMIT
 
 
+def under_tracer(args: argparse.Namespace) -> bool:
+    """Whether a run's probes run under a tracer: callgrind (--trace-text) or perf's record of their page faults
+    (--fault-trace). Nothing judges such a run's figures (`traced_record`), so it stands at once
+    (`run_stands`), searches no rate (`searches_no_drop`) and may be narrowed to some arms (`traced_arms`)."""
+    return bool(args.trace_text or args.fault_trace)
+
+
+def traced_record(record: dict) -> bool:
+    """Whether a run's `record` says its probes ran under a tracer (`under_tracer`): a result no gate judges."""
+    return bool(record.get("text_trace") or record.get("fault_trace"))
+
+
 def searches_no_drop(arm: str, traced: bool) -> bool:
     """Whether a reference's saturating run that lost puts is searched down to its no-drop rate. The search
     is a figure (RFC 2544 throughput); a traced run has no figure to give, and its saturating run already
@@ -1240,6 +1257,7 @@ class Matrix:
         self.absent = absent
         self.cpus = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         self.serial = 0
+        self.faulted = 0
         # The runs of the cell being measured, each one's phases (`cell` writes them as its `timing`).
         self.runs: list[Phases] = []
 
@@ -1254,6 +1272,10 @@ class Matrix:
         program = [str(pathlib.Path(self.args.bin_dir) / binary), role, *argv]
         if self.args.trace_text:
             program = traced_command(program, pathlib.Path(self.args.trace_text) / f"{tag}.{role}")
+        elif self.args.fault_trace:
+            self.faulted += 1
+            program = text_faults.fault_command(program, pathlib.Path(self.args.fault_trace)
+                                                / f"{tag}.{role}.{self.faulted}{text_faults.PROFILE_SUFFIX}")
         return Process(program, cpus, self.run / f"{tag}.{role}.out", {})
 
     def place(self, transport: str) -> tuple[list[str], list[str], tuple[str, str]]:
@@ -1289,7 +1311,7 @@ class Matrix:
             wall = time.monotonic() - wall0
             own = sum(p.own_seconds() for p in procs)
             foreign = max(0.0, busy_seconds(self.cpus) - busy0 - own) / (wall * len(self.cpus))
-            if run_stands(foreign, bool(self.args.trace_text)):
+            if run_stands(foreign, under_tracer(self.args)):
                 if failed is not None:
                     raise failed
                 return figures, foreign
@@ -1420,7 +1442,7 @@ class Matrix:
             figures, foreign = self.thr(binary, transport, batching, size, tag)
             return figures, foreign, {}
         except Undelivered as lost:
-            if not searches_no_drop(arm, bool(self.args.trace_text)):
+            if not searches_no_drop(arm, under_tracer(self.args)):
                 raise
 
             def paced(rate: float) -> tuple[dict, float]:
@@ -1581,9 +1603,9 @@ def debt_cells(doc: object) -> list[tuple[str, str, str, int]]:
     whose probes ran under a tracer and one that holds no cells are refused (Refused)."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise Refused(f"the result is not a run of schema {SCHEMA}")
-    if (doc.get("record") or {}).get("text_trace"):
-        raise Refused("the result is a run whose probes ran under a tracer (--trace-text): its figures are the "
-                      "tracer's, so its verdicts name no debt")
+    if traced_record(doc.get("record") or {}):
+        raise Refused("the result is a run whose probes ran under a tracer (--trace-text or --fault-trace): its "
+                      "figures are the tracer's, so its verdicts name no debt")
     cells = doc.get("cells")
     if not isinstance(cells, list) or not cells:
         raise Refused("the result holds no cells")
@@ -1691,7 +1713,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
     try:
         arms = traced_arms(run_arms(record["external"], before is not None),
-                           [a for a in args.arms.split(",") if a], bool(args.trace_text))
+                           [a for a in args.arms.split(",") if a], under_tracer(args))
     except Refused as why:
         print(f"perf-matrix: {why}", flush=True)
         return 64
@@ -1712,6 +1734,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     if "X" not in arms:
         print(f"perf-matrix: arm X NOT-MEASURED, {record['external'].get('why', 'no reason given')}", flush=True)
+    if args.trace_text and args.fault_trace:
+        print("perf-matrix: --trace-text and --fault-trace refused together: a probe runs under one tracer",
+              flush=True)
+        return 64
     if args.trace_text:
         if shutil.which(TEXT_TRACE_TOOL[0]) is None:
             print(f"perf-matrix: NOT-MEASURED, --trace-text runs the probes under {TEXT_TRACE_TOOL[0]}, which this "
@@ -1723,9 +1749,20 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 64
         pathlib.Path(args.trace_text).mkdir(parents=True, exist_ok=True)
         record["text_trace"] = True
+    if args.fault_trace:
+        if shutil.which(text_faults.FAULT_TRACE_TOOL[0]) is None:
+            print(f"perf-matrix: NOT-MEASURED, --fault-trace runs the probes under {text_faults.FAULT_TRACE_TOOL[0]}, "
+                  "which this host has not", flush=True)
+            return 2
+        if args.sequential:
+            print("perf-matrix: --sequential and --fault-trace refused together: a probe recorded fault by fault is "
+                  "no measured lane's", flush=True)
+            return 64
+        pathlib.Path(args.fault_trace).mkdir(parents=True, exist_ok=True)
+        record["fault_trace"] = True
     print(f"perf-matrix: layout {layout.said()}", flush=True)
     layout.pin_harness()
-    if not args.trace_text:
+    if not under_tracer(args):
         pinned = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
         try:
             quiet = read_host_quiet(pinned)
@@ -2428,7 +2465,8 @@ def traced_arms(arms: tuple[str, ...], asked: list[str], tracing: bool) -> tuple
     if not asked:
         return arms
     if not tracing:
-        raise Refused("--arms narrows a run with --trace-text alone: a measured run reads every arm of a cell")
+        raise Refused("--arms narrows a run under a tracer alone (--trace-text or --fault-trace): a measured run "
+                      "reads every arm of a cell")
     unknown = [arm for arm in asked if arm not in arms]
     if unknown:
         raise Refused(f"--arms names {', '.join(unknown)}, which this run does not build ({', '.join(arms)})")
@@ -3375,9 +3413,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
         doc = json.loads(pathlib.Path(args.result).read_text(encoding="utf-8"))
         if doc.get("schema") != SCHEMA:
             raise Refused(f"{args.result} is not a result of schema {SCHEMA}")
-        if (doc.get("record") or {}).get("text_trace"):
-            raise Refused(f"{args.result} is a run whose probes ran under a tracer (--trace-text): its figures are "
-                          "the tracer's, not the libraries'")
+        if traced_record(doc.get("record") or {}):
+            raise Refused(f"{args.result} is a run whose probes ran under a tracer (--trace-text or --fault-trace): "
+                          "its figures are the tracer's, not the libraries'")
         cells = doc["cells"]
         engine = doc.get("record", {}).get("engine")
         if engine not in ENGINES:
@@ -4339,6 +4377,11 @@ def cmd_selftest() -> int:
            all(searches_no_drop(a, False) for a in REFERENCE_ARMS)
            and not any(searches_no_drop(a, True) for a in REFERENCE_ARMS)
            and not searches_no_drop("W", False))
+    expect("a run under either tracer is traced, one under none is measured, and only a record of neither is judged",
+           all(under_tracer(argparse.Namespace(trace_text=t, fault_trace=f)) == bool(t or f)
+               for t in ("", "d") for f in ("", "d"))
+           and traced_record({"fault_trace": True}) and traced_record({"text_trace": True})
+           and not traced_record({}) and not traced_record({"text_trace": False, "fault_trace": False}))
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -4934,7 +4977,8 @@ def cmd_selftest() -> int:
     expect("a result of another schema is refused", gate(run_cells, no_x, locked, schema="wz-other/1") == 2)
     expect("a run whose probes ran under the tracer is refused, one that says it did not is judged",
            gate(run_cells, dict(no_x, text_trace=True), locked, without=True) == 2
-           and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0)
+           and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0
+           and gate(run_cells, dict(no_x, fault_trace=True), locked, without=True) == 2)
     # A run of a selection of cells: --cells names them, --only-debts reads them off an earlier run.
     expect("a cell's key is a row's key without its figure",
            cell_key(("tcp", "on", "thr", 64)) == "tcp/on/thr/64"
@@ -4978,6 +5022,7 @@ def cmd_selftest() -> int:
     expect("a result of another schema, one traced, or one of no cells names no debts: it is refused",
            refused_call(lambda: debt_cells(dict(earlier, schema="wz-other/1")))
            and refused_call(lambda: debt_cells(dict(earlier, record={"text_trace": True})))
+           and refused_call(lambda: debt_cells(dict(earlier, record={"fault_trace": True})))
            and refused_call(lambda: debt_cells(dict(earlier, cells=[]))) and refused_call(lambda: debt_cells([])))
     elsewhere = "multicast/on/rtt/8/rtt_p50_us"
     judged_sel = judge(readings(run_cells, "P"), dict(locked, **{elsewhere: {"locked": True}}), 0.05)
@@ -5772,6 +5817,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--external-record", default="")
     parser.add_argument("--base-record", default="")
     parser.add_argument("--trace-text", default="")
+    parser.add_argument("--fault-trace", default="")
     parser.add_argument("--arms", default="")
     parser.add_argument("--run-text-record", default="")
     narrowed = parser.add_mutually_exclusive_group()
