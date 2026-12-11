@@ -1609,6 +1609,42 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
     );
 }
 
+/// A link set to say nothing at its end (`SessionLinkActions::set_tells_its_end`) is handed no
+/// Close when it is told it ends, nor by the end that drains it after, and its send gate closes
+/// all the same, so no data frame opens on it behind the end. The CONTROL is a link left as it
+/// starts, which is handed its Close. Turned red by a tell that hands a Close whatever the link
+/// was set to (`SessionLinkActions::tell_link_end`), or one that leaves an untold link's gate
+/// open.
+#[cfg(feature = "codec-close")]
+#[test]
+fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
+    let (told, told_link) = bundle();
+    told.enter_established();
+    told.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(
+        closes_written(&told_link),
+        1,
+        "CONTROL: a link as it starts is told with a Close"
+    );
+
+    let (untold, link) = bundle();
+    untold.set_tells_its_end(false);
+    untold.enter_established();
+    untold.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(closes_written(&link), 0, "an untold end hands no Close");
+    assert!(
+        !untold.link.tx.transport_available.is_open(),
+        "no data frame opens on a link told it ends, said or not"
+    );
+    untold.end_link(crate::close_reason::CloseReason::Generic);
+    assert_eq!(closes_written(&link), 0, "nor does the end that drains it");
+    assert_eq!(
+        link.closed.load(Ordering::SeqCst),
+        1,
+        "the end drains the link"
+    );
+}
+
 /// A link compresses its batches from its establishment, and only when the session negotiated
 /// compression: its handshake leaves bare, a link established over a session whose peer offered
 /// none compresses nothing, and a reopen writes the next handshake bare again. Turned red by
@@ -4947,6 +4983,57 @@ mod lent_control_order {
             "the Close behind it"
         );
         assert_eq!(actions.tx_refusals().no_slot, 0, "nothing was refused");
+    }
+
+    /// What a session staged in its window leaves ahead of an end that says nothing
+    /// (`SessionLinkActions::set_tells_its_end`) as it leaves ahead of a told end's Close: the
+    /// tell writes the open batch to the link before the send gate closes, so the drain that ends
+    /// the link carries it. The CONTROL is the put staged in the link's one slot. Turned red by an
+    /// untold end that closes the gate over an open batch (`flush_ahead_of_an_untold_end`), whose
+    /// data no later turn writes.
+    #[test]
+    fn what_is_staged_leaves_ahead_of_an_end_that_says_nothing() {
+        let link = Arc::new(OneSlotLink {
+            lent: AtomicBool::new(false),
+            slot: Mutex::new(alloc::vec![0; 2048]),
+            sent: Mutex::new(Vec::new()),
+        });
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.set_tells_its_end(false);
+        actions.enter_established();
+        assert_eq!(actions.batch_start(), Ok(()));
+        let key = crate::named_key::NamedKey::literal("home/order").expect("a key");
+        let put = actions.send_plain_put_qos(
+            key,
+            b"v",
+            None,
+            super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            },
+        );
+        assert_eq!(put, Some(Ok(())));
+        assert!(
+            link.sent.lock().expect("the sends").is_empty(),
+            "CONTROL: the put waits in the window's slot"
+        );
+
+        actions.tell_link_end(crate::close_reason::CloseReason::Generic);
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "the batch alone, with no Close behind it");
+        assert_eq!(
+            sent[0][0] & 0x1F,
+            wz_codecs::wire_const::T_MID_FRAME,
+            "the data"
+        );
+        assert!(
+            !actions.link.tx.transport_available.is_open(),
+            "no data frame opens on the link behind the end"
+        );
     }
 }
 

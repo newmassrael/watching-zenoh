@@ -10321,6 +10321,9 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
+    /// Whether the session's close tells the peer of each link with a Close, as its dialect says
+    /// ([`WireDialect::tells_peers_of_a_close`]): each link's actions are set so from its making.
+    tells_end: bool,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
@@ -10359,6 +10362,9 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         if let Some(namespace) = self.namespace {
             actions.set_namespace(namespace.clone());
         }
+        // Whether the end the close asks of the link says so with a Close is the dialect's; the
+        // link writes what it holds before its stream ends either way.
+        actions.set_tells_its_end(self.tells_end);
         // The keys a payload is counted under are the link's before it sends anything, as
         // upstream's face counts under its node's filters from its making. A build that counts
         // refuses no list.
@@ -13461,10 +13467,11 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// End every face's link, whatever it is doing, telling an established peer so where the
-    /// session's dialect does ([`WireDialect::tells_peers_of_a_close`]), and draining every
-    /// told link's close side by side on the session's clock and its stack's waits. The dial
-    /// role's face stays, with no link and no redial; the others go.
+    /// End every face's link, whatever it is doing: each writes what it holds before its stream
+    /// ends, its close drained side by side with the others' on the session's clock and its
+    /// stack's waits, and an established peer is told with a Close where the session's dialect
+    /// says so ([`WireDialect::tells_peers_of_a_close`], set on each link at its making). The
+    /// dial role's face stays, with no link and no redial; the others go.
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13548,8 +13555,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         }
         // The ports go with the links, not with the engine: an entity the program keeps past the
         // close holds the engine, and a port held for it would refuse the next bind of its address.
-        // Whether an established peer is told with a Close is the dialect's.
-        let tells_peers = self.engine.config.wire_dialect.tells_peers_of_a_close();
         let engine = &mut self.engine;
         let clock = &engine.clock;
         let drain = CloseDrain {
@@ -13560,7 +13565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         engine
             .transport
             .links
-            .end_faces(&mut self.faces, tells_peers, drain, |face| {
+            .end_faces(&mut self.faces, drain, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();

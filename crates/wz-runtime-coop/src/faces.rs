@@ -2645,10 +2645,10 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
 
     /// Whether ending the faces tells each peer apart and drains the closes side by side
     /// (`LinkSupervisor::end_faces`): never in a table of one face, whose link's own end tells
-    /// its peer and drains the close, nor where the peers are not to be told.
+    /// its peer and drains the close.
     #[inline(always)]
-    fn closes_side_by_side(tells_peers: bool) -> bool {
-        Self::TAKES && tells_peers
+    fn closes_side_by_side() -> bool {
+        Self::TAKES
     }
 
     /// The stack's dial each place's row of the dials holds while the face at it dials
@@ -4413,11 +4413,18 @@ impl<
     /// deletes each listener before it closes its transports
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
     /// a closed session is reached at none whatever still holds it; then every face's link,
-    /// whatever it is doing, after `each` is shown the face, telling an established peer so where
-    /// `tells_peers` says: a session whose original closes with nothing said leaves its peers to
-    /// read the end of the link. Every peer is told before any link is waited for, as zenoh's
-    /// close pushes its Close on every link before it deletes the transport
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// whatever it is doing, after `each` is shown the face, its established session told it
+    /// ends ([`FaceSession::tell_end`]). Whether that tell writes a Close is the link's session's
+    /// to say, as the session's dialect set it: a session whose original closes with nothing said
+    /// leaves its peers to read the end of the link. Either way every link writes what it holds
+    /// before its stream ends, as zenoh's link drains its pipeline onto the wire before it goes
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`), and as
+    /// zenoh-pico's put has written its bytes to the socket before it returns
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`). Every peer is told
+    /// before any link is waited for, as zenoh's close pushes its Close on every link before it
+    /// deletes the transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
     /// `p.push_transport_message(msg, Priority::Background);`), and the links are drained side by
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
     /// them. A table of one face has no link beside its own to drain: its link's own end tells
@@ -4427,7 +4434,6 @@ impl<
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
-        tells_peers: bool,
         drain: CloseDrain<'_, W>,
         mut each: impl FnMut(&mut F),
     ) {
@@ -4447,13 +4453,13 @@ impl<
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if P::closes_side_by_side(tells_peers) {
+            if P::closes_side_by_side() {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
                 }
             }
         }
-        if P::closes_side_by_side(tells_peers) {
+        if P::closes_side_by_side() {
             Self::drain_closes(faces, drain);
         }
         for (_, place) in faces.placed_mut() {
@@ -4462,9 +4468,7 @@ impl<
             } = place;
             if let Some(wire) = face.link().wire() {
                 // A link the drain ended is told nothing again, and its end waits for nothing.
-                if tells_peers {
-                    wire.close();
-                }
+                wire.close();
                 wire.abort();
             }
             let link = core::mem::replace(face.link_mut(), Link::Idle);
@@ -4998,19 +5002,18 @@ mod tests {
         /// The end as a session's reader ends its faces, on a stack whose waits find nothing and a
         /// clock that stands: a test whose links owe at their close drains them through
         /// [`Self::end_faces_draining`].
-        fn end_faces(&mut self, _: &mut (), tells_peers: bool, each: impl FnMut(&mut F)) {
+        fn end_faces(&mut self, _: &mut (), each: impl FnMut(&mut F)) {
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
                 now_us: &mut || 0,
                 sleep_us: &mut |_| {},
             };
-            self.links
-                .end_faces(&mut self.table, tells_peers, drain, each);
+            self.links.end_faces(&mut self.table, drain, each);
         }
 
-        /// [`Self::end_faces`], telling the peers and draining their links' closes with `drain`.
+        /// [`Self::end_faces`], draining the links' closes with `drain`.
         fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
-            self.links.end_faces(&mut self.table, true, drain, |_| {});
+            self.links.end_faces(&mut self.table, drain, |_| {});
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -7009,40 +7012,41 @@ mod tests {
         let read = faces.read_face(&(), 0, 100, 0, &mut answer, &mut dialled);
         assert!(read.input == LinkInput::Ended, "the handle's end read");
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         assert_eq!(aborted.get(), 1, "the handle ended the link");
     }
 
-    /// An end of the faces that tells no peer aborts each link as one that tells does, and tells
-    /// its established session nothing, as zenoh-pico's close writes nothing on its links. The
-    /// CONTROL is the end that tells, whose link is told once. Turned red by an end that tells a
-    /// link it was asked not to, or one that leaves a link it tells nothing unaborted.
+    /// An end of the faces ends every established link through its session, once, and then aborts
+    /// it: whether that end writes a Close is the link's session's to say, as the session's
+    /// dialect set it, so no link is aborted with what it holds unwritten because its peer is told
+    /// nothing. The CONTROL is the link before the end, neither ended nor aborted. Turned red by
+    /// an end of the faces that aborts a link it did not end first (`LinkSupervisor::end_faces`),
+    /// which loses what a session that says nothing at its close still held.
     #[test]
-    fn an_end_that_tells_no_peer_aborts_each_link_and_tells_it_nothing() {
-        for (tells_peers, told) in [(true, 1), (false, 0)] {
-            let aborted = Rc::new(Cell::new(0));
-            let ended = alloc::sync::Arc::<core::sync::atomic::AtomicU32>::default();
-            let dial = ApartFace {
-                id: 100,
-                link: Link::Placed(ApartWire {
-                    holds: false,
-                    owes: false,
-                    finished: false,
-                    aborted: Rc::clone(&aborted),
-                    ended: alloc::sync::Arc::clone(&ended),
-                }),
-                life: idle_life(),
-            };
-            let mut faces: Supervised<Net, ApartFace> =
-                Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
-            faces.end_faces(&mut (), tells_peers, |_| {});
-            assert_eq!(aborted.get(), 1, "tells {tells_peers}: the link aborted");
-            assert_eq!(
-                ended.load(Ordering::SeqCst),
-                told,
-                "tells {tells_peers}: the ends the link was told"
-            );
-        }
+    fn an_end_of_the_faces_ends_each_link_through_its_session_then_aborts_it() {
+        let aborted = Rc::new(Cell::new(0));
+        let ended = alloc::sync::Arc::<core::sync::atomic::AtomicU32>::default();
+        let dial = ApartFace {
+            id: 100,
+            link: Link::Placed(ApartWire {
+                holds: false,
+                owes: false,
+                finished: false,
+                aborted: Rc::clone(&aborted),
+                ended: alloc::sync::Arc::clone(&ended),
+            }),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, ApartFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        assert_eq!(
+            (aborted.get(), ended.load(Ordering::SeqCst)),
+            (0, 0),
+            "CONTROL: the link stands before the end"
+        );
+        faces.end_faces(&mut (), |_| {});
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "the link was ended once");
+        assert_eq!(aborted.get(), 1, "and aborted after");
     }
 
     /// How long each link of [`DrainWire`] gives its stack again at a turn its stack took bytes
@@ -7539,7 +7543,7 @@ mod tests {
         assert!(faces.owes_write(), "the link's write owed read");
         faces.put_link(0, Link::Placed(apart(false)));
         assert!(!faces.owes_write(), "a link that owes nothing again");
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
     }
 
     /// The owner of what a confined face's place holds in the tests below: one test's thread.
@@ -8927,7 +8931,7 @@ mod tests {
         faces.put_link(0, Link::Idle);
         let first_reads = first.reads.get();
         faces.put_link(0, placed_from(second));
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         assert!(second_end.aborted.get(), "the link placed again is ended");
         assert!(
             !first_end.aborted.get(),
@@ -9037,7 +9041,7 @@ mod tests {
             "so its link is not retired beside being held"
         );
 
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         assert!(faces.faces().all(|face| face.link().placed().is_none()));
         assert_eq!(
             faces.message_reading().messages,
@@ -9081,7 +9085,7 @@ mod tests {
         moved(&faces, "a face placed");
         assert_eq!(faces.drop_face(&(), 1), Some(1));
         moved(&faces, "a face dropped");
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         moved(&faces, "the links ended");
     }
 
@@ -11662,7 +11666,7 @@ mod tests {
         let open = Rc::new(Cell::new(PortOpen::Listening));
         let (mut faces, _asked) = late_port(&open);
         assert!(faces.listens(), "CONTROL: the port is held");
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         assert!(!faces.listens(), "the port went with the links");
         assert!(faces.accept_at(0).is_none(), "no port is asked");
 
@@ -11675,7 +11679,7 @@ mod tests {
             );
             faces.links.listen_again_at(1, pace, 100);
             assert!(faces.listens(), "CONTROL: a port kept to listen on again");
-            faces.end_faces(&mut (), true, |_| {});
+            faces.end_faces(&mut (), |_| {});
             assert!(!faces.listens(), "the port kept apart went too");
             assert_eq!(faces.links.ports_again_us(), None);
         }
@@ -12007,7 +12011,7 @@ mod tests {
         };
         assert!(faces.place_face(1, other).is_ok());
         let mut shown = 0;
-        faces.end_faces(&mut (), true, |_| shown += 1);
+        faces.end_faces(&mut (), |_| shown += 1);
         assert_eq!(shown, 2);
         assert_eq!(up_ended.get(), 1, "an established peer is told");
         assert_eq!(opening_ended.get(), 0, "a handshake under way is not");
@@ -12017,7 +12021,7 @@ mod tests {
         assert!(matches!(dial(&faces).link, Link::Idle));
 
         faces.put_dial(0, dialing(None));
-        faces.end_faces(&mut (), true, |_| {});
+        faces.end_faces(&mut (), |_| {});
         assert!(
             faces.face_dial(0).is_none(),
             "the dial role's dial goes as its face is ended"
@@ -12520,7 +12524,7 @@ mod tests {
                         });
                     });
                     taken.park();
-                    faces.end_faces(&mut (), true, |_| {});
+                    faces.end_faces(&mut (), |_| {});
                     assert!(end.aborted.get(), "the link aborted at once, with no lend");
                     assert_eq!(
                         ended.load(Ordering::SeqCst),
