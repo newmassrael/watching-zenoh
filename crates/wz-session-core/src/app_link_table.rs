@@ -1207,6 +1207,11 @@ impl AppLinkTable {
         }
     }
 
+    /// The rows the table has room for before it must grow, free and held alike.
+    pub fn room(&self) -> usize {
+        self.rows.capacity()
+    }
+
     fn at(&self, handle: LinkHandle) -> Option<usize> {
         if handle == 0 {
             return None;
