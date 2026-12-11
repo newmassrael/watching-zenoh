@@ -6595,10 +6595,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session it ends is ended as a read's look ends it, a placing it owes is made by the
         // read's next look, and the open is over where it settled the face (`Self::look`).
         let mut turn = LinkTurn::unset();
-        if self.look(face, slot, LookOf::Open, &mut turn).is_none() || turn.ended {
-            return Err(self.open_ended(partial));
-        }
-        if until == OpenUntil::DialBegun {
+        let mut ended = self.look(face, slot, LookOf::Open, &mut turn).is_none() || turn.ended;
+        if !ended && until == OpenUntil::DialBegun {
             return Ok(());
         }
         drop(held);
@@ -6610,16 +6608,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut seat = seat;
         #[cfg(wz_leaders)]
         drop(seat);
-        while !self.dial_opened.load(Ordering::Acquire) {
-            if self
+        while !ended && !self.dial_opened.load(Ordering::Acquire) {
+            ended = self
                 .open_read(
                     #[cfg(not(wz_leaders))]
                     &mut seat,
                 )
-                .is_err()
-            {
-                return Err(self.open_ended(partial));
-            }
+                .is_err();
+        }
+        // A look that ended the session, the open's own or a read's, kept why: the open's refusal.
+        if ended {
+            let why = self.lock_called().0.engine.ended_by.take();
+            return Err(why.map_or(OpenError::NoEndpoint, |why| dial_refusal(why, partial)));
         }
         #[cfg(feature = "listen")]
         self.open_besides(
@@ -6627,15 +6627,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut seat,
         )?;
         Ok(())
-    }
-
-    /// Why the open ends where a look ended its session (`Self::look`): the refusal it kept
-    /// (`EngineHalf::ended_by`) as the open's, `partial` as the open's plan read it
-    /// (`dial_refusal`), or no endpoint where none was kept.
-    #[cold]
-    fn open_ended(&self, partial: bool) -> OpenError {
-        let why = self.lock_called().0.engine.ended_by.take();
-        why.map_or(OpenError::NoEndpoint, |why| dial_refusal(why, partial))
     }
 
     /// One read of the open's, made as a program's read is: from the reader's seat the open holds
