@@ -12121,6 +12121,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5407": {
+      "decision_summary": "Compile the targeted-put and own-delivery tests in the forms that lacked their imports, and lay a test leg for each form so the lane catches it; test files only, images unchanged.",
+      "changes_bullets": [
+        "fix(capi-coop): Compile the set-of-nodes and own-delivery tests alone.",
+        "fix(scripts): Lay the own-delivery leg's rows as the table's form is."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
