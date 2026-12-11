@@ -245,6 +245,7 @@ call, then over `declare`).
 | step | change |
 |---|---|
 | S2-3a | `SessionTables::declare` and `undeclare` with the key step, the give-back and the owed marks; the engine's one door over them; the key-step methods of `Declarations`, the order types and `OwnKeyStep` go |
+| S2-3a2 | the take-back of a declaration that failed whole moves into the core with the undeclaration, as one body: the row's removal and its holds' release (`remove_row`, `unwatch_filter`, `take_back_row` over `undeclare_entity`, `name_retraction`, `unwatch`, `let_go_of_keyexpr`) become `SessionTables::undeclare`, the engine keeping the sends of the retractions it answers. Until then `Declaring::refuse_told` answers a refused telling and holds back the keys no peer was told, and the row is taken back by the engine's `take_back_row`, which the undeclaration shares and `stand_on_aggregate` calls for an aggregate's own row; split now, the removal would be two bodies, and `remove_row` reads the retraction off the row before the told sets take it |
 | S2-3b | the aggregates in the core; `engine/aggregation.rs`, `stand_on_aggregate`, `take_back_row` go |
 | S2-3c | `judge_filters` in the core; `trait Declarations` goes whole |
 | S2-3d | the doors become one `declare` and one `undeclare` |
