@@ -527,7 +527,7 @@ families = ["open-close"]
 cases = ["*"]
 owner = "sessionsback"
 estimate = [900, 1050]
-measured = ["pico-client-coop-nostd=-1069", "pico-api-coop-nostd=-1095", "pico-default=-1070"]
+measured = ["pico-client-coop-nostd=-1069", "pico-api-coop-nostd=-1095"]
 
 [[step]]
 id = "rem-E3"
