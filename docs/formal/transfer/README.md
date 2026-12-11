@@ -8,8 +8,8 @@ place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
 
-Status, 2026-12-11: the first two runs found `NotHeldIsNot` and `ReleasedIsHeld` broken (below,
-Found); fixed, and to be run again. The states of the holding runs are recorded in `models.json` once the judge has run
+Status, 2026-12-11: the first three runs found `NotHeldIsNot`, `ReleasedIsHeld` and
+`NotHeldIsNot` again broken (below, Found); fixed, and to be run again. The states of the holding runs are recorded in `models.json` once the judge has run
 them.
 
 ## Files
@@ -62,8 +62,15 @@ end is unconfirmed.
 |---|---|---|---|
 | `RememberLost` | a failed transfer is remembered as lost while its place lingers, its end answered `not_held` | its end asked again answered by a stranger as done (`FailedNotReleased`) | broken |
 | `QuietTime` | a place lingers until its transfer's words are all heard | the same, the place having stopped lingering early | broken |
-| `Rename` | the first piece of another message under the id of one a place holds renames the place, and the other's end is answered `not_held` | the other's end answered as there (`ReleasedIsHeld`) | broken |
 | `QuietRestart` | an endpoint made again keeps its quiet time | the answer to the former endpoint's end taken for the new message's (`ReleasedIsHeld`) | broken |
+
+The first piece of another message under the id of one a place holds renames the place, and the
+other's end is then answered `not_held`. The model keeps it, as the endpoint does, but it is not a
+part: a place offered again since its message was whole answers no end until a piece says which
+message it is of, and that keeps what renaming kept before. Renaming makes that answer a definite
+`not_held` where it would otherwise be none, the sender told the end is unconfirmed; and in a
+protocol with no offer, which the model does not cover, it gives the other message a place of its
+own.
 
 A counterexample the model finds is first written as a deterministic test of the endpoint
 (`crates/wz-app-frame/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
@@ -74,6 +81,7 @@ A counterexample the model finds is first written as a deterministic test of the
 |---|---|---|---|
 | `NotHeldIsNot` | an offer made again, its answer late; the end overtakes the pieces and finds one missing, the place fails and its sender is told `not_held`; the first piece then takes the failed transfer up again and the message is handed over | `a_piece_after_its_transfer_failed_takes_nothing_up_again`, `a_late_offer_of_a_failed_transfer_starts_nothing` | a place that remembers a failure takes nothing up again for a first piece or an offer under its id; a sender made again finds it free by its quiet time, a lingering place counting from its last word heard |
 | `ReleasedIsHeld` | a sender made again offers under the id while the program still holds the former's message, its quiet time being over; the place answers the offer taken, the end overtakes the first piece and is answered as the message held | `an_end_after_an_offer_again_of_a_message_held_waits_for_a_piece` | a place offered again since its message was whole answers no end until a piece says which message it is of; an offer heard before it was whole is of it |
+| `NotHeldIsNot` | a place that remembers a message there is given to a late offer of another; an offer of the first, sent before its first piece and late, then finds another place free and opens the message again there, and its end finds no piece and is answered `not_held` | `an_offer_of_a_message_whose_place_was_given_away_is_late_for_a_lease` | a place given to another remembers the message it held for a lease after the last word of it heard, and an offer of it then opens nothing (`gone`) |
 
 Not modelled: a sender that gives a transfer up of its own, several receivers of one message, a
 receiver with several places, a protocol with no offer, and the busy answer, which here is no

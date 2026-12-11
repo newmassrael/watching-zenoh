@@ -13,7 +13,6 @@
       "parts": {
         "RememberLost": "TRUE",
         "QuietTime": "TRUE",
-        "Rename": "TRUE",
         "QuietRestart": "TRUE"
       },
       "promise": "Refines",
@@ -55,13 +54,6 @@
           "expect": "violates",
           "invariant": "FailedNotReleased",
           "without": "QuietTime",
-          "promise": "broken"
-        },
-        {
-          "config": "TransferProtocol_without_rename.cfg",
-          "expect": "violates",
-          "invariant": "ReleasedIsHeld",
-          "without": "Rename",
           "promise": "broken"
         },
         {

@@ -23,7 +23,7 @@
 (*                                                                         *)
 (* Parts, each a constant a configuration sets FALSE and must fail without *)
 (* (README.md says what each keeps):                                       *)
-(*   RememberLost, QuietTime, Rename, QuietRestart.                        *)
+(*   RememberLost, QuietTime, QuietRestart.                                *)
 (*                                                                         *)
 (* Taken as given:                                                         *)
 (*   A word of a transfer arrives within the lease or never: the clocks    *)
@@ -46,7 +46,6 @@ CONSTANTS
     Judges,       \* the receiving program judges each message received whole
     RememberLost, \* a failed transfer is remembered as lost while it lingers
     QuietTime,    \* a place lingers until its transfer's words are all heard
-    Rename,       \* the first piece of another message renames a place holding one
     QuietRestart  \* an endpoint made again keeps its quiet time
 
 Msgs == 1..MsgCount
@@ -87,10 +86,12 @@ VARIABLES
     deliveries, \* a ghost: deliveries[m], how often m was handed to the program
     failed,     \* a ghost: the messages whose transfer the place failed
     mixed,      \* a ghost: a message handed over was joined of two
+    gone,       \* a ghost: the message whose place was given to another, 0 before any
     net         \* the words on their way
 
 sender == <<sm, sid, first, sst, sent, offers, asks, quiet, outcome>>
-receiver == <<pst, pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed>>
+receiver == <<pst, pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
+              gone>>
 vars == <<sender, receiver, net>>
 
 TypeOK ==
@@ -114,6 +115,7 @@ TypeOK ==
     /\ deliveries \in [Msgs -> Nat]
     /\ failed \subseteq Msgs
     /\ mixed \in BOOLEAN
+    /\ gone \in 0..MsgCount
     /\ net \subseteq Words
 
 Init ==
@@ -123,7 +125,7 @@ Init ==
     /\ pst = "Free" /\ pid = 0 /\ named = 0 /\ arrived = {} /\ again = FALSE
     /\ renamed = FALSE /\ from = {} /\ endAsked = FALSE
     /\ deliveries = [m \in Msgs |-> 0]
-    /\ failed = {} /\ mixed = FALSE
+    /\ failed = {} /\ mixed = FALSE /\ gone = 0
     /\ net = {}
 
 -----------------------------------------------------------------------------
@@ -257,6 +259,8 @@ Open(w) ==
     /\ named' = w.m
     /\ arrived' = {} /\ from' = {} /\ again' = FALSE /\ renamed' = FALSE /\ endAsked' = FALSE
     /\ net' = (net \ {w}) \cup {Reply(w, "answer", "accepted")}
+    \* a place that remembered a message there remembers it given away (PlaceSlot::former)
+    /\ gone' = IF pst = "Returned" THEN named ELSE gone
     /\ UNCHANGED <<deliveries, failed, mixed>>
 
 HearOffer(w) ==
@@ -266,11 +270,11 @@ HearOffer(w) ==
               /\ again' = TRUE
               /\ named' = w.m
               /\ net' = (net \ {w}) \cup {Reply(w, "answer", "accepted")}
-              /\ UNCHANGED <<pst, pid, arrived, renamed, from, endAsked, deliveries, failed, mixed>>
+              /\ UNCHANGED <<gone, pst, pid, arrived, renamed, from, endAsked, deliveries, failed, mixed>>
          [] Names(w) /\ pst = "Failed" ->
               /\ again' = TRUE
               /\ net' = net \ {w}
-              /\ UNCHANGED <<pst, pid, named, arrived, renamed, from, endAsked, deliveries,
+              /\ UNCHANGED <<gone, pst, pid, named, arrived, renamed, from, endAsked, deliveries,
                              failed, mixed>>
          \* An offer of what failed is late while the place lingers: a sender takes the id up
          \* again only once it has stopped (FormerHeard).
@@ -278,7 +282,13 @@ HearOffer(w) ==
               /\ net' = net \ {w}
               /\ UNCHANGED receiver
          \* No place names it: a free one, or one that remembers a message there, is taken.
-         [] ~Names(w) /\ (pst = "Free" \/ (pst = "Returned" /\ ~renamed)) -> Open(w)
+         \* An offer of the message whose place was given to another: sent before its first
+         \* piece and late, it opens nothing (offered_late, for a lease after the last word of it
+         \* heard, by when no offer of it is on its way).
+         [] ~Names(w) /\ w.m = gone ->
+              /\ net' = net \ {w}
+              /\ UNCHANGED receiver
+         [] ~Names(w) /\ w.m # gone /\ (pst = "Free" \/ (pst = "Returned" /\ ~renamed)) -> Open(w)
          [] OTHER ->
               /\ net' = net \ {w}
               /\ UNCHANGED receiver
@@ -294,7 +304,7 @@ HearPiece(w) ==
             retake == over /\ pst = "Returned"
             clear == over /\ pst \in {"Receiving", "Returned"}
             pst1 == IF retake THEN "Receiving" ELSE pst
-            ren1 == IF over /\ pst \in {"Kept", "Judging"} /\ Rename THEN TRUE
+            ren1 == IF over /\ pst \in {"Kept", "Judging"} THEN TRUE
                     ELSE IF retake THEN FALSE ELSE renamed
             arr0 == IF clear THEN {} ELSE arrived
             from0 == IF clear THEN {} ELSE from
@@ -307,7 +317,7 @@ HearPiece(w) ==
             /\ again' = IF joins /\ whole THEN FALSE ELSE again1
             /\ renamed' = ren1
             /\ net' = net \ {w}
-            /\ UNCHANGED <<pid, named, failed>>
+            /\ UNCHANGED <<gone, pid, named, failed>>
             /\ IF joins
                THEN /\ arrived' = arr1
                     /\ from' = from1
@@ -331,7 +341,7 @@ HearEnd(w) ==
               /\ pst' = "Failed"
               /\ failed' = failed \cup {named}
               /\ net' = (net \ {w}) \cup {Reply(w, "end_answer", "notheld")}
-              /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, mixed>>
+              /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, endAsked, deliveries, mixed>>
          \* offered again since the message was whole: the end may be another message's under
          \* the id, overtaking its first piece; asked again, a piece has said which by then
          [] Names(w) /\ again /\ pst \in {"Judging", "Kept", "Returned"} ->
@@ -341,7 +351,7 @@ HearEnd(w) ==
               \* answered once the program takes the message
               /\ endAsked' = TRUE
               /\ net' = net \ {w}
-              /\ UNCHANGED <<pst, pid, named, arrived, again, renamed, from, deliveries, failed,
+              /\ UNCHANGED <<gone, pst, pid, named, arrived, again, renamed, from, deliveries, failed,
                              mixed>>
          [] Names(w) /\ ~again /\ pst \in {"Kept", "Returned"} ->
               /\ net' = (net \ {w}) \cup {Reply(w, "end_answer", "accepted")}
@@ -368,7 +378,7 @@ LeaseOver ==
     /\ pst' = "Failed"
     /\ failed' = failed \cup {named}
     /\ net' = net \cup {Word("abort", named, pid, 0, "none")}
-    /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, mixed, sender>>
+    /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, endAsked, deliveries, mixed, sender>>
 
 \* The program takes the message it judged: its end, asked meanwhile, is answered.
 JudgeKeep ==
@@ -377,7 +387,7 @@ JudgeKeep ==
     /\ Deliver(from)
     /\ endAsked' = FALSE
     /\ net' = IF endAsked THEN net \cup {Word("end_answer", named, pid, 0, "accepted")} ELSE net
-    /\ UNCHANGED <<pid, named, arrived, again, renamed, from, failed, sender>>
+    /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, failed, sender>>
 
 \* The program rejects it, or its time to judge is over: given up, its sender told.
 JudgeDrop ==
@@ -386,18 +396,18 @@ JudgeDrop ==
     /\ failed' = failed \cup {named}
     /\ endAsked' = FALSE
     /\ net' = net \cup {Word("abort", named, pid, 0, "none")}
-    /\ UNCHANGED <<pid, named, arrived, again, renamed, from, deliveries, mixed, sender>>
+    /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, deliveries, mixed, sender>>
 
 GiveBack ==
     /\ pst = "Kept"
     /\ pst' = "Returned"
-    /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
+    /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
                    sender, net>>
 
 FailureTold ==
     /\ pst = "Failed"
     /\ pst' = IF RememberLost THEN "Lost" ELSE "Free"
-    /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
+    /\ UNCHANGED <<gone, pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
                    sender, net>>
 
 \* No word of the transfer the place names is on its way, and its sender asks no more: the sender
@@ -412,7 +422,7 @@ LingerOver ==
     /\ pst' = "Free"
     /\ again' = FALSE
     /\ renamed' = FALSE
-    /\ UNCHANGED <<pid, named, arrived, from, endAsked, deliveries, failed, mixed, sender, net>>
+    /\ UNCHANGED <<gone, pid, named, arrived, from, endAsked, deliveries, failed, mixed, sender, net>>
 
 -----------------------------------------------------------------------------
 
