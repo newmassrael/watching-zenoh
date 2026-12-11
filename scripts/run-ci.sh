@@ -20602,7 +20602,8 @@ layer_f_codec_footprint() {
     _runci_legs_open F || return 1
     _runci_leg witness_boundary_gate.selftest -- bash scripts/wz-verify.sh witness_boundary_gate --selftest
     _runci_leg witness_boundary_gate --after witness_boundary_gate.selftest -- bash scripts/wz-verify.sh witness_boundary_gate
-    _runci_leg codec-footprint -- bash scripts/measure-codec-footprint.sh
+    _runci_leg codec-footprint.selftest -- bash scripts/measure-codec-footprint.sh --selftest
+    _runci_leg codec-footprint --after codec-footprint.selftest -- bash scripts/measure-codec-footprint.sh
     _runci_legs_close
 }
 

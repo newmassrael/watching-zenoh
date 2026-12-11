@@ -6,7 +6,7 @@
 # composable-framework codec catalog. R311n promotes the original
 # R311a4 bench into a catalog-truthfulness regression gate.
 #
-# Builds wz-ap-demo under multiple feature configurations and reports
+# Builds wz-footprint-probe under multiple feature configurations and reports
 # stripped binary size for each plus the byte delta vs the baseline:
 #
 #   baseline               — preset-ap-client (full feature set)
@@ -40,9 +40,11 @@
 #   - Implies graph is parsed from `cargo metadata --format-version=1
 #     --no-deps`. Python3 is required (jq is not). The graph is
 #     computed once per script run and cached in $TARGET_DIR_BASE.
-#   - wz-ap-demo Cargo.toml carries `wz = { default-features = false }`
+#   - wz-footprint-probe's Cargo.toml carries `wz = { default-features = false }`
 #     so `--no-default-features --features <explicit-list>` is the
-#     authoritative gate (unchanged from R311a4).
+#     authoritative gate. The probe reaches the facade's public API under the
+#     facade's own features, so it compiles under every lane of the catalog
+#     (docs/design/footprint-probe.md).
 #   - Each configuration uses a dedicated --target-dir so cargo does
 #     not spuriously re-link cached artifacts (unchanged from R311a4).
 #   - Stripping (--strip-all) + lto=thin + codegen-units=1 ensure the
@@ -54,7 +56,57 @@ WS=$(git rev-parse --show-toplevel)
 WZ_TOML="$WS/crates/wz/Cargo.toml"
 CRATES_DIR="$WS/crates"
 TARGET_DIR_BASE="$WS/target/measure-codec-footprint"
-BIN_NAME="wz-ap-demo"
+BIN_NAME="wz-footprint-probe"
+
+# A lane that wrote SKIP measured nothing: the measurement binary did not compile under its
+# exclusion, so the lane has no number for any floor, witness or delta to judge. It is
+# UNMEASURED and fails. A pinned set of lanes this binary could not express used to be
+# passed over here, which read a lane that never produced a number as green; the lane
+# is red until a binary that compiles under every exclusion of the catalog measures it.
+judge_unmeasured() {
+    local lane="$1" size="$2"
+    if [[ "$size" == "SKIP" ]]; then
+        echo "  UNMEASURED $lane ($BIN_NAME does not compile under this exclusion)" >&2
+        echo "    The lane produced no number, so nothing judged it. Measure it on a" >&2
+        echo "    binary that compiles under the exclusion; a lane is never passed" >&2
+        echo "    over for want of one." >&2
+        unmeasured_ran+=("$lane")
+        return 1
+    fi
+    return 0
+}
+
+# What the selftest holds the judgement of a lane to.
+selftest() {
+    local failures=0
+    local unmeasured_ran=()
+    expect() {
+        local want="$1" lane="$2" size="$3" got=0
+        judge_unmeasured "$lane" "$size" 2>/dev/null || got=1
+        if [[ "$got" -ne "$want" ]]; then
+            echo "  measure-codec-footprint selftest: FAIL -- $lane reading $size judged $got," \
+                 "want $want" >&2
+            failures=1
+        fi
+    }
+    # A lane that wrote no number measured nothing, whichever lane it is.
+    expect 1 handshake-only SKIP
+    expect 1 minus-all-codecs SKIP
+    expect 1 minus-codec-frame SKIP
+    expect 1 minus-codec-push SKIP
+    # A lane that measured is judged by what it measured, not here.
+    expect 0 handshake-only 4096
+    expect 0 minus-codec-push 4096
+    if [[ "$failures" -ne 0 ]]; then
+        return 1
+    fi
+    echo "measure-codec-footprint selftest: OK"
+}
+
+if [[ "${1:-}" == "--selftest" ]]; then
+    selftest
+    exit $?
+fi
 
 mkdir -p "$TARGET_DIR_BASE"
 
@@ -112,20 +164,11 @@ measure() {
     local subdir="$TARGET_DIR_BASE/$label"
 
     echo "=== Building $label ==="
-    # R311n — graceful compile-failure skip. After the body-codec
-    # cascade closure (R311h..R311k), the minus-codec-frame /
-    # minus-codec-push / minus-codec-declare / etc. lanes exclude
-    # every consumer feature that transitively pulls the target
-    # codec (declare-* / query-* / liveliness-* / pubsub-*). The
-    # `wz-ap-demo` binary itself uses those high-level features
-    # unconditionally so its source does not compile under such an
-    # exclusion set. Pre-R311n the same exclusion was silently
-    # re-enabled by cargo's resolver and the lane reported a fake
-    # near-zero delta; the honest replacement is to surface
-    # "unmeasurable for this binary" and skip the lane. A future
-    # round may add a smaller handshake-only test binary whose
-    # source IS cfg-gated against the consumer features so these
-    # lanes become measurable.
+    # The minus-codec-frame / minus-codec-push / minus-codec-declare / etc.
+    # lanes exclude every consumer feature that transitively pulls the
+    # target codec (declare-* / query-* / liveliness-* / pubsub-*). The
+    # measurement binary compiles under each of them; one that does not is
+    # UNMEASURED (judged below), never a lane passed over.
     if ! (cd "$CRATES_DIR" && cargo build --release -p "$BIN_NAME" \
         --no-default-features --features "$features" \
         --target-dir "$subdir") >/tmp/measure-build-$$.log 2>&1; then
@@ -134,10 +177,10 @@ measure() {
         # indistinguishable from an honest measurement limit for as long as the
         # lane existed:
         #
-        #   * the measurement BINARY does not compile — `wz-ap-demo` references
-        #     consumer features unconditionally, so an exclusion set that removes
-        #     them takes its source with it. Nothing is wrong with the catalog;
-        #     this binary just cannot express the profile. Honest SKIP.
+        #   * the measurement BINARY does not compile — the binary gates a call
+        #     on a feature the exclusion removes. Nothing is wrong with the
+        #     catalog; the binary cannot express the profile, and the lane is
+        #     UNMEASURED.
         #   * a LIBRARY crate does not compile — the profile itself is broken:
         #     some feature is used without being selected. That IS the
         #     catalog-truthfulness defect this gate exists to catch, and swallowing
@@ -446,8 +489,13 @@ done
 # land, which is the whole design.
 #
 # Opt out via WZ_FOOTPRINT_NO_THRESHOLD=1 (one-off measurements only).
+#
+# The pins are read on wz-footprint-probe (docs/design/footprint-probe.md), which
+# compiles under every lane; the re-pin notes above and below cite readings of the
+# demo binary Layer F measured before it. A byte-judged floor sits at about 80% of
+# the probe's reading, the margin the demo's pins carried.
 declare -A CODEC_DELTA_FLOOR=(
-    [codec-frame]=0            # lane SKIPs on this binary; floor unused until it is measurable
+    [codec-frame]=355000       # measured 444320
     [codec-fragment]=-256      # measured 0: no session_glue surface, wz-codecs level only
     # R311y580 — RE-PINNED 128 -> 64 (measured 208 -> 96), and this is the
     # deliberate re-pin the block above prescribes, not a silenced gate. NOT a
@@ -486,8 +534,8 @@ declare -A CODEC_DELTA_FLOOR=(
     # [codec-close] re-pin above records, reached here by a different road.
     # Old: 64 (R311y580, was 208 -> 128; measured 96 then).
     [codec-keep-alive]=-1024
-    [codec-init-body]=12000    # measured 14608
-    [codec-open-body]=8000     # measured 10192
+    [codec-init-body]=17200    # measured 21592
+    [codec-open-body]=17900    # measured 22448
     # R311y822 — RE-PINNED 500 -> -1024, and the catalog-truthfulness claim for
     # this codec MOVES to CODEC_ELISION_WITNESS below rather than being dropped.
     # This is the second deliberate re-pin the block above prescribes, and it is
@@ -518,11 +566,11 @@ declare -A CODEC_DELTA_FLOOR=(
     # today's reading, because a floor re-pinned to -128 would red again the
     # next time an unrelated edit moves that closure — and this lane is no
     # longer where the codec's truthfulness is judged.
-    [codec-close]=-1024        # measured -72 (R311y822, was 600 -> floor 500)
-    [codec-push]=8000          # measured 10072 (R311y435 revived this lane from SKIP)
-    [codec-declare]=0          # lane SKIPs on this binary; floor unused until it is measurable
-    [codec-request]=55000      # measured 66456
-    [codec-response]=60000     # measured 74472
+    [codec-close]=-1024        # measured 4960; the witness below judges it by name
+    [codec-push]=8000          # measured 9928
+    [codec-declare]=165600     # measured 207056
+    [codec-request]=106300     # measured 132976
+    [codec-response]=127700    # measured 159720
     # RE-PINNED 8000 -> 6000 (measured 7376 on ci-int, 7712 hosted on df3586fd0), the
     # deliberate re-pin the block above prescribes. BISECTED on the hosted Layer F
     # readings of main: 10760 at 1eb3817e7, 7584 at 271f5cd09. The per-symbol diff of
@@ -537,8 +585,11 @@ declare -A CODEC_DELTA_FLOOR=(
     #   * decode_one_record's inline boundary: without the codec the caller absorbs
     #     more (-6197 -> -8631 B), the "caller absorbs" case of R311y580.
     # The witness below now judges the claim by name.
-    [codec-response-final]=6000 # measured 7376
-    # codec-scout and codec-hello have no floor: CODEC_UNREACHED below judges them.
+    [codec-response-final]=7900 # measured 9952
+    # The probe's active scouting reaches both scouting codecs; each lane drops the
+    # whole scouting window, which needs both (wz-session-core's scouting_host).
+    [codec-scout]=35200        # measured 44072
+    [codec-hello]=35200        # measured 44072
 )
 
 # R311y822 — the ELISION WITNESS. A byte delta is a PROXY for the claim the
@@ -556,7 +607,7 @@ declare -A CODEC_DELTA_FLOOR=(
 # the number cannot serve fall back to "exempt".
 #
 # The witness is a symbol the codec OWNS — its encode entrypoint — which the
-# demo reaches on the baseline profile. It FAILS CLOSED in both directions:
+# probe reaches on the baseline profile. It FAILS CLOSED in both directions:
 #
 #   * absent from the BASELINE -> FAIL. Either the symbol was renamed (fix the
 #     map) or the codec is no longer reachable from this binary at all, in
@@ -592,88 +643,11 @@ declare -A CODEC_ELISION_WITNESS=(
     # The Final's lent length, behind its own #[inline(never)] frame and the codec's cfg
     # (lent_control.rs): present with codec-response-final, absent without it.
     [codec-response-final]="wz_session_core::lent_control::response_final_len"
+    # The Scout the scouting window sends and the Hello it reads, each behind its own
+    # #[inline(never)] frame in scouting_host.rs.
+    [codec-scout]="wz_session_core::scouting_host::scout_frame"
+    [codec-hello]="wz_session_core::scouting_host::read_hello"
 )
-
-# The codecs the measurement binary does not REACH, as a pinned map from codec to the
-# pattern its code carries in a symbol name. Measured on 2026-12-04 at caf387ded6: the
-# baseline `wz-ap-demo` defines no symbol naming scouting at all (its scout role is
-# behind `scouting-active`, which the baseline profile does not name), so turning
-# codec-scout or codec-hello off removes nothing of theirs, and the byte delta is the
-# ripple of their cfg through code both builds keep: -336 B and -344 B, read from
-# 2026-11-30 on as a FLOOR FAIL against the -256 B floors these codecs carried. A
-# floor there judged that ripple, and no elision witness can exist for code the binary
-# does not hold, so the claim is judged as what it is, by name, both ways:
-#
-#   * a baseline symbol matching the pattern -> FAIL. The binary reaches the codec now;
-#     it owes an elision witness (CODEC_ELISION_WITNESS) and a measured floor, and its
-#     entry here goes;
-#   * a delta past CODEC_UNREACHED_NOISE either way -> FAIL. Code that is not there
-#     cannot move the binary by more than the ripple, so a larger move says the binary
-#     changed in a way this entry does not describe.
-#
-# An unreadable or empty baseline symbol table fails before either: absence read off
-# nothing is not absence.
-declare -A CODEC_UNREACHED=(
-    [codec-scout]="scouting"
-    [codec-hello]="scouting"
-)
-# The ripple bound of an unreached codec, in bytes, either way: about 1.5x the
-# largest measured (-344 B).
-CODEC_UNREACHED_NOISE=512
-
-# The lanes this binary CANNOT express, as a pinned SET. `wz-ap-demo` references
-# consumer features unconditionally, so an exclusion that removes them takes the
-# demo's own source with it and the lane writes SKIP. That is an honest limit of
-# the measurement binary, but a SKIP printed and then passed over is the gate
-# reporting green on lanes it never measured, and nothing said WHICH lanes those
-# were or whether the list was growing. Held both ways: a lane that SKIPs and is
-# not here fails (a lane newly lost to the binary), and a lane here that
-# measured fails too (it is measurable now and owes a floor instead of a place
-# on this list). Read off the R311y879 run, where exactly these four skipped; a
-# smaller test binary cfg-gated against the consumer features is what empties
-# it.
-UNMEASURABLE_LANES=(
-    minus-codec-frame
-    minus-codec-declare
-    minus-all-codecs
-    handshake-only
-)
-
-# 0 when $1 is in UNMEASURABLE_LANES.
-unmeasurable_lane() {
-    local lane
-    for lane in "${UNMEASURABLE_LANES[@]}"; do
-        [[ "$lane" == "$1" ]] && return 0
-    done
-    return 1
-}
-
-# Judge one lane's SKIP against the pinned set; 1 is a failure. Called for a
-# lane that RAN in this shard only, so a shard that does not run a lane cannot
-# read its absence as a measurement.
-judge_skip_pin() {
-    local lane="$1" size="$2"
-    if [[ "$size" == "SKIP" ]]; then
-        if unmeasurable_lane "$lane"; then
-            unmeasured_ran+=("$lane")
-            return 0
-        fi
-        echo "  UNMEASURED $lane ($BIN_NAME does not compile under this exclusion)" >&2
-        echo "    The lane is not in UNMEASURABLE_LANES, so the binary has newly" >&2
-        echo "    lost a profile it could express. Make the demo's reference to" >&2
-        echo "    the excluded feature conditional, or add the lane to the set" >&2
-        echo "    with the reason in the same commit." >&2
-        return 1
-    fi
-    if [[ "$size" =~ ^[0-9]+$ ]] && unmeasurable_lane "$lane"; then
-        echo "  STALE UNMEASURABLE $lane (it measured ${size} bytes)" >&2
-        echo "    The lane is measurable on this binary now. Take it out of" >&2
-        echo "    UNMEASURABLE_LANES and give it what a measured lane is judged" >&2
-        echo "    by, a floor in CODEC_DELTA_FLOOR for a codec lane." >&2
-        return 1
-    fi
-    return 0
-}
 
 SKIP_THRESHOLD=${WZ_FOOTPRINT_NO_THRESHOLD:-0}
 if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
@@ -692,46 +666,14 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
             continue
         fi
         if [[ "$size" == "SKIP" ]]; then
-            # Lane skipped because the MEASUREMENT BINARY (wz-ap-demo) references
-            # consumer features unconditionally, so this exclusion set removes its
-            # source. Honest semantics: unmeasurable for THIS binary, and the
-            # threshold gate cannot judge. Distinct from DEFECT above, which is a
-            # broken profile rather than an unexpressible one. A future smaller
-            # test binary — cfg-gated against the consumer features — closes the
-            # remaining lanes (codec-frame / codec-declare / minus-all-codecs /
-            # handshake-only as of R311y435). Judged against the pinned set
-            # rather than passed over.
-            judge_skip_pin "minus-$codec" "$size" || fail=1
+            # The MEASUREMENT BINARY did not compile under this exclusion: the
+            # libraries did (cargo compiles the binary after every crate it
+            # links), so this is not the DEFECT above, but the lane has no
+            # number and is UNMEASURED.
+            judge_unmeasured "minus-$codec" "$size" || fail=1
             continue
         fi
-        judge_skip_pin "minus-$codec" "$size" || fail=1
         delta=$((baseline - size))
-        unreached="${CODEC_UNREACHED[$codec]-}"
-        if [[ -n "$unreached" ]]; then
-            base_syms="$TARGET_DIR_BASE/.baseline.syms"
-            if [[ ! -s "$base_syms" ]]; then
-                echo "  UNREACHED UNREAD $codec ($base_syms is empty or absent)" >&2
-                echo "    The claim is that the baseline holds no symbol of this" >&2
-                echo "    codec, and an unread table holds none either." >&2
-                fail=1
-            elif grep -qE -- "$unreached" "$base_syms"; then
-                echo "  UNREACHED PIN STALE $codec (the baseline defines a symbol matching '$unreached')" >&2
-                echo "    $BIN_NAME reaches this codec now. Pin an elision witness in" >&2
-                echo "    CODEC_ELISION_WITNESS and a measured floor in CODEC_DELTA_FLOOR," >&2
-                echo "    and take its entry out of CODEC_UNREACHED." >&2
-                fail=1
-            elif (( delta < -CODEC_UNREACHED_NOISE || delta > CODEC_UNREACHED_NOISE )); then
-                echo "  UNREACHED MOVED $codec (${delta}B, past +-${CODEC_UNREACHED_NOISE}B)" >&2
-                echo "    The baseline holds none of this codec's code, so turning it off" >&2
-                echo "    can move the binary by its cfg's ripple alone. Read what moved" >&2
-                echo "    (nm -C --size-sort of both builds) before touching the bound." >&2
-                fail=1
-            else
-                printf "  unreached OK %-22s no '%s' symbol in the baseline; %sB within +-%sB\n" \
-                    "$codec:" "$unreached" "$delta" "$CODEC_UNREACHED_NOISE"
-            fi
-            continue
-        fi
         floor="${CODEC_DELTA_FLOOR[$codec]-}"
         if [[ -z "$floor" ]]; then
             # An UNPINNED codec is a failure, not a pass. A new atomic codec
@@ -791,8 +733,8 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
     # The two whole-catalog lanes run on shard 0 only, and until this block the
     # gate read neither: a library that stopped compiling under the full
     # exclusion wrote DEFECT and the run stayed green. They have no floor (no
-    # single codec owns their delta), so what is judged is that they built
-    # what they could and that a SKIP is one the pin expects.
+    # single codec owns their delta), so what is judged is that they built,
+    # and a lane whose binary did not is UNMEASURED.
     if [[ "$FOOTPRINT_SHARD" -eq 0 ]]; then
         for lane in minus-all-codecs handshake-only; do
             size=$(cat "$TARGET_DIR_BASE/.${lane}.size")
@@ -801,7 +743,7 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
                 fail=1
                 continue
             fi
-            judge_skip_pin "$lane" "$size" || fail=1
+            judge_unmeasured "$lane" "$size" || fail=1
         done
     fi
     # What the by-name half could not reach: a measured codec lane that elided
@@ -810,8 +752,7 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
     # on a run, and a red here would only restate that it has not been chosen.
     unjudged=()
     for codec in ${unjudged_by_name[@]+"${unjudged_by_name[@]}"}; do
-        [[ -n "${CODEC_ELISION_WITNESS[$codec]-}" || -n "${CODEC_UNREACHED[$codec]-}" ]] \
-            || unjudged+=("$codec")
+        [[ -n "${CODEC_ELISION_WITNESS[$codec]-}" ]] || unjudged+=("$codec")
     done
     measured=0
     for codec in "${CODEC_FEATURES[@]}"; do
@@ -820,7 +761,7 @@ if [[ "$SKIP_THRESHOLD" -ne 1 ]]; then
         fi
     done
     echo "  lanes: ${measured} of ${#CODEC_FEATURES[@]} codec lane(s) measured;" \
-         "${#unmeasured_ran[@]} unmeasurable on $BIN_NAME as pinned" \
+         "${#unmeasured_ran[@]} UNMEASURED on $BIN_NAME" \
          "(${unmeasured_ran[*]-none});" \
          "${#unjudged[@]} measured codec(s) UNJUDGED BY NAME (${unjudged[*]-none})"
     if [[ $fail -ne 0 ]]; then

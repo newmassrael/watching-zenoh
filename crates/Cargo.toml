@@ -292,6 +292,8 @@ members = [
     # it and a dedicated isolated lane (C1s) runs it via `-p`.
     "wz-runtime-tokio-multicast-tests",
     "wz-ap-demo",
+    # The binary Layer F measures the codec catalog on (docs/design/footprint-probe.md).
+    "wz-footprint-probe",
     "wz-e2e-harness",
     "wz-e2e-pubsub",
     "wz-e2e-queryable",
