@@ -4506,12 +4506,12 @@ class Runner:
         pairs before a verdict is said with the counts (`Paired.stopped`)."""
         need = self.need_s(paired.sc, False)
         left = self.left_s()
-        stop_at = None if left is None else time.time() + max(left, 0.0) / max(share, 1)
+        share_s = None if left is None else max(left, 0.0) / max(share, 1)
         while not paired.decided() and not paired.stopped:
             if paired.pairs >= SEQUENTIAL_PAIRS:
                 paired.stopped = f"at the cap of {SEQUENTIAL_PAIRS} pairs"
                 break
-            if stop_at is not None and stop_at - time.time() < need:
+            if share_s is not None and left is not None and share_s - (left - self.left_s()) < need:
                 paired.stopped = (f"after {paired.pairs}: its share of the time the run's deadline left was less "
                                   f"than the {need:.0f} s a pair can take")
                 break
@@ -5206,6 +5206,13 @@ def selftest() -> int:
                "saying the deadline stopped its pairs before the three that can decide it",
                clocked.scenario(carried, []) == "NOT-MEASURED" and clocked.played == ["control", "subject-1"]
                and "after 1 of the 3 that can decide it" in clocked.lines[-1], (clocked.played, clocked.lines))
+        nightly = Clocked({"control": ["it exited 1"] + [""] * 99, "subject": ""}, 10.5 * carried_s, carried_s / 2)
+        nightly_tally = nightly.tally([carried])
+        expect("an undeclared scenario whose control flaked plays its further pairs only within its share of the "
+               "time the run's deadline leaves, never past it, and is not measured where they stop undecided",
+               nightly_tally["NOT-MEASURED"] == 1 and nightly.played == undeclared_pairs(10)
+               and nightly.spent <= 10.5 * carried_s and "the pairs stopped after 10" in nightly.lines[-1]
+               and "does not declare it" in nightly.lines[-1], (len(nightly.played), nightly.lines[-1:]))
         unplayed = Played(True, {"control": "the router did not come up", "subject": ""}, unmeasured=("control",))
         expect("a control's play that measured nothing is no sample: the undeclared scenario is not measured, "
                "with no pairs", unplayed.scenario(carried) == "NOT-MEASURED" and unplayed.played == ["control"]
