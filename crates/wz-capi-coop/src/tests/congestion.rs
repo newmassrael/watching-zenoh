@@ -3630,17 +3630,6 @@ mod stalled_link {
         tx_queue: TxQueueConf,
         held: HeldPublishDrop,
     ) -> Beside {
-        beside_a_blocking_publish_as(seed, tx_queue, held, publish(CongestionControl::Drop))
-    }
-
-    /// [`beside_a_blocking_publish`], the droppable publish made with `options`.
-    #[cfg(feature = "listen")]
-    fn beside_a_blocking_publish_as(
-        seed: u64,
-        tx_queue: TxQueueConf,
-        held: HeldPublishDrop,
-        options: PublishOptions<'static>,
-    ) -> Beside {
         let sim = Sim::new(seed);
         let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
@@ -3653,7 +3642,13 @@ mod stalled_link {
         });
         sim.rest(&publisher);
         sim.withhold_room(STAND_IN_AT);
-        let beside = beside_the_wait(&sim, &publisher, "demo/beside", b"beside", options);
+        let beside = beside_the_wait(
+            &sim,
+            &publisher,
+            "demo/beside",
+            b"beside",
+            publish(CongestionControl::Drop),
+        );
         let _ = hold_with_a_blocking_publish(&sim, &publisher, &beside);
         // What either publish sent the second face has left: the turn hands it to the stand-in.
         sim.turn();
@@ -3820,57 +3815,113 @@ mod stalled_link {
         });
     }
 
-    /// Under the pico queue profile and `held-publish-drop = every-face` a droppable publish
-    /// addressed to the second stand-in's node alone, beside a blocking publish waiting for room on
-    /// the first stand-in's face, is dropped and its caller told though no send waits on the face
-    /// it reaches, as zenoh-pico's droppable message is dropped for every peer behind the one
-    /// transmit lock a blocking send holds
+    /// Under the pico queue profile and `held-publish-drop = every-face` a declared publisher's
+    /// droppable put that reaches the second stand-in's face alone (`write-filter-scope = link`,
+    /// the first stand-in declaring no subscriber of its key), made while another declared
+    /// publisher's blocking put waits for room on the first stand-in's face, is dropped and its
+    /// caller told though no send waits on the face it reaches, as zenoh-pico's droppable message
+    /// is dropped for every peer behind the one transmit lock a blocking send holds
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). The
-    /// CONTROL is the same publish under `held-faces`, which reaches that face. Turned red by a
-    /// judgement of the faces the publish reaches alone (`BehindWaiters::judges_whole`).
-    #[cfg(all(feature = "listen", feature = "publish-targets"))]
+    /// CONTROL is the same put under `held-faces`, which reaches that face. Turned red by a
+    /// judgement of the faces the put reaches alone (`BehindWaiters::judges_whole`).
+    #[cfg(feature = "listen")]
     #[test]
-    fn under_every_face_a_wait_on_a_face_a_publish_does_not_reach_drops_it() {
-        use wz_session_core::peer_target::{TargetNodes, MAX_PEER_ID_BYTES};
-
-        let zid = config_zid(0xc8).expect("the stand-in's id");
-        let mut id = [0u8; MAX_PEER_ID_BYTES];
-        id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
-        let set: &'static [[u8; MAX_PEER_ID_BYTES]] = Box::leak(Box::new([id]));
-        let to_second = || {
-            publish(CongestionControl::Drop)
-                .with_target_nodes(TargetNodes::new(set).expect("a set of nodes"))
-        };
+    fn under_every_face_a_wait_on_a_face_a_put_does_not_reach_drops_it() {
         each_seed(|seed| {
-            let seen = beside_a_blocking_publish_as(
-                seed,
-                picos(),
-                HeldPublishDrop::HeldFaces,
-                to_second(),
-            );
+            let (answer, heard) = beside_a_wait_on_the_other_face(seed, HeldPublishDrop::HeldFaces);
             assert!(
-                seen.dropped.answer.is_ok() && seen.heard_beside == 1,
-                "CONTROL: under held-faces the face no send waits on is sent it: {:?}, {}",
-                seen.dropped.answer,
-                seen.heard_beside
+                matches!(answer, (FilteredPut::Sent(Ok(_)), false)) && heard == 1,
+                "CONTROL: under held-faces the face no send waits on is sent it: {answer:?}, {heard}"
             );
-            let seen = beside_a_blocking_publish_as(
-                seed,
-                picos(),
-                HeldPublishDrop::EveryFace,
-                to_second(),
-            );
+            let (answer, heard) = beside_a_wait_on_the_other_face(seed, HeldPublishDrop::EveryFace);
             assert_eq!(
-                seen.dropped.answer,
-                Err(FanoutError::HeldConduit),
+                answer,
+                (FilteredPut::Sent(Err(FanoutError::HeldConduit)), false),
                 "dropped, and told"
             );
-            assert_eq!(
-                seen.heard_beside, 0,
-                "the face it reaches was sent none of it"
-            );
+            assert_eq!(heard, 0, "the face it reaches was sent none of it");
         });
+    }
+
+    /// Under the pico profile, `write-filter-scope = link` and `held-publish-drop` at `held`, a
+    /// publisher with two faces, the first stand-in's subscribing `demo/stall` alone and the
+    /// second's `demo/beside` alone: a declared publisher's droppable put on `demo/beside` made
+    /// while another's blocking put on `demo/stall` waits for room on the first face. What the
+    /// droppable put came to, and how many times the second stand-in heard it.
+    #[cfg(feature = "listen")]
+    fn beside_a_wait_on_the_other_face(
+        seed: u64,
+        held: HeldPublishDrop,
+    ) -> ((FilteredPut, bool), usize) {
+        let sim = Sim::new(seed);
+        let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::None);
+        let config = CoopConfig {
+            zid: config_zid(0xba),
+            tx_queue: stalling(picos()),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        };
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_write_filter_scope(WriteFilterScope::Link)
+            .expect("the test build keeps every value of write-filter-scope in its domain");
+        policy
+            .select_held_publish_drop(held)
+            .expect("the build's domain holds both values");
+        let publisher = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        publisher
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&publisher, 0, "both faces to be up", || {
+            publisher.faces_up() == 2
+        });
+        let (_stall_key, blocking) = declare_bare(
+            &publisher,
+            "demo/stall",
+            CongestionControl::Block,
+            false,
+            Locality::Remote,
+        );
+        let (_beside_key, dropping) = declare_bare(
+            &publisher,
+            "demo/beside",
+            CongestionControl::Drop,
+            false,
+            Locality::Remote,
+        );
+        stalled.send(Command::DeclareSubscriber(1, "demo/stall"));
+        reading.send(Command::DeclareSubscriber(1, "demo/beside"));
+        sim.steps_until(
+            &publisher,
+            0,
+            "each stand-in's subscriber to open its filter",
+            || !publisher.write_filter_active(blocking) && !publisher.write_filter_active(dropping),
+        );
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
+            declared_put(publisher, dropping, b"beside", CongestionControl::Drop)
+        });
+        let _ = hold_with_a_blocking_put(&sim, &publisher, &beside, |publisher| {
+            let _ = declared_put(publisher, blocking, b"blocking", CongestionControl::Block);
+        });
+        // What the droppable put sent the second face has left: the turn hands it to the stand-in.
+        sim.turn();
+        let heard = reading.seen(|seen| {
+            seen.samples
+                .iter()
+                .filter(|(_, payload)| payload.as_slice() == b"beside")
+                .count()
+        });
+        let dropped = beside
+            .borrow_mut()
+            .take()
+            .expect("CONTROL: the droppable put ran while the blocking one waited for room");
+        (dropped.answer, heard)
     }
 
     /// Under zenoh's queue profile and `held-publish-drop = every-face` a droppable publish beside
