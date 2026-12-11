@@ -833,6 +833,45 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     });
 }
 
+/// The rule a session's ABI states tells the dial role's link, the first place, the Final only
+/// once the open has listened on a port, and tells every other peer link as the rule says: a rule
+/// that tells no link tells none even past a listener, zenoh's tells every link before and after,
+/// and zenoh-pico's tells all but the first place until a port was listened on, then every link.
+/// The default is the rule that tells none. Turned red by `owes` reading the place under another
+/// rule than zenoh-pico's, or by `past_a_listener` moving a rule that is not zenoh-pico's.
+#[cfg(feature = "listen")]
+#[test]
+fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
+    use crate::InitialFinal;
+    let cases = [
+        (InitialFinal::NoLink, [false, false], [false, false]),
+        (InitialFinal::EveryPeerLink, [true, true], [true, true]),
+        (
+            InitialFinal::BesideTheFirstTransport,
+            [false, true],
+            [true, true],
+        ),
+    ];
+    for (rule, before, past) in cases {
+        assert_eq!(
+            [rule.owes(0), rule.owes(1)],
+            before,
+            "{rule:?}: the first place and the next, no port listened on"
+        );
+        let settled = rule.past_a_listener();
+        assert_eq!(
+            [settled.owes(0), settled.owes(1)],
+            past,
+            "{rule:?}: the first place and the next, past a port listened on"
+        );
+    }
+    assert_eq!(
+        InitialFinal::default(),
+        InitialFinal::NoLink,
+        "a config that states no rule tells no link"
+    );
+}
+
 /// What a peer stand-in that a peer session dials is told over that link, under the rule `rule`
 /// and the wire `dialect`, the session given what `given` writes into its config (a port to
 /// listen on, and the node of the world that holds that port where it is to be refused, kept
