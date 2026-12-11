@@ -3852,6 +3852,13 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
+    // The dial role's one face: a block an image holds is sized by the sessions it opens, and the
+    // build's bound of faces is no session's here.
+    let one_face = |sim: &Sim| CoopConfig {
+        max_faces: 0,
+        accept_pending: 0,
+        ..sim.config()
+    };
     // A world of its own for each open, so the second session meets a stand-in that never knew
     // the first; the block is the one thing the two share.
     for seed in [1, 2] {
@@ -3859,13 +3866,13 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
         let _router = sim.stand_in(CatchAll::None);
         let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
             sim.config().limits,
-            [Ok(PlanShape::of(&sim.config()))],
+            [Ok(PlanShape::of(&one_face(&sim)))],
             HeldPlaces::NONE,
         )));
         let open = || {
             sim.try_open_made_in(
                 sim.entropy(),
-                || sim.config(),
+                || one_face(&sim),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &BLOCKS,
