@@ -851,8 +851,9 @@ when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
 # the register rendered, a function of deploy/size_register.toml alone, written whole on every
 # landing. A lane commits the register and never the view, so two lanes that change different rows
-# of the register do not meet in the view, and a conflict there is settled by deriving it again on
-# the merged tree (bx RFC 0024, 4.5a). The inputs are the register and the files the run reads: the
+# of the register do not meet in the view; two that do carry it merge with no conflict there
+# (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
+# gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
 # gate, the two modules it imports for the run and the memory table its hold reads; the gate's
 # selftest runs this command in a copy holding only them. No `when`: the register is always there,
 # and the kept result answers a candidate whose inputs main already derived.
@@ -1081,9 +1082,11 @@ driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 # downloaded before. A resolution that needs a crate no copy pins is refused with the crate named
 # ("offline resolution needs <crate>, which no lock of the merge pins"), a fetch that cannot run
 # as that ("fetch failed: <crate>"), and each returns the item as a conflict; so is a lock both
-# sides moved a package of to other versions. The paths are listed one by one because a pattern
+# sides moved a package of to other versions. A file a derive of `[land]` writes whole on every
+# landing, from other files alone (docs/size/README.md), keeps the tip's copy: it is derived again
+# after the merge. The paths are listed one by one because a pattern
 # here may not cover a path another merge covers; --check, a leg of scripts/run-ci.sh, holds the
-# list to the tracked locks and the generated files, and .gitattributes names the same driver as
+# list to the tracked locks, the generated files and the files the landing derives, and .gitattributes names the same driver as
 # `wz-derived` for a session's own clone. The replay of history's lock merges, and the fetch and
 # resolution on a registry and a git remote on disk, are the driver's --selftest.
 [land.merge.derived]
@@ -1130,6 +1133,7 @@ paths  = [
     "deploy/zephyr-capi-pico/rust/Cargo.lock",
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "docs/size/README.md",
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
     "tools/wz-verify/Cargo.lock",
