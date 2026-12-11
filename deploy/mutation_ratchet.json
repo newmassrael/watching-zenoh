@@ -10,7 +10,13 @@
       ],
       "timeout_multiplier": 3,
       "why": "The arithmetic a transport orders its frames by: the sequence-number ring and its half-window precedence, a span of ticks over a counter that wraps, and the frame boundaries a stream link reads out of the bytes that arrived.",
-      "row": null
+      "row": {
+        "caught": 43,
+        "missed": 6,
+        "unviable": 87,
+        "timeout": 4,
+        "kill_rate": 0.8776
+      }
     },
     "session-core-establishment": {
       "package": "wz-session-core",
@@ -21,7 +27,13 @@
       ],
       "timeout_multiplier": 3,
       "why": "What a unicast establishment decides: the state an acceptor's cookie carries for each extension, what a handshake step does with a message it does not await, and which of two links to one node a session keeps.",
-      "row": null
+      "row": {
+        "caught": 81,
+        "missed": 28,
+        "unviable": 90,
+        "timeout": 0,
+        "kill_rate": 0.7431
+      }
     },
     "session-core-liveness": {
       "package": "wz-session-core",
@@ -32,7 +44,13 @@
       ],
       "timeout_multiplier": 3,
       "why": "When a session gives up or tries again: the lease deadline and its wire unit, the wait between dials and how it grows, and how often a publish is offered again when no link had room.",
-      "row": null
+      "row": {
+        "caught": 57,
+        "missed": 5,
+        "unviable": 55,
+        "timeout": 0,
+        "kill_rate": 0.9194
+      }
     },
     "codecs-hand-written": {
       "package": "wz-codecs",

@@ -12,6 +12,9 @@
 //! a new stack and returns [`NetworkRun::RanInChild`] once the child ran it and it passed; inside
 //! it, it returns [`NetworkRun::Here`] and the body runs. A network that cannot be made fails the
 //! test with the reason: it is never a skip.
+//!
+//! The stack is Linux's. On any other host there is none to make, and what a lane there asks is
+//! how wz does on that host, its own network included: the body runs in the host's.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -38,10 +41,16 @@ pub enum NetworkRun {
     RanInChild,
 }
 
-/// Where a process that runs in `current` stands for a test that asks for `network`.
-fn placement(network: &str, current: Option<&str>) -> Result<NetworkRun, String> {
+/// Where a process that runs in `current`, on a host that `makes_stacks` of its own or makes none,
+/// stands for a test that asks for `network`.
+fn placement(
+    network: &str,
+    current: Option<&str>,
+    makes_stacks: bool,
+) -> Result<NetworkRun, String> {
     match current {
         Some(here) if here == network => Ok(NetworkRun::Here),
+        None | Some("") if !makes_stacks => Ok(NetworkRun::Here),
         None | Some("") | Some(BASE_NETWORK) => Ok(NetworkRun::RanInChild),
         Some(here) => Err(format!(
             "this process runs in the {here} network and the test asks for {network}: a test \
@@ -108,7 +117,8 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 /// there fails the test with this list named. A fixture cargo builds from this tree (store
 /// `cargo`) is not listed: inside, its build runs offline from the tree and the local registry.
 ///
-/// Inside the network this returns [`NetworkRun::Here`]. Outside it, it runs the test in a child
+/// Inside the network this returns [`NetworkRun::Here`], as it does on a host that is not Linux,
+/// whose one network is the host's. Outside it, it runs the test in a child
 /// in a fresh stack and returns [`NetworkRun::RanInChild`] when the child ran it and it passed,
 /// and panics with the reason otherwise: no stack can be made here, the network would not build,
 /// the test failed, skipped or ran nothing. The test returns on `RanInChild`:
@@ -122,7 +132,7 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 /// ```
 pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun {
     let current = std::env::var(NET_FIXTURE_ENV).ok();
-    match placement(network, current.as_deref()) {
+    match placement(network, current.as_deref(), cfg!(target_os = "linux")) {
         Ok(NetworkRun::Here) => return NetworkRun::Here,
         Ok(NetworkRun::RanInChild) => {}
         Err(why) => panic!("{why}"),
@@ -158,19 +168,32 @@ mod tests {
     #[test]
     fn a_process_outside_any_network_runs_the_test_in_a_child() {
         assert_eq!(
-            placement("multicast-loopback", None),
+            placement("multicast-loopback", None, true),
             Ok(NetworkRun::RanInChild)
         );
         assert_eq!(
-            placement("multicast-loopback", Some("")),
+            placement("multicast-loopback", Some(""), true),
             Ok(NetworkRun::RanInChild)
         );
+    }
+
+    /// A host with no stack of its own to make runs the body in the host's network. Turned red by
+    /// asking it for a stack, which fails every such test there.
+    #[test]
+    fn a_host_that_makes_no_stack_runs_the_body_in_its_own_network() {
+        for outside in [None, Some("")] {
+            assert_eq!(
+                placement("multicast-loopback", outside, false),
+                Ok(NetworkRun::Here)
+            );
+        }
+        assert!(placement("multicast-loopback", Some("raw-ethernet"), false).is_err());
     }
 
     #[test]
     fn a_process_in_the_network_runs_the_body() {
         assert_eq!(
-            placement("multicast-loopback", Some("multicast-loopback")),
+            placement("multicast-loopback", Some("multicast-loopback"), true),
             Ok(NetworkRun::Here)
         );
     }
@@ -178,18 +201,18 @@ mod tests {
     #[test]
     fn a_process_in_the_base_network_runs_another_network_in_a_child_and_its_own_here() {
         assert_eq!(
-            placement("multicast-loopback", Some(BASE_NETWORK)),
+            placement("multicast-loopback", Some(BASE_NETWORK), true),
             Ok(NetworkRun::RanInChild)
         );
         assert_eq!(
-            placement(BASE_NETWORK, Some(BASE_NETWORK)),
+            placement(BASE_NETWORK, Some(BASE_NETWORK), true),
             Ok(NetworkRun::Here)
         );
     }
 
     #[test]
     fn a_process_in_another_network_is_refused() {
-        let why = placement("multicast-loopback", Some("raw-ethernet")).unwrap_err();
+        let why = placement("multicast-loopback", Some("raw-ethernet"), true).unwrap_err();
         assert!(why.contains("runs in the raw-ethernet network"), "{why}");
     }
 

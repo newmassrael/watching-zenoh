@@ -189,6 +189,11 @@ LITERAL: dict[str, tuple[str, ...]] = {
     "text": (
         "AwAqKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC95ACoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94LyoqL3gvKioveC8qKi94L3o=",
     ),
+    # The harness withdrew a clock by a number the input made up, which was the
+    # handle of one it still kept, and the withdrawal at the end was refused.
+    "pico_node": (
+        "DgAAAA4AAAEAAQAAAAABAAAAAAAGAAQABAMABAAAAgAFAAIAMgEGAAFHBhEA////////AQYAAAACAAIAFAADAQcAAQAAJQAAAAEAUwUAAAAAAgAAAAACAAAABAAEAwAEAAACAAEAAgAyAQYAAQEGAA6AAAAOAAAB8VMA//8MZQD/AAAAAgACABQAAwEHAAEAAAAAAAAAAAAABgAEAAQDAAQAAAIABQACADIBBgAAAA4AAAABBw==",
+    ),
     "selector_term": (
         "AQQBAAABAQDUw7KhAgAEAAAAAAAAAAAA//8AAAEAAAAAAAAAAAAAAEgAAABIAAAAAAAAAAAAAgAAAAABCABFAAA6AAAAAEARZrEKAAABCgAAAqjKHRcAJgAAJb3B8T9dASJBFFsgIDQ5XSBjb3JwdXMgc2FtcGxl",
     ),

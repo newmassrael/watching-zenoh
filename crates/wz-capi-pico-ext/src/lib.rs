@@ -134,6 +134,16 @@ pub mod message_payload;
 ))]
 #[path = "../../wz-capi-pico/src/proto_file.rs"]
 pub mod proto_file;
+// The slot a door writes the reason of its refusal in, compiled here as the core compiles it.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "message-payload"
+))]
+#[path = "../../wz-capi-pico/src/refusal_slot.rs"]
+mod refusal_slot;
 #[cfg(feature = "replay-cache")]
 #[path = "../../wz-capi-pico/src/replay_publisher.rs"]
 pub mod replay_publisher;

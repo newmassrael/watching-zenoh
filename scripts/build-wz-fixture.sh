@@ -44,7 +44,8 @@ source scripts/lib/wz-builds.sh
 wz_build_package() {
     local -a features=()
     [[ -n "${3:-}" ]] && features=(--features "$3")
-    (cd crates && cargo build -p "$1" "${features[@]}" --target-dir "$2" --quiet)
+    # The guard is for macOS' own bash (3.2), which reads an empty array as unset.
+    (cd crates && cargo build -p "$1" ${features[@]+"${features[@]}"} --target-dir "$2" --quiet)
 }
 
 # wz_fixture_features: the features a test asks a package fixture for (`WZ_FIXTURE_FEATURES`, a
@@ -66,15 +67,45 @@ wz_package_fixture_dir() {
         echo "$WZ_ARTIFACTS/crates/target/fixtures/$1"
         return 0
     fi
-    digest="$(printf '%s' "$features" | sha256sum)"
+    # macOS before 15 has no sha256sum.
+    digest="$(printf '%s' "$features" | { sha256sum 2>/dev/null || shasum -a 256; })"
     echo "$WZ_ARTIFACTS/crates/target/fixtures/$1+${digest:0:12}"
+}
+
+# wz_host: the kind of host this runs on, which decides how cargo names what it builds.
+wz_host() {
+    case "$(uname -s)" in
+        Darwin) echo macos ;;
+        MINGW* | MSYS* | CYGWIN*) echo windows ;;
+        *) echo elf ;;
+    esac
+}
+
+# wz_program_file <package>: the file name cargo gives the binary of <package>, for this host.
+wz_program_file() {
+    case "$(wz_host)" in
+        windows) echo "$1.exe" ;;
+        *) echo "$1" ;;
+    esac
 }
 
 # wz_cdylib_file <package>: the file name cargo gives the shared library of <package>, for this host.
 wz_cdylib_file() {
-    local suffix=so
-    [[ "$(uname -s)" == Darwin ]] && suffix=dylib
-    echo "lib${1//-/_}.$suffix"
+    case "$(wz_host)" in
+        macos) echo "lib${1//-/_}.dylib" ;;
+        windows) echo "${1//-/_}.dll" ;;
+        *) echo "lib${1//-/_}.so" ;;
+    esac
+}
+
+# wz_say_where <path>: `<path>` as the programs that ask for it open it. This shell's own spelling
+# of a Windows path (`/d/a/...`) is one no native program reads.
+wz_say_where() {
+    if [[ "$(wz_host)" == windows ]]; then
+        cygpath -m "$1"
+    else
+        echo "$1"
+    fi
 }
 
 refuse() {
@@ -93,7 +124,7 @@ case "${1:-}" in
         # The form is the caller's (`WZ_FIXTURE_FEATURES`), so where it is depends on it.
         dir="$(wz_package_fixture_dir "$2")"
         if [[ "${3:-}" == --where ]]; then
-            echo "$dir/debug/$2"
+            wz_say_where "$dir/debug/$(wz_program_file "$2")"
             exit 0
         fi
         [[ -z "${3:-}" ]] || refuse "package takes --where or nothing after its name, not '$3'"
@@ -105,7 +136,7 @@ case "${1:-}" in
         [[ -n "${2:-}" ]] || refuse "cdylib names no package"
         dir="$WZ_ARTIFACTS/crates/target/fixtures/$2"
         if [[ "${3:-}" == --where ]]; then
-            echo "$dir/debug/$(wz_cdylib_file "$2")"
+            wz_say_where "$dir/debug/$(wz_cdylib_file "$2")"
             exit 0
         fi
         [[ -z "${3:-}" ]] || refuse "cdylib takes --where or nothing after its name, not '$3'"

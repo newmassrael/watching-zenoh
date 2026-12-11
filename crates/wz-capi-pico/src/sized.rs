@@ -57,7 +57,9 @@ impl<T: SizedOut> Out<T> {
 
     /// The bytes the door writes, at most this build's struct: what a door that says which fields
     /// it wrote says it by.
-    #[cfg(feature = "publisher-settings")]
+    // Its one caller is the publisher's settings. The doors' library compiles this file too and
+    // has no feature of that name, so the method is not gated by it.
+    #[allow(dead_code)]
     pub(crate) fn room(&self) -> usize {
         self.room
     }
