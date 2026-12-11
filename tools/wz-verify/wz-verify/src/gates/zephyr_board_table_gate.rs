@@ -29,6 +29,9 @@
 //!    where Python raises.
 //! 6. A step number of `verdict_steps` past a 64-bit integer, or written in digits other than
 //!    ASCII, is read as a scope not of the form.
+//! 7. A lane's text is read as bash splits `run-ci.sh` (`wz_corpus::shell`), where the script
+//!    ends a function at the first `}` in column 0 and reads its comments as code; a `run-ci.sh`
+//!    that cannot be split is a finding of each row a lane boots.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -37,6 +40,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::py::{self, decode_replace, dirname, normpath, universal_newlines, Dump, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::{function_closure, parse_shell, ShellDefs};
 use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
@@ -96,9 +100,6 @@ static KCONFIG_BACKEND: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^config\s+WZ_NET_BACKEND_([A-Z0-9_]+)", pyre::M));
 static CONF_BACKEND: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^CONFIG_WZ_NET_BACKEND_([A-Z0-9_]+)=y", pyre::M));
-static FUNCTION_HEAD: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"^([A-Za-z_]\w*)\(\)\s*\{", pyre::M));
-static SHELL_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_]\w*", pyre::NONE));
 
 // ---- Python's reading of a JSON value ------------------------------------------------------------
 
@@ -154,40 +155,17 @@ fn registered_lanes(run_ci: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// The text of shell function `name`, up to its closing brace at column 0.
-fn function_body(run_ci: &str, name: &str) -> String {
-    let body = Re::new(
-        &format!(r"^{}\(\)\s*\{{\n(.*?)^\}}", pyre::escape(name)),
-        pyre::MS,
-    );
-    body.search(run_ci)
-        .map(|m| m.g(1).to_string())
-        .unwrap_or_default()
-}
-
-/// The text of shell function `name` and of every function of `run_ci` it calls, to a fixed
-/// point: a lane that runs a step as a leg of its ledger hands the command to a helper
-/// (`_runci_leg app.boot -- _qz_boot_sentinel ...`), which is where QEMU starts.
-fn lane_text(run_ci: &str, name: &str) -> String {
-    let defined: HashSet<&str> = FUNCTION_HEAD
-        .finditer(run_ci)
+/// The text of shell function `name` and of every function of the script it calls, to a fixed
+/// point (`function_closure`): a lane that runs a step as a leg of its ledger hands the command to
+/// a helper (`_runci_leg app.boot -- _qz_boot_sentinel ...`), which is where QEMU starts. Each
+/// function is read as bash reads it (`parse_shell`), without its comments, so a `}` in a
+/// heredoc or a string does not end it and a comment starts nothing.
+fn lane_text(defs: &ShellDefs, name: &str) -> String {
+    function_closure(&defs.funcs, [name])
         .iter()
-        .map(|m| m.g(1))
-        .collect();
-    let mut seen: HashSet<String> = HashSet::from([name.to_string()]);
-    let mut todo = vec![name.to_string()];
-    let mut parts = Vec::new();
-    while let Some(function) = todo.pop() {
-        let body = function_body(run_ci, &function);
-        for m in SHELL_WORD.finditer(&body) {
-            let word = m.g(0);
-            if defined.contains(word) && seen.insert(word.to_string()) {
-                todo.push(word.to_string());
-            }
-        }
-        parts.push(body);
-    }
-    parts.join("\n")
+        .map(|f| defs.funcs[f].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Every layer a hosted job invokes through `run-ci.sh --layer X`.
@@ -788,6 +766,7 @@ impl<'a> Tree<'a> {
         let run_ci = self.text(RUN_CI).unwrap_or_default();
         let ci_yml = self.text(CI_YML).unwrap_or_default();
         let lanes = registered_lanes(&run_ci);
+        let functions = parse_shell(&run_ci);
         let hosted = hosted_layers(&ci_yml);
 
         let mut seen: Vec<[&J; 3]> = Vec::new();
@@ -930,20 +909,26 @@ impl<'a> Tree<'a> {
                         Some(_) if !hosted.contains(name) => out.push(format!(
                             "{label}: no hosted job in {CI_YML} runs --layer {name}"
                         )),
-                        Some(function) => {
-                            let machine = s(machine);
-                            let body = lane_text(&run_ci, function);
-                            let boots = Re::new(
-                                &format!(r"(?:-machine|-M)\s+{}\b", pyre::escape(&machine)),
-                                pyre::NONE,
-                            );
-                            if boots.search(&body).is_none() {
-                                out.push(format!(
-                                    "{label}: lane {name} ({function}) never starts QEMU with \
-                                     -machine {machine}"
-                                ));
+                        Some(function) => match &functions {
+                            Err(unread) => out.push(format!(
+                                "{label}: lane {name} ({function}) cannot be read in {RUN_CI}: {}",
+                                unread.0
+                            )),
+                            Ok(defs) => {
+                                let machine = s(machine);
+                                let body = lane_text(defs, function);
+                                let boots = Re::new(
+                                    &format!(r"(?:-machine|-M)\s+{}\b", pyre::escape(&machine)),
+                                    pyre::NONE,
+                                );
+                                if boots.search(&body).is_none() {
+                                    out.push(format!(
+                                        "{label}: lane {name} ({function}) never starts QEMU \
+                                         with -machine {machine}"
+                                    ));
+                                }
                             }
-                        }
+                        },
                     }
                 }
             }
@@ -1225,6 +1210,43 @@ const FIX_RUN_CI_UNCALLED: &str = "_qz_boot_leg() {
 }
 layer_qz_boot() {
     :
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+";
+/// A lane whose body holds a `}` in column 0 inside a heredoc before the line that boots QEMU:
+/// the function ends at its own closing brace, not at that one.
+const FIX_RUN_CI_HEREDOC: &str = "layer_qz_boot() {
+    cat <<EOF
+}
+EOF
+    qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+";
+/// The same `}` inside a quoted string that spans two lines.
+const FIX_RUN_CI_STRING: &str = "layer_qz_boot() {
+    echo \"
+}\"
+    qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+";
+/// The machine named only in a comment of the lane, which starts nothing.
+const FIX_RUN_CI_COMMENT: &str = "layer_qz_boot() {
+    :
+    # qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
 }
 layer_qzb_matrix() {
     :
@@ -1637,6 +1659,38 @@ fn cases() -> Vec<Case> {
             Some("never starts QEMU"),
         )
         .tree(|files| set(files, RUN_CI, FIX_RUN_CI_UNCALLED)),
+        // Red if a lane's text ends at the first `}` in column 0: the boot after it is never read.
+        case(
+            "a QEMU lane with a } in a heredoc before its boot is clean",
+            good_table(),
+            None,
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_HEREDOC)),
+        case(
+            "a QEMU lane with a } in a string before its boot is clean",
+            good_table(),
+            None,
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_STRING)),
+        // Red if a comment of the lane is read as code.
+        case(
+            "a QEMU lane that names its machine only in a comment",
+            good_table(),
+            Some("never starts QEMU"),
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_COMMENT)),
+        case(
+            "a dispatch script whose functions cannot be told apart",
+            good_table(),
+            Some("cannot be read in scripts/run-ci.sh: line 13: a ' is not closed"),
+        )
+        .tree(|files| {
+            set(
+                files,
+                RUN_CI,
+                &format!("{FIX_RUN_CI_HELPER}broken() {{\n    echo 'open\n}}\n"),
+            )
+        }),
         case(
             "an unknown network",
             good_with(|t| at(t, &["rows", "1"]).set("network", J::s("carrier-pigeon"))),
@@ -2291,7 +2345,7 @@ mod tests {
             "zephyr-board-table: selftest ok (every refusal arm fires on its fixture)\n"
         );
         assert_eq!(report.code, 0);
-        assert_eq!(cases().len(), 86);
+        assert_eq!(cases().len(), 90);
     }
 
     #[test]
