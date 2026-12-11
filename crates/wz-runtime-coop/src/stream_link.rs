@@ -3371,11 +3371,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.shutdown();
         }
         let owes = !wrote.done || !self.socket.delivered();
-        let reads = !owes
-            && now_us < due_us
-            && self.socket.close_with_unread_resets()
-            && !self.read_to_peer_end();
-        if (owes || reads) && now_us < due_us {
+        if now_us < due_us
+            && (owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end()))
+        {
             // Never one of the two marks: a due at the end of the clock waits as long.
             tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
             return if owes {

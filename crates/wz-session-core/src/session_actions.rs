@@ -17494,6 +17494,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
     /// same. A link whose gate is closed already was told, by this or by the machine's own close,
     /// or was lost: it is told nothing again.
+    // Out of line: two callers, each made again for every link set, share this one copy.
+    #[inline(never)]
     pub fn tell_link_end(&self, reason: CloseReason) {
         if !self.link.tx.transport_available.is_open() {
             return;
