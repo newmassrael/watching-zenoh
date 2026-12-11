@@ -14034,6 +14034,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some((row, rejoin))
     }
 
+    /// The due of the first group's row as a read's wait reads it (`Self::timers_due_us`), on the
+    /// session's clock in microseconds, in either form of the engine's calls: what a test of a
+    /// send that leaves the row due reads. `None` with no group's row.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn group_row_due_us(&self) -> Option<u64> {
+        let (_, face) = self.direct.group_rows().next()?;
+        Some(face.read.due.earliest_us())
+    }
+
     /// The rows of the read slots' table whose slot holds a group's session, and the places of the
     /// session's groups in its face table, each in order.
     #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]

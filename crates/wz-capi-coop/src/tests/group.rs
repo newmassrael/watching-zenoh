@@ -3989,6 +3989,37 @@ mod cut {
         SessionDrive::close(&*first.engine);
     }
 
+    /// Under the policy on, a declaration the group is told, whose frame the group's socket refused,
+    /// marks the group's row due at once, as a put's does, so the reader offers the frame again on
+    /// the group's tick and not at the next beacon a minute away, whichever form the operation
+    /// tells the group in: a plan's leg to the row or a try of the row's send place. CONTROL: the
+    /// declaration's frame is not on the wire while the socket is full. Turned red by a tell that
+    /// leaves its group's row due as it was (`GroupTx::left`).
+    #[test]
+    fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        });
+        let row_due = || first.engine.group_row_due_us().expect("the group's row");
+        let at_the_beacon = row_due();
+        first.full.store(true, Ordering::SeqCst);
+        let wrote = first.wire.lock().unwrap().len();
+        let _heard = subscribe(&first.engine, "demo/group/told");
+        assert_eq!(
+            first.wire.lock().unwrap().len(),
+            wrote,
+            "CONTROL: nothing leaves on the wire while the socket is full"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
     /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
     /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
     /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
