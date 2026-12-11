@@ -49,6 +49,15 @@ const TOLD: &str = r#"{"name":"told","transfer":{
         "piece":{"roles":{"id":"id","sender":"by","offset":"at","total":"bytes"}}}}},
     "total_max":1024}}"#;
 
+/// Pieces that say their message's length and no place: each stands after the ones before it.
+const ARRIVING: &str = r#"{"name":"arriving","transfer":{
+    "layouts":{"chunk":{"record":[
+        {"name":"id","bytes":2},{"name":"by","bytes":2},{"name":"bytes","bytes":2}]}},
+    "channels":{"pieces":{"layout":"chunk","classes":{
+        "piece":{"roles":{"id":"id","sender":"by","total":"bytes"}}}}},
+    "pieces":{"order":"arrival"},
+    "total_max":1024}}"#;
+
 /// A transfer at a time, whose messages state no id.
 const ALONE: &str = r#"{"name":"alone","transfer":{
     "layouts":{
@@ -905,6 +914,67 @@ fn pieces_in_any_order_are_joined() {
     assert_eq!(receiver.next_event(), Some(received));
     assert_eq!(receiver.next_event(), None);
     assert_eq!(receiver.whole(0), Some(whole(40)));
+}
+
+/// Pieces in arrival order are joined as they come: the message is whole once the bytes that
+/// arrived are as many as it has, and a piece that would pass its end ends the transfer.
+#[test]
+fn pieces_in_arrival_order_are_joined_as_they_come() {
+    let plan = plan(ARRIVING);
+    let mut receiver = endpoint(plan, options(2), 0, (2, 200));
+    let piece = |id: u64, total: u64, chunk: &[u8]| {
+        let given = [(Role::Id, id), (Role::Sender, 1), (Role::Total, total)];
+        said(&plan, Class::Piece, &given, chunk)
+    };
+    let mut admit = |_: &Offer| Admission::Take;
+    for at in [0, 15, 30] {
+        let chunk = &whole(40)[at..(at + 15).min(40)];
+        assert_eq!(
+            receiver.receive(0, &piece(1, 40, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let offer = |id| Offer {
+        id,
+        sender: Some(1),
+        target: None,
+        key: None,
+        total: Some(40),
+    };
+    let Some(Event::Received { place, offer: of }) = receiver.next_event() else {
+        panic!("a message received");
+    };
+    assert_eq!(of, offer(1));
+    assert_eq!(receiver.whole(place), Some(whole(40)));
+    assert!(receiver.give_back(place, 0));
+
+    // 30 bytes, then 15 more of a message of 40: the last would pass its end.
+    for chunk in [&whole(40)[..30], &whole(40)[..15]] {
+        assert_eq!(
+            receiver.receive(0, &piece(2, 40, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let failed = Event::Failed {
+        offer: offer(2),
+        why: Failure::Broken,
+        reason: None,
+        bytes: 30,
+    };
+    assert_eq!(receiver.next_event(), Some(failed));
+    assert_eq!(receiver.next_event(), None);
+
+    // A message of exactly what arrived is whole with its last piece, however the pieces fall.
+    for chunk in [&whole(20)[..1], &whole(20)[1..19], &whole(20)[19..]] {
+        assert_eq!(
+            receiver.receive(0, &piece(3, 20, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let Some(Event::Received { place, .. }) = receiver.next_event() else {
+        panic!("a message received");
+    };
+    assert_eq!(receiver.whole(place), Some(whole(20)));
 }
 
 /// With no id, one transfer is under way at a time, and a message kept makes the next one wait.

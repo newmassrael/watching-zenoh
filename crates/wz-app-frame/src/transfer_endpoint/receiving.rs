@@ -8,7 +8,7 @@ use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingSt
 
 use super::runs::{Added, Runs};
 use super::{Admission, Endpoint, Event, Node, Offer, Written};
-use crate::transfer_message::{self, Class, Cut, Message, NoPlace, Role, To};
+use crate::transfer_message::{self, Class, Cut, Message, NoPlace, PieceOrder, Role, To};
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
 pub(super) const REPLIES: usize = 8;
@@ -440,7 +440,7 @@ impl Endpoint<'_, '_> {
         now_ms: u64,
         admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Admission {
-        let cut = self.cut(None, None);
+        let cut = self.cut(None, None, 0);
         if offer
             .total
             .is_some_and(|total| cut.bad_total(total).is_some())
@@ -472,12 +472,14 @@ impl Endpoint<'_, '_> {
     }
 
     /// What says where a piece stands in a message a place holds.
-    fn cut(&self, total: Option<u64>, first: Option<u64>) -> Cut {
+    fn cut(&self, total: Option<u64>, first: Option<u64>, arrived: usize) -> Cut {
+        let arrival = self.plan.order == PieceOrder::Arrival;
         Cut {
             piece_size: self.plan.piece_size,
             total_max: self.plan.total_max.min(self.place_bytes as u64),
             total,
             first,
+            next: arrival.then_some(arrived as u64),
         }
     }
 
@@ -525,12 +527,17 @@ impl Endpoint<'_, '_> {
         admit: &mut dyn FnMut(&Offer) -> Admission,
     ) {
         let unoffered = self.plan.class(Class::Offer).is_none();
-        let front = message.role(Role::Index).or(message.role(Role::Offset)) == Some(0);
+        let arrival = self.plan.order == PieceOrder::Arrival;
+        // A piece in arrival order says no place, so any may be a transfer's first.
+        let front = arrival || message.role(Role::Index).or(message.role(Role::Offset)) == Some(0);
         if front {
             let names = self.place_of(message);
             let again = |at: &usize| {
-                let place = self.places[*at].as_ref();
-                unoffered || place.is_some_and(|place| place.again)
+                self.places[*at].as_ref().is_some_and(|place| {
+                    // In arrival order a piece of a transfer under way is its next, not its first.
+                    let under_way = arrival && place.state() == ReceivingState::Receiving;
+                    place.again || (unoffered && !under_way)
+                })
             };
             if let Some(at) = names.filter(again) {
                 self.begin_again(at, now_ms);
@@ -565,16 +572,18 @@ impl Endpoint<'_, '_> {
         if place.state() != ReceivingState::Receiving {
             return Joined::Nothing;
         }
-        let (total, first) = (place.total, place.first);
+        let (total, first, arrived) = (place.total, place.first, place.arrived.front());
         let stated = message.role(Role::Total);
         if stated.is_some() && total.is_some() && stated != total {
             return Joined::Wrong;
         }
         let total = total.or(stated);
-        let start = match self.cut(total, first).place(message) {
+        let start = match self.cut(total, first, arrived).place(message) {
             Ok(start) => start,
             // It may be placed once the first piece comes, when it comes again.
-            Err(NoPlace::FirstPieceMissing) if !self.plan.strict => return Joined::Nothing,
+            Err(NoPlace::FirstPieceMissing) if self.plan.order != PieceOrder::Strict => {
+                return Joined::Nothing
+            }
             Err(_) => return Joined::Wrong,
         };
         let Ok(start) = usize::try_from(start) else {
@@ -590,7 +599,7 @@ impl Endpoint<'_, '_> {
         let Some(place) = &mut self.places[at] else {
             return Joined::Nothing;
         };
-        if self.plan.strict && start > place.arrived.front() {
+        if self.plan.order == PieceOrder::Strict && start > place.arrived.front() {
             return Joined::Wrong;
         }
         place.total = total;
