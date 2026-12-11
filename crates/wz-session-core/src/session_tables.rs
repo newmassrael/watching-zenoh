@@ -5439,6 +5439,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
     /// on it does: its row, for the caller to tell the peers before the entity; `None` for one
     /// told already, and for none.
+    // Out of line: the declaration moves two keys to the wire, and inlined each move laid out the
+    // table's lookup of its row again.
+    #[inline(never)]
     pub fn tell_keyexpr(&mut self, declared: KeyexprRef) -> Option<KeyexprHandle> {
         let (handle, stage) = self
             .keyexpr_row_at(declared)
