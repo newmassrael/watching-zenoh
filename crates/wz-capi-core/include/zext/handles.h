@@ -555,6 +555,9 @@ struct zext_moved_transfer_receiver_t;
 struct zext_owned_transfer_sender_t;
 struct zext_loaned_transfer_sender_t;
 struct zext_moved_transfer_sender_t;
+struct zext_owned_transfer_endpoint_t;
+struct zext_loaned_transfer_endpoint_t;
+struct zext_moved_transfer_endpoint_t;
 
 /* app-transport */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
@@ -717,6 +720,16 @@ ZEXT_API struct zext_moved_transfer_sender_t *ZEXT_CALL
 zext_transfer_sender_move(struct zext_owned_transfer_sender_t *this_);
 ZEXT_API void ZEXT_CALL
 zext_transfer_sender_drop(struct zext_moved_transfer_sender_t *this_);
+#endif
+
+/* transfer-endpoint */
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+ZEXT_API const struct zext_loaned_transfer_endpoint_t *ZEXT_CALL
+zext_transfer_endpoint_loan(const struct zext_owned_transfer_endpoint_t *this_);
+ZEXT_API struct zext_moved_transfer_endpoint_t *ZEXT_CALL
+zext_transfer_endpoint_move(struct zext_owned_transfer_endpoint_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_transfer_endpoint_drop(struct zext_moved_transfer_endpoint_t *this_);
 #endif
 
 /* message-catalog */
@@ -1353,6 +1366,32 @@ zext_internal_generic_transfer_sender_drop(struct zext_moved_transfer_sender_t *
 #endif
 }
 
+/* transfer endpoint: transfer-endpoint */
+static inline const struct zext_loaned_transfer_endpoint_t *
+zext_internal_generic_transfer_endpoint_loan(const struct zext_owned_transfer_endpoint_t *this_) {
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+  return zext_transfer_endpoint_loan(this_);
+#else
+  return (const struct zext_loaned_transfer_endpoint_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_moved_transfer_endpoint_t *
+zext_internal_generic_transfer_endpoint_move(struct zext_owned_transfer_endpoint_t *this_) {
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+  return zext_transfer_endpoint_move(this_);
+#else
+  return (struct zext_moved_transfer_endpoint_t *)(void *)this_;
+#endif
+}
+static inline void
+zext_internal_generic_transfer_endpoint_drop(struct zext_moved_transfer_endpoint_t *this_) {
+#if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+  zext_transfer_endpoint_drop(this_);
+#else
+  (void)this_;
+#endif
+}
+
 /* closure transfer: transfer-receiver */
 static inline const struct zext_loaned_closure_transfer_t *
 zext_internal_generic_closure_transfer_loan(const struct zext_owned_closure_transfer_t *this_) {
@@ -1743,6 +1782,17 @@ inline struct zext_moved_transfer_sender_t *zext_move(
 inline void zext_drop(struct zext_moved_transfer_sender_t *x) {
   zext_internal_generic_transfer_sender_drop(x);
 }
+inline const struct zext_loaned_transfer_endpoint_t *zext_loan(
+    const struct zext_owned_transfer_endpoint_t &x) {
+  return zext_internal_generic_transfer_endpoint_loan(&x);
+}
+inline struct zext_moved_transfer_endpoint_t *zext_move(
+    struct zext_owned_transfer_endpoint_t &x) {
+  return zext_internal_generic_transfer_endpoint_move(&x);
+}
+inline void zext_drop(struct zext_moved_transfer_endpoint_t *x) {
+  zext_internal_generic_transfer_endpoint_drop(x);
+}
 inline const struct zext_loaned_closure_transfer_t *zext_loan(
     const struct zext_owned_closure_transfer_t &x) {
   return zext_internal_generic_closure_transfer_loan(&x);
@@ -1853,6 +1903,8 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       const struct zext_owned_transfer_receiver_t *: zext_internal_generic_transfer_receiver_loan, \
       struct zext_owned_transfer_sender_t *: zext_internal_generic_transfer_sender_loan, \
       const struct zext_owned_transfer_sender_t *: zext_internal_generic_transfer_sender_loan, \
+      struct zext_owned_transfer_endpoint_t *: zext_internal_generic_transfer_endpoint_loan, \
+      const struct zext_owned_transfer_endpoint_t *: zext_internal_generic_transfer_endpoint_loan, \
       struct zext_owned_closure_transfer_t *: zext_internal_generic_closure_transfer_loan, \
       const struct zext_owned_closure_transfer_t *: zext_internal_generic_closure_transfer_loan, \
       struct zext_owned_message_catalog_t *: zext_internal_generic_message_catalog_loan, \
@@ -1896,6 +1948,7 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       struct zext_owned_closure_replay_sample_t *: zext_internal_generic_closure_replay_sample_move, \
       struct zext_owned_transfer_receiver_t *: zext_internal_generic_transfer_receiver_move, \
       struct zext_owned_transfer_sender_t *: zext_internal_generic_transfer_sender_move, \
+      struct zext_owned_transfer_endpoint_t *: zext_internal_generic_transfer_endpoint_move, \
       struct zext_owned_closure_transfer_t *: zext_internal_generic_closure_transfer_move, \
       struct zext_owned_message_catalog_t *: zext_internal_generic_message_catalog_move, \
       struct zext_owned_instance_keyer_t *: zext_internal_generic_instance_keyer_move, \
@@ -1924,6 +1977,7 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       struct zext_moved_closure_replay_sample_t *: zext_internal_generic_closure_replay_sample_drop, \
       struct zext_moved_transfer_receiver_t *: zext_internal_generic_transfer_receiver_drop, \
       struct zext_moved_transfer_sender_t *: zext_internal_generic_transfer_sender_drop, \
+      struct zext_moved_transfer_endpoint_t *: zext_internal_generic_transfer_endpoint_drop, \
       struct zext_moved_closure_transfer_t *: zext_internal_generic_closure_transfer_drop, \
       struct zext_moved_message_catalog_t *: zext_internal_generic_message_catalog_drop, \
       struct zext_moved_instance_keyer_t *: zext_internal_generic_instance_keyer_drop, \

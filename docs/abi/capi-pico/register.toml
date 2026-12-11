@@ -1002,6 +1002,32 @@ zext_publisher_get_encoding answers the encoding so held where there is one. ZEX
 answers a change of what a write is still sent with.
 '''
 
+[[revision]]
+revision = 62
+major = 1
+records = ["transfer-endpoint"]
+summary = '''
+A node of a transfer protocol the program describes (the transfer-endpoint capability):
+zext_transfer_endpoint_* send a message larger than a sample by an offer, pieces and a word on
+the end, and receive one into storage the program lends, keeping the protocol's times; the
+program carries every sample (zext_transfer_endpoint_receive, _next_put, _settle) and the clock,
+and reads what came of each message as events (_next_event). Off, as in the zenoh-pico preset,
+the doors are not in the library.
+'''
+
+[[revision]]
+revision = 63
+major = 1
+records = ["transfer-endpoint-keys"]
+summary = '''
+The transfer endpoint tells transfers apart by the key of their message and drops them at once
+when a link goes: zext_transfer_endpoint_send_keyed sends the instance of a message a key names,
+zext_transfer_endpoint_node_gone ends every transfer with a node no link reaches
+(ZEXT_TRANSFER_FAILURE_GONE), a piece of another version of the protocol fails its transfer
+(ZEXT_TRANSFER_FAILURE_VERSION), and zext_transfer_endpoint_event_t gains key past its base
+(ZEXT_TRANSFER_HAS_KEY). A program built before it hands a shorter struct, and key is not written.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2140,3 +2166,8 @@ since = 60
 id = 133
 name = "keyexpr-declare-on-use"
 since = 60
+
+[[capability]]
+id = 134
+name = "transfer-endpoint"
+since = 62

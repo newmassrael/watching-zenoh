@@ -370,34 +370,51 @@ needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "c
 # (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
 # verdict without it (exit 2), and Layer C0det runs that selftest twice on whatever machine takes the
 # lane (`python_selftest_determinism`), where a machine without them read NOT-MEASURED (2026-12-09,
-# a build machine of the fleet). The runtime's entry is the place and the release SCE's own
-# `[platform.linux.tools.jre]` declares, `~/.local/jre/<version>`, so a machine holds one runtime for
-# both repositories; TLC's is `~/.local/tlc/<version>`, its jar and `bin/tlc`, which answers
-# `--version` by itself and runs the jar on that runtime (`formal_tools.py`, which reads both
-# places). The versions and digests are SCE's toolchain's, copied to `scripts/formal-tools.json`
-# because bx reads a version from a file of this repository and the toolchain is the submodule's;
-# `sce_pin_copies.py --check` (Layer C0) holds the copy to it. The install is that module's
-# `--store`, which fetches the release the pin names and admits it by its digest.
+# a build machine of the fleet). Both are SCE's tools, declared as SCE's own
+# `[platform.linux.tools.jdk]` and `[platform.linux.tools.tlc]` declare them, at the same places, so
+# a machine holds one of each for both repositories: the pins and the installer are the files of the
+# SCE revision this tree pins, which bx reads through the gitlink. TLC is built from the source of
+# the commit its pin names, on that JDK, and `bin/tla2tools` answers `--version` while the jar is
+# the one that build recorded; `formal_tools.py` finds both for the checker.
 # `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
 # lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
-[platform.linux.tools.jre]
-version_file    = "scripts/formal-tools.json"
+[platform.linux.tools.jdk]
+version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
-path            = "~/.local/jre/{version}/bin/java"
-prefix_link     = "~/.local/jre/{version}"
-install         = "python3 scripts/lib/formal_tools.py --store java --prefix {prefix}"
-install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
+path            = "~/.local/jdk/{version}/bin/java"
+prefix_link     = "~/.local/jdk/{version}"
+install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh java {prefix} {scratch}"
+install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [platform.linux.tools.tlc]
-version_file    = "scripts/formal-tools.json"
-version_pattern = '^  "tlc": \{"version": "([0-9.]+)"'
-path            = "~/.local/tlc/{version}/bin/tlc"
-check           = "tlc {version}"
+version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_pattern = '^  "tlc": \{"version": "([0-9a-f]{40})"'
+path            = "~/.local/tlc/{version}/bin/tla2tools"
+check           = "tla2tools {version}"
 prefix_link     = "~/.local/tlc/{version}"
-install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {prefix}"
-install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
+install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlc {prefix} {scratch}"
+install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
+packages        = ["git"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
+
+# THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
+# --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
+# not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
+# files it reads (bx RFC 0020), and a machine's own interpreter is neither. The release is
+# python-build-standalone's `install_only` CPython, pinned by version, URL and digest in
+# `scripts/python-tool.json`, with the packages a selftest imports beyond the standard library
+# (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
+# fetches, admits and installs both, through `formal_tools.py`'s fetch and admission. A unit's
+# command line holds `python_selftest_determinism --member`, which `needed_by` names.
+[platform.linux.tools.python3]
+version_file    = "scripts/python-tool.json"
+version_pattern = '^  "python": \{"version": "([0-9.]+)"'
+path            = "~/.local/python/{version}/bin/python3"
+prefix_link     = "~/.local/python/{version}"
+install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
+install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
+needed_by       = ["python_selftest_determinism --member"]
 
 [commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
@@ -869,10 +886,12 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# pinned `sce-codegen` and the xtask). The landing queue derives it on every candidate that changes
-# what it reads, so a commit carries the sources alone and two branches never meet in a generated
-# file; one that does carry `out/**` and meets another's is settled by deriving it again. A branch
-# that wants the new code before that, to build against it, runs `bx --action regen-codegen`.
+# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
+# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
+# candidate that changes what it reads, so a commit carries the sources alone and two branches never
+# meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
+# it again. A branch that wants the new code before that, to build against it, runs
+# `bx --action regen-codegen`.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
 # it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
@@ -900,6 +919,7 @@ inputs = [
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
     "rust-toolchain.toml",
+    "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
@@ -1166,6 +1186,9 @@ local = "never"
 #   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
+# - .cache/watching-zenoh/oracles/codec-gen: the codec generator of scripts/build-codec-gen.sh, kept
+#   beside sce-codegen by the same rules. Unshared, every slot compiled SCE's library again in the
+#   landing's regeneration.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
@@ -1173,12 +1196,9 @@ local = "never"
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
 #   name in a slot that had not built it could not run.
-# - .cache/watching-zenoh/selftest-twice: the receipts of the Python selftests run twice
-#   (python_selftest_determinism), one per digest of what a selftest reads, each linked into place
-#   whole. Unshared, every run ran all two hundred twice again.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures",
-          ".cache/watching-zenoh/selftest-twice"]
+          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
+          ".cache/watching-zenoh/oracles/fixtures"]
 
 [land]
 remote         = "origin"

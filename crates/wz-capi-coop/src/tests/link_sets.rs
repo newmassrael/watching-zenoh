@@ -18,7 +18,10 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::{open, until, CatchAll, Router};
+#[cfg(feature = "link-sets")]
+use super::sim::IpEngine;
+use super::sim::{each_seed, Sim};
+use super::CatchAll;
 #[cfg(feature = "link-sets")]
 use wz_capi_port::PeerLists;
 
@@ -69,24 +72,18 @@ fn subscriber_on(
     (declared.id, u64::from(id))
 }
 
-/// A session on the host's links, dialling `router`, under [`sets_policy`]: its one face is the
-/// dial role's, slot 0. A lost link is dialled again soon, and an attempt made while no router is
-/// there gives way soon.
+/// A session of the simulated world under [`sets_policy`]: its one face is the dial role's, slot 0.
+/// A lost link is dialled again soon, and an attempt made while no router is there gives way soon.
 #[cfg(feature = "link-sets")]
-fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
-    super::Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT)
-            .waited_by_owner(),
-        wz_runtime_posix::host::Clock,
-        wz_runtime_posix::host::Entropy,
+fn open_on_sets(sim: &Sim) -> crate::EngineHold<IpEngine> {
+    sim.open_ip_under(
         crate::CoopConfig {
             redial_ms: Some(50),
             open_timeout_ms: 300,
-            ..super::config(router)
+            ..sim.config()
         },
         sets_policy(),
     )
-    .expect("the session opens")
 }
 
 /// A subscriber on a set is declared to the dial role's face only when the set names slot 0, and
@@ -97,54 +94,57 @@ fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {
-    let router = Router::start(CatchAll::None);
-    let port = router.port;
-    let engine = open_on_sets(&router);
-    let (away, _) = subscriber_on(&*engine, "demo/sets/away", slots([1]));
-    let (_, dialled) = subscriber_on(&*engine, "demo/sets/dialled", slots([0]));
-    let (every_row, every) = subscriber_on(&*engine, "demo/sets/every", LinkRestriction::Any);
-    until(
-        &engine,
-        "the router to see the subscriber on every link",
-        || router.seen(|s| s.subscribers.contains(&every)),
-    );
-    assert_eq!(
-        router.seen(|s| s.subscribers.clone()),
-        vec![dialled, every],
-        "the subscriber on slot 1 is not declared to the dial role's face"
-    );
-
-    router.send(super::Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    let router = Router::start_on(port, CatchAll::None);
-    until(
-        &engine,
-        "the replay to tell the subscriber on every link",
-        || router.seen(|s| s.subscribers.contains(&every)),
-    );
-    assert_eq!(
-        router.seen(|s| s.subscribers.clone()),
-        vec![dialled, every],
-        "the replay to the face that came up again tells the rows of its slot alone"
-    );
-
-    {
-        engine.undeclare_entity(away);
-        engine.undeclare_entity(every_row);
-        until(
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let (away, _) = subscriber_on(&*engine, "demo/sets/away", slots([1]));
+        let (_, dialled) = subscriber_on(&*engine, "demo/sets/dialled", slots([0]));
+        let (every_row, every) = subscriber_on(&*engine, "demo/sets/every", LinkRestriction::Any);
+        sim.reads_until(
             &engine,
-            "the router to see the retraction of every link's",
-            || router.seen(|s| s.undeclared_subscribers.contains(&every)),
+            "the router to see the subscriber on every link",
+            || router.seen(|s| s.subscribers.contains(&every)),
         );
         assert_eq!(
-            router.seen(|s| s.undeclared_subscribers.clone()),
-            vec![every],
-            "the subscriber the face was never told of is not retracted on it"
+            router.seen(|s| s.subscribers.clone()),
+            vec![dialled, every],
+            "the subscriber on slot 1 is not declared to the dial role's face"
         );
-    }
+
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the replay to tell the subscriber on every link",
+            || router.seen(|s| s.subscribers.contains(&every)),
+        );
+        assert_eq!(
+            router.seen(|s| s.subscribers.clone()),
+            vec![dialled, every],
+            "the replay to the face that came up again tells the rows of its slot alone"
+        );
+
+        {
+            engine.undeclare_entity(away);
+            engine.undeclare_entity(every_row);
+            sim.reads_until(
+                &engine,
+                "the router to see the retraction of every link's",
+                || router.seen(|s| s.undeclared_subscribers.contains(&every)),
+            );
+            assert_eq!(
+                router.seen(|s| s.undeclared_subscribers.clone()),
+                vec![every],
+                "the subscriber the face was never told of is not retracted on it"
+            );
+        }
+    });
 }
 
 /// A key expression declared on a set is told to the dial role's face only when the set names slot
@@ -157,58 +157,63 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let away = engine
-        .acquire_keyexpr_on("demo/keys/away", slots([1]))
-        .expect("declared on its set");
-    let here = engine
-        .acquire_keyexpr_on("demo/keys/every", slots([0]))
-        .expect("declared on its set");
-    let every = engine
-        .acquire_keyexpr("demo/keys/every")
-        .expect("declared on every link");
-    assert_ne!(
-        here.mapping_id(),
-        every.mapping_id(),
-        "a key on a set is a declaration apart from the same key on every link"
-    );
-    let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
-    until(
-        &engine,
-        "the router to see the key declared on every link",
-        || router.seen(|s| s.keyexprs.contains(&every_id)),
-    );
-    assert_eq!(
-        router.seen(|s| s.keyexprs.clone()),
-        vec![here_id, every_id],
-        "the key on slot 1 is not declared to the dial role's face"
-    );
-    {
-        let away_id = u64::from(away.mapping_id());
-        away.release(&*engine);
-        every.release(&*engine);
-        until(
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let away = engine
+            .acquire_keyexpr_on("demo/keys/away", slots([1]))
+            .expect("declared on its set");
+        let here = engine
+            .acquire_keyexpr_on("demo/keys/every", slots([0]))
+            .expect("declared on its set");
+        let every = engine
+            .acquire_keyexpr("demo/keys/every")
+            .expect("declared on every link");
+        assert_ne!(
+            here.mapping_id(),
+            every.mapping_id(),
+            "a key on a set is a declaration apart from the same key on every link"
+        );
+        let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
+        sim.reads_until(
             &engine,
-            "the router to see the retraction of every link's",
-            || router.seen(|s| s.undeclared_keyexprs.contains(&every_id)),
+            "the router to see the key declared on every link",
+            || router.seen(|s| s.keyexprs.contains(&every_id)),
         );
         assert_eq!(
-            router.seen(|s| s.undeclared_keyexprs.clone()),
-            vec![every_id],
-            "the key the face was never told of is not retracted on it"
+            router.seen(|s| s.keyexprs.clone()),
+            vec![here_id, every_id],
+            "the key on slot 1 is not declared to the dial role's face"
         );
-        assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
-    }
-    here.release(&*engine);
-
-    let plain = Router::start(CatchAll::None);
-    let refusing = open(&plain);
-    assert_eq!(
-        refusing.acquire_keyexpr_on("demo/keys/off", slots([0])),
-        Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
-        "a session whose policy is off refuses the set by name"
-    );
+        {
+            let away_id = u64::from(away.mapping_id());
+            away.release(&*engine);
+            every.release(&*engine);
+            sim.reads_until(
+                &engine,
+                "the router to see the retraction of every link's",
+                || router.seen(|s| s.undeclared_keyexprs.contains(&every_id)),
+            );
+            assert_eq!(
+                router.seen(|s| s.undeclared_keyexprs.clone()),
+                vec![every_id],
+                "the key the face was never told of is not retracted on it"
+            );
+            assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
+        }
+        here.release(&*engine);
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let refusing = sim.open_ip(sim.config());
+        assert_eq!(
+            refusing.acquire_keyexpr_on("demo/keys/off", slots([0])),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
+            "a session whose policy is off refuses the set by name"
+        );
+    });
 }
 
 /// A declaration request that states a set reaches the engine's declaration on that set: on a
@@ -234,41 +239,46 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
         ),
     };
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    engine
-        .declare_entity(request("demo/req/away", slots([1])))
-        .expect("declared on its set");
-    let here = engine
-        .declare_entity(request("demo/req/here", slots([0])))
-        .expect("declared on its set");
-    let here = u64::from(
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
         engine
-            .entity_id_of(here.id)
-            .expect("a declared subscriber has an id"),
-    );
-    until(
-        &engine,
-        "the router to see the subscriber on slot 0",
-        || router.seen(|s| s.subscribers.contains(&here)),
-    );
-    assert_eq!(
-        router.seen(|s| s.subscribers.clone()),
-        vec![here],
-        "the subscriber on slot 1 is not declared to the dial role's face"
-    );
-
-    let plain = Router::start(CatchAll::None);
-    let refusing = open(&plain);
-    assert!(
-        matches!(
-            refusing.declare_entity(request("demo/req/off", slots([0]))),
-            Err(DeclareRefusal::Key(Refusal::NotHonoured(
-                StatementNotHonoured::Links
-            )))
-        ),
-        "a session whose policy is off refuses the set by name"
-    );
+            .declare_entity(request("demo/req/away", slots([1])))
+            .expect("declared on its set");
+        let here = engine
+            .declare_entity(request("demo/req/here", slots([0])))
+            .expect("declared on its set");
+        let here = u64::from(
+            engine
+                .entity_id_of(here.id)
+                .expect("a declared subscriber has an id"),
+        );
+        sim.reads_until(
+            &engine,
+            "the router to see the subscriber on slot 0",
+            || router.seen(|s| s.subscribers.contains(&here)),
+        );
+        assert_eq!(
+            router.seen(|s| s.subscribers.clone()),
+            vec![here],
+            "the subscriber on slot 1 is not declared to the dial role's face"
+        );
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let refusing = sim.open_ip(sim.config());
+        assert!(
+            matches!(
+                refusing.declare_entity(request("demo/req/off", slots([0]))),
+                Err(DeclareRefusal::Key(Refusal::NotHonoured(
+                    StatementNotHonoured::Links
+                )))
+            ),
+            "a session whose policy is off refuses the set by name"
+        );
+    });
 }
 
 /// A publisher's set is kept by its write filter's record and every write of it goes by it: once the
@@ -295,54 +305,59 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         links,
         node: None,
     };
-    let router = Router::start(CatchAll::Held);
-    let engine = open_on_sets(&router);
-    let away = engine
-        .declare_filtered(request("demo/pub/away", slots([1])))
-        .expect("declared on its set")
-        .filter;
-    let here = engine
-        .declare_filtered(request("demo/pub/here", slots([0])))
-        .expect("declared on its set")
-        .filter;
-    router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
-    until(
-        &engine,
-        "the router's subscriber to open both filters",
-        || !engine.write_filter_active(away) && !engine.write_filter_active(here),
-    );
-    let options = PublishOptions::put();
-    let _ = engine.publish_filtered(
-        away,
-        b"away",
-        wz_capi_port::FilteredWrite::Options(&options),
-    );
-    let _ = engine.publish_filtered(
-        here,
-        b"here",
-        wz_capi_port::FilteredWrite::Options(&options),
-    );
-    until(
-        &engine,
-        "the publisher on slot 0 to reach the router",
-        || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here")),
-    );
-    assert!(
-        router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
-        "the publisher on slot 1 sends the dial role's face nothing"
-    );
-
-    let plain = Router::start(CatchAll::None);
-    let refusing = open(&plain);
-    assert!(
-        matches!(
-            refusing.declare_filtered(request("demo/pub/off", slots([0]))),
-            Err(DeclareRefusal::Key(Refusal::NotHonoured(
-                StatementNotHonoured::Links
-            )))
-        ),
-        "a session whose policy is off refuses the set by name, at the key's declaration"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let away = engine
+            .declare_filtered(request("demo/pub/away", slots([1])))
+            .expect("declared on its set")
+            .filter;
+        let here = engine
+            .declare_filtered(request("demo/pub/here", slots([0])))
+            .expect("declared on its set")
+            .filter;
+        router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
+        sim.reads_until(
+            &engine,
+            "the router's subscriber to open both filters",
+            || !engine.write_filter_active(away) && !engine.write_filter_active(here),
+        );
+        let options = PublishOptions::put();
+        let _ = engine.publish_filtered(
+            away,
+            b"away",
+            wz_capi_port::FilteredWrite::Options(&options),
+        );
+        let _ = engine.publish_filtered(
+            here,
+            b"here",
+            wz_capi_port::FilteredWrite::Options(&options),
+        );
+        sim.reads_until(
+            &engine,
+            "the publisher on slot 0 to reach the router",
+            || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here")),
+        );
+        assert!(
+            router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
+            "the publisher on slot 1 sends the dial role's face nothing"
+        );
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let refusing = sim.open_ip(sim.config());
+        assert!(
+            matches!(
+                refusing.declare_filtered(request("demo/pub/off", slots([0]))),
+                Err(DeclareRefusal::Key(Refusal::NotHonoured(
+                    StatementNotHonoured::Links
+                )))
+            ),
+            "a session whose policy is off refuses the set by name, at the key's declaration"
+        );
+    });
 }
 
 /// A publisher on a set names its key and asks its filter's Interest only through the faces of
@@ -356,73 +371,76 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
-    use wz_capi_port::{FilterPlane, FilteredRequest, InterestRule};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::{FilterPlane, FilteredRequest, InterestRule};
 
-    let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
-        keyexpr,
-        held: None,
-        plane: FilterPlane::Subscribers,
-        interest: InterestRule::Aggregated,
-        destination: Locality::Remote,
-        schema: None,
-        links,
-        node: None,
-    };
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let fence = |key: &str| {
-        let (_, id) = subscriber_on(&*engine, key, LinkRestriction::Any);
-        until(&engine, "the router to see the fence", || {
-            router.seen(|s| s.subscribers.contains(&id))
-        });
-    };
-    fence("demo/fence/0");
-    let before = router.seen(|s| s.interests);
+        let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
+            keyexpr,
+            held: None,
+            plane: FilterPlane::Subscribers,
+            interest: InterestRule::Aggregated,
+            destination: Locality::Remote,
+            schema: None,
+            links,
+            node: None,
+        };
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let fence = |key: &str| {
+            let (_, id) = subscriber_on(&*engine, key, LinkRestriction::Any);
+            sim.reads_until(&engine, "the router to see the fence", || {
+                router.seen(|s| s.subscribers.contains(&id))
+            });
+        };
+        fence("demo/fence/0");
+        let before = router.seen(|s| s.interests);
 
-    let away = engine
-        .declare_filtered(request("demo/pub/away", slots([1])))
-        .expect("declared on its set");
-    fence("demo/fence/1");
-    let away_key = u64::from(away.wire.mapping_id);
-    assert_ne!(
-        away_key, 0,
-        "the publisher's key is a declaration of its own"
-    );
-    assert!(
-        !router.seen(|s| s.keyexprs.contains(&away_key)),
-        "the key of the publisher on slot 1 is not declared to the dial role's face"
-    );
-    assert_eq!(
-        router.seen(|s| s.interests),
-        before,
-        "nor is its Interest asked of it"
-    );
-
-    let here = engine
-        .declare_filtered(request("demo/pub/here", slots([0])))
-        .expect("declared on its set");
-    fence("demo/fence/2");
-    let here_key = u64::from(here.wire.mapping_id);
-    assert!(
-        router.seen(|s| s.keyexprs.contains(&here_key)),
-        "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
-    );
-    assert_eq!(
-        router.seen(|s| s.interests),
-        before + 1,
-        "CONTROL: and its Interest is asked of it"
-    );
-
-    {
-        engine.undeclare_write_filter(away.filter);
-        engine.undeclare_write_filter(here.filter);
-        fence("demo/fence/3");
+        let away = engine
+            .declare_filtered(request("demo/pub/away", slots([1])))
+            .expect("declared on its set");
+        fence("demo/fence/1");
+        let away_key = u64::from(away.wire.mapping_id);
+        assert_ne!(
+            away_key, 0,
+            "the publisher's key is a declaration of its own"
+        );
+        assert!(
+            !router.seen(|s| s.keyexprs.contains(&away_key)),
+            "the key of the publisher on slot 1 is not declared to the dial role's face"
+        );
         assert_eq!(
             router.seen(|s| s.interests),
-            before + 2,
-            "the end of an Interest is told only where the Interest was asked"
+            before,
+            "nor is its Interest asked of it"
         );
-    }
+
+        let here = engine
+            .declare_filtered(request("demo/pub/here", slots([0])))
+            .expect("declared on its set");
+        fence("demo/fence/2");
+        let here_key = u64::from(here.wire.mapping_id);
+        assert!(
+            router.seen(|s| s.keyexprs.contains(&here_key)),
+            "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
+        );
+        assert_eq!(
+            router.seen(|s| s.interests),
+            before + 1,
+            "CONTROL: and its Interest is asked of it"
+        );
+
+        {
+            engine.undeclare_write_filter(away.filter);
+            engine.undeclare_write_filter(here.filter);
+            fence("demo/fence/3");
+            assert_eq!(
+                router.seen(|s| s.interests),
+                before + 2,
+                "the end of an Interest is told only where the Interest was asked"
+            );
+        }
+    });
 }
 
 /// A publisher's write filter on `keyexpr`, limited to `links`, counting the subscribers its
@@ -452,35 +470,38 @@ fn publisher_on_set(
 #[cfg(feature = "set-reads")]
 #[test]
 fn an_entitys_set_is_read_back_off_its_row() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
-    let (every, _) = subscriber_on(&*engine, "demo/reads/every", LinkRestriction::Any);
-    assert_eq!(engine.entity_link_set(limited), Some(slots([1])));
-    assert_eq!(
-        engine.entity_link_set(every),
-        Some(LinkRestriction::Any),
-        "CONTROL: a subscriber declared on no set reads every link"
-    );
-    let publisher = engine
-        .declare_filtered(publisher_on_set("demo/reads/pub", slots([0, 1])))
-        .expect("declared on its set")
-        .filter;
-    assert_eq!(engine.write_filter_link_set(publisher), Some(slots([0, 1])));
-    {
-        engine.undeclare_entity(limited);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
+        let (every, _) = subscriber_on(&*engine, "demo/reads/every", LinkRestriction::Any);
+        assert_eq!(engine.entity_link_set(limited), Some(slots([1])));
         assert_eq!(
-            engine.entity_link_set(limited),
-            None,
-            "a retracted subscriber reads no set"
+            engine.entity_link_set(every),
+            Some(LinkRestriction::Any),
+            "CONTROL: a subscriber declared on no set reads every link"
         );
-        engine.undeclare_write_filter(publisher);
-        assert_eq!(
-            engine.write_filter_link_set(publisher),
-            None,
-            "nor does a retracted publisher"
-        );
-    }
+        let publisher = engine
+            .declare_filtered(publisher_on_set("demo/reads/pub", slots([0, 1])))
+            .expect("declared on its set")
+            .filter;
+        assert_eq!(engine.write_filter_link_set(publisher), Some(slots([0, 1])));
+        {
+            engine.undeclare_entity(limited);
+            assert_eq!(
+                engine.entity_link_set(limited),
+                None,
+                "a retracted subscriber reads no set"
+            );
+            engine.undeclare_write_filter(publisher);
+            assert_eq!(
+                engine.write_filter_link_set(publisher),
+                None,
+                "nor does a retracted publisher"
+            );
+        }
+    });
 }
 
 /// A build that keeps sets and reads none back answers no set for an entity or a write filter, as
@@ -489,15 +510,18 @@ fn an_entitys_set_is_read_back_off_its_row() {
 #[cfg(all(feature = "link-sets", not(feature = "set-reads")))]
 #[test]
 fn a_build_without_set_reads_reads_no_set_back() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
-    let publisher = engine
-        .declare_filtered(publisher_on_set("demo/reads/pub", slots([0])))
-        .expect("declared on its set")
-        .filter;
-    assert_eq!(SessionApi::entity_link_set(&*engine, limited), None);
-    assert_eq!(SessionApi::write_filter_link_set(&*engine, publisher), None);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let (limited, _) = subscriber_on(&*engine, "demo/reads/limited", slots([1]));
+        let publisher = engine
+            .declare_filtered(publisher_on_set("demo/reads/pub", slots([0])))
+            .expect("declared on its set")
+            .filter;
+        assert_eq!(SessionApi::entity_link_set(&*engine, limited), None);
+        assert_eq!(SessionApi::write_filter_link_set(&*engine, publisher), None);
+    });
 }
 
 /// A write filter is answered link by link: once the router declares a subscriber on the dial
@@ -510,55 +534,58 @@ fn a_build_without_set_reads_reads_no_set_back() {
 #[cfg(feature = "filter-links")]
 #[test]
 fn a_write_filter_is_answered_link_by_link() {
-    use super::Command;
-    use wz_capi_port::FilterLinks;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use super::Command;
+        use wz_capi_port::FilterLinks;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let away = engine
-        .declare_filtered(publisher_on_set("demo/pub/away", slots([1])))
-        .expect("declared on its set")
-        .filter;
-    let here = engine
-        .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
-        .expect("declared on its set")
-        .filter;
-    assert_eq!(
-        engine.write_filter_links(here).map(|links| links.matching),
-        Some(0),
-        "CONTROL: no face declared what the filter counts"
-    );
-    router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
-    until(
-        &engine,
-        "the router's subscriber to open both filters",
-        || !engine.write_filter_active(away) && !engine.write_filter_active(here),
-    );
-    assert_eq!(
-        engine.write_filter_links(here),
-        Some(FilterLinks {
-            matching: 1,
-            routed: 1,
-            ..FilterLinks::default()
-        }),
-        "the dial role's face declared a match, and a write of slot 0 goes to it"
-    );
-    assert_eq!(
-        engine.write_filter_links(away),
-        Some(FilterLinks {
-            matching: 1,
-            ..FilterLinks::default()
-        }),
-        "the face declared a match, and a write of slot 1 does not go to it"
-    );
-    {
-        engine.undeclare_write_filter(here);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let away = engine
+            .declare_filtered(publisher_on_set("demo/pub/away", slots([1])))
+            .expect("declared on its set")
+            .filter;
+        let here = engine
+            .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
+            .expect("declared on its set")
+            .filter;
+        assert_eq!(
+            engine.write_filter_links(here).map(|links| links.matching),
+            Some(0),
+            "CONTROL: no face declared what the filter counts"
+        );
+        router.send(Command::DeclareSubscriber(7, "demo/pub/**"));
+        sim.reads_until(
+            &engine,
+            "the router's subscriber to open both filters",
+            || !engine.write_filter_active(away) && !engine.write_filter_active(here),
+        );
         assert_eq!(
             engine.write_filter_links(here),
-            None,
-            "a filter the session holds no more"
+            Some(FilterLinks {
+                matching: 1,
+                routed: 1,
+                ..FilterLinks::default()
+            }),
+            "the dial role's face declared a match, and a write of slot 0 goes to it"
         );
-    }
+        assert_eq!(
+            engine.write_filter_links(away),
+            Some(FilterLinks {
+                matching: 1,
+                ..FilterLinks::default()
+            }),
+            "the face declared a match, and a write of slot 1 does not go to it"
+        );
+        {
+            engine.undeclare_write_filter(here);
+            assert_eq!(
+                engine.write_filter_links(here),
+                None,
+                "a filter the session holds no more"
+            );
+        }
+    });
 }
 
 /// A write filter that counts no peer, of an entity that sends to its own session alone, names no
@@ -572,40 +599,43 @@ fn a_write_filter_is_answered_link_by_link() {
 ))]
 #[test]
 fn a_filter_that_counts_no_peer_names_no_link_as_matching() {
-    use super::Command;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use super::Command;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let for_peers = engine
-        .declare_filtered(publisher_on_set("demo/own/peers", slots([0])))
-        .expect("declared on its set")
-        .filter;
-    let own = engine
-        .declare_filtered(wz_capi_port::FilteredRequest {
-            destination: Locality::SessionLocal,
-            ..publisher_on_set("demo/own/alone", slots([0]))
-        })
-        .expect("declared on its set")
-        .filter;
-    router.send(Command::DeclareSubscriber(7, "demo/own/**"));
-    until(
-        &engine,
-        "the router's subscriber to open the filter that counts it",
-        || !engine.write_filter_active(for_peers),
-    );
-    assert_eq!(
-        engine
-            .write_filter_links(for_peers)
-            .map(|links| links.matching),
-        Some(1),
-        "CONTROL: the dial role's face declared a match"
-    );
-    assert_eq!(
-        engine.write_filter_links(own).map(|links| links.matching),
-        Some(0),
-        "a filter that counts no peer names no face"
-    );
-    assert!(engine.write_filter_active(own));
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let for_peers = engine
+            .declare_filtered(publisher_on_set("demo/own/peers", slots([0])))
+            .expect("declared on its set")
+            .filter;
+        let own = engine
+            .declare_filtered(wz_capi_port::FilteredRequest {
+                destination: Locality::SessionLocal,
+                ..publisher_on_set("demo/own/alone", slots([0]))
+            })
+            .expect("declared on its set")
+            .filter;
+        router.send(Command::DeclareSubscriber(7, "demo/own/**"));
+        sim.reads_until(
+            &engine,
+            "the router's subscriber to open the filter that counts it",
+            || !engine.write_filter_active(for_peers),
+        );
+        assert_eq!(
+            engine
+                .write_filter_links(for_peers)
+                .map(|links| links.matching),
+            Some(1),
+            "CONTROL: the dial role's face declared a match"
+        );
+        assert_eq!(
+            engine.write_filter_links(own).map(|links| links.matching),
+            Some(0),
+            "a filter that counts no peer names no face"
+        );
+        assert!(engine.write_filter_active(own));
+    });
 }
 
 /// A build that numbers its links and answers no filter link by link answers none, as the port
@@ -614,13 +644,16 @@ fn a_filter_that_counts_no_peer_names_no_link_as_matching() {
 #[cfg(all(feature = "link-sets", not(feature = "filter-links")))]
 #[test]
 fn a_build_without_filter_links_answers_no_filter_by_link() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_on_sets(&router);
-    let publisher = engine
-        .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
-        .expect("declared on its set")
-        .filter;
-    assert_eq!(SessionApi::write_filter_links(&*engine, publisher), None);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let publisher = engine
+            .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
+            .expect("declared on its set")
+            .filter;
+        assert_eq!(SessionApi::write_filter_links(&*engine, publisher), None);
+    });
 }
 
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
@@ -630,32 +663,35 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_on_sets(&router);
-    let remote = || PublishOptions::put().with_locality(Locality::Remote);
-    for (links, payload) in [
-        (slots([1]), &b"away"[..]),
-        (slots([0, 1]), &b"dialled"[..]),
-        (LinkRestriction::Any, &b"every"[..]),
-    ] {
-        engine
-            .publish_on_wire_all(
-                "demo/sets/p",
-                &WireKey::literal(),
-                payload,
-                &remote().with_links(links),
-            )
-            .expect("a session whose policy admits a set publishes on it");
-    }
-    until(
-        &engine,
-        "the router to receive the publish on every link",
-        || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"every")),
-    );
-    assert_eq!(
-        router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
-        vec![b"dialled".to_vec(), b"every".to_vec()]
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let remote = || PublishOptions::put().with_locality(Locality::Remote);
+        for (links, payload) in [
+            (slots([1]), &b"away"[..]),
+            (slots([0, 1]), &b"dialled"[..]),
+            (LinkRestriction::Any, &b"every"[..]),
+        ] {
+            engine
+                .publish_on_wire_all(
+                    "demo/sets/p",
+                    &WireKey::literal(),
+                    payload,
+                    &remote().with_links(links),
+                )
+                .expect("a session whose policy admits a set publishes on it");
+        }
+        sim.reads_until(
+            &engine,
+            "the router to receive the publish on every link",
+            || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"every")),
+        );
+        assert_eq!(
+            router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
+            vec![b"dialled".to_vec(), b"every".to_vec()]
+        );
+    });
 }
 
 /// A publish is handed a leg on the faces its own take reached, whatever a take after it reached
@@ -667,20 +703,23 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
 #[cfg(all(feature = "link-sets", wz_face_places))]
 #[test]
 fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reached() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_on_sets(&router);
-    let away = engine.faces_reached_on(slots([1]));
-    let every = engine.faces_reached_on(LinkRestriction::Any);
-    assert_eq!(
-        engine.legs_of_take(&every),
-        1,
-        "CONTROL: the take on every link reached the dial role's face"
-    );
-    assert_eq!(
-        engine.legs_of_take(&away),
-        0,
-        "the take on slot 1 reached no face, and its walk hands out no leg"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let away = engine.faces_reached_on(slots([1]));
+        let every = engine.faces_reached_on(LinkRestriction::Any);
+        assert_eq!(
+            engine.legs_of_take(&every),
+            1,
+            "CONTROL: the take on every link reached the dial role's face"
+        );
+        assert_eq!(
+            engine.legs_of_take(&away),
+            0,
+            "the take on slot 1 reached no face, and its walk hands out no leg"
+        );
+    });
 }
 
 /// A get on a set asks the dial role's face only when the set names slot 0: on a set of no face
@@ -689,30 +728,35 @@ fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reach
 #[cfg(all(feature = "link-sets", feature = "query"))]
 #[test]
 fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
-    use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyRef;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::ReplyRef;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open_on_sets(&router);
-    let ask = |links: LinkRestriction| {
-        engine.get(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/sets/q",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links).ask()),
-            },
-            None,
-            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
-        )
-    };
-    assert_eq!(ask(slots([1])), Ok(0), "no face of slot 1 is asked");
-    assert_eq!(
-        ask(slots([0])),
-        Ok(1),
-        "CONTROL: the dial role's face is asked"
-    );
-    until(&engine, "the router to see the one query", || {
-        router.seen(|s| s.queries) == 1
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let ask = |links: LinkRestriction| {
+            engine.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/sets/q",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &super::get::remote_get().with_links(links).ask(),
+                    ),
+                },
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            )
+        };
+        assert_eq!(ask(slots([1])), Ok(0), "no face of slot 1 is asked");
+        assert_eq!(
+            ask(slots([0])),
+            Ok(1),
+            "CONTROL: the dial role's face is asked"
+        );
+        sim.reads_until(&engine, "the router to see the one query", || {
+            router.seen(|s| s.queries) == 1
+        });
     });
 }
 
@@ -723,40 +767,43 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_on_sets(&router);
-    let remote = || PublishOptions::put().with_locality(Locality::Remote);
-    assert!(
-        engine
-            .declare_entity_on_link_set(
-                "demo/sets/**",
-                WireKey::literal(),
-                one_link(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                ),
-            )
-            .is_ok(),
-        "a set is carried"
-    );
-    let retry = AdmissionRetry {
-        attempts: 2,
-        delay_ms: 5,
-    };
-    for (stated, named) in [
-        (
-            remote().with_links(one_link()).with_admission_retry(retry),
-            StatementNotHonoured::AdmissionRetry,
-        ),
-        (remote().with_atomic_tx(), StatementNotHonoured::AtomicTx),
-    ] {
-        assert_eq!(
-            engine.publish_on_wire_all("demo/sets/a", &WireKey::literal(), b"stated", &stated),
-            Err(FanoutError::NotHonoured(named))
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let remote = || PublishOptions::put().with_locality(Locality::Remote);
+        assert!(
+            engine
+                .declare_entity_on_link_set(
+                    "demo/sets/**",
+                    WireKey::literal(),
+                    one_link(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .is_ok(),
+            "a set is carried"
         );
-    }
+        let retry = AdmissionRetry {
+            attempts: 2,
+            delay_ms: 5,
+        };
+        for (stated, named) in [
+            (
+                remote().with_links(one_link()).with_admission_retry(retry),
+                StatementNotHonoured::AdmissionRetry,
+            ),
+            (remote().with_atomic_tx(), StatementNotHonoured::AtomicTx),
+        ] {
+            assert_eq!(
+                engine.publish_on_wire_all("demo/sets/a", &WireKey::literal(), b"stated", &stated),
+                Err(FanoutError::NotHonoured(named))
+            );
+        }
+    });
 }
 
 /// The sessions of the simulated world that state sets: a node listening on two ports and the
@@ -1108,74 +1155,80 @@ fn a_listening_build_carries_the_all_or_none_form_and_a_retry_in_either_form_of_
 /// reaches the router, and is the only one that does.
 #[test]
 fn a_stated_publish_is_refused_by_name_and_sends_nothing() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
 
-    let remote = || PublishOptions::put().with_locality(Locality::Remote);
-    let retry = AdmissionRetry {
-        attempts: 2,
-        delay_ms: 5,
-    };
-    for (stated, named) in [
-        (remote().with_links(one_link()), StatementNotHonoured::Links),
-        (
-            remote().with_admission_retry(retry),
-            StatementNotHonoured::AdmissionRetry,
-        ),
-        (remote().with_atomic_tx(), StatementNotHonoured::AtomicTx),
-    ] {
+        let remote = || PublishOptions::put().with_locality(Locality::Remote);
+        let retry = AdmissionRetry {
+            attempts: 2,
+            delay_ms: 5,
+        };
+        for (stated, named) in [
+            (remote().with_links(one_link()), StatementNotHonoured::Links),
+            (
+                remote().with_admission_retry(retry),
+                StatementNotHonoured::AdmissionRetry,
+            ),
+            (remote().with_atomic_tx(), StatementNotHonoured::AtomicTx),
+        ] {
+            assert_eq!(
+                engine.publish_on_wire_all("demo/links/a", &WireKey::literal(), b"stated", &stated),
+                Err(FanoutError::NotHonoured(named))
+            );
+        }
+        engine
+            .publish_on_wire_all(
+                "demo/links/a",
+                &WireKey::literal(),
+                b"plain",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a publish that states no set is sent");
+        sim.reads_until(&engine, "the router to receive the plain put", || {
+            router.seen(|s| s.samples.iter().any(|(_, v)| v == b"plain"))
+        });
         assert_eq!(
-            engine.publish_on_wire_all("demo/links/a", &WireKey::literal(), b"stated", &stated),
-            Err(FanoutError::NotHonoured(named))
+            router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
+            vec![b"plain".to_vec()],
+            "the limited publish went out on no link"
         );
-    }
-    engine
-        .publish_on_wire_all(
-            "demo/links/a",
-            &WireKey::literal(),
-            b"plain",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a publish that states no set is sent");
-    until(&engine, "the router to receive the plain put", || {
-        router.seen(|s| s.samples.iter().any(|(_, v)| v == b"plain"))
     });
-    assert_eq!(
-        router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
-        vec![b"plain".to_vec()],
-        "the limited publish went out on no link"
-    );
 }
 
 /// A subscriber limited to a link on a session whose policy is off is refused by name and nothing
 /// is declared; the same one stating no set is declared to the router.
 #[test]
 fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
 
-    let declares_before = router.seen(|s| s.declares);
-    assert_eq!(
-        engine.declare_entity_on_link_set(
+        let declares_before = router.seen(|s| s.declares);
+        assert_eq!(
+            engine.declare_entity_on_link_set(
+                "demo/links/**",
+                WireKey::literal(),
+                one_link(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(),)
+            ),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links))
+        );
+        let taken = engine.declare_entity_on_link_set(
             "demo/links/**",
             WireKey::literal(),
-            one_link(),
+            LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(),)
-        ),
-        Err(Refusal::NotHonoured(StatementNotHonoured::Links))
-    );
-    let taken = engine.declare_entity_on_link_set(
-        "demo/links/**",
-        WireKey::literal(),
-        LinkRestriction::Any,
-        None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, sink()),
-    );
-    assert!(taken.is_ok(), "no set is never refused: {taken:?}");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink()),
+        );
+        assert!(taken.is_ok(), "no set is never refused: {taken:?}");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
     });
 }
 
@@ -1186,49 +1239,52 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
 #[cfg(feature = "query")]
 #[test]
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
-    use wz_capi_port::ReplyCallback;
-    use wz_session_core::query_options::QueryOptions;
-    use wz_session_core::reply_sink::ReplyRef;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::reply_sink::ReplyRef;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
 
-    let addressed = (!cfg!(feature = "get-to-peer")).then(|| {
-        (
-            QueryOptions::default().with_target_peer([0xc3]),
-            StatementNotHonoured::TargetPeer,
-        )
-    });
-    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    for (stated, named) in core::iter::once((
-        QueryOptions::default().with_links(one_link()),
-        StatementNotHonoured::Links,
-    ))
-    .chain(addressed)
-    {
+        let addressed = (!cfg!(feature = "get-to-peer")).then(|| {
+            (
+                QueryOptions::default().with_target_peer([0xc3]),
+                StatementNotHonoured::TargetPeer,
+            )
+        });
+        let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        for (stated, named) in core::iter::once((
+            QueryOptions::default().with_links(one_link()),
+            StatementNotHonoured::Links,
+        ))
+        .chain(addressed)
+        {
+            assert_eq!(
+                engine.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "demo/links/q",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&stated.ask())
+                    },
+                    None,
+                    {
+                        let into = std::sync::Arc::clone(&called);
+                        ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                            into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                        })
+                    }
+                ),
+                Err(Refusal::NotHonoured(named))
+            );
+        }
         assert_eq!(
-            engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/links/q",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&stated.ask())
-                },
-                None,
-                {
-                    let into = std::sync::Arc::clone(&called);
-                    ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                        into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-                    })
-                }
-            ),
-            Err(Refusal::NotHonoured(named))
+            called.load(core::sync::atomic::Ordering::SeqCst),
+            0,
+            "no reply reached a get that states something"
         );
-    }
-    assert_eq!(
-        called.load(core::sync::atomic::Ordering::SeqCst),
-        0,
-        "no reply reached a get that states something"
-    );
+    });
 }
 
 /// A liveliness token limited to a link on a session whose policy is off is refused by name; the
@@ -1236,31 +1292,34 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_limited_liveliness_token_is_refused_by_name() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
 
-    assert_eq!(
-        engine
+        assert_eq!(
+            engine
+                .declare_entity_on_link_set(
+                    "demo/links/token",
+                    WireKey::literal(),
+                    one_link(),
+                    None,
+                    wz_capi_port::EntityOrder::token()
+                )
+                .map(|declared| declared.id),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links))
+        );
+        let taken = engine
             .declare_entity_on_link_set(
                 "demo/links/token",
                 WireKey::literal(),
-                one_link(),
+                LinkRestriction::Any,
                 None,
-                wz_capi_port::EntityOrder::token()
+                wz_capi_port::EntityOrder::token(),
             )
-            .map(|declared| declared.id),
-        Err(Refusal::NotHonoured(StatementNotHonoured::Links))
-    );
-    let taken = engine
-        .declare_entity_on_link_set(
-            "demo/links/token",
-            WireKey::literal(),
-            LinkRestriction::Any,
-            None,
-            wz_capi_port::EntityOrder::token(),
-        )
-        .map(|declared| declared.id);
-    assert!(taken.is_ok(), "no set is never refused: {taken:?}");
+            .map(|declared| declared.id);
+        assert!(taken.is_ok(), "no set is never refused: {taken:?}");
+    });
 }
 
 /// A liveliness get limited to a link on a session whose policy is off is refused by name, and its
@@ -1268,35 +1327,38 @@ fn a_limited_liveliness_token_is_refused_by_name() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_limited_liveliness_get_is_refused_by_name() {
-    use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyRef;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::ReplyRef;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
 
-    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    let into = std::sync::Arc::clone(&called);
-    assert_eq!(
-        engine.get_on_link_set(
-            wz_capi_port::GetAsk {
-                keyexpr: "demo/links/**",
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: wz_session_core::reply_sink::DeadlineTold::Reply
-                }
-            },
-            one_link(),
-            None,
-            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-            })
-        ),
-        Err(Refusal::NotHonoured(StatementNotHonoured::Links))
-    );
-    assert_eq!(
-        called.load(core::sync::atomic::Ordering::SeqCst),
-        0,
-        "no reply reached a limited liveliness get"
-    );
+        let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let into = std::sync::Arc::clone(&called);
+        assert_eq!(
+            engine.get_on_link_set(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/links/**",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 0,
+                        told: wz_session_core::reply_sink::DeadlineTold::Reply
+                    }
+                },
+                one_link(),
+                None,
+                ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                    into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                })
+            ),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links))
+        );
+        assert_eq!(
+            called.load(core::sync::atomic::Ordering::SeqCst),
+            0,
+            "no reply reached a limited liveliness get"
+        );
+    });
 }

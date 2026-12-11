@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: fd580feb56346aee457e031610a4f1ed1ac81ad04364e98242eec177d0c0d129
+// source-hash: d79ab84fffff74a0a3af5c195d65e71961458cccd161406cfe31e1b73e736a96
 // source: keyexpr_relation_dp.scxml
-// SCE-MAP: keyexpr_relation_dp.scxml:36 :: _forge_body
+// SCE-MAP: keyexpr_relation_dp.scxml:40 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -13,19 +13,23 @@
 
 use super::keyexpr_chunk_end;
 use super::keyexpr_chunk_kind;
-use super::keyexpr_chunk_intersects;
-use super::keyexpr_chunk_includes;
+use super::keyexpr_chunk_relate;
 
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xfd580feb56346aee;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xd79ab84fffff74a0;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], row_star: bool, col_star: bool, includes: bool, wild_single: bool, wild_dsl: bool) -> bool {
+pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool) -> bool {
     let rn: u32 = r.len() as u32;
+    let _ = &rn;
     let cn: u32 = c.len() as u32;
+    let _ = &cn;
+    let row_star: bool = wild_double && (relation == 1 || r_first);
+    let col_star: bool = wild_double && (relation == 1 || !r_first);
+    let dead_star: bool = wild_double && relation != 0;
     let mut prev: u64 = 1;
     let mut m: u32 = 0;
     let mut cs0: u32 = 0;
@@ -42,7 +46,7 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], row_star: bool, col_star: bool, i
                 prev = prev | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, m);
             }
         }
-        if ce0 < cn {
+        if (ce0 as usize) < c.len() {
             cs0 = sce_forge_runtime::algorithm::proven::add::<u32>(ce0, 1);
         } else {
             more0 = false;
@@ -53,52 +57,56 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], row_star: bool, col_star: bool, i
     while rmore {
         let re: u32 = keyexpr_chunk_end::keyexpr_chunk_end(r, rs);
         let rkind: u8 = keyexpr_chunk_kind::keyexpr_chunk_kind(r, rs, re);
+        let r_stretches: bool = row_star && rkind == 2;
         let mut cur: u64 = 0;
-        if row_star && rkind == 2 && prev & 1 == 1 {
+        if r_stretches && prev & 1 == 1 {
             cur = 1;
         }
         let mut j: u32 = 0;
         let mut cs: u32 = 0;
         let mut cmore: bool = true;
         while cmore && j < 63 {
-            let ce: u32 = keyexpr_chunk_end::keyexpr_chunk_end(c, cs);
-            let ckind: u8 = keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs, ce);
             let jb: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(j, 1);
-            let up: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, jb) & 1 == 1;
             let left: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(cur, j) & 1 == 1;
-            let diag: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) & 1 == 1;
-            let mut v: bool = false;
-            if row_star && rkind == 2 {
-                v = up || ckind != 3 && left;
+            if sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) == 0 && !left {
+                cmore = false;
             } else {
-                if col_star && ckind == 2 {
-                    v = left || rkind != 3 && up;
+                let ce: u32 = keyexpr_chunk_end::keyexpr_chunk_end(c, cs);
+                let ckind: u8 = keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs, ce);
+                let up: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, jb) & 1 == 1;
+                let diag: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) & 1 == 1;
+                let mut v: bool = false;
+                if r_stretches {
+                    v = up || ckind != 3 && left;
                 } else {
-                    if rkind != 2 && ckind != 2 && diag {
-                        if includes {
-                            if row_star {
-                                v = keyexpr_chunk_includes::keyexpr_chunk_includes(r, rs, re, c, cs, ce, wild_single, wild_dsl);
+                    if col_star && ckind == 2 {
+                        v = left || rkind != 3 && up;
+                    } else {
+                        if diag && !(dead_star && (rkind == 2 || ckind == 2)) {
+                            if r_first {
+                                v = keyexpr_chunk_relate::keyexpr_chunk_relate(r, rs, re, c, cs, ce, relation, wild_single, wild_dsl);
                             } else {
-                                v = keyexpr_chunk_includes::keyexpr_chunk_includes(c, cs, ce, r, rs, re, wild_single, wild_dsl);
+                                v = keyexpr_chunk_relate::keyexpr_chunk_relate(c, cs, ce, r, rs, re, relation, wild_single, wild_dsl);
                             }
-                        } else {
-                            v = keyexpr_chunk_intersects::keyexpr_chunk_intersects(r, rs, re, c, cs, ce, wild_single, wild_dsl);
                         }
                     }
                 }
-            }
-            if v {
-                cur = cur | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, jb);
-            }
-            j = jb;
-            if ce < cn {
-                cs = sce_forge_runtime::algorithm::proven::add::<u32>(ce, 1);
-            } else {
-                cmore = false;
+                if v {
+                    cur = cur | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, jb);
+                }
+                j = jb;
+                if (ce as usize) < c.len() {
+                    cs = sce_forge_runtime::algorithm::proven::add::<u32>(ce, 1);
+                } else {
+                    cmore = false;
+                }
             }
         }
+        if cur == 0 {
+            return false;
+        }
         prev = cur;
-        if re < rn {
+        if (re as usize) < r.len() {
             rs = sce_forge_runtime::algorithm::proven::add::<u32>(re, 1);
         } else {
             rmore = false;

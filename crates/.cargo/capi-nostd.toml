@@ -64,7 +64,8 @@ rustflags = ["-C", "linker-flavor=lld-link"]
 linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=lld-link"]
 
-# THE PROFILE. Defined here and not in crates/Cargo.toml, so a repository that pins wz and builds
+# THE PROFILE, the library's speed level (the size level is the profile after it). Defined here and
+# not in crates/Cargo.toml, so a repository that pins wz and builds
 # its own library over `wz-capi-pico` names this one file and builds with the same profile: cargo
 # applies the profiles of the root workspace's manifest alone, and reads a profile from a
 # configuration file wherever the file is. A library without `std` has no unwinder, so a panic
@@ -103,4 +104,17 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.capi-nostd.package.sha2]
+opt-level = "s"
+
+# THE SIZE LEVEL. The same library built for size as a whole: `capi-nostd` with every crate at
+# `opt-level = "s"`, the profile an image takes when its level is size (the levels and which
+# image takes which are one table, `LEVELS` and `IMAGES` of scripts/lib/capi_library_build.py).
+# A level is the image's and not a crate's: a generic is compiled in the crate that instantiates
+# it, and the engine, the session core and the runtime are generic over the ABI crate's callbacks
+# and platform, so nearly all of the library's code is compiled in `wz-capi-pico` at that crate's
+# level. Measured 2026-12-11 on the API twin: the ABI crate at "s" took 52,475 bytes off, 44,877
+# of them in other crates' generics instantiated there, where the core crates under it at
+# "s" took 5,979. The packages above at "s" are inherited and change nothing here.
+[profile.capi-nostd-size]
+inherits = "capi-nostd"
 opt-level = "s"

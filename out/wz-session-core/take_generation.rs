@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: b287ce35d82bf97c72c9a70bce8b512384fbab9d808b9ad8e67b8384c9e2c84e
+// source-hash: 065f9699b846137af74a7dd6f079fe1f491be1150a6684fc2a49261f0e11fffe
 // source: take_generation.scxml
-// SCE-MAP: take_generation.scxml:18 :: _forge_body
+// SCE-MAP: take_generation.scxml:19 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -19,11 +19,10 @@ use super::put_outcome;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xb287ce35d82bf97c;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x065f9699b846137a;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn take_generation<const N0: usize, S0: ::sce_forge_runtime::portable::MapStorage>(resets: &mut ::sce_forge_runtime::portable::BoundedMap<reset_peer_schema::ResetPeerSchemaPayload, u64, N0, S0>, peer: reset_peer_schema::ResetPeerSchemaPayload, generation: u64) -> take_generation_result::TakeGenerationResult {
     let mut sce_found_0 = resets.find(&peer);
     if ::sce_forge_runtime::portable::map::found_holds(&sce_found_0) && ::sce_forge_runtime::portable::map::found_held_cloned(&(*resets), &sce_found_0) >= generation {

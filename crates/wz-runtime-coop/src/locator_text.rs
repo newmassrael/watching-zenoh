@@ -45,11 +45,11 @@ use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
-use wz_session_core::locator_grammar::split_byte;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{read_unixpipe_locator, UnixpipeTextError};
+use wz_session_core::locator_grammar::{split_byte, split_once_byte};
 use wz_session_core::transport_refusal::DialRefused;
 
 /// The longest host name a dial reads, as written (RFC 1035 section 2.3.4's name without its
@@ -514,8 +514,41 @@ impl MetadataReader {
 /// [`DialRefused::Unsupported`]: its link would offer another band or class than the one the text
 /// asked for.
 fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
-    use wz_session_core::locator_grammar::config_keys;
-    if !pairs_well_formed(metadata) {
+    // One walk over the span's pairs reads its form, the band or class a build without the QoS
+    // metadata refuses, and the first key no reader knows, so the span is cut once. It is cut at
+    // the `;` byte (`split_byte`): a cut at the character searches the text through `core`'s char
+    // searcher, whose slicing keeps a panic in the image.
+    let mut formed = false;
+    #[cfg(not(feature = "session-extqos"))]
+    let mut states_qos = false;
+    #[cfg(all(not(feature = "session-extqos"), feature = "quic"))]
+    let link_reads_class = reader == MetadataReader::Quic;
+    #[cfg(all(not(feature = "session-extqos"), not(feature = "quic")))]
+    let link_reads_class = false;
+    let mut passed_over = None;
+    for pair in split_byte(metadata, b';') {
+        if pair.is_empty() {
+            continue;
+        }
+        formed = true;
+        // A pair with no `=` names no key; one whose `=` opens it names an empty one, which
+        // upstream refuses (`commons/zenoh-protocol/src/core/parameters.rs` @
+        // `pub fn is_well_formed(s: &str) -> bool {`).
+        let Some((key, _)) = split_once_byte(pair, b'=') else {
+            continue;
+        };
+        if key.is_empty() {
+            return Err(DialRefused::BadAddress);
+        }
+        #[cfg(not(feature = "session-extqos"))]
+        {
+            states_qos |= key == "prio" || (key == "rel" && !link_reads_class);
+        }
+        if passed_over.is_none() && !reader.knows(key) {
+            passed_over = Some(key);
+        }
+    }
+    if !formed {
         return Err(DialRefused::BadAddress);
     }
     #[cfg(feature = "session-extqos")]
@@ -530,16 +563,10 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
         }
     }
     #[cfg(not(feature = "session-extqos"))]
-    {
-        #[cfg(feature = "quic")]
-        let link_reads_class = reader == MetadataReader::Quic;
-        #[cfg(not(feature = "quic"))]
-        let link_reads_class = false;
-        if config_keys(metadata).any(|key| key == "prio" || (key == "rel" && !link_reads_class)) {
-            return Err(DialRefused::Unsupported);
-        }
+    if states_qos {
+        return Err(DialRefused::Unsupported);
     }
-    if let Some(key) = config_keys(metadata).find(|key| !reader.knows(key)) {
+    if let Some(key) = passed_over {
         tell_passed_over(key);
     }
     Ok(())
@@ -560,18 +587,6 @@ fn tell_passed_over(key: &str) -> bool {
          links pass over a key they do not read; later such keys are passed over untold"
     );
     true
-}
-
-/// Whether a `key=value;...` span is one upstream reads: some pair, and a key before the `=` of
-/// each, an empty pair being none (`commons/zenoh-protocol/src/core/parameters.rs` @
-/// `pub fn is_well_formed(s: &str) -> bool {`). The span is cut at the `;` byte
-/// ([`split_byte`]): a cut at the character searches the text through `core`'s char searcher,
-/// whose slicing keeps a panic in the image.
-fn pairs_well_formed(span: &str) -> bool {
-    let mut pairs = split_byte(span, b';')
-        .filter(|pair| !pair.is_empty())
-        .peekable();
-    pairs.peek().is_some() && pairs.all(|pair| !pair.starts_with('='))
 }
 
 /// What a link whose text names no socket address reads past its locator: its `?metadata` span
@@ -825,10 +840,12 @@ mod tests {
     use super::*;
 
     /// A `?metadata` span is read as upstream's `is_well_formed` reads it, cut at each `;` as the
-    /// character cut does: some pair that is not empty, and none whose key is empty. Each span
-    /// below answers as the character cut answers it: the empty span, separators alone, an empty
-    /// pair at either end and between two, a pair with no key, and characters of several bytes.
-    /// Turned red by a cut that drops a piece or makes one up.
+    /// character cut does: some pair that is not empty, and none whose key is empty, a span read
+    /// otherwise naming no address. Each span below answers as the character cut answers it: the
+    /// empty span, separators alone, an empty pair at either end and between two, a pair with no
+    /// key, characters of several bytes, and a band stated before a pair with no key. Turned red by
+    /// a cut that drops a piece or makes one up, or a walk that refuses the band before it judged
+    /// the form of every pair.
     #[test]
     fn a_metadata_span_is_well_formed_by_its_pairs_cut_at_each_separator() {
         let by_char = |span: &str| {
@@ -850,13 +867,18 @@ mod tests {
             ("=2;a=1", false),
             ("\u{e9}=\u{fc};\u{df}", true),
             ("\u{e9};=\u{fc}", false),
+            ("prio=1;=2", false),
         ] {
             assert_eq!(
                 by_char(span),
                 formed,
                 "CONTROL: the character cut, {span:?}"
             );
-            assert_eq!(pairs_well_formed(span), formed, "{span:?}");
+            assert_eq!(
+                metadata_part(span, MetadataReader::Link) != Err(DialRefused::BadAddress),
+                formed,
+                "{span:?}"
+            );
         }
     }
 

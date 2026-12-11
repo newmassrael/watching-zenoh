@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The packages beyond the standard library that a Python selftest of scripts/ imports, installed
+# into the pinned interpreter of [tools.python3] (scripts/lib/python_tool.py --store), by version
+# and by hash: PyYAML, which the readers of the workflows import. The hash is PyPI's own, of the
+# CPython 3.12 manylinux x86_64 wheel (https://pypi.org/pypi/PyYAML/6.0.4/json), the one wheel the
+# interpreter's platform installs.
+pyyaml==6.0.4 \
+    --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0

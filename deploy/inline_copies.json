@@ -16,10 +16,7 @@
     "wz_capi_coop::engine::direct::drop_pump": "the receive's own slot, DirectSlot::drop_pump (base-sessions.md 6.2: read_direct)",
     "wz_capi_coop::engine::direct::let_go": "the receive's own slot, DirectSlot::let_go (base-sessions.md 6.2: read_direct)"
   },
-  "waits": {
-    "sce_forge_runtime::algorithm::at": "SCE ADR 0219 (panic-free-runtime), its appendix: the runtime's at is inlined only where a proven range leaves its body no larger than a call, else one outlined body",
-    "wz_keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": "SCE ADR 0219 (panic-free-runtime), its appendix: a generated helper carries #[inline] only by the same rule"
-  },
+  "waits": {},
   "cases": {
     "pico-client-coop-nostd": {
       "wz_session_core::lent_control::declaration": {

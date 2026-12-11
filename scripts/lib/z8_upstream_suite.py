@@ -43,6 +43,8 @@ lines each observation counts, their shape, and how each program ended. The verd
     z8_upstream_suite.py generate                 provision the tree and write the packages
     z8_upstream_suite.py measure [names...]       generate, then compile and run each file (all, or the named)
     z8_upstream_suite.py examples-run [names...]  build both arms of the examples, run each scenario
+    z8_upstream_suite.py examples-features --arm wz [--engine coop]
+                                                  the features of the family's zenoh that arm builds
     z8_upstream_suite.py parts                    the lane's parts, one a line, for the fleet's planner
     z8_upstream_suite.py part-rows --part P [--examples] [names...]
                                                   of the rows (or scenarios) named, those part P runs
@@ -573,15 +575,59 @@ def ext_workspace_manifest(patched: bool) -> str:
     return "\n".join(lines)
 
 
-def start_lock(src: pathlib.Path, root: pathlib.Path) -> None:
-    """Upstream's `Cargo.lock` as the starting lock of the package or workspace generated at `root`.
+#: The repository's own lock: the versions the family's crates are built and tested with.
+REPOSITORY_LOCK = ROOT / "crates" / "Cargo.lock"
 
-    Every generated graph starts from it, so the third-party crates the arms share resolve to the
-    versions upstream released with: with no lock a graph takes whatever the registry holds the day
-    the lane runs, and a release after the pin changes what is measured without a change of either
-    tree here. A crate the family adds and upstream's lock lacks is resolved beside it, as a user's
-    patch would resolve it."""
-    shutil.copyfile(src / "Cargo.lock", root / "Cargo.lock")
+
+def lock_tables(text: str) -> tuple[str, list[str]]:
+    """The header of a `Cargo.lock` (its comments and `version`) and its `[[package]]` tables, each
+    as written. A lock that holds any other table is refused: what it would mean in a lock of
+    another graph is not this function's to decide."""
+    header, *tables = re.split(r"(?m)^(?=\[)", text)
+    other = [table.splitlines()[0] for table in tables if not table.startswith("[[package]]\n")]
+    if other:
+        raise SystemExit(f"z8: a lock holds a table other than [[package]]: {other}")
+    return header, tables
+
+
+def locked_name(table: str) -> str:
+    """The package a `[[package]]` table of a lock is of."""
+    name = re.search(r'(?m)^name = "([^"]+)"$', table)
+    if name is None:
+        raise SystemExit(f"z8: a [[package]] of a lock names no package: {table[:80]!r}")
+    return name.group(1)
+
+
+def overlay_lock(upstream: str, repository: str) -> str:
+    """Upstream's lock with every crate the repository's lock holds taken at the repository's
+    versions: each of upstream's tables of such a crate is dropped and the repository's tables are
+    added, under the repository's header. A crate the repository does not lock stays at upstream's
+    version. Cargo reads the result as the resolve to keep, prunes what the graph does not reach, and
+    resolves a crate neither holds beside it."""
+    _, theirs = lock_tables(upstream)
+    header, ours = lock_tables(repository)
+    held = {locked_name(table) for table in ours}
+    tables = [table for table in theirs if locked_name(table) not in held] + ours
+    return header + "".join(table.rstrip("\n") + "\n\n" for table in tables).rstrip("\n") + "\n"
+
+
+def start_lock(src: pathlib.Path, root: pathlib.Path) -> None:
+    """The starting lock of the package or workspace generated at `root`: upstream's `Cargo.lock`,
+    with every crate this repository locks at the version `REPOSITORY_LOCK` holds (`overlay_lock`).
+
+    Every generated graph starts from it, so the third-party crates the arms share resolve to one
+    version in every arm: with no lock a graph takes whatever the registry holds the day the lane
+    runs, and a release after the pin changes what is measured without a change of either tree here.
+    It is not upstream's lock alone, because the family's crates require what this repository
+    resolves them with: a family crate that requires a newer release than upstream's lock holds of
+    a crate the package names itself could not be resolved, cargo keeping the locked version for the
+    package's own requirement. A crate neither lock holds is resolved beside them, as a user's patch
+    would resolve it."""
+    (root / "Cargo.lock").write_text(
+        overlay_lock((src / "Cargo.lock").read_text(encoding="utf-8"),
+                     REPOSITORY_LOCK.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
 
 
 def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> list[str]:
@@ -805,13 +851,21 @@ def coop_default(manifest_text: str) -> list[str]:
     return [COOP_ENGINE_FEATURE if f == TOKIO_ENGINE_FEATURE else f for f in features]
 
 
+def examples_zenoh_features(engine: str) -> list[str]:
+    """The features of the family's `zenoh` the `wz` arm of the examples builds on `engine`: its
+    default, or that default with the engine moved to the cooperative one (`coop_default`). The
+    environment of that build is resolved for these (scripts/pico-compare.sh, parity_build_rust_arm)."""
+    if engine == "coop":
+        return coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
+    return ["default"]
+
+
 def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_features: list[str],
                       coop_features: list[str] | None = None) -> None:
     """The examples package of one arm under `out`: upstream's example sources of PARITY_EXAMPLES, its
     `src/lib.rs` and build script copied byte for byte, this repository's WZ_PARITY_PROGRAMS beside
-    them, the manifest generated, and upstream's
-    `Cargo.lock` as the starting lock of both arms, so the third-party crates they share resolve to the
-    versions upstream released with."""
+    them, the manifest generated, and one starting lock for both arms (`start_lock`), so the
+    third-party crates they share resolve to one version in both."""
     provision(src)
     root_text = (src / "Cargo.toml").read_text(encoding="utf-8")
     deps = workspace_dependencies(root_text)
@@ -1738,6 +1792,8 @@ def selftest_argv() -> None:
     assert (args.command, args.names) == ("measure", ["acl", "qos"]), args
     args = read(["examples", "--arm", "wz", "--engine", "coop"])
     assert (args.command, args.arm, args.engine, args.names) == ("examples", "wz", "coop", []), args
+    args = read(["examples-features", "--arm", "wz", "--engine", "coop"])
+    assert (args.command, args.arm, args.engine, args.names) == ("examples-features", "wz", "coop", []), args
     args = read(["--selftest"])
     assert args.selftest and args.command is None, args
 
@@ -1851,6 +1907,7 @@ def selftest() -> int:
         raise AssertionError(f"a default with no tokio engine to move must be refused: {manifest!r}")
     moved = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
     assert COOP_ENGINE_FEATURE in moved and TOKIO_ENGINE_FEATURE not in moved, moved
+    assert examples_zenoh_features("coop") == moved and examples_zenoh_features("tokio") == ["default"]
     assert section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release") == (
         "[profile.release]\nlto = 1\n"), section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release")
     # Every generator of a graph (a top-level `generate*`) starts it from upstream's lock
@@ -1864,10 +1921,58 @@ def selftest() -> int:
     for maker in makers:
         called = {n.func.id for n in ast.walk(maker) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         assert "start_lock" in called, f"{maker.name} starts from no lock"
+    starter = next(node for node in ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8")).body
+                   if isinstance(node, ast.FunctionDef) and node.name == "start_lock")
+    assert "overlay_lock" in {n.func.id for n in ast.walk(starter) if isinstance(n, ast.Call)
+                              and isinstance(n.func, ast.Name)}, "the starting lock is not raised to the repository's"
+    selftest_lock_overlay()
     selftest_ecosystem()
     selftest_examples_bridge()
     print("z8-upstream-suite selftest: OK")
     return 0
+
+
+def selftest_lock_overlay() -> None:
+    """The starting lock takes the repository's version of every crate the repository locks and
+    upstream's of the rest. Turned red by a starting lock that is upstream's alone (the repository's
+    newer tokio lost), by one that keeps both versions of a crate the repository locks, and by one
+    that drops a crate only upstream locks."""
+    def table(name: str, version: str, deps: tuple[str, ...] = ()) -> str:
+        lines = ["[[package]]", f'name = "{name}"', f'version = "{version}"',
+                 'source = "registry+https://github.com/rust-lang/crates.io-index"']
+        if deps:
+            lines += ["dependencies = [", *(f' "{dep}",' for dep in deps), "]"]
+        return "\n".join(lines) + "\n"
+
+    def lock(version: int, *tables: str) -> str:
+        return (f"# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\n"
+                f"version = {version}\n\n" + "\n".join(tables))
+
+    upstream = lock(3, table("examples", "0.0.0", ("tokio", "only-upstream")), table("tokio", "1.53.2"),
+                    table("only-upstream", "2.0.0"), table("syn", "2.0.1"))
+    repository = lock(4, table("tokio", "1.54.1"), table("syn", "1.0.109"), table("syn", "2.0.9"),
+                      table("only-ours", "0.3.0"))
+    merged = overlay_lock(upstream, repository)
+    header, tables = lock_tables(merged)
+    assert "version = 4" in header, header
+    held = sorted((locked_name(t), re.search(r'(?m)^version = "([^"]+)"$', t).group(1)) for t in tables)
+    assert held == [("examples", "0.0.0"), ("only-ours", "0.3.0"), ("only-upstream", "2.0.0"),
+                    ("syn", "1.0.109"), ("syn", "2.0.9"), ("tokio", "1.54.1")], held
+    assert overlay_lock(merged, repository) == merged, "the overlay is not idempotent"
+    try:
+        lock_tables(repository + "\n[[patch.unused]]\nname = \"x\"\n")
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("a lock with another table was taken")
+    # The repository's own lock is one the overlay reads: every crate it holds keeps its version.
+    ours = REPOSITORY_LOCK.read_text(encoding="utf-8")
+    _, own = lock_tables(ours)
+    _, over = lock_tables(overlay_lock(upstream, ours))
+    kept = {t.rstrip("\n") for t in over}
+    assert {t.rstrip("\n") for t in own} <= kept, "the repository's lock was not kept whole"
+    assert ("tokio", "1.53.2") not in {(locked_name(t), re.search(r'(?m)^version = "([^"]+)"$', t).group(1))
+                                       for t in over} or "tokio" not in {locked_name(t) for t in own}
 
 
 def selftest_ecosystem() -> None:
@@ -2106,7 +2211,8 @@ def selftest_examples_bridge() -> None:
 def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?",
-                    choices=("generate", "measure", "examples", "examples-run", "parts", "part-rows"))
+                    choices=("generate", "measure", "examples", "examples-features", "examples-run", "parts",
+                             "part-rows"))
     ap.add_argument("names", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--arm", choices=("stock", "wz"), help="examples: upstream's zenoh, or the family patched in")
@@ -2148,6 +2254,14 @@ def main() -> int:
             print(f"z8: {ROW_WEIGHTS.name}: {note}", file=sys.stderr)
         print(" ".join(rows))
         return 0
+    if args.command == "examples-features":
+        # What the wz arm builds of the family's zenoh, comma separated: the build its environment is
+        # resolved for, which differs from the preset's where the engine differs.
+        if args.arm != "wz" or args.core_features:
+            ap.error("examples-features takes --arm wz and no --core-features: the stock arm builds no "
+                     "crate of the family")
+        print(",".join(examples_zenoh_features(args.engine)))
+        return 0
     src = pathlib.Path(os.environ.get("Z8_UPSTREAM_SRC", artifact("target/z8-upstream")))
     if args.command == "examples":
         # The examples package of one arm of the host parity matrix (docs/upstream-parity.md 5b).
@@ -2158,7 +2272,7 @@ def main() -> int:
             if args.arm != "wz" or args.core_features:
                 ap.error("examples --engine coop is an arm of the family (--arm wz), which names no "
                          "engine crate of the tokio engine (no --core-features)")
-            coop_features = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
+            coop_features = examples_zenoh_features(args.engine)
         name = args.arm if coop_features is None else f"{args.arm}-coop"
         out = pathlib.Path(os.environ.get("Z8_OUT", artifact(f"target/parity-rust/{name}")))
         generate_examples(src, out, args.arm, [f for f in args.core_features.split(",") if f], coop_features)

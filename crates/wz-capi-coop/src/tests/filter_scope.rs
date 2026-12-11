@@ -6,9 +6,12 @@
 //! where its peer declared a match, a group the filters ask only where a member did, and a group
 //! they do not ask always; `off`, no Interest asked and nothing held back.
 //!
-//! The faces' tests run over the host's loopback against two router stand-ins, the session opened
-//! to the first and dialling the second beside it; each router counts every Push, Interest and
-//! query it is sent, whatever it declared. The groups' tests run members of an in-memory group.
+//! Each test runs in the simulated world (`tests::sim`). The faces' tests open a session to one
+//! router stand-in, which dials a second beside it; each router counts every Push, Interest and
+//! query it is sent, whatever it declared. The groups' tests run members of an in-memory group,
+//! stepped by the test's turns.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
 use wz_session_core::declare_form::InterestAsk;
@@ -16,7 +19,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::publish_options::PublishOptions;
 
-use super::{config, host_links, until, CatchAll, Command, Engine, Router, LOOPBACK};
+use super::sim::{each_seed, IpEngine as Engine, Sim, StandIn};
+use super::{CatchAll, Command};
 use crate::EngineHold;
 
 /// The key every write of these tests is on.
@@ -24,6 +28,9 @@ const KEY: &str = "demo/scope/put";
 
 /// The second router is another node: a session holds one face for each zid.
 const SECOND_ROUTER_ZID: u8 = 0xc4;
+
+/// Where the second router accepts.
+const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
 
 /// The policies of the build's defaults with `write-filter-scope` at `scope`. The test build keeps
 /// every value of a policy in its domain (`policy-selection` among the crate's dev-dependencies),
@@ -36,22 +43,17 @@ fn under(scope: WriteFilterScope) -> SessionPolicy {
     policy
 }
 
-/// A session under `policy` opened to `first`, which then dials `second` as a face of its own
-/// and waits for both links to complete their handshakes.
-fn on_two_faces(first: &Router, second: &Router, policy: SessionPolicy) -> EngineHold<Engine> {
-    let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
-        wz_runtime_posix::host::Clock,
-        wz_runtime_posix::host::Entropy,
-        config(first),
-        policy,
-    )
-    .expect("the session opens");
+/// The two routers of `sim`, each a node of its own, and a session under `policy` opened to the
+/// first, which then dials the second as a face of its own, both links' handshakes complete.
+fn on_two_faces(sim: &Sim, policy: SessionPolicy) -> (StandIn, StandIn, EngineHold<Engine>) {
+    let first = sim.stand_in(CatchAll::None);
+    let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip_under(sim.config(), policy);
     engine
-        .attach_face(&second.endpoint())
+        .attach_face(&format!("udp/{SECOND_AT}"))
         .expect("the second router is dialled");
-    until(&engine, "both faces to be up", || engine.faces_up() == 2);
-    engine
+    sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+    (first, second, engine)
 }
 
 /// A publisher's write filter on [`KEY`] that asks its peers.
@@ -73,14 +75,6 @@ fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
         .id
 }
 
-/// Step the session for `ms` milliseconds: what was sent before is read by its router by then.
-fn step_for(engine: &Engine, ms: u64) {
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-    while std::time::Instant::now() < until {
-        let _ = SessionDrive::read(engine, false);
-    }
-}
-
 /// A put on a key no filter names, to every face: sent after a filtered write, it reaches a
 /// router after that write would have.
 fn barrier(engine: &Engine) {
@@ -97,19 +91,18 @@ fn barrier(engine: &Engine) {
 /// Under `scope`, a session on two faces whose first router subscribed to [`KEY`] and whose
 /// second declared nothing: `write` sends the filtered writes, of which the first router is to
 /// receive `to_first`, and what each router was sent of them is answered, (first, second), read
-/// once the first received the barrier after them and the session was stepped a while more.
+/// once the first received the barrier after them and nothing is left to read.
 fn filtered_write_reaches(
+    sim: &Sim,
     scope: WriteFilterScope,
     to_first: usize,
     write: impl FnOnce(&Engine, wz_capi_port::FilterId) -> FilteredPut,
 ) -> (usize, usize) {
     let policy = under(scope);
-    let first = Router::start(CatchAll::None);
-    let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-    let engine = on_two_faces(&first, &second, policy);
+    let (first, second, engine) = on_two_faces(sim, policy);
     let filter = publisher_filter(&engine);
     first.send(Command::DeclareSubscriber(1, KEY));
-    until(
+    sim.reads_until(
         &engine,
         "the first router's subscriber to open the filter",
         || !engine.write_filter_active(filter),
@@ -119,10 +112,10 @@ fn filtered_write_reaches(
         "{scope:?}: the filter lets the write through"
     );
     barrier(&engine);
-    until(&engine, "the first router to receive the barrier", || {
+    sim.reads_until(&engine, "the first router to receive the barrier", || {
         first.seen(|s| s.pushes) > to_first
     });
-    step_for(&engine, 200);
+    sim.rest(&engine);
     let reached = (first.seen(|s| s.pushes) - 1, second.seen(|s| s.pushes) - 1);
     SessionDrive::close(&*engine);
     reached
@@ -134,19 +127,22 @@ fn filtered_write_reaches(
 /// filter's match (`Reach::face`, `PutKey::matching`).
 #[test]
 fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
-    for (scope, expected) in [
-        (WriteFilterScope::Link, (1, 0)),
-        (WriteFilterScope::Session, (1, 1)),
-    ] {
-        let reached = filtered_write_reaches(scope, expected.0, |engine, filter| {
-            engine.publish_filtered(
-                filter,
-                b"x",
-                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
-            )
-        });
-        assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
-    }
+    each_seed(|seed| {
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (1, 0)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let sim = Sim::new(seed);
+            let reached = filtered_write_reaches(&sim, scope, expected.0, |engine, filter| {
+                engine.publish_filtered(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                )
+            });
+            assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
+        }
+    });
 }
 
 /// The plain lane of a write through its filter leaves out the same face under `link` as the
@@ -158,22 +154,25 @@ fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
-    for (scope, expected) in [
-        (WriteFilterScope::Link, (1, 0)),
-        (WriteFilterScope::Session, (1, 1)),
-    ] {
-        // Two plain puts: the first may plan the filter's way, the second is sent from the plan.
-        let reached = filtered_write_reaches(scope, expected.0 * 2, |engine, filter| {
-            let first = engine.put_plain_filtered(filter, b"x", &params);
-            assert!(matches!(first, FilteredPut::Sent(Ok(_))), "{scope:?}");
-            engine.put_plain_filtered(filter, b"x", &params)
-        });
-        assert_eq!(
-            reached,
-            (expected.0 * 2, expected.1 * 2),
-            "{scope:?}: (first, second) puts"
-        );
-    }
+    each_seed(|seed| {
+        for (scope, expected) in [
+            (WriteFilterScope::Link, (1, 0)),
+            (WriteFilterScope::Session, (1, 1)),
+        ] {
+            let sim = Sim::new(seed);
+            // Two plain puts: the first may plan the filter's way, the second is sent from the plan.
+            let reached = filtered_write_reaches(&sim, scope, expected.0 * 2, |engine, filter| {
+                let first = engine.put_plain_filtered(filter, b"x", &params);
+                assert!(matches!(first, FilteredPut::Sent(Ok(_))), "{scope:?}");
+                engine.put_plain_filtered(filter, b"x", &params)
+            });
+            assert_eq!(
+                reached,
+                (expected.0 * 2, expected.1 * 2),
+                "{scope:?}: (first, second) puts"
+            );
+        }
+    });
 }
 
 /// A filter its entity lifted holds no write back and sends each to every face, under `link` as
@@ -187,57 +186,62 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
-    for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
-        let first = Router::start(CatchAll::None);
-        let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-        let engine = on_two_faces(&first, &second, under(scope));
-        let filter = publisher_filter(&engine);
-        engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
-        let bare = wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
-        assert_eq!(
-            engine.publish_filtered(filter, b"x", bare),
-            FilteredPut::Suppressed,
-            "CONTROL: {scope:?}: a filter not lifted holds it back"
-        );
-        assert!(engine.lift_write_filter(filter), "{scope:?}: lifted");
-        for _ in 0..3 {
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
+            let sim = Sim::new(seed);
+            let (first, second, engine) = on_two_faces(&sim, under(scope));
+            let filter = publisher_filter(&engine);
+            engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+            let bare =
+                wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
             assert_eq!(
                 engine.publish_filtered(filter, b"x", bare),
-                FilteredPut::Sent(Ok(0)),
-                "{scope:?}"
+                FilteredPut::Suppressed,
+                "CONTROL: {scope:?}: a filter not lifted holds it back"
             );
+            assert!(engine.lift_write_filter(filter), "{scope:?}: lifted");
+            for _ in 0..3 {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"x", bare),
+                    FilteredPut::Sent(Ok(0)),
+                    "{scope:?}"
+                );
+            }
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "{scope:?}: {put:?}"
+            );
+            assert!(
+                engine.write_filter_active(filter),
+                "{scope:?}: its answer is as it was"
+            );
+            barrier(&engine);
+            sim.reads_until(&engine, "both routers to receive every put", || {
+                first.seen(|s| s.pushes) == 5 && second.seen(|s| s.pushes) == 5
+            });
+            SessionDrive::close(&*engine);
         }
-        let put = engine.publish_filtered(
-            filter,
-            b"x",
-            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
-        );
-        assert!(
-            matches!(put, FilteredPut::Sent(Ok(_))),
-            "{scope:?}: {put:?}"
-        );
-        assert!(
-            engine.write_filter_active(filter),
-            "{scope:?}: its answer is as it was"
-        );
-        barrier(&engine);
-        until(&engine, "both routers to receive every put", || {
-            first.seen(|s| s.pushes) == 5 && second.seen(|s| s.pushes) == 5
-        });
-        SessionDrive::close(&*engine);
-    }
+    });
 }
 
 /// A filter the session does not hold is not lifted. Turned red by `Session::lift_write_filter`
 /// answering for a row that went.
 #[test]
 fn a_filter_that_went_is_not_lifted() {
-    let router = Router::start(CatchAll::None);
-    let engine = super::open(&router);
-    let filter = publisher_filter(&engine);
-    engine.undeclare_write_filter(filter);
-    assert!(!engine.lift_write_filter(filter));
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = publisher_filter(&engine);
+        engine.undeclare_write_filter(filter);
+        assert!(!engine.lift_write_filter(filter));
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
@@ -247,47 +251,43 @@ fn a_filter_that_went_is_not_lifted() {
 /// still holds back (`Session::holds_back_in`, `Session::decide_put`).
 #[test]
 fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
-    for (scope, sent, interests) in [
-        (WriteFilterScope::Off, 1, 0),
-        (WriteFilterScope::Session, 0, 1),
-    ] {
-        let policy = under(scope);
-        let router = Router::start(CatchAll::None);
-        let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
-            wz_runtime_posix::host::Clock,
-            wz_runtime_posix::host::Entropy,
-            config(&router),
-            policy,
-        )
-        .expect("the session opens");
-        let filter = publisher_filter(&engine);
-        assert!(
-            engine.write_filter_active(filter),
-            "{scope:?}: no peer declared anything, whatever the scope"
-        );
-        let put = engine.publish_filtered(
-            filter,
-            b"x",
-            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
-        );
-        assert_eq!(
-            matches!(put, FilteredPut::Sent(Ok(_))),
-            sent == 1,
-            "{scope:?}: the put is sent only where nothing holds it back"
-        );
-        barrier(&engine);
-        until(&engine, "the router to receive the barrier", || {
-            router.seen(|s| s.pushes) > sent
-        });
-        step_for(&engine, 200);
-        assert_eq!(
-            (router.seen(|s| s.pushes) - 1, router.seen(|s| s.interests)),
-            (sent, interests),
-            "{scope:?}: (puts, interests) on the face"
-        );
-        SessionDrive::close(&*engine);
-    }
+    each_seed(|seed| {
+        for (scope, sent, interests) in [
+            (WriteFilterScope::Off, 1, 0),
+            (WriteFilterScope::Session, 0, 1),
+        ] {
+            let sim = Sim::new(seed);
+            let policy = under(scope);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip_under(sim.config(), policy);
+            let filter = publisher_filter(&engine);
+            assert!(
+                engine.write_filter_active(filter),
+                "{scope:?}: no peer declared anything, whatever the scope"
+            );
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert_eq!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                sent == 1,
+                "{scope:?}: the put is sent only where nothing holds it back"
+            );
+            barrier(&engine);
+            sim.reads_until(&engine, "the router to receive the barrier", || {
+                router.seen(|s| s.pushes) > sent
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                (router.seen(|s| s.pushes) - 1, router.seen(|s| s.interests)),
+                (sent, interests),
+                "{scope:?}: (puts, interests) on the face"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
 }
 
 /// Under the `fixed-keys` profile, whose deployments declare nothing, a write filter asks its
@@ -306,47 +306,49 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
     control
         .select_write_filter_scope(WriteFilterScope::Session)
         .expect("policy-selection keeps every value in the test build's domain");
-    for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
-        let scope = policy.write_filter_scope();
-        let router = Router::start(CatchAll::None);
-        let dictionary =
-            std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
-        let engine = Engine::open_with_key_ids(
-            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
-            wz_runtime_posix::host::Clock,
-            wz_runtime_posix::host::Entropy,
-            config(&router),
-            policy,
-            crate::OpenKeyIds::shared(dictionary),
-        )
-        .expect("the session opens");
-        let filter = publisher_filter(&engine);
-        assert!(
-            engine.write_filter_active(filter),
-            "{scope:?}: no peer declared anything"
-        );
-        let put = engine.publish_filtered(
-            filter,
-            b"x",
-            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
-        );
-        assert_eq!(
-            matches!(put, FilteredPut::Sent(Ok(_))),
-            sent == 1,
-            "{scope:?}: the put is sent only where nothing holds it back"
-        );
-        barrier(&engine);
-        until(&engine, "the router to receive the barrier", || {
-            router.seen(|s| s.pushes) > sent
-        });
-        step_for(&engine, 200);
-        assert_eq!(
-            (router.seen(|s| s.pushes) - 1, router.seen(|s| s.interests)),
-            (sent, interests),
-            "{scope:?}: (puts, interests) on the face"
-        );
-        SessionDrive::close(&*engine);
-    }
+    each_seed(|seed| {
+        for (policy, sent, interests) in [(fixed, 1, 0), (control, 0, 1)] {
+            let sim = Sim::new(seed);
+            let scope = policy.write_filter_scope();
+            let router = sim.stand_in(CatchAll::None);
+            let dictionary =
+                std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
+            let engine = sim
+                .open_ip_keyed(
+                    super::sim::SESSION_HOST,
+                    sim.config(),
+                    policy,
+                    crate::OpenKeyIds::shared(dictionary),
+                )
+                .expect("the session opens");
+            let filter = publisher_filter(&engine);
+            assert!(
+                engine.write_filter_active(filter),
+                "{scope:?}: no peer declared anything"
+            );
+            let put = engine.publish_filtered(
+                filter,
+                b"x",
+                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert_eq!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                sent == 1,
+                "{scope:?}: the put is sent only where nothing holds it back"
+            );
+            barrier(&engine);
+            sim.reads_until(&engine, "the router to receive the barrier", || {
+                router.seen(|s| s.pushes) > sent
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                (router.seen(|s| s.pushes) - 1, router.seen(|s| s.interests)),
+                (sent, interests),
+                "{scope:?}: (puts, interests) on the face"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
 }
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
@@ -359,53 +361,53 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::ReplyRef;
 
-    for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {
-        let policy = under(scope);
-        let first = Router::start(CatchAll::None);
-        let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
-        let engine = on_two_faces(&first, &second, policy);
-        let filter = engine
-            .declare_write_filter(
-                FilterPlane::Queryables {
-                    complete_required: false,
+    each_seed(|seed| {
+        for (scope, legs) in [(WriteFilterScope::Link, 1), (WriteFilterScope::Session, 2)] {
+            let sim = Sim::new(seed);
+            let policy = under(scope);
+            let (first, _second, engine) = on_two_faces(&sim, policy);
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Queryables {
+                        complete_required: false,
+                    },
+                    KEY,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            first.send(Command::DeclareQueryable(2, KEY, false));
+            sim.reads_until(
+                &engine,
+                "the first router's queryable to open the filter",
+                || !engine.write_filter_active(filter),
+            );
+            let issued = engine.get_through_filter(
+                filter,
+                wz_capi_port::GetAsk {
+                    keyexpr: KEY,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
                 },
-                KEY,
-                &WireKey::literal(),
                 None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        first.send(Command::DeclareQueryable(2, KEY, false));
-        until(
-            &engine,
-            "the first router's queryable to open the filter",
-            || !engine.write_filter_active(filter),
-        );
-        let issued = engine.get_through_filter(
-            filter,
-            wz_capi_port::GetAsk {
-                keyexpr: KEY,
-                wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get().ask()),
-            },
-            None,
-            ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
-        );
-        assert_eq!(issued, Ok(legs), "{scope:?}: the get's legs");
-        until(&engine, "the first router to be asked", || {
-            first.seen(|s| s.queries) == 1
-        });
-        SessionDrive::close(&*engine);
-    }
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            assert_eq!(issued, Ok(legs), "{scope:?}: the get's legs");
+            sim.reads_until(&engine, "the first router to be asked", || {
+                first.seen(|s| s.queries) == 1
+            });
+            SessionDrive::close(&*engine);
+        }
+    });
 }
 
-/// The groups: members of one in-memory group, each stepped by its read task.
-#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+/// The groups: members of one in-memory group, stepped by the turns of [`Turns`].
+#[cfg(all(feature = "group", feature = "app-transport"))]
 mod groups {
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
@@ -414,31 +416,24 @@ mod groups {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::sink::SampleRef;
 
-    use super::super::group_stack::{member_config, open_member_under, Engine, Network, GROUP};
+    use super::super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+    use super::super::sim::each_seed;
     use super::{under, KEY};
     use crate::EngineHold;
 
-    /// Wait, for at most five seconds, until `done`.
-    fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// A member of the group under `scope`, told as `declarations` says, its read task started.
+    /// A member of the group under `scope`, told as `declarations` says, stepped by `turns`.
     fn member(
+        turns: &Turns,
         network: &Arc<Network>,
         id: u8,
         scope: WriteFilterScope,
         declarations: GroupDeclarations,
-    ) -> EngineHold<Engine> {
+    ) -> EngineHold<WorldMember> {
         let mut config = member_config(id, GROUP);
         config.groups[0].declarations = declarations;
-        let engine = open_member_under(network, id, config, under(scope)).expect("it joins");
-        SessionDrive::start_read_task(&*engine).expect("its read task starts");
-        engine
+        turns
+            .open_under(network, id, config, under(scope))
+            .expect("it joins")
     }
 
     /// Whether a datagram `member` sent carries `bytes`.
@@ -454,7 +449,7 @@ mod groups {
     }
 
     /// A publisher's write filter on [`KEY`].
-    fn filter_of(engine: &Engine) -> wz_capi_port::FilterId {
+    fn filter_of(engine: &WorldMember) -> wz_capi_port::FilterId {
         engine
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -474,27 +469,30 @@ mod groups {
     /// match that leaves out a group no filter asks (`FilterMatch::group`).
     #[test]
     fn under_link_a_group_the_filters_do_not_ask_gets_every_put() {
-        for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
-            let network = Arc::new(Network::default());
-            let publisher = member(&network, 1, scope, GroupDeclarations::Entities);
-            let filter = filter_of(&publisher);
-            assert!(
-                publisher.write_filter_active(filter),
-                "{scope:?}: no member declared anything"
-            );
-            let put = publisher.publish_filtered(
-                filter,
-                b"scope-unasked-put",
-                wz_capi_port::FilteredWrite::Options(
-                    &PublishOptions::put().with_locality(Locality::Remote),
-                ),
-            );
-            assert!(matches!(put, FilteredPut::Sent(_)), "{scope:?}: {put:?}");
-            eventually("the put to leave on the group", || {
-                carried(&network, 1, b"scope-unasked-put")
-            });
-            SessionDrive::close(&*publisher);
-        }
+        each_seed(|seed| {
+            for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let publisher = member(&turns, &network, 1, scope, GroupDeclarations::Entities);
+                let filter = filter_of(&publisher);
+                assert!(
+                    publisher.write_filter_active(filter),
+                    "{scope:?}: no member declared anything"
+                );
+                let put = publisher.publish_filtered(
+                    filter,
+                    b"scope-unasked-put",
+                    wz_capi_port::FilteredWrite::Options(
+                        &PublishOptions::put().with_locality(Locality::Remote),
+                    ),
+                );
+                assert!(matches!(put, FilteredPut::Sent(_)), "{scope:?}: {put:?}");
+                turns.until("the put to leave on the group", || {
+                    carried(&network, 1, b"scope-unasked-put")
+                });
+                SessionDrive::close(&*publisher);
+            }
+        });
     }
 
     /// Under `link` a group the filters ask (`Mapped`) is sent a filtered put once a member of
@@ -503,55 +501,60 @@ mod groups {
     /// the filters ask, or reads a group's members off another face (`FilterMatch::group`).
     #[test]
     fn under_link_a_group_whose_member_declared_gets_the_put() {
-        let network = Arc::new(Network::default());
-        let publisher = member(
-            &network,
-            1,
-            WriteFilterScope::Link,
-            GroupDeclarations::Mapped,
-        );
-        let subscriber = member(
-            &network,
-            2,
-            WriteFilterScope::Link,
-            GroupDeclarations::Mapped,
-        );
-        let filter = filter_of(&publisher);
-        let opts = PublishOptions::put().with_locality(Locality::Remote);
-        assert_eq!(
-            publisher.publish_filtered(
-                filter,
-                b"scope-held-put",
-                wz_capi_port::FilteredWrite::Options(&opts)
-            ),
-            FilteredPut::Suppressed,
-            "CONTROL: no member declared a match yet"
-        );
-        subscriber
-            .declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let publisher = member(
+                &turns,
+                &network,
+                1,
+                WriteFilterScope::Link,
+                GroupDeclarations::Mapped,
+            );
+            let subscriber = member(
+                &turns,
+                &network,
+                2,
+                WriteFilterScope::Link,
+                GroupDeclarations::Mapped,
+            );
+            let filter = filter_of(&publisher);
+            let opts = PublishOptions::put().with_locality(Locality::Remote);
+            assert_eq!(
+                publisher.publish_filtered(
+                    filter,
+                    b"scope-held-put",
+                    wz_capi_port::FilteredWrite::Options(&opts)
                 ),
-            )
-            .expect("a session with ids left declares");
-        eventually("the member's subscriber to open the filter", || {
-            !publisher.write_filter_active(filter)
+                FilteredPut::Suppressed,
+                "CONTROL: no member declared a match yet"
+            );
+            subscriber
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            turns.until("the member's subscriber to open the filter", || {
+                !publisher.write_filter_active(filter)
+            });
+            let put = publisher.publish_filtered(
+                filter,
+                b"scope-mapped-put",
+                wz_capi_port::FilteredWrite::Options(&opts),
+            );
+            assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}");
+            turns.until("the put to leave on the group", || {
+                carried(&network, 1, b"scope-mapped-put")
+            });
+            assert!(!carried(&network, 1, b"scope-held-put"));
+            SessionDrive::close(&*subscriber);
+            SessionDrive::close(&*publisher);
         });
-        let put = publisher.publish_filtered(
-            filter,
-            b"scope-mapped-put",
-            wz_capi_port::FilteredWrite::Options(&opts),
-        );
-        assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}");
-        eventually("the put to leave on the group", || {
-            carried(&network, 1, b"scope-mapped-put")
-        });
-        assert!(!carried(&network, 1, b"scope-held-put"));
-        SessionDrive::close(&*subscriber);
-        SessionDrive::close(&*publisher);
     }
 }

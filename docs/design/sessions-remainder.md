@@ -628,7 +628,43 @@ itself (`BoxedLinkDriver::link_kind`), whose default still reads the subject, so
 names only a subject is unchanged; a cooperative link answers it from its flow, and a datagram
 link's proved key is none without the subject being asked. An image that reads a subject for its
 names (the connectivity plane, the interceptors) keeps them. Estimate: client -900 to -1,050, an
-image that reports its links about 0.
+image that reports its links about 0. Read over both cases: client -1,069, api twin -1,095,
+`pico-default` -1,070.
+
+**E3, a wait told to no link ends where it is made (2026-12-11).** A read's wait is carried out
+of the wait into the pass after it so that the pass's first look tells each link what it found
+(`LinkSupervisor::seen`), and one no look told is told at the pass's end under a take of its own
+(`Session::end_wait`, 94 B on the client, and what carries it there). Where the dial role's face is
+the only face no link is told anything, so there the wait's buffer now goes back to the reader's
+room where the wait ends, and the pass is handed none. Beside it, `PosixTcpSocket::learn_ends` is
+190 B in each of its two inlined copies, most of it the two addresses moved out of `name_of`'s
+answer past its error's two conversions: `name_of` writes the address where the socket keeps it.
+Estimate: client -200 to -400, the socket's share alone in the others.
+
+**E4, an endpoint's metadata read in one walk (2026-12-11).** The runtime's one reading of an
+endpoint's text (`locator_text::reading`, 870 B on the client, which links no reader of
+`?metadata` keys beside it) walks the `?metadata` span three times: once for its form
+(`pairs_well_formed`), once for a band or class the build refuses, once for the first key no
+reader knows, each walk a cut of the span at `;` of its own, in line. One walk over the pairs now
+reads the three, the form still judged over every pair before a band is refused. Estimate: -100
+to -250 in each case that dials.
+
+**E5, a body both looks inlined made once (2026-12-11).** On the client's frames the open's look
+and the read's look (`Session::open_links`, `Session::look`) each carry the ledger's settle
+inlined (`settle_ledger`, 112 and 98 B: the walk of the faces' replay turns and the ledger's
+`settle`) and the arming of the face's life after a look (`after_look`, 69 and 75 B). The
+socket's receive and `name_of` each carry the zeroed room of an address (`RawAddr::empty`, 73 B
+each), and `RawAddr::of` zeroes one more. Each is now one body out of line, and `RawAddr::of`
+writes its address over the empty room. Same values, same order. Estimate: client -150 to -250,
+every case that reads a datagram near it.
+
+**E6, a socket's failure read by one body (2026-12-11).** The erased socket's calls each map the
+socket's failure into the fault the link acts on (`erased_socket.rs` `datagram_fault`,
+`stream_fault`), and each call carried the reading inlined: on the client's frames 107 B in each
+of the datagram's two receives and 64 B in its send (the cause, and the datagram lost by the
+stack's rows of codes, `LossRows::lost`), and 30 to 36 B in each of the stream's write, read and
+connect. Each reading is now one body per socket type, out of line. Same fault for the same
+failure. Estimate: client -150 to -250, every case with a datagram link near it.
 
 ## 6. What this note does not claim
 

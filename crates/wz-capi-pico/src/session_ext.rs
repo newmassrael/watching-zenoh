@@ -81,7 +81,8 @@ pub(crate) struct PicoSessionExt {
                 feature = "e2e-supervision",
                 feature = "instance-key",
                 feature = "message-catalog",
-                feature = "replay-cache"
+                feature = "replay-cache",
+                feature = "transfer-endpoint"
             )
         )
     ))]
@@ -97,7 +98,8 @@ pub(crate) struct PicoSessionExt {
             feature = "e2e-supervision",
             feature = "instance-key",
             feature = "message-catalog",
-            feature = "replay-cache"
+            feature = "replay-cache",
+            feature = "transfer-endpoint"
         )
     ))]
     pub(crate) limits: SessionLimits,
@@ -195,7 +197,8 @@ impl PicoSessionExt {
                     feature = "e2e-supervision",
                     feature = "instance-key",
                     feature = "message-catalog",
-                    feature = "replay-cache"
+                    feature = "replay-cache",
+                    feature = "transfer-endpoint"
                 )
             )
         )))]
@@ -209,7 +212,8 @@ impl PicoSessionExt {
                 feature = "e2e-supervision",
                 feature = "instance-key",
                 feature = "message-catalog",
-                feature = "replay-cache"
+                feature = "replay-cache",
+                feature = "transfer-endpoint"
             )
         )))]
         let _ = limits;
@@ -258,7 +262,8 @@ impl PicoSessionExt {
                         feature = "e2e-supervision",
                         feature = "instance-key",
                         feature = "message-catalog",
-                        feature = "replay-cache"
+                        feature = "replay-cache",
+                        feature = "transfer-endpoint"
                     )
                 )
             ))]
@@ -271,7 +276,8 @@ impl PicoSessionExt {
                     feature = "e2e-supervision",
                     feature = "instance-key",
                     feature = "message-catalog",
-                    feature = "replay-cache"
+                    feature = "replay-cache",
+                    feature = "transfer-endpoint"
                 )
             ))]
             limits,

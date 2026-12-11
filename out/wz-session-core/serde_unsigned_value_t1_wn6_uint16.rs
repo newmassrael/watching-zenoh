@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 232f45de1346b381840f144fcbc2ab439852f6bf51ad1b647ba92220021a5bb1
+// source-hash: 72943ac7e93321d1eeee80e762deed9d62a35b151edbf7aa5b563a158ed7f9ac
 // source: serde_unsigned_value.scxml
 // SCE-MAP: serde_unsigned_value.scxml:19 :: _forge_body
 
@@ -14,11 +14,10 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x232f45de1346b381;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x72943ac7e93321d1;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn serde_unsigned_value_t1_wn6_uint16(bytes: &[u8]) -> Result<u16, sce_forge_runtime::algorithm::AlgorithmError> {
     if !(bytes.len() >= 16 / 8) {
         return Err(sce_forge_runtime::algorithm::AlgorithmError::Precondition);

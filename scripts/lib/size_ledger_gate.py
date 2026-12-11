@@ -4841,8 +4841,10 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     got = cost.build(case, env, prefixes, target_dir=target_dir)
     asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))
     link, cflags = cost.reference_build(got.link_args)
-    ref = cost.pico_reference_build(asked, env, prefixes, link, cflags)
-    work, _, _ = cost.pico_reference_tree(asked, env, link, cflags)
+    # At the C level of the case's level, the reference the cost gate built for it.
+    c_level = cost.reference_level(case)
+    ref = cost.pico_reference_build(asked, env, prefixes, link, cflags, c_level=c_level)
+    work, _, _ = cost.pico_reference_tree(asked, env, link, cflags, c_level=c_level)
     wz_plan = cost.case_build(case, env, prefixes=prefixes, target_dir=target_dir)
     wz_lib = wz_plan.lib
     reference = f"{case.id} (its zenoh-pico reference)"

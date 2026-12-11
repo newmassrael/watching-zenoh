@@ -50,6 +50,21 @@ keyexpr-includes = []
 # one that walked them. It needs `std`, so no library build turns it on.
 walk-count = []
 
+# What one question of two keys costs (benches/match_cost.rs): the instrument a move of the
+# generator or of the matcher's documents is held to, built against the tree before the move and
+# after. `harness = false` because the libtest bench harness is nightly-only and this toolchain is
+# pinned stable.
+[[bench]]
+name = "match_cost"
+harness = false
+required-features = [
+    "alloc",
+    "keyexpr-wildcard-single",
+    "keyexpr-wildcard-double",
+    "keyexpr-dollar-star",
+    "keyexpr-includes",
+]
+
 [dependencies]
 # The runtime the generated documents name: the proven arithmetic of their loops and the record
 # traits of the key's facts and shape.

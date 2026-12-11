@@ -533,3 +533,60 @@ fn a_protocol_that_could_not_end_or_join_is_refused() {
         )
     );
 }
+
+/// The version of a protocol and the key of a message: roles of every class, a version stated
+/// where a message holds one, and a size of message that is the most there is when left out.
+#[test]
+fn a_protocol_states_its_version_and_keys() {
+    let with = |classes: &str, rest: &str| {
+        format!(
+            r#"{{"name":"v","transfer":{{"layouts":{{"p":{{"record":[{{"name":"op","bytes":1}},
+                {{"name":"ver","bytes":1}},{{"name":"key","bytes":2}},{{"name":"at","bytes":2}},
+                {{"name":"n","bytes":2}}]}}}},
+                "channels":{{"all":{{"layout":"p","classes":{classes}}}}}{rest}}}}}"#
+        )
+    };
+    let both = r#"{"piece":{"when":{"op":1},"roles":{"version":"ver","key":"key","offset":"at",
+        "total":"n"}},"end":{"when":{"op":2},"roles":{"version":"ver","key":"key"}}}"#;
+    let one = r#"{"piece":{"when":{"op":1},"roles":{"version":"ver","key":"key","offset":"at",
+        "total":"n"}},"end":{"when":{"op":2},"roles":{"version":"ver"}}}"#;
+
+    let stated = protocol(&with(
+        both,
+        r#","version":3,"reasons":{"version":4,"gone":5}"#,
+    ));
+    assert_eq!((stated.version(), stated.total_max()), (Some(3), 67108864));
+    let plan = stated.plan();
+    assert_eq!(plan.version, Some(3));
+    assert_eq!((plan.other_version, plan.gone), (Some(4), Some(5)));
+    assert!(plan.tells_apart(Role::Key) && plan.tells_apart(Role::Version));
+    assert!(!plan.tells_apart(Role::Target) && !plan.tells_apart(Role::Id));
+    let partly = protocol(&with(one, r#","version":3"#));
+    assert!(!partly.plan().tells_apart(Role::Key), "an end says no key");
+    assert_eq!(partly.plan().other_version, None);
+
+    let cases = [
+        (
+            with(both, ""),
+            "/transfer",
+            "a message states a `version`, so `version` is the number this protocol's messages \
+             hold there",
+        ),
+        (
+            with(
+                r#"{"piece":{"roles":{"offset":"at","total":"n"}}}"#,
+                r#","version":1"#,
+            ),
+            "/transfer/version",
+            "no message of this protocol states a `version`",
+        ),
+        (
+            with(both, r#","version":256"#),
+            "/transfer/version",
+            "a message holds a `version` of at most 255, never 256",
+        ),
+    ];
+    for (text, path, reason) in cases {
+        assert_eq!(refused(&text), (path.to_string(), reason.to_string()));
+    }
+}

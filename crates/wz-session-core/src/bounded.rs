@@ -4679,7 +4679,13 @@ impl Arena {
         &mut self,
         rows: usize,
     ) -> Result<crate::row_pool::RowPool<K>, LendRefused> {
-        crate::row_pool::RowPool::lent(self, rows)
+        let bytes = crate::row_pool::RowSpace::<K>::pool_bytes(rows);
+        let mut pool = self.split_off(bytes)?;
+        let head = pool.lend_span(Some(crate::slot_map::CHAIN_HEAD_BYTES))?;
+        // SAFETY: `head` is the next span of the pool's own, as long as a chain table's head,
+        // aligned to `ARENA_ALIGN` and lent to nothing else; it lies in this arena's memory, as the
+        // pool's rows do.
+        unsafe { crate::row_pool::RowPool::lent_at(head, &mut pool, rows) }
     }
 
     /// The next span of the arena, of `bytes` bytes rounded up to [`ARENA_ALIGN`], for the caller

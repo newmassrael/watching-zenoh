@@ -334,7 +334,8 @@ compile_error!(
         feature = "e2e-supervision",
         feature = "instance-key",
         feature = "message-catalog",
-        feature = "replay-cache"
+        feature = "replay-cache",
+        feature = "transfer-endpoint"
     )
 ))]
 compile_error!(
@@ -394,7 +395,8 @@ pub mod abi;
     feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod additional;
@@ -496,7 +498,8 @@ pub mod device_requires;
     feature = "e2e-sender",
     feature = "e2e-receiver",
     feature = "instance-key",
-    feature = "message-payload"
+    feature = "message-payload",
+    feature = "transfer-endpoint"
 ))]
 #[cfg(not(wz_additional_apart))]
 mod e2e;
@@ -553,7 +556,8 @@ pub mod event_log;
     feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 pub mod ext_interface;
 // The node's supervisor, driven from C: wz doors (`zext.h`) of the unstable surface
@@ -735,7 +739,8 @@ mod refusal;
             feature = "e2e-receiver",
             feature = "instance-key",
             feature = "message-catalog",
-            feature = "message-payload"
+            feature = "message-payload",
+            feature = "transfer-endpoint"
         )
     )
 ))]
@@ -869,7 +874,8 @@ mod sized;
             feature = "e2e-receiver",
             feature = "instance-key",
             feature = "message-payload",
-            feature = "replay-cache"
+            feature = "replay-cache",
+            feature = "transfer-endpoint"
         )
     ),
     feature = "memory-provider"
@@ -898,7 +904,8 @@ mod sized_in;
             feature = "e2e-receiver",
             feature = "instance-key",
             feature = "message-payload",
-            feature = "replay-cache"
+            feature = "replay-cache",
+            feature = "transfer-endpoint"
         )
     )
 ))]
@@ -929,6 +936,11 @@ pub mod token_state;
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]
 pub mod tls_memory;
+// A node that sends and receives messages larger than a sample by a transfer protocol the program
+// describes: wz doors (`zext.h`) of the unstable surface, over the endpoint of `wz-app-frame`.
+#[cfg(feature = "transfer-endpoint")]
+#[cfg(not(wz_additional_apart))]
+pub mod transfer_endpoint;
 // The joining of a message larger than one frame from its protected segments: wz doors (`zext.h`)
 // of the unstable surface, over the reassembly of `wz-app-frame`.
 #[cfg(feature = "transfer-receiver")]
@@ -1170,7 +1182,8 @@ mod layout_pins {
         feature = "e2e-supervision",
         feature = "instance-key",
         feature = "message-catalog",
-        feature = "replay-cache"
+        feature = "replay-cache",
+        feature = "transfer-endpoint"
     )
 ))]
 mod additional_view_tests;

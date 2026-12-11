@@ -64,6 +64,54 @@ const ALONE: &str = r#"{"name":"alone","transfer":{
     "results":{"accepted":1,"busy":2},
     "total_max":1024}}"#;
 
+/// Control messages and pieces that say the version of the protocol they are written in, and the
+/// key of the instance of their message.
+const VERSIONED: &str = r#"{"name":"versioned","transfer":{
+    "layouts":{
+        "control":{"record":[
+            {"name":"op","bytes":1},{"name":"ver","bytes":1},{"name":"id","bytes":2},
+            {"name":"by","bytes":2},{"name":"for","bytes":2},{"name":"about","bytes":2},
+            {"name":"key","bytes":2},{"name":"bytes","bytes":4},{"name":"word","bytes":1}]},
+        "chunk":{"record":[
+            {"name":"ver","bytes":1},{"name":"id","bytes":2},{"name":"by","bytes":2},
+            {"name":"at","bytes":2},{"name":"end","bytes":1}]}},
+    "channels":{
+        "control":{"layout":"control","classes":{
+            "offer":{"when":{"op":1},"roles":{"version":"ver","id":"id","sender":"by",
+                "receiver":"for","target":"about","key":"key","total":"bytes"}},
+            "answer":{"when":{"op":2},"roles":{"version":"ver","id":"id","sender":"by",
+                "receiver":"for","key":"key","result":"word"}},
+            "abort":{"when":{"op":5},"roles":{"version":"ver","id":"id","sender":"by",
+                "receiver":"for","reason":"word"}}}},
+        "pieces":{"layout":"chunk","to":"node","classes":{
+            "piece":{"roles":{"version":"ver","id":"id","sender":"by","index":"at",
+                "last":"end"}}}}},
+    "pieces":{"size":"first"},
+    "results":{"accepted":1,"no_room":3},
+    "reasons":{"broken":7,"version":9},
+    "target":{"keys":"keys-a"},
+    "version":1}}"#;
+
+/// No id: every message says which message it moves, and under which key.
+const KEYED: &str = r#"{"name":"keyed","transfer":{
+    "layouts":{
+        "control":{"record":[
+            {"name":"op","bytes":1},{"name":"about","bytes":2},{"name":"key","bytes":2},
+            {"name":"bytes","bytes":2}]},
+        "chunk":{"record":[
+            {"name":"about","bytes":2},{"name":"key","bytes":2},{"name":"at","bytes":2}]}},
+    "channels":{
+        "control":{"layout":"control","classes":{
+            "offer":{"when":{"op":1},"roles":{"target":"about","key":"key","total":"bytes"}},
+            "answer":{"when":{"op":2},"roles":{"target":"about","key":"key","result":"bytes"}},
+            "end":{"when":{"op":3},"roles":{"target":"about","key":"key"}},
+            "end_answer":{"when":{"op":4},"roles":{"target":"about","key":"key",
+                "result":"bytes"}}}},
+        "pieces":{"layout":"chunk","classes":{
+            "piece":{"roles":{"target":"about","key":"key","offset":"at"}}}}},
+    "results":{"accepted":1,"busy":2},
+    "target":{"keys":"keys-a"}}}"#;
+
 fn plan(text: &str) -> TransferPlan<'static> {
     Box::leak(Box::new(TransferProtocol::parse(text).expect("a protocol"))).plan()
 }
@@ -166,7 +214,9 @@ impl Net {
 
     fn send(&mut self, len: usize, to: &[u64]) -> u32 {
         let sender = &mut self.members[0].endpoint;
-        sender.send(whole(len), 5, &receivers(to)).expect("sent")
+        sender
+            .send(whole(len), 5, None, &receivers(to))
+            .expect("sent")
     }
 
     /// Whether a put of `class` from `from` is lost.
@@ -327,6 +377,7 @@ fn a_message_reaches_each_of_its_receivers() {
         id: 1,
         sender: Some(1),
         target: Some(5),
+        key: None,
         total: Some(95),
     };
     assert_eq!(*offer, wanted);
@@ -729,7 +780,7 @@ fn a_message_started_over_is_not_joined_to_what_came_before() {
     net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
     let other: &[u8] = vec![0xEE; 60].leak();
     let sender = &mut net.members[0].endpoint;
-    sender.send(other, 5, &receivers(&[2])).expect("sent");
+    sender.send(other, 5, None, &receivers(&[2])).expect("sent");
     net.settle();
     assert_eq!(net.member(2).received, [other]);
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
@@ -798,7 +849,10 @@ fn pieces_that_say_everything_need_no_offer() {
     let both = |number| endpoint(plan, options(number), 1, (2, 200));
     let mut net = Net::new(vec![both(1), both(2), both(3)]);
     net.send(60, &[0]);
-    let other = net.member(2).endpoint.send(whole(50), 0, &receivers(&[0]));
+    let other = net
+        .member(2)
+        .endpoint
+        .send(whole(50), 0, None, &receivers(&[0]));
     assert_eq!(other, Ok(0));
     net.lost = vec![(1, Class::Piece, 2, 1)];
     net.settle();
@@ -844,6 +898,7 @@ fn pieces_in_any_order_are_joined() {
         id: 1,
         sender: Some(1),
         target: None,
+        key: None,
         total: Some(40),
     };
     let received = Event::Received { place: 0, offer };
@@ -860,7 +915,7 @@ fn a_protocol_with_no_id_moves_one_message_at_a_time() {
     net.send(30, &[2]);
     let sender = &mut net.members[0].endpoint;
     assert_eq!(
-        sender.send(whole(9), 0, &receivers(&[2])),
+        sender.send(whole(9), 0, None, &receivers(&[2])),
         Err(SendRefused::NoRoom)
     );
     net.run(1000);
@@ -891,17 +946,20 @@ fn what_cannot_be_sent_is_refused() {
         (whole(9), &[2, 3, 4, 5, 6, 7, 8, 9, 10], SendRefused::NoRoom),
         (whole(9), &[2, 0x10000], SendRefused::Unwritable),
     ] {
-        assert_eq!(sender.send(bytes, 5, &receivers(to)), Err(why));
+        assert_eq!(sender.send(bytes, 5, None, &receivers(to)), Err(why));
         assert_eq!(sender.pending(&mut [0; 64]), None, "{why:?}");
     }
     assert_eq!(
-        sender.send(whole(9), 0x10000, &two),
+        sender.send(whole(9), 0x10000, None, &two),
         Err(SendRefused::Unwritable)
     );
     for message in 0..2 {
-        assert_eq!(sender.send(whole(9), 5, &two), Ok(message));
+        assert_eq!(sender.send(whole(9), 5, None, &two), Ok(message));
     }
-    assert_eq!(sender.send(whole(9), 5, &two), Err(SendRefused::NoRoom));
+    assert_eq!(
+        sender.send(whole(9), 5, None, &two),
+        Err(SendRefused::NoRoom)
+    );
 }
 
 #[test]
@@ -953,4 +1011,181 @@ fn every_word_is_its_own() {
             assert!(!words[..n].contains(word), "{word}");
         }
     }
+}
+
+/// A link lost ends at once what was under way with the node it reached, on both sides, and
+/// nothing else.
+#[test]
+fn a_lost_link_ends_every_transfer_with_its_node() {
+    let mut net = Net::of(ASKED, 2);
+    // The answers are lost: every transfer waits, the receivers' places open.
+    net.lost = vec![(2, Class::Answer, 0, 1), (3, Class::Answer, 0, 1)];
+    net.send(95, &[2, 3]);
+    net.settle();
+    assert!(net.ends().is_empty());
+    let now = net.now;
+    assert!(net.members[0].endpoint.node_gone(node(2), now));
+    assert!(
+        !net.members[0].endpoint.node_gone(node(2), now),
+        "it is over already"
+    );
+    assert!(
+        !net.members[0].endpoint.node_gone(node(9), now),
+        "none was with it"
+    );
+    assert!(net.member(3).endpoint.node_gone(node(1), now));
+    assert!(!net.member(2).endpoint.node_gone(node(9), now));
+    net.listen();
+    assert_eq!(net.ends(), [(2, End::Gone, None)]);
+    assert!(!net.is_over(), "receiver 3 is still waited for");
+    assert_eq!(net.failures(3), [(Failure::Gone, None)]);
+    assert_eq!(net.failures(2), []);
+}
+
+/// The bytes of `class` that `given` says, in `plan`'s protocol, and `chunk` after them.
+fn said(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)], chunk: &[u8]) -> Vec<u8> {
+    let mut out = [0; 64];
+    let len = transfer_message::write(plan, class, given, &mut out).expect("a message");
+    [&out[..len], chunk].concat()
+}
+
+/// A message of another version of the protocol is none of this one's: an offer is refused, a
+/// piece ends its transfer, and what is said back is of this node's version.
+#[test]
+fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
+    let plan = plan(VERSIONED);
+    assert_eq!((plan.version, plan.other_version), (Some(1), Some(9)));
+    assert_eq!(plan.gone, None);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let mut admit = |_: &Offer| Admission::Take;
+    let from = Some(node(1));
+    let offer = |version, id| {
+        let given = [
+            (Role::Version, version),
+            (Role::Id, id),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Target, 5),
+            (Role::Key, 4),
+            (Role::Total, 20),
+        ];
+        said(&plan, Class::Offer, &given, &[])
+    };
+    let piece = |version, index| {
+        let given = [
+            (Role::Version, version),
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Index, index),
+            (Role::Last, 0),
+        ];
+        said(&plan, Class::Piece, &given, &whole(20)[..10])
+    };
+    let mut out = [0; 64];
+    let mut next = |receiver: &mut Endpoint<'static, 'static>| {
+        let put = receiver.pending(&mut out)?;
+        let (channel, bytes) = (put.channel, put.bytes.to_vec());
+        receiver.settle(Outcome::Sent, 0);
+        let message = transfer_message::read(&plan, channel, &bytes).expect("a message");
+        let role = |role| message.role(role);
+        Some((
+            message.class,
+            role(Role::Version),
+            role(Role::Result),
+            role(Role::Reason),
+        ))
+    };
+
+    assert_eq!(
+        receiver.receive(0, &offer(2, 1), from, 0, &mut admit),
+        Ok(())
+    );
+    assert_eq!(
+        next(&mut receiver),
+        Some((Class::Answer, Some(1), Some(3), None))
+    );
+    assert_eq!(receiver.next_event(), None, "nothing was taken");
+
+    assert_eq!(
+        receiver.receive(0, &offer(1, 1), from, 0, &mut admit),
+        Ok(())
+    );
+    assert_eq!(
+        next(&mut receiver),
+        Some((Class::Answer, Some(1), Some(1), None))
+    );
+    assert_eq!(
+        receiver.receive(1, &piece(1, 0), from, 0, &mut admit),
+        Ok(())
+    );
+    assert_eq!(receiver.next_event(), None);
+    assert_eq!(
+        receiver.receive(1, &piece(2, 1), from, 0, &mut admit),
+        Ok(())
+    );
+    let Some(Event::Failed {
+        why,
+        reason,
+        offer,
+        bytes,
+    }) = receiver.next_event()
+    else {
+        panic!("a failure");
+    };
+    assert_eq!((why, reason, bytes), (Failure::Version, None, 10));
+    assert_eq!((offer.target, offer.key), (Some(5), Some(4)));
+    assert_eq!(
+        next(&mut receiver),
+        Some((Class::Abort, Some(1), None, Some(9)))
+    );
+    assert_eq!(next(&mut receiver), None);
+}
+
+/// With no id, messages of one target under two keys move at once, and the same one twice waits.
+#[test]
+fn transfers_are_told_apart_by_their_key() {
+    let plan = plan(KEYED);
+    assert_eq!(
+        plan.total_max,
+        64 * 1024 * 1024,
+        "left out, it is the most there is"
+    );
+    assert!(plan.tells_apart(Role::Key) && plan.tells_apart(Role::Target));
+    let sender = endpoint(plan, options(1), 3, (0, 0));
+    let receiver = endpoint(plan, options(2), 0, (2, 200));
+    let mut net = Net::new(vec![sender, receiver]);
+    let two = receivers(&[2]);
+    let sender = &mut net.members[0].endpoint;
+    assert_eq!(sender.send(whole(9), 5, None, &two), Err(SendRefused::Key));
+    assert_eq!(sender.send(whole(30), 5, Some(1), &two), Ok(0));
+    assert_eq!(sender.send(whole(40), 5, Some(2), &two), Ok(1));
+    assert_eq!(
+        sender.send(whole(9), 5, Some(1), &two),
+        Err(SendRefused::NoRoom),
+        "the same message under the same key is under way"
+    );
+    assert_eq!(sender.send(whole(9), 6, Some(1), &two), Ok(2));
+    // Two places: the third waits until one is given back.
+    net.run(5000);
+    let received = &mut net.member(2).received;
+    received.sort();
+    assert_eq!(*received, [whole(9), whole(30), whole(40)]);
+    let keys = |event: &Event| match event {
+        Event::Received { offer, .. } => Some((offer.target, offer.key)),
+        _ => None,
+    };
+    let mut keys: Vec<_> = net.member(2).events.iter().filter_map(keys).collect();
+    keys.sort();
+    let wanted = [(Some(5), Some(1)), (Some(5), Some(2)), (Some(6), Some(1))];
+    assert_eq!(keys, wanted);
+    assert!(net.is_over());
+
+    let mut asked = Net::of(ASKED, 1);
+    let sender = &mut asked.members[0].endpoint;
+    let refused = sender.send(whole(9), 5, Some(1), &two);
+    assert_eq!(
+        refused,
+        Err(SendRefused::Key),
+        "its messages have no place for a key"
+    );
 }

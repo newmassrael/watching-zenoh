@@ -87,10 +87,13 @@ fn object_id(rev: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// The commit a tree of the digest was read at: every tree it reads is a commit's.
+/// What names the work tree of the checkout ([`Digester::work_tree_context`]) where a tree's
+/// commit names it, in the caches and the messages: one digester reads the work tree once.
+pub const WORK_TREE: &str = "work-tree";
+
+/// What names a tree of the digest: the commit it was read at, or [`WORK_TREE`].
 fn commit_of(tree: &Corpus) -> &str {
-    tree.commit_id()
-        .expect("the digest reads the trees of commits")
+    tree.commit_id().unwrap_or(WORK_TREE)
 }
 
 /// The object id of a path the tree lists (`tree.entries[path].oid`).
@@ -1627,6 +1630,55 @@ struct Built {
     views: BTreeMap<String, String>,
 }
 
+/// What a run reaches of a tree, before it is listed ([`Digester::run_record`]).
+struct RunPaths {
+    /// each file whose text the run reads
+    files: BTreeSet<String>,
+    links: IndexMap<String, String>,
+    /// each path that decides the targets cargo discovers, read for being there
+    present: BTreeSet<String>,
+}
+
+/// The files, gitlinks and paths read for being there of what `r` reached at `b`: the files
+/// under each directory it names among them.
+fn run_paths(b: &Base, r: &Reach) -> RunPaths {
+    let tree = &b.tree;
+    let mut files = r.files.clone();
+    let mut links = r.links.clone();
+    for d in &r.named_dirs {
+        for p in tree.under(d) {
+            if let Some(c) = b.gitlinks.get(&p) {
+                links.insert(p, c.clone());
+            } else {
+                files.insert(p);
+            }
+        }
+    }
+    let mut present: BTreeSet<String> = BTreeSet::new();
+    if r.reads_graph {
+        let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
+        // A path that decides which targets cargo discovers is read for being there, not for
+        // what it holds: a line of a crate's `src/lib.rs` leaves the graph as it was.
+        present = graph_paths
+            .iter()
+            .filter(|p| !files.contains(*p) && !lane_graph::graph_file(p))
+            .cloned()
+            .collect();
+        files.extend(graph_paths.into_iter().filter(|p| !present.contains(p)));
+        links.extend(graph_links);
+    }
+    if r.formats {
+        let (format_paths, format_links) = lane_graph::format_inputs(tree);
+        files.extend(format_paths);
+        links.extend(format_links);
+    }
+    RunPaths {
+        files,
+        links,
+        present,
+    }
+}
+
 /// `_Reach`: what a walk of texts from their seeds reached ([`Digester::walk`]).
 #[derive(Default)]
 struct Reach {
@@ -2081,9 +2133,34 @@ impl Digester {
     }
 
     fn read_context(&self, rev: &str, commit: &str) -> Result<Base, Error> {
-        let tree = Corpus::commit(&self.root, commit)?;
+        self.base_of(Corpus::commit(&self.root, commit)?, rev)
+    }
+
+    /// The work tree of the checkout at the root as the disk holds it, each path of the index
+    /// ([`Corpus::work_tree`]), under the declaration it holds: what a plan whose key holds the
+    /// files and no commit reads (bx RFC 0020, 3.1). Read once; [`WORK_TREE`] names it.
+    pub fn work_tree_context(&mut self) -> Result<Ctx, Error> {
+        let base = match self.bases.get(WORK_TREE) {
+            Some(base) => base.clone(),
+            None => {
+                let tree = Corpus::work_tree(&self.root)?;
+                let base = Rc::new(self.base_of(tree, "the work tree")?);
+                self.bases.insert(WORK_TREE.to_string(), base.clone());
+                base
+            }
+        };
+        Ok(Ctx {
+            decls: base.decls.clone(),
+            base,
+            borrowed: BTreeSet::new(),
+        })
+    }
+
+    /// The tree `tree`, read as `at` names it, with what the dispatch script and the declarations
+    /// in it say.
+    fn base_of(&self, tree: Corpus, at: &str) -> Result<Base, Error> {
         let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
-            return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
+            return Err(digest_error(format!("{RUNCI} is not in the tree of {at}")));
         };
         // A dispatch script that does not split is no key of any lane: bash cannot run it either.
         let (funcs, preamble) = match runci_plan::parse_runci(&text) {
@@ -2091,7 +2168,7 @@ impl Digester {
             Err(err) => {
                 return Err(digest_error(format!(
                 "{RUNCI} at {} does not parse ({}): no lane of it can run, so none has a digest",
-                short(commit),
+                short(commit_of(&tree)),
                 err.0
             )))
             }
@@ -3812,6 +3889,36 @@ impl Digester {
             .map(|rec| sha(canon(&rec).as_bytes())))
     }
 
+    /// The paths of the tree of `ctx` (a commit's, or the work tree's) a run of the python program
+    /// `path` reads, in an environment that is `given` alone, as a check unit of bx declares its `inputs` (bx RFC 0020, 4.2): each file
+    /// [`Digester::given_program_digest`] keys the run by, a path it reads for being there among
+    /// them (its text with it), each gitlink, and `<dir>/` for each directory it names, whose entries
+    /// decide what it reads there. Sorted; None where that digest has none.
+    pub fn program_inputs(
+        &mut self,
+        ctx: &Ctx,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        given: &Env,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let Some((b, r)) = self.reach_in(ctx.base.clone(), path, argv, cwd, Some(given))? else {
+            return Ok(None);
+        };
+        let read = run_paths(&b, &r);
+        let mut inputs: BTreeSet<String> = r.scripts.keys().cloned().collect();
+        inputs.extend(read.files);
+        inputs.extend(read.present);
+        inputs.extend(read.links.into_keys());
+        inputs.extend(
+            r.named_dirs
+                .iter()
+                .filter(|d| !d.is_empty())
+                .map(|d| format!("{d}/")),
+        );
+        Ok(Some(inputs.into_iter().collect()))
+    }
+
     /// [`Digester::program_record`], of a run in `given` alone where it is named
     /// ([`Digester::given_program_digest`]).
     #[allow(clippy::too_many_arguments)]
@@ -3825,8 +3932,90 @@ impl Digester {
         reader: Option<EnvReader>,
         given: Option<&Env>,
     ) -> Result<Option<J>, Error> {
-        let ctx = self.context(rev, None)?;
-        let b = ctx.base.clone();
+        let Some((b, r)) = self.run_reach(rev, path, argv, cwd, given)? else {
+            return Ok(None);
+        };
+        let tree = &b.tree;
+        let since = Instant::now();
+        let RunPaths {
+            files,
+            links,
+            present,
+        } = run_paths(&b, &r);
+        let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
+        let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
+        let machine = match reader {
+            Some(read) => read(channel.as_deref()),
+            None => self.machine_reader(channel.as_deref()),
+        };
+        let mut env: Vec<String> = env.to_vec();
+        env.sort();
+        let mut scripts: Vec<[String; 2]> = r
+            .scripts
+            .iter()
+            .map(|(p, o)| [p.clone(), o.clone()])
+            .collect();
+        scripts.sort();
+        let mut listed_files: Vec<[String; 3]> = files
+            .iter()
+            .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
+            .collect::<Result<_, _>>()?;
+        listed_files.sort();
+        let mut gitlinks: Vec<[String; 2]> =
+            links.iter().map(|(p, c)| [p.clone(), c.clone()]).collect();
+        gitlinks.sort();
+        self.spent.add("program: listing", since);
+        Ok(Some(J::Dict(vec![
+            ("schema".into(), J::s(SCHEMA)),
+            ("program".into(), J::s(path)),
+            ("cwd".into(), J::s(cwd)),
+            ("argv".into(), J::strs(argv.to_vec())),
+            ("env".into(), J::strs(env)),
+            (
+                "environ".into(),
+                env_json(&given.cloned().unwrap_or_else(program_environ)),
+            ),
+            ("machine".into(), env_json(&machine)),
+            (
+                "scripts".into(),
+                J::List(scripts.into_iter().map(J::strs).collect()),
+            ),
+            (
+                "files".into(),
+                J::List(listed_files.into_iter().map(J::strs).collect()),
+            ),
+            ("present".into(), J::strs(present)),
+            (
+                "gitlinks".into(),
+                J::List(gitlinks.into_iter().map(J::strs).collect()),
+            ),
+        ])))
+    }
+
+    /// What a walk from the python program `path` reaches for [`Digester::run_record`] and
+    /// [`Digester::program_inputs`], with the tree it was read at; None where the run has no key,
+    /// the reason kept as the digest's (`unkeyed`).
+    fn run_reach(
+        &mut self,
+        rev: &str,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        given: Option<&Env>,
+    ) -> Result<Option<(Rc<Base>, Reach)>, Error> {
+        let b = self.context(rev, None)?.base;
+        self.reach_in(b, path, argv, cwd, given)
+    }
+
+    /// [`Digester::run_reach`] in the tree `b`.
+    fn reach_in(
+        &mut self,
+        b: Rc<Base>,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        given: Option<&Env>,
+    ) -> Result<Option<(Rc<Base>, Reach)>, Error> {
         let tree = &b.tree;
         let refused = (path.to_string(), argv.to_vec(), cwd.to_string());
         if !tree.entries().contains_key(path) {
@@ -3958,84 +4147,7 @@ impl Digester {
             self.unkeyed.insert(refused, why.join("; "));
             return Ok(None);
         }
-        let since = Instant::now();
-        let mut files = r.files.clone();
-        let mut links = r.links.clone();
-        for d in &r.named_dirs {
-            for p in tree.under(d) {
-                if let Some(c) = b.gitlinks.get(&p) {
-                    links.insert(p, c.clone());
-                } else {
-                    files.insert(p);
-                }
-            }
-        }
-        let mut present: BTreeSet<String> = BTreeSet::new();
-        if r.reads_graph {
-            let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
-            // A path that decides which targets cargo discovers is read for being there, not for
-            // what it holds: a line of a crate's `src/lib.rs` leaves the graph as it was.
-            present = graph_paths
-                .iter()
-                .filter(|p| !files.contains(*p) && !lane_graph::graph_file(p))
-                .cloned()
-                .collect();
-            files.extend(graph_paths.into_iter().filter(|p| !present.contains(p)));
-            links.extend(graph_links);
-        }
-        if r.formats {
-            let (format_paths, format_links) = lane_graph::format_inputs(tree);
-            files.extend(format_paths);
-            links.extend(format_links);
-        }
-        let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
-        let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
-        let machine = match reader {
-            Some(read) => read(channel.as_deref()),
-            None => self.machine_reader(channel.as_deref()),
-        };
-        let mut env: Vec<String> = env.to_vec();
-        env.sort();
-        let mut scripts: Vec<[String; 2]> = r
-            .scripts
-            .iter()
-            .map(|(p, o)| [p.clone(), o.clone()])
-            .collect();
-        scripts.sort();
-        let mut listed_files: Vec<[String; 3]> = files
-            .iter()
-            .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
-            .collect::<Result<_, _>>()?;
-        listed_files.sort();
-        let mut gitlinks: Vec<[String; 2]> =
-            links.iter().map(|(p, c)| [p.clone(), c.clone()]).collect();
-        gitlinks.sort();
-        self.spent.add("program: listing", since);
-        Ok(Some(J::Dict(vec![
-            ("schema".into(), J::s(SCHEMA)),
-            ("program".into(), J::s(path)),
-            ("cwd".into(), J::s(cwd)),
-            ("argv".into(), J::strs(argv.to_vec())),
-            ("env".into(), J::strs(env)),
-            (
-                "environ".into(),
-                env_json(&given.cloned().unwrap_or_else(program_environ)),
-            ),
-            ("machine".into(), env_json(&machine)),
-            (
-                "scripts".into(),
-                J::List(scripts.into_iter().map(J::strs).collect()),
-            ),
-            (
-                "files".into(),
-                J::List(listed_files.into_iter().map(J::strs).collect()),
-            ),
-            ("present".into(), J::strs(present)),
-            (
-                "gitlinks".into(),
-                J::List(gitlinks.into_iter().map(J::strs).collect()),
-            ),
-        ])))
+        Ok(Some((b, r)))
     }
 
     /// `program_digest`: the digest of `program_record`, None where it has none.

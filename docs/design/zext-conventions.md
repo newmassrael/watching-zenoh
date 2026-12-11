@@ -38,6 +38,7 @@ extra `-I` (H2).
 | `zext/e2e.h` | end-to-end sender, receiver and stream supervisor |
 | `zext/replay.h` | replay publisher and subscriber |
 | `zext/transfer.h` | the transfer receiver and sender: a message larger than one frame, protected per segment |
+| `zext/transfer_endpoint.h` | the transfer endpoint: a node of a transfer protocol the program describes, the program carrying the samples |
 | `zext/catalog.h` | the message catalog |
 | `zext/payload.h` | instance keyer, payload schema, message payload |
 | `zext_spi.h` | the core-to-extension interface (H3); shipped for extension libraries, not included by `zext.h` |
@@ -1183,6 +1184,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
 | `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`, `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_receiver_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new_in` takes the moved `zext_moved_e2e_receiver_t` and the moved `zext_moved_closure_transfer_t` on every path, the refusal last | L1 L2 L5 L6 L7 E5 C1 C2 V3 | transfer-receiver | W2-features |
 | `zext_transfer_sender_options_default`, `_new`, `_put`, `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_sender_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new` takes the moved `zext_moved_e2e_sender_t` on every path, `split` hands each frame to a `zext_transfer_frame_fn` with the context last, the refusal last | L1 L2 L7 E5 C1 V3 | transfer-sender | W2-features |
+| `zext_transfer_endpoint_storage_size`, `_options_default`, `_new_in`, `_find_channel`, `_receive`, `_send`, `_send_keyed`, `_cancel`, `_cancel_received`, `_node_gone`, `_poll`, `_get_next_due`, `_next_put`, `_settle`, `_next_event`, `_give_back`, `_loan`, `_move`, `_drop`, `zext_internal_transfer_endpoint_null` / `_check` | zext/transfer_endpoint.h | as the header states them: `new_in` takes the program's storage and the protocol as JSON text, the refusal last; every door that moves the endpoint's time takes `now_ms`; a link lost is the program's to say (`_node_gone`); no door calls into the program, what came of a message is pulled (`_next_event`) | L1 L2 L5 L7 E5 C2 V3 V3a S1 | transfer-endpoint | W2-features |
 | `zext_e2e_sender_protect_cell` | zext/e2e.h | `z_result_t zext_e2e_sender_protect_cell(const zext_loaned_e2e_sender_t *this_, size_t stream, const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len, uint8_t *out, size_t capacity, size_t *written, uint64_t *counter, z_owned_string_t *refusal)`: a frame that states its message cell, on the stream's one counter | V3 E5 | e2e-sender | W2-features |
 | `zext_e2e_receiver_judge_no_data` | zext/e2e.h | `z_result_t zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t now_ms, zext_e2e_verdict_t *out)`: the verdict on a cycle with no frame, `ZEXT_E2E_NO_NEW_DATA`, moving nothing | V3 E5 | e2e-receiver | W2-features |
 | `zext_e2e_receiver_preset_counter` | zext/e2e.h | `z_result_t zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter)`: the counter a stream holds as accepted before its next frame, so its first frame is judged as a step | V3 E5 | e2e-receiver | W2-features |
@@ -1238,6 +1240,13 @@ belongs to two families.
 | `zext_transfer_ending_t` | zext/transfer.h | `ZEXT_TRANSFER_ENDING_NONE`, `ZEXT_TRANSFER_ENDING_SUPERSEDED`, `ZEXT_TRANSFER_ENDING_SILENCE`, `ZEXT_TRANSFER_ENDING_DEADLINE`, `ZEXT_TRANSFER_ENDING_RESET` | W3-b |
 | `zext_transfer_rollover_t` | zext/transfer.h | `ZEXT_TRANSFER_ROLLOVER_REFUSE`, `ZEXT_TRANSFER_ROLLOVER_RESTART` | W3-b |
 | `zext_transfer_phase_t` | zext/transfer.h | `ZEXT_TRANSFER_IDLE`, `ZEXT_TRANSFER_RECEIVING`, `ZEXT_TRANSFER_COMPLETE`, `ZEXT_TRANSFER_NO_RECEIVER` | W3-b |
+| `zext_transfer_class_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_CLASS_OFFER`, `ZEXT_TRANSFER_CLASS_ANSWER`, `ZEXT_TRANSFER_CLASS_PIECE`, `ZEXT_TRANSFER_CLASS_END`, `ZEXT_TRANSFER_CLASS_END_ANSWER`, `ZEXT_TRANSFER_CLASS_ABORT`, `ZEXT_TRANSFER_CLASS_ABORT_ANSWER` | W3-b |
+| `zext_transfer_to_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_TO_KEY`, `ZEXT_TRANSFER_TO_NODE` | W3-b |
+| `zext_transfer_put_outcome_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_PUT_SENT`, `ZEXT_TRANSFER_PUT_UNREACHABLE` | W3-b |
+| `zext_transfer_event_kind_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_EVENT_NONE`, `ZEXT_TRANSFER_EVENT_RECEIVED`, `ZEXT_TRANSFER_EVENT_FAILED`, `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, `ZEXT_TRANSFER_EVENT_OVER` | W3-b |
+| `zext_transfer_end_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_END_RELEASED`, `ZEXT_TRANSFER_END_SENT`, `ZEXT_TRANSFER_END_UNCONFIRMED`, `ZEXT_TRANSFER_END_REFUSED`, `ZEXT_TRANSFER_END_UNANSWERED`, `ZEXT_TRANSFER_END_ABORTED`, `ZEXT_TRANSFER_END_GONE`, `ZEXT_TRANSFER_END_CANCELLED` | W3-b |
+| `zext_transfer_failure_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_FAILURE_BROKEN`, `ZEXT_TRANSFER_FAILURE_INCOMPLETE`, `ZEXT_TRANSFER_FAILURE_ABORTED`, `ZEXT_TRANSFER_FAILURE_LEASE`, `ZEXT_TRANSFER_FAILURE_CANCELLED`, `ZEXT_TRANSFER_FAILURE_VERSION`, `ZEXT_TRANSFER_FAILURE_GONE` | W3-b |
+| `zext_transfer_has_t` | zext/transfer_endpoint.h | `ZEXT_TRANSFER_HAS_SENDER`, `ZEXT_TRANSFER_HAS_TARGET`, `ZEXT_TRANSFER_HAS_TOTAL`, `ZEXT_TRANSFER_HAS_REASON`, `ZEXT_TRANSFER_HAS_RESULT`, `ZEXT_TRANSFER_HAS_KEY` | W3-b |
 | `zext_instance_key_status_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_INDEXED`, `ZEXT_INSTANCE_KEY_UNDECODABLE`, `ZEXT_INSTANCE_KEY_ABSENT`, `ZEXT_INSTANCE_KEY_NOT_LISTED` | W3-b |
 | `zext_instance_key_last_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_LAST_NOT_KEPT`, `ZEXT_INSTANCE_KEY_LAST_RECORDED`, `ZEXT_INSTANCE_KEY_LAST_NOT_INTACT`, `ZEXT_INSTANCE_KEY_LAST_TOO_LONG` | W3-b |
 
@@ -1257,7 +1266,7 @@ after it:
 | W2-session | 2 | E4, N2, L2, H4 | zext/session.h, zext/links.h (not its N1 rows), zext/transport.h, zext_testing.h |
 | W2-memory | 2 | S4, S5, L4 | zext/memory.h |
 | W2-node | 2 | C2 (its doors), L4 | zext/node.h |
-| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/transfer.h, zext/catalog.h, zext/payload.h, zext_spi.h |
+| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/transfer.h, zext/transfer_endpoint.h, zext/catalog.h, zext/payload.h, zext_spi.h |
 
 In Wave 2, W2-routing and W2-session both edit `zext/links.h`: W2-routing
 deletes the N1 rows, and W2-session edits the rest. They merge with W2-routing

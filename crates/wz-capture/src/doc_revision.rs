@@ -3372,6 +3372,18 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: FIELDS_R100_CARRIES,
     },
+    // Revision 101 widens `role` by `key` and `version`: a transfer protocol
+    // may say which instance of a message a transfer moves, and the version of
+    // the protocol a message is written in. No key arrives; nothing retires.
+    DocumentShape {
+        document: FIELDS,
+        revision: 101,
+        keys: FIELDS_R100_KEYS,
+        retiring: &[],
+        families: FIELDS_R101_FAMILIES,
+        planes: &[],
+        carries: FIELDS_R100_CARRIES,
+    },
     DocumentShape {
         document: SUMMARY,
         revision: 1,
@@ -4590,6 +4602,17 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         keys: TRANSFERS_R1_KEYS,
         retiring: &[],
         families: TRANSFERS_R1_FAMILIES,
+        planes: &[],
+        carries: TRANSFERS_R1_CARRIES,
+    },
+    // Revision 2 goes with the field document's 101: `role` widened by `key`
+    // and `version`. No key arrives; nothing retires.
+    DocumentShape {
+        document: TRANSFERS,
+        revision: 2,
+        keys: TRANSFERS_R1_KEYS,
+        retiring: &[],
+        families: TRANSFERS_R2_FAMILIES,
         planes: &[],
         carries: TRANSFERS_R1_CARRIES,
     },
@@ -5956,6 +5979,17 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         keys: ROW_FACTS_R41_KEYS,
         retiring: &[],
         families: ROW_FACTS_R41_FAMILIES,
+        planes: &[],
+        carries: ROW_FACTS_R41_CARRIES,
+    },
+    // Revision 42 goes with the field document's 101: `role` widened by `key`
+    // and `version`. No key arrives; nothing retires.
+    DocumentShape {
+        document: ROW_FACTS,
+        revision: 42,
+        keys: ROW_FACTS_R41_KEYS,
+        retiring: &[],
+        families: ROW_FACTS_R42_FAMILIES,
         planes: &[],
         carries: ROW_FACTS_R41_CARRIES,
     },
@@ -29880,6 +29914,30 @@ pub const TRANSFER_ROLE_R100: &[&str] = &[
     "total",
 ];
 
+/// `transfer_message.roles[].role` at field-document revision 101, sorted:
+/// revision 100's, and `key` and `version`.
+pub const TRANSFER_ROLE_R101: &[&str] = &[
+    "chunk_bytes",
+    "id",
+    "index",
+    "initiator",
+    "key",
+    "last",
+    "lease_ms",
+    "moved",
+    "offset",
+    "piece_bytes",
+    "reason",
+    "receiver",
+    "result",
+    "retry_ms",
+    "room",
+    "sender",
+    "target",
+    "total",
+    "version",
+];
+
 /// `transfer_message.joined.target_cause` at field-document revision 100,
 /// sorted.
 pub const TRANSFER_TARGET_CAUSE_R100: &[&str] = &["target_unknown", "unannounced"];
@@ -47926,6 +47984,39 @@ pub const TRANSFERS_R1_FAMILIES: &[ValueFamily] = &[
     ValueFamily {
         key: "role",
         values: TRANSFER_ROLE_R100,
+    },
+    ValueFamily {
+        key: "sender_end",
+        values: TRANSFERS_SENDER_END_R1,
+    },
+    ValueFamily {
+        key: "state",
+        values: TRANSFERS_STATE_R1,
+    },
+    ValueFamily {
+        key: "target_cause",
+        values: TRANSFER_TARGET_CAUSE_R100,
+    },
+];
+
+/// The value families the `transfers` document declares at revision 2: revision
+/// 1's, with `role` widened by `key` and `version`.
+pub const TRANSFERS_R2_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "family",
+        values: ADDR_FAMILY_R15,
+    },
+    ValueFamily {
+        key: "given_up_by",
+        values: TRANSFERS_SIDE_R1,
+    },
+    ValueFamily {
+        key: "link",
+        values: LINK_KIND_R7,
+    },
+    ValueFamily {
+        key: "role",
+        values: TRANSFER_ROLE_R101,
     },
     ValueFamily {
         key: "sender_end",
@@ -66956,6 +67047,247 @@ pub const FIELDS_R100_FAMILIES: &[ValueFamily] = &[
     },
 ];
 
+/// The field document's value families at revision 101: revision 100's, with
+/// `role` widened by `key` and `version`.
+pub const FIELDS_R101_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "announced_version",
+        values: ANNOUNCED_VERSION_R43,
+    },
+    ValueFamily {
+        key: "answer",
+        values: TCP_SYN_ANSWER_R78,
+    },
+    ValueFamily {
+        key: "basis",
+        values: BASIS_R45,
+    },
+    ValueFamily {
+        key: "batch_header",
+        values: BATCH_HEADER_R44,
+    },
+    ValueFamily {
+        key: "body",
+        values: BODY_R33,
+    },
+    ValueFamily {
+        key: "carried_state",
+        values: CARRIED_STATE_R12,
+    },
+    ValueFamily {
+        key: "check",
+        values: ZENOH_CHECK_R50,
+    },
+    ValueFamily {
+        key: "chosen_by",
+        values: CHOSEN_BY_R82,
+    },
+    ValueFamily {
+        key: "class",
+        values: TRANSFER_CLASS_R100,
+    },
+    ValueFamily {
+        key: "client",
+        values: DIRECTION_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "completed",
+        values: TLS_COMPLETED_R79,
+    },
+    ValueFamily {
+        key: "control",
+        values: WS_CONTROL_R79,
+    },
+    ValueFamily {
+        key: "counter_reason",
+        values: COUNTER_REASON_R34,
+    },
+    ValueFamily {
+        key: "direction",
+        values: DIRECTION_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "displaced",
+        values: DISPLACED_R69,
+    },
+    ValueFamily {
+        key: "ended_by",
+        values: ENDED_BY_R66,
+    },
+    ValueFamily {
+        key: "ending",
+        values: CHAIN_ENDING_R63,
+    },
+    ValueFamily {
+        key: "eps_basis",
+        values: ZENOH_EPS_BASIS_R50,
+    },
+    ValueFamily {
+        key: "family",
+        values: ADDR_FAMILY_R15,
+    },
+    ValueFamily {
+        key: "fault",
+        values: TRANSFER_FAULT_R100,
+    },
+    ValueFamily {
+        key: "initial_sn_derivation",
+        values: INITIAL_SN_DERIVATION_R70,
+    },
+    ValueFamily {
+        key: "keyexpr_carriage",
+        values: KEYEXPR_CARRIAGE_R65,
+    },
+    ValueFamily {
+        key: "keyexpr_cause",
+        values: UNRESOLVED_CAUSE_R11,
+    },
+    ValueFamily {
+        key: "keyexpr_mapping",
+        values: KEYEXPR_MAPPING_R89,
+    },
+    ValueFamily {
+        key: "keyexpr_source",
+        values: KEYEXPR_SOURCE_R61,
+    },
+    ValueFamily {
+        key: "kind",
+        values: FIELD_VALUE_KIND_R17,
+    },
+    ValueFamily {
+        key: "link",
+        values: LINK_KIND_R7,
+    },
+    ValueFamily {
+        key: "message",
+        values: MESSAGE_R10,
+    },
+    ValueFamily {
+        key: "offset_space",
+        values: ANCHOR_SPACE_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "open_ack",
+        values: SHM_OPEN_EXTENSION_R74,
+    },
+    ValueFamily {
+        key: "open_syn",
+        values: SHM_OPEN_EXTENSION_R74,
+    },
+    ValueFamily {
+        key: "outcome",
+        values: CHAIN_OUTCOME_R14,
+    },
+    ValueFamily {
+        key: "phase",
+        values: SESSION_PHASE_R14,
+    },
+    ValueFamily {
+        key: "place",
+        values: SEGMENT_PLACE_R59,
+    },
+    ValueFamily {
+        key: "priority",
+        values: PRIORITY_R14,
+    },
+    ValueFamily {
+        key: "q_basis",
+        values: ZENOH_BASIS_R46,
+    },
+    ValueFamily {
+        key: "qtype",
+        values: DNS_QTYPE_R80,
+    },
+    ValueFamily {
+        key: "rcode",
+        values: DNS_RCODE_R80,
+    },
+    ValueFamily {
+        key: "reason",
+        values: CHAIN_REASON_R32,
+    },
+    ValueFamily {
+        key: "recognized_by",
+        values: FOREIGN_ZENOH_RECOGNIZED_BY_R73,
+    },
+    ValueFamily {
+        key: "request_kind",
+        values: REQUEST_KIND_R37,
+    },
+    ValueFamily {
+        key: "retransmit",
+        values: TCP_RETRANSMIT_R98,
+    },
+    ValueFamily {
+        key: "role",
+        values: TRANSFER_ROLE_R101,
+    },
+    ValueFamily {
+        key: "selected",
+        values: SELECTED_R13,
+    },
+    ValueFamily {
+        key: "size_verdict",
+        values: SIZE_VERDICT_R55,
+    },
+    ValueFamily {
+        key: "span_of",
+        values: SPAN_OF_R64,
+    },
+    ValueFamily {
+        key: "state",
+        values: PAYLOAD_STATE_R59,
+    },
+    ValueFamily {
+        key: "strength",
+        values: ZENOH_STRENGTH_R43,
+    },
+    ValueFamily {
+        key: "target_cause",
+        values: TRANSFER_TARGET_CAUSE_R100,
+    },
+    ValueFamily {
+        key: "under",
+        values: REFUSED_UNDER_R2,
+    },
+    ValueFamily {
+        key: "unjoined",
+        values: SEGMENT_UNJOINED_R59,
+    },
+    ValueFamily {
+        key: "unjudged_reason",
+        values: UNJUDGED_REASON_R66,
+    },
+    ValueFamily {
+        key: "unopened_reason",
+        values: UNOPENED_REASON_R35,
+    },
+    ValueFamily {
+        key: "unreachable",
+        values: CONTROL_UNREACHABLE_R76,
+    },
+    ValueFamily {
+        key: "verdict",
+        values: SN_VERDICT_R90,
+    },
+    ValueFamily {
+        key: "what",
+        values: CONTROL_MEMBERSHIP_R76,
+    },
+    ValueFamily {
+        key: "witness",
+        values: FOREIGN_ZENOH_WITNESS_R73,
+    },
+    ValueFamily {
+        key: "wrong",
+        values: MISBOUND_R2,
+    },
+    ValueFamily {
+        key: "zenoh",
+        values: ZENOH_VERDICT_R43,
+    },
+];
+
 /// The row-facts document's value families at revision 39: revision 30's,
 /// with `retransmit` drawn from [`TCP_RETRANSMIT_R98`].
 pub const ROW_FACTS_R39_FAMILIES: &[ValueFamily] = &[
@@ -67347,6 +67679,243 @@ pub const ROW_FACTS_R41_FAMILIES: &[ValueFamily] = &[
     ValueFamily {
         key: "role",
         values: TRANSFER_ROLE_R100,
+    },
+    ValueFamily {
+        key: "selected",
+        values: SELECTED_R13,
+    },
+    ValueFamily {
+        key: "size_verdict",
+        values: SIZE_VERDICT_R55,
+    },
+    ValueFamily {
+        key: "span_of",
+        values: SPAN_OF_R64,
+    },
+    ValueFamily {
+        key: "state",
+        values: PAYLOAD_STATE_R59,
+    },
+    ValueFamily {
+        key: "strength",
+        values: ZENOH_STRENGTH_R43,
+    },
+    ValueFamily {
+        key: "target_cause",
+        values: TRANSFER_TARGET_CAUSE_R100,
+    },
+    ValueFamily {
+        key: "under",
+        values: REFUSED_UNDER_R2,
+    },
+    ValueFamily {
+        key: "unjoined",
+        values: SEGMENT_UNJOINED_R59,
+    },
+    ValueFamily {
+        key: "unjudged_reason",
+        values: UNJUDGED_REASON_R66,
+    },
+    ValueFamily {
+        key: "unopened_reason",
+        values: UNOPENED_REASON_R35,
+    },
+    ValueFamily {
+        key: "unreachable",
+        values: CONTROL_UNREACHABLE_R76,
+    },
+    ValueFamily {
+        key: "verdict",
+        values: SN_VERDICT_R90,
+    },
+    ValueFamily {
+        key: "what",
+        values: CONTROL_MEMBERSHIP_R76,
+    },
+    ValueFamily {
+        key: "witness",
+        values: FOREIGN_ZENOH_WITNESS_R73,
+    },
+    ValueFamily {
+        key: "wrong",
+        values: MISBOUND_R2,
+    },
+    ValueFamily {
+        key: "zenoh",
+        values: ZENOH_VERDICT_R43,
+    },
+];
+
+/// The row-facts document's value families at revision 42: revision 41's, with
+/// `role` widened by `key` and `version`.
+pub const ROW_FACTS_R42_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "announced_version",
+        values: ANNOUNCED_VERSION_R43,
+    },
+    ValueFamily {
+        key: "answer",
+        values: TCP_SYN_ANSWER_R78,
+    },
+    ValueFamily {
+        key: "basis",
+        values: BASIS_R45,
+    },
+    ValueFamily {
+        key: "batch_header",
+        values: BATCH_HEADER_R44,
+    },
+    ValueFamily {
+        key: "body",
+        values: BODY_R33,
+    },
+    ValueFamily {
+        key: "carried_state",
+        values: CARRIED_STATE_R12,
+    },
+    ValueFamily {
+        key: "check",
+        values: ZENOH_CHECK_R50,
+    },
+    ValueFamily {
+        key: "chosen_by",
+        values: CHOSEN_BY_R82,
+    },
+    ValueFamily {
+        key: "class",
+        values: TRANSFER_CLASS_R100,
+    },
+    ValueFamily {
+        key: "client",
+        values: DIRECTION_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "completed",
+        values: TLS_COMPLETED_R79,
+    },
+    ValueFamily {
+        key: "control",
+        values: WS_CONTROL_R79,
+    },
+    ValueFamily {
+        key: "counter_reason",
+        values: COUNTER_REASON_R34,
+    },
+    ValueFamily {
+        key: "direction",
+        values: DIRECTION_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "displaced",
+        values: DISPLACED_R69,
+    },
+    ValueFamily {
+        key: "ended_by",
+        values: ENDED_BY_R66,
+    },
+    ValueFamily {
+        key: "ending",
+        values: CHAIN_ENDING_R63,
+    },
+    ValueFamily {
+        key: "eps_basis",
+        values: ZENOH_EPS_BASIS_R50,
+    },
+    ValueFamily {
+        key: "family",
+        values: ADDR_FAMILY_R15,
+    },
+    ValueFamily {
+        key: "fault",
+        values: TRANSFER_FAULT_R100,
+    },
+    ValueFamily {
+        key: "initial_sn_derivation",
+        values: INITIAL_SN_DERIVATION_R70,
+    },
+    ValueFamily {
+        key: "keyexpr_carriage",
+        values: KEYEXPR_CARRIAGE_R65,
+    },
+    ValueFamily {
+        key: "keyexpr_cause",
+        values: UNRESOLVED_CAUSE_R11,
+    },
+    ValueFamily {
+        key: "keyexpr_mapping",
+        values: KEYEXPR_MAPPING_R89,
+    },
+    ValueFamily {
+        key: "keyexpr_source",
+        values: KEYEXPR_SOURCE_R61,
+    },
+    ValueFamily {
+        key: "link",
+        values: LINK_KIND_R7,
+    },
+    ValueFamily {
+        key: "message",
+        values: MESSAGE_R10,
+    },
+    ValueFamily {
+        key: "offset_space",
+        values: ANCHOR_SPACE_FIELDS_R2,
+    },
+    ValueFamily {
+        key: "open_ack",
+        values: SHM_OPEN_EXTENSION_R74,
+    },
+    ValueFamily {
+        key: "open_syn",
+        values: SHM_OPEN_EXTENSION_R74,
+    },
+    ValueFamily {
+        key: "outcome",
+        values: CHAIN_OUTCOME_R14,
+    },
+    ValueFamily {
+        key: "phase",
+        values: SESSION_PHASE_R14,
+    },
+    ValueFamily {
+        key: "place",
+        values: SEGMENT_PLACE_R59,
+    },
+    ValueFamily {
+        key: "priority",
+        values: PRIORITY_R14,
+    },
+    ValueFamily {
+        key: "q_basis",
+        values: ZENOH_BASIS_R46,
+    },
+    ValueFamily {
+        key: "qtype",
+        values: DNS_QTYPE_R80,
+    },
+    ValueFamily {
+        key: "rcode",
+        values: DNS_RCODE_R80,
+    },
+    ValueFamily {
+        key: "reason",
+        values: CHAIN_REASON_R32,
+    },
+    ValueFamily {
+        key: "recognized_by",
+        values: FOREIGN_ZENOH_RECOGNIZED_BY_R73,
+    },
+    ValueFamily {
+        key: "request_kind",
+        values: REQUEST_KIND_R37,
+    },
+    ValueFamily {
+        key: "retransmit",
+        values: TCP_RETRANSMIT_R98,
+    },
+    ValueFamily {
+        key: "role",
+        values: TRANSFER_ROLE_R101,
     },
     ValueFamily {
         key: "selected",
@@ -70161,7 +70730,9 @@ mod tests {
             // To 99 when a row's `first_byte` named the interface its packet
             // was read off.
             // To 100 when a `carried` entry gained `transfer_message`.
-            (FIELDS, 100),
+            // To 101 when a transfer message's `role` gained `key` and
+            // `version`.
+            (FIELDS, 101),
             // R2121 (open-debt item 460) — the summary moved to 2 when it
             // gained `inert_counters`; R2122 (item 238) to 3 when its
             // `framing` group stopped disagreeing with the capture report's.
@@ -70321,7 +70892,8 @@ mod tests {
             // To 18 when the since door wrote `window`, `row_id`,
             // `change_seq` and `gone`.
             (SESSION_TABLE, 18),
-            (TRANSFERS, 1),
+            // To 2 with the field document's 101.
+            (TRANSFERS, 2),
             // The selector's verdict over the field document's rows.
             // To 2 on the same move as fields 27: the word on a `Request`, a
             // `ResponseFinal` and a del row stopped being `unjudged`.
@@ -70416,7 +70988,8 @@ mod tests {
             // To 39 with its 98.
             // To 40 with its 99.
             // To 41 with its 100.
-            (ROW_FACTS, 41),
+            // To 42 with its 101.
+            (ROW_FACTS, 42),
         ] {
             named.push(name);
             assert_eq!(revision(name), Some(expected), "{name}");

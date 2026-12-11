@@ -387,12 +387,12 @@ id = "rem-P3"
 title = "the send place the link's ring: one record of the open batch"
 design = "docs/design/sessions-remainder.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["ltx-R2"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sized-gap2-1211"
 estimate = [2000, 3000]
-after = ["ltx-S5"]
 
 [[step]]
 id = "rem-P4"
@@ -527,6 +527,55 @@ families = ["open-close"]
 cases = ["*"]
 owner = "sessionsback"
 estimate = [900, 1050]
+measured = ["pico-client-coop-nostd=-1069", "pico-api-coop-nostd=-1095"]
+
+[[step]]
+id = "rem-E3"
+title = "a wait told to no link ends where it is made, a socket's ends written where it keeps them"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e4r-1211"
+families = ["read-turn", "links"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [200, 400]
+
+[[step]]
+id = "rem-E4"
+title = "an endpoint's metadata span read in one walk of its pairs"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e4r-1211"
+families = ["text"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [100, 250]
+
+[[step]]
+id = "rem-E5"
+title = "a body both looks inlined made once, an address's room zeroed by one body"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e5-1211"
+families = ["read-turn", "open-close", "links"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [150, 250]
+
+[[step]]
+id = "rem-E6"
+title = "a socket's failure read into the link's fault by one body"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e6-1211"
+families = ["links"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [150, 250]
 
 [[step]]
 id = "rem-U1"
@@ -1158,6 +1207,67 @@ cases = ["*"]
 owner = "sized-gap2-1211"
 
 [[step]]
+id = "ltx-R1"
+title = "the ring's contract on the link driver, its defaults over the slot lend"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "branch"
+branch = "sized-ring-1211"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [0, 0]
+after = ["ltx-S5"]
+
+[[step]]
+id = "ltx-R2"
+title = "the send place over the link's one record, its lender and lease gone"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [1000, 2000]
+after = ["ltx-R1"]
+
+[[step]]
+id = "ltx-R3"
+title = "the cooperative links answer the ring's contract from their ring"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [400, 900]
+after = ["ltx-R2"]
+
+[[step]]
+id = "ltx-R4"
+title = "the lent transport messages written through the ring"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [300, 600]
+after = ["ltx-R3"]
+
+[[step]]
+id = "ltx-R5"
+title = "one thread on one link waits in place, the kept chain behind a feature"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [600, 1000]
+after = ["ltx-R4"]
+
+[[step]]
 id = "ltx-S5r"
 title = "the ring's contract renamed and the slot lend's selector folded"
 design = "docs/design/link-tx-ring.md"
@@ -1166,7 +1276,7 @@ status = "not-started"
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sized-gap2-1211"
-after = ["tokio-T9", "ltx-S5"]
+after = ["tokio-T9", "ltx-R5"]
 
 [[step]]
 id = "tokio-T9"
@@ -1667,14 +1777,15 @@ owner = "size"
 
 [[step]]
 id = "img-S12"
-title = "build policy: opt-level \"s\" on cold crates, both sides measured at it"
+title = "build policy: a level for each image in one table, both sides built at it"
 design = "docs/size/readings/whole-image-2026-12-02.md"
 section = "6"
 status = "branch"
-branch = "sizemisc-1210"
+branch = "s12-level-1211"
 families = []
 cases = ["*"]
-owner = "sizemisc"
+owner = "s12-level"
+measured = ["pico-client-coop-nostd=-9452", "pico-api-coop-nostd=-64572"]
 
 [[step]]
 id = "AX-1"
@@ -1789,12 +1900,25 @@ id = "kx-M1"
 title = "the three relations over one chunk programme and one chunk comparator"
 design = "docs/size/steps/keyexpr-one-pass.md"
 section = "4"
+status = "branch"
+branch = "kxsize-1210"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [300, 900]
+deletes = ["keyexpr_chunk_intersects", "keyexpr_chunk_includes", "keyexpr_chunk_matches", "keyexpr_matches"]
+
+[[step]]
+id = "kx-M2"
+title = "one linear matcher without a chunk bound in place of the walk and the programme"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "4.6"
 status = "not-started"
 families = ["keyexpr"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "kxsize"
-estimate = [900, 1600]
-deletes = ["keyexpr_walk", "keyexpr_chunk_includes", "keyexpr_chunk_matches"]
+after = ["kx-M1"]
+deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
 # ---- documents: every file under docs/size ----
 

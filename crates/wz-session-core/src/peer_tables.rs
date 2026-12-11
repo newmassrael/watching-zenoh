@@ -56,7 +56,7 @@ use crate::query::QueryPeer;
 use crate::query_rows::FinalHolds;
 use crate::reply_stage::{ReplyBounds, ReplyRefusals};
 #[cfg(feature = "peer-row-pools")]
-use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
+use crate::row_pool::{Keyed, RowSpace, SlotSpace};
 use crate::session_tables::Presence;
 use crate::table_view::{SetLent, TableView, TableViewMut};
 use core::mem::MaybeUninit;
@@ -769,21 +769,62 @@ pub struct PeerPoolCounts {
     pub interests: crate::slot_map::ChainCounts,
 }
 
-/// Lend the pools `rows` states from `arena`, in the order [`PeerPoolRows::arena_bytes`] counts
-/// them (the aliases', the declarations' and the interests'), then the directory of where they lie,
-/// which `keys`, the session's key arena, names from then on: what every table of every face
-/// reaches its rows through. Refused, what was lent so far going back with the arena, when the
-/// arena has not the room or a count is past what a pool names. Nothing to lend without
-/// `peer-row-pools`, whose tables keep what the peers write inline.
+/// How the rows of the pool at `place` of a session's directory ([`PeerSlot::index`]) are laid
+/// out: none for a slot the build keeps none of.
+#[cfg(feature = "peer-row-pools")]
+const fn peer_shape(place: usize) -> Option<&'static crate::row_pool::RowShape> {
+    use crate::row_pool::RowKind;
+    match place {
+        0 => Some(KeyKind::SHAPE),
+        1..=3 => Some(DeclarationKind::SHAPE),
+        #[cfg(feature = "alloc")]
+        4 | 5 => Some(RepeatKind::SHAPE),
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+        6 => Some(crate::pubsub::INTEREST_SHAPE),
+        _ => None,
+    }
+}
+
+/// How many pools [`lend_peer_pools`] lends: the places with a shape.
+#[cfg(feature = "peer-row-pools")]
+const PEER_POOLS: usize = {
+    let mut pools = 0;
+    let mut place = 0;
+    while place < PeerSlot::COUNT {
+        if peer_shape(place).is_some() {
+            pools += 1;
+        }
+        place += 1;
+    }
+    pools
+};
+
+#[cfg(feature = "peer-row-pools")]
+impl PeerPoolRows {
+    /// The rows of the pool at `place` of a session's directory.
+    fn rows_at(&self, place: usize) -> usize {
+        match place {
+            0 => self.aliases,
+            6 => self.interests,
+            _ => self.remote_decls,
+        }
+    }
+}
+
+/// Lend the pools `rows` states from `arena`, the bytes [`PeerPoolRows::arena_bytes`] counts: the
+/// directory of where they lie, which `keys`, the session's key arena, names from then on and every
+/// table of every face reaches its rows through; then the pools' heads side by side, all that is
+/// written of the pools here; then their rows (the aliases', the declarations' and the
+/// interests'). Refused, what was lent so far going back with the arena, when the arena has not the
+/// room or a count is past what a pool names. Nothing to lend without `peer-row-pools`, whose
+/// tables keep what the peers write inline.
 #[cfg(feature = "peer-row-pools")]
 pub fn lend_peer_pools(
     arena: &mut Arena,
     keys: KeySpace,
     rows: PeerPoolRows,
 ) -> Result<(), LendRefused> {
-    let decls = rows.remote_decls;
-    // Each pool is lent in the order `PeerPoolRows::arena_bytes` counts it, and the directory holds
-    // each at its slot's place, the places in the slots' order.
+    // The directory holds each pool at its slot's place, the places in the slots' order.
     const {
         assert!(
             PeerSlot::Aliases.index() == 0
@@ -797,48 +838,54 @@ pub fn lend_peer_pools(
             "the directory's places are the slots' order"
         )
     };
-    let aliases = SlotSpace::of(RowPool::<KeyKind>::lent(arena, rows.aliases)?);
-    let subscribers = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    let queryables = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    let tokens = SlotSpace::of(RowPool::<DeclarationKind>::lent(arena, decls)?);
-    #[cfg(feature = "alloc")]
-    let (sub_repeats, queryable_repeats) = (
-        SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?),
-        SlotSpace::of(RowPool::<RepeatKind>::lent(arena, decls)?),
-    );
-    #[cfg(not(feature = "alloc"))]
-    let (sub_repeats, queryable_repeats) = (SlotSpace::NONE, SlotSpace::NONE);
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-    let interests = crate::pubsub::lend_interests(arena, rows.interests)?;
-    #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-    let interests = SlotSpace::NONE;
-    let spaces = PeerSpaces {
-        slots: [
-            aliases,
-            subscribers,
-            queryables,
-            tokens,
-            sub_repeats,
-            queryable_repeats,
-            interests,
-        ],
+    const HEAD: usize = crate::slot_map::CHAIN_HEAD_BYTES;
+    const DIRECTORY: usize = match Arena::span(core::mem::size_of::<PeerSpaces>()) {
+        Some(bytes) => bytes,
+        None => panic!("a directory is a span"),
     };
-    let at = arena
-        .lend_span(Some(core::mem::size_of::<PeerSpaces>()))?
-        .cast::<PeerSpaces>();
+    // The directory and the heads are one span: one check of the arena for both.
+    const SPAN: usize = DIRECTORY + PEER_POOLS * HEAD;
     const {
         assert!(
             core::mem::align_of::<PeerSpaces>() <= crate::bounded::ARENA_ALIGN,
             "the directory asks for more alignment than an arena's spans start on"
         )
     };
-    // SAFETY: the span is the arena's next, aligned to `ARENA_ALIGN` (at least the directory's,
-    // checked above), as long as a directory and lent to nothing before; it lives as long as the
-    // arena's memory, which outlives every key arena and table made from it (`Arena::over`).
-    unsafe {
-        at.as_ptr().write(spaces);
-        keys.keep_peer_rows(at);
+    let at = arena.lend_span(Some(SPAN))?;
+    let spaces = at.cast::<PeerSpaces>();
+    // SAFETY: `DIRECTORY` bytes into the span just lent, `SPAN` long.
+    let mut head = unsafe { at.add(DIRECTORY) };
+    // SAFETY: the directory lies at the span's start; its slots are an array, so its first slot
+    // and the `PeerSlot::COUNT` after it are each one slot further.
+    let mut slot = unsafe { addr_of_mut!((*spaces.as_ptr()).slots).cast::<SlotSpace>() };
+    // One body lends every slot's pool, its shape and rows read as data, and writes it in its
+    // place in the directory, so the open holds one call however many kinds the build keeps and
+    // builds no copy of the directory to move.
+    for place in 0..PeerSlot::COUNT {
+        let space = match peer_shape(place) {
+            None => SlotSpace::NONE,
+            // SAFETY: `head` is the next unlent head of the span above, which holds one for each
+            // of the `PEER_POOLS` places with a shape: `HEAD` bytes, a span's multiple from a
+            // span's start so aligned to `ARENA_ALIGN`, lent to no other pool and alive as long as
+            // the arena's memory. Stepping past it lands at most at the span's end.
+            Some(shape) => unsafe {
+                let space = SlotSpace::lent_at(head, arena, shape, rows.rows_at(place))?;
+                head = head.add(HEAD);
+                space
+            },
+        };
+        // SAFETY: `slot` is the slot at `place` of the directory, which lies at the span's start,
+        // aligned to `ARENA_ALIGN` (at least its own, checked above) and lent to nothing else; a
+        // slot is written once, and nothing reads the directory before `keep_peer_rows` below.
+        // Stepping past the last slot lands at the directory's end.
+        unsafe {
+            slot.write(space);
+            slot = slot.add(1);
+        }
     }
+    // SAFETY: every slot of the directory was written above; it lives as long as the arena's
+    // memory, which outlives every key arena and table made from it (`Arena::over`).
+    unsafe { keys.keep_peer_rows(spaces) };
     Ok(())
 }
 
@@ -1294,6 +1341,86 @@ mod lent_tests {
             rows,
         )
         .expect("the arena is the pools' span");
+    }
+
+    /// What lending the pools writes of their arena is its start, the directory and the pools' heads
+    /// side by side: over marked memory, every byte past them keeps its mark, so on a host that
+    /// gives memory a page at a time the rows no peer has written are no page. Turned red by a head
+    /// that lies before its own pool's rows.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn lending_the_pools_writes_their_heads_side_by_side_alone() {
+        const MARK: u8 = 0xA5;
+        let rows = PeerPoolRows {
+            aliases: 64,
+            remote_decls: 64,
+            interests: 64,
+        };
+        let bytes = rows.arena_bytes().expect("small pools");
+        let memory: &'static mut [Block] =
+            std::vec![Block([MARK; ARENA_ALIGN]); bytes / ARENA_ALIGN].leak();
+        let base = NonNull::from(memory).cast::<u8>();
+        // SAFETY: `bytes` bytes of blocks aligned to `ARENA_ALIGN`, leaked and used by nothing
+        // else.
+        let mut arena = unsafe { Arena::over(base, bytes) };
+        lend_peer_pools(&mut arena, keys(1024), rows).expect("the arena is the pools' span");
+        assert_eq!(arena.high_water(), bytes, "every byte is lent");
+        let written = Arena::span(core::mem::size_of::<PeerSpaces>()).expect("a small directory")
+            + PEER_POOLS * crate::slot_map::CHAIN_HEAD_BYTES;
+        // SAFETY: the bytes lie in the memory above and nothing writes them meanwhile.
+        let marked = |at: usize| unsafe { base.as_ptr().add(at).read() == MARK };
+        assert!((0..written).any(|at| !marked(at)), "CONTROL: a lend writes");
+        assert!(
+            (written..bytes).all(marked),
+            "nothing past the heads is written"
+        );
+    }
+
+    /// Each place of the directory is lent the rows of its own count, a place the build keeps no
+    /// kind of none, and an arena a span short of the plan refuses the lend. Turned red by a place
+    /// read with another place's count, or by a shape the build keeps left out of the plan.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn each_place_is_lent_its_own_count() {
+        let rows = PeerPoolRows {
+            aliases: 3,
+            remote_decls: 5,
+            interests: 7,
+        };
+        let bytes = rows.arena_bytes().expect("small pools");
+        let space = keys(1024);
+        lend_peer_pools(&mut arena(bytes), space, rows).expect("the arena is the pools' span");
+        let counts = peer_pool_counts(space).expect("the pools were lent");
+        let repeats = if cfg!(feature = "alloc") { 5 } else { 0 };
+        let interests = if cfg!(all(
+            feature = "declare-subscriber",
+            feature = "interest-future"
+        )) {
+            7
+        } else {
+            0
+        };
+        assert_eq!(
+            [
+                counts.aliases.rows,
+                counts.subscribers.rows,
+                counts.queryables.rows,
+                counts.tokens.rows,
+                counts.sub_repeats.rows,
+                counts.queryable_repeats.rows,
+                counts.interests.rows,
+            ],
+            [3, 5, 5, 5, repeats, repeats, interests]
+        );
+        assert_eq!(
+            PEER_POOLS,
+            4 + if repeats > 0 { 2 } else { 0 } + usize::from(interests > 0),
+            "every place with a shape has a head"
+        );
+        assert!(
+            lend_peer_pools(&mut arena(bytes - ARENA_ALIGN), keys(1024), rows).is_err(),
+            "an arena a span short of the plan is refused"
+        );
     }
 
     fn lent(rows: PeerRows) -> PeerTables<Lent> {

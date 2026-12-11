@@ -12,9 +12,9 @@
 //! bx builds a tool into a machine's store from a copy that holds the entry's `install_inputs` and
 //! nothing else of the tree, so a file the install reads and the entry does not list is absent
 //! where it runs, and the build fails on the machine that needs the tool. A file of a submodule
-//! is never in that copy: an install that reads one fails wherever bx builds it, whatever the
-//! entry lists. Both happened to `[tools.arm-gnu-toolchain]`, whose script ran the submodule's
-//! installer (2026-12-10, a provisioning run on a build machine).
+//! is in that copy when the entry lists it: bx reads it at the commit of the gitlink. Both were
+//! missed by `[tools.arm-gnu-toolchain]`, whose script ran the submodule's installer and whose
+//! entry did not list it (2026-12-10, a provisioning run on a build machine).
 //!
 //! # The rule
 //!
@@ -27,8 +27,9 @@
 //! not seen. A finding is:
 //!
 //! 1. a file of the tree read and not listed (a directory read stands for every file below it);
-//! 2. a path at or below a submodule's gitlink read;
-//! 3. a listed input the tree does not hold.
+//! 2. a path at or below a submodule's gitlink read and not listed by its own name (what a file of
+//!    a submodule reads is not followed: the tree holds no text of it);
+//! 3. a listed input neither the tree nor a submodule of it holds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
@@ -240,7 +241,7 @@ fn listed(path: &str, inputs: &[String]) -> bool {
 pub fn tool_findings(name: &str, install: &str, inputs: &[String], view: &dyn View) -> Vec<String> {
     let mut out = Vec::new();
     for input in inputs {
-        if !matches!(view.kind(input), Kind::File | Kind::Dir) {
+        if view.kind(input) == Kind::Absent {
             out.push(format!(
                 "[tools.{name}] lists {input}, which the tree does not hold"
             ));
@@ -260,9 +261,11 @@ pub fn tool_findings(name: &str, install: &str, inputs: &[String], view: &dyn Vi
         let files = match view.kind(&path) {
             Kind::Absent => continue,
             Kind::Submodule => {
-                out.push(format!(
-                    "[tools.{name}]: {by} reads {path}, a file of a submodule, which no copy bx builds a tool from holds: keep what the install needs in a file of this repository"
-                ));
+                if !inputs.contains(&path) {
+                    out.push(format!(
+                        "[tools.{name}]: {by} reads {path}, a file of a submodule, which install_inputs does not list"
+                    ));
+                }
                 continue;
             }
             Kind::File => vec![path.clone()],
@@ -452,6 +455,9 @@ pub fn fixture() -> (String, Fixture) {
         "[tools.submodule]\n",
         "install = \"bash scripts/install-sub.sh\"\n",
         "install_inputs = [\"scripts/install-sub.sh\"]\n",
+        "[tools.submodule-listed]\n",
+        "install = \"bash vendor/sub/install.sh {prefix}\"\n",
+        "install_inputs = [\"vendor/sub/install.sh\", \"vendor/sub/pins.json\"]\n",
         "[tools.python]\n",
         "install = \"python3 scripts/lib/fetcher.py --store x\"\n",
         "install_inputs = [\"scripts/lib/fetcher.py\", \"scripts/fetcher.json\"]\n",
@@ -521,7 +527,7 @@ pub fn fixture() -> (String, Fixture) {
 pub const FIXTURE_FINDINGS: [&str; 5] = [
     "[tools.gone] lists scripts/gone.sh, which the tree does not hold",
     "[tools.python]: scripts/lib/fetcher.py reads scripts/lib/helper.py, which install_inputs does not list",
-    "[tools.submodule]: scripts/install-sub.sh reads vendor/sub/install.sh, a file of a submodule, which no copy bx builds a tool from holds: keep what the install needs in a file of this repository",
+    "[tools.submodule]: scripts/install-sub.sh reads vendor/sub/install.sh, a file of a submodule, which install_inputs does not list",
     "[tools.unlisted]: scripts/install-unlisted.sh reads scripts/lib/common.sh, which install_inputs does not list",
     "[tools.unlisted]: scripts/lib/common.sh reads scripts/lib/shim/cargo, which install_inputs does not list",
 ];
@@ -620,7 +626,7 @@ mod tests {
         assert_eq!(got, FIXTURE_FINDINGS);
         assert_eq!(
             report.stdout,
-            "tool-install-inputs-gate: 6 tool(s) installed by a command, 5 finding(s)\n"
+            "tool-install-inputs-gate: 7 tool(s) installed by a command, 5 finding(s)\n"
         );
     }
 
@@ -670,9 +676,25 @@ mod tests {
         assert_eq!(report.code, 1);
         let got: Vec<&str> = report.stderr.lines().map(str::trim_start).collect();
         assert_eq!(got, FIXTURE_FINDINGS);
-        assert_eq!(
-            report.stdout,
-            "tool-install-inputs-gate: 6 tool(s) installed by a command, 5 finding(s)\n"
-        );
+        // The tables of another platform add no tool: the count is the short form's.
+        assert_eq!(report.stdout, run(&decl, &tree).stdout);
+    }
+
+    /// A file of a submodule is read by its own name: a directory above it lists no file bx reads.
+    #[test]
+    fn tool_install_inputs_gate_takes_a_submodule_file_only_as_listed() {
+        let (_, tree) = fixture();
+        let found = |inputs: &[&str]| {
+            let inputs: Vec<String> = inputs.iter().map(|i| i.to_string()).collect();
+            tool_findings("t", "bash vendor/sub/install.sh {prefix}", &inputs, &tree)
+        };
+        assert_eq!(found(&["vendor/sub/install.sh"]), Vec::<String>::new());
+        for inputs in [&["vendor/sub"][..], &["vendor/sub/other.sh"][..], &[][..]] {
+            assert_eq!(
+                found(inputs),
+                ["[tools.t]: its install command reads vendor/sub/install.sh, a file of a submodule, which install_inputs does not list"],
+                "{inputs:?}"
+            );
+        }
     }
 }

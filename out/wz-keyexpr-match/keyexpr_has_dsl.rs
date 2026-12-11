@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 473894f67fb739cd03420443d3dc7c445f1759d433ac085bd61ffbe335846e9a
+// source-hash: 88589b5f0058c5b3c3b1a0a83a3de5b4de06bb0502305304636517b9d77301fe
 // source: keyexpr_has_dsl.scxml
 // SCE-MAP: keyexpr_has_dsl.scxml:10 :: _forge_body
 
@@ -14,13 +14,12 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x473894f67fb739cd;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x88589b5f0058c5b3;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_has_dsl(k: &[u8], s: u32, e: u32) -> bool {
-    if e > k.len() as u32 {
+    if e as usize > k.len() {
         return false;
     }
     let mut i: u32 = s;

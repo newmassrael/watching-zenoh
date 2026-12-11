@@ -68,8 +68,12 @@ impl Class {
     #[cfg(feature = "alloc")]
     pub(crate) const fn plays(self, role: Role) -> bool {
         match role {
-            Role::Id | Role::Sender | Role::Receiver => true,
-            Role::Target | Role::Total => matches!(self, Self::Offer | Self::Piece),
+            // What says which transfer a message is of, and of which version of the protocol, may
+            // stand in every message.
+            Role::Id | Role::Sender | Role::Receiver | Role::Target | Role::Key | Role::Version => {
+                true
+            }
+            Role::Total => matches!(self, Self::Offer | Self::Piece),
             Role::PieceBytes | Role::LeaseMs => matches!(self, Self::Offer | Self::Answer),
             Role::Result => matches!(self, Self::Answer | Self::EndAnswer | Self::AbortAnswer),
             Role::Room | Role::RetryMs => matches!(self, Self::Answer),
@@ -119,11 +123,16 @@ pub enum Role {
     Last,
     /// How many bytes of the message follow the header.
     ChunkBytes,
+    /// Which instance of the message it is, by its key: the transfers of one message under two
+    /// keys are two.
+    Key,
+    /// The version of the protocol the message is written in.
+    Version,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Id,
         Self::Sender,
         Self::Receiver,
@@ -141,6 +150,8 @@ impl Role {
         Self::Offset,
         Self::Last,
         Self::ChunkBytes,
+        Self::Key,
+        Self::Version,
     ];
 
     /// What a description calls it.
@@ -163,6 +174,8 @@ impl Role {
             Self::Offset => "offset",
             Self::Last => "last",
             Self::ChunkBytes => "chunk_bytes",
+            Self::Key => "key",
+            Self::Version => "version",
         }
     }
 }
@@ -240,6 +253,12 @@ pub struct TransferPlan<'t> {
     pub broken: Option<u64>,
     /// The reason of an abort for a transfer silent for longer than it may.
     pub lease: Option<u64>,
+    /// The reason of an abort for a message written in another version of the protocol.
+    pub other_version: Option<u64>,
+    /// The reason of an abort for a transfer whose other side no link reaches any more.
+    pub gone: Option<u64>,
+    /// The version of the protocol this node writes and reads; `None` when no message states one.
+    pub version: Option<u64>,
     /// The largest message the protocol moves.
     pub total_max: u64,
 }
@@ -249,5 +268,12 @@ impl<'t> TransferPlan<'t> {
     #[inline]
     pub const fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
         self.classes[class as usize].as_ref()
+    }
+
+    /// Whether every message of the protocol states `role`, so that two transfers that differ in
+    /// it are told apart by each of their messages.
+    pub fn tells_apart(&self, role: Role) -> bool {
+        let mut rows = self.classes.iter().flatten().peekable();
+        rows.peek().is_some() && rows.all(|row| role_cell(row.roles, role).is_some())
     }
 }

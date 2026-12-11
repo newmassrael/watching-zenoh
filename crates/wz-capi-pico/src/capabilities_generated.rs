@@ -136,6 +136,7 @@ capabilities! {
     131 "memory-provider"
     132 "key-wire-forms"
     133 "keyexpr-declare-on-use"
+    134 "transfer-endpoint"
 }
 
 retired_capabilities! {

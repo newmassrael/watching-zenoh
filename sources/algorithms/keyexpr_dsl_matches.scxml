@@ -25,13 +25,14 @@
        name="keyexpr_dsl_matches"
        version="1.0">
   <sce:signature>
-    <sce:param name="p" type="bytes"/>
+    <sce:param name="p" type="bytes[key_text=4294967295]"/>
     <sce:param name="ps" type="uint32"/>
     <sce:param name="pe" type="uint32"/>
-    <sce:param name="t" type="bytes"/>
+    <sce:param name="t" type="bytes[key_text=4294967295]"/>
     <sce:param name="ts" type="uint32"/>
     <sce:param name="te" type="uint32"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="pe &gt; len(p)">
@@ -51,14 +52,14 @@
     <!-- seg: where the current sub-part of the pattern begins. -->
     <sce:var name="seg" type="uint32" init="ps"/>
     <sce:var name="first" type="bool" init="true"/>
-    <sce:while cond="seg &lt;= pe">
+    <sce:while cond="seg &lt;= pe" max-iter="key_text=4294967295">
       <!-- q: where the sub-part ends, at the next `$*` or at pe; last: no `$*`
            follows it. -->
       <sce:var name="q" type="uint32" init="seg"/>
       <sce:var name="last" type="bool" init="true"/>
       <!-- after: where the next sub-part begins, past the `$*` at q. -->
       <sce:var name="after" type="uint32" init="pe"/>
-      <sce:while cond="last &amp;&amp; q &lt; pe">
+      <sce:while cond="last &amp;&amp; q &lt; pe" max-iter="key_text=4294967295">
         <sce:var name="star" type="bool" init="false"/>
         <sce:if cond="p[q] === 36">
           <sce:var name="q1" type="uint32" init="q + 1"/>
@@ -80,7 +81,7 @@
         <!-- The leading sub-part is a prefix of the target chunk. -->
         <sce:var name="lk" type="uint32" init="seg"/>
         <sce:var name="lx" type="uint32" init="r"/>
-        <sce:while cond="lk &lt; q">
+        <sce:while cond="lk &lt; q" max-iter="key_text=4294967295">
           <sce:if cond="lx &gt;= te">
             <sce:return expr="false"/>
           </sce:if>
@@ -103,11 +104,11 @@
               <sce:return expr="true"/>
             </sce:if>
             <sce:var name="ts_" type="uint32" init="r"/>
-            <sce:while cond="ts_ &lt; te">
+            <sce:while cond="ts_ &lt; te" max-iter="key_text=4294967295">
               <sce:var name="tk" type="uint32" init="seg"/>
               <sce:var name="tx" type="uint32" init="ts_"/>
               <sce:var name="tsame" type="bool" init="true"/>
-              <sce:while cond="tsame &amp;&amp; tk &lt; q">
+              <sce:while cond="tsame &amp;&amp; tk &lt; q" max-iter="key_text=4294967295">
                 <sce:if cond="tx &gt;= te">
                   <sce:assign target="tsame" expr="false"/>
                   <sce:else>
@@ -133,11 +134,11 @@
               <sce:if cond="seg &lt; q">
                 <sce:var name="mfound" type="bool" init="false"/>
                 <sce:var name="ms" type="uint32" init="r"/>
-                <sce:while cond="!mfound &amp;&amp; ms &lt; te">
+                <sce:while cond="!mfound &amp;&amp; ms &lt; te" max-iter="key_text=4294967295">
                   <sce:var name="mk" type="uint32" init="seg"/>
                   <sce:var name="mx" type="uint32" init="ms"/>
                   <sce:var name="msame" type="bool" init="true"/>
-                  <sce:while cond="msame &amp;&amp; mk &lt; q">
+                  <sce:while cond="msame &amp;&amp; mk &lt; q" max-iter="key_text=4294967295">
                     <sce:if cond="mx &gt;= te">
                       <sce:assign target="msame" expr="false"/>
                       <sce:else>

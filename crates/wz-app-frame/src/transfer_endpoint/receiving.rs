@@ -18,6 +18,8 @@ pub(super) const REPLIES: usize = 8;
 pub(super) struct Reply {
     pub(super) class: Class,
     pub(super) id: u64,
+    pub(super) target: u64,
+    pub(super) key: u64,
     pub(super) sender: u64,
     pub(super) receiver: u64,
     pub(super) node: Option<Node>,
@@ -34,6 +36,8 @@ impl Reply {
     pub(super) const NONE: Self = Self {
         class: Class::Abort,
         id: 0,
+        target: 0,
+        key: 0,
         sender: 0,
         receiver: 0,
         node: None,
@@ -60,16 +64,22 @@ pub enum Failure {
     Lease,
     /// The program gave it up.
     Cancelled,
+    /// A piece of it was written in another version of the protocol.
+    Version,
+    /// No link reaches its sender any more.
+    Gone,
 }
 
 impl Failure {
     /// Every failure.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Broken,
         Self::Incomplete,
         Self::Aborted,
         Self::Lease,
         Self::Cancelled,
+        Self::Version,
+        Self::Gone,
     ];
 
     /// The word a machine reads for it.
@@ -80,6 +90,8 @@ impl Failure {
             Self::Aborted => "aborted",
             Self::Lease => "lease",
             Self::Cancelled => "cancelled",
+            Self::Version => "version",
+            Self::Gone => "gone",
         }
     }
 }
@@ -133,6 +145,7 @@ impl PlaceSlot {
                     id: 0,
                     sender: None,
                     target: None,
+                    key: None,
                     total: None,
                 },
                 node: None,
@@ -169,14 +182,41 @@ impl PlaceSlot {
         self.due
     }
 
-    /// Whether it names the transfer `id` of `sender`.
-    fn names(&self, id: u64, sender: Option<u64>) -> bool {
+    /// Whether it names the transfer `called`.
+    fn names(&self, called: &Called) -> bool {
         let offer = &self.terms.offer;
-        let same = match (offer.sender, sender) {
+        // A number one side does not state tells nothing apart.
+        let same = |one: Option<u64>, other: Option<u64>| match (one, other) {
             (Some(one), Some(other)) => one == other,
             _ => true,
         };
-        self.state() != ReceivingState::Free && !self.renamed && offer.id == id && same
+        self.state() != ReceivingState::Free
+            && !self.renamed
+            && offer.id == called.id
+            && same(offer.sender, called.sender)
+            && same(offer.target, called.target)
+            && same(offer.key, called.key)
+    }
+}
+
+/// Which transfer a message is of: the numbers it states of those that tell transfers apart.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Called {
+    /// Its id; 0 for a protocol that states none.
+    pub(super) id: u64,
+    pub(super) sender: Option<u64>,
+    pub(super) target: Option<u64>,
+    pub(super) key: Option<u64>,
+}
+
+impl Called {
+    fn of(message: &Message<'_, '_>) -> Self {
+        Self {
+            id: message.role(Role::Id).unwrap_or(0),
+            sender: message.role(Role::Sender),
+            target: message.role(Role::Target),
+            key: message.role(Role::Key),
+        }
     }
 }
 
@@ -186,6 +226,7 @@ fn offer_of(message: &Message<'_, '_>) -> Offer {
         id: message.role(Role::Id).unwrap_or(0),
         sender: message.role(Role::Sender),
         target: message.role(Role::Target),
+        key: message.role(Role::Key),
         total: message.role(Role::Total),
     }
 }
@@ -212,6 +253,9 @@ impl Endpoint<'_, '_> {
         let reply = self.replies[0]?;
         let given = [
             (Role::Id, reply.id),
+            (Role::Target, reply.target),
+            (Role::Key, reply.key),
+            (Role::Version, self.plan.version.unwrap_or(0)),
             (Role::Sender, reply.sender),
             (Role::Receiver, reply.receiver),
             (Role::PieceBytes, reply.piece_bytes),
@@ -235,6 +279,8 @@ impl Endpoint<'_, '_> {
         Reply {
             class,
             id: place.terms.offer.id,
+            target: place.terms.offer.target.unwrap_or(0),
+            key: place.terms.offer.key.unwrap_or(0),
             sender: place.terms.offer.sender.unwrap_or(0),
             receiver: self.options.me,
             node: place.terms.node,
@@ -252,6 +298,8 @@ impl Endpoint<'_, '_> {
         Reply {
             class,
             id: message.role(Role::Id).unwrap_or(0),
+            target: message.role(Role::Target).unwrap_or(0),
+            key: message.role(Role::Key).unwrap_or(0),
             sender: message.role(Role::Sender).unwrap_or(0),
             receiver: self.options.me,
             node: from,
@@ -269,9 +317,8 @@ impl Endpoint<'_, '_> {
 
     /// The place that names the transfer `message` is of.
     fn place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
-        let id = message.role(Role::Id).unwrap_or(0);
-        let sender = message.role(Role::Sender);
-        let names = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(|p| p.names(id, sender));
+        let called = Called::of(message);
+        let names = |slot: &Option<PlaceSlot>| slot.as_ref().is_some_and(|p| p.names(&called));
         self.places.iter().position(names)
     }
 
@@ -612,6 +659,52 @@ impl Endpoint<'_, '_> {
         );
     }
 
+    /// A message for this node written in another version of the protocol: an offer is refused and
+    /// a piece gives its transfer up; any other is passed over.
+    pub(super) fn other_version(
+        &mut self,
+        message: &Message<'_, '_>,
+        from: Option<Node>,
+        now_ms: u64,
+    ) {
+        let reason = self.plan.other_version.or(self.plan.broken).unwrap_or(0);
+        match message.class {
+            Class::Offer => {
+                if let Some(result) = self.plan.refused.or(self.plan.busy) {
+                    let reply = self.reply_to(message, from, Class::Answer);
+                    self.reply(Reply { result, ..reply });
+                }
+            }
+            Class::Piece => {
+                if let Some(at) = self.place_of(message) {
+                    let event = ReceivingEvent::PieceWrong;
+                    self.fail(at, event, Failure::Version, reason, now_ms);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// No link reaches `node` any more: every transfer received from it fails at once. `false` when
+    /// none was being received from it.
+    pub(super) fn senders_gone(&mut self, node: Node, now_ms: u64) -> bool {
+        let reason = self.plan.gone.unwrap_or(0);
+        let mut any = false;
+        for at in 0..self.places.len() {
+            let from_it = self.places[at].as_ref().is_some_and(|place| {
+                place.terms.node == Some(node) && place.state() == ReceivingState::Receiving
+            });
+            if from_it {
+                // Its sender may hear the abort again once a link reaches it, and nothing waits on
+                // that.
+                let event = ReceivingEvent::ReceiverCancelled;
+                self.fail(at, event, Failure::Gone, reason, now_ms);
+                any = true;
+            }
+        }
+        any
+    }
+
     /// What the place at `at` waits for is over, or not.
     pub(super) fn place_due(&mut self, at: usize, now_ms: u64) {
         let Some(place) = &self.places[at] else {
@@ -693,8 +786,14 @@ impl Endpoint<'_, '_> {
         reason: u64,
         now_ms: u64,
     ) -> bool {
+        let called = Called {
+            id,
+            sender,
+            target: None,
+            key: None,
+        };
         let is = |slot: &Option<PlaceSlot>| {
-            let of = |p: &PlaceSlot| p.names(id, sender) && p.state() == ReceivingState::Receiving;
+            let of = |p: &PlaceSlot| p.names(&called) && p.state() == ReceivingState::Receiving;
             slot.as_ref().is_some_and(of)
         };
         let Some(at) = self.places.iter().position(is) else {

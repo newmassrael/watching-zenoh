@@ -2045,6 +2045,30 @@ fn a_client_reads_its_one_face_through_a_table_of_one_row() {
     });
 }
 
+/// A client's read gives the buffer its wait was gathered in back to the reader's room as the wait
+/// ends, its one link told nothing of it, so each read waits on the link in its turn. Turned red by
+/// a client's wait whose buffer is carried past it and dropped (`Session::pump_wait`): the next
+/// read finds none to gather in.
+#[cfg(not(any(feature = "listen", feature = "group")))]
+#[test]
+fn each_of_a_clients_reads_waits_on_its_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        for read in 1..=3 {
+            let before = engine.takes.polls.load(Ordering::SeqCst);
+            assert!(SessionDrive::read(&*engine, false).is_ok());
+            assert_eq!(
+                engine.takes.polls.load(Ordering::SeqCst) - before,
+                1,
+                "read {read} waits once on the link"
+            );
+        }
+    });
+}
+
 /// The faces' table lies where the build's bound puts it: inline in the engine's place where the
 /// session has no place past the dial role's (neither `listen` nor `group`), its one row the
 /// dial role's, so a reach of that row is a constant offset of the engine; lent from the session's

@@ -450,8 +450,8 @@ LANE_PACKAGES: dict[str, list[str]] = {
 # lanes below run it by another way.
 LANE_TOOLS: dict[str, list[str]] = {
     # C0det: it runs the trace checker's selftest twice, which judges the recorded traces with TLC
-    # on the pinned Java runtime (`scripts/lib/api_trace_check.py`, `[tools.tlc]` of bx.toml).
-    "C0det": ["jre", "tlc"],
+    # on the pinned JDK (`scripts/lib/api_trace_check.py`, `[tools.tlc]` of bx.toml).
+    "C0det": ["jdk", "tlc"],
     # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
     # resolves (`scripts/lib/verify_plan.py`), which `scripts/verify.sh` provisions for them.
     "Vcov": [KCONFIG_TOOL],

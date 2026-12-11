@@ -20,7 +20,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xc29122764d7317cd;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn judge_second_link(held_dialled: bool, new_dialled: bool, local_high: u64, local_low: u64, remote_high: u64, remote_low: u64) -> second_link::SecondLink {
     if held_dialled == new_dialled {
         return second_link::SecondLink::Refuse;

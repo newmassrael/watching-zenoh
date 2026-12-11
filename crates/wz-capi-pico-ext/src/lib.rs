@@ -6,7 +6,7 @@
 //! The doors of the additional features of the pico C ABI (`zext_e2e_*`,
 //! `zext_instance_keyer_*`, `zext_replay_*`,
 //! `zext_message_catalog_*`, `zext_message_payload_*`, `zext_transfer_receiver_*`,
-//! `zext_transfer_sender_*` and `zext_additional_interface`) as a library of their own, which runs over the core library
+//! `zext_transfer_sender_*`, `zext_transfer_endpoint_*` and `zext_additional_interface`) as a library of their own, which runs over the core library
 //! (`wz-capi-pico` built with `--cfg wz_additional_apart`) and reaches it through C only.
 //!
 //! Nothing here is written for this library. The doors are the core crate's own files, compiled
@@ -86,6 +86,8 @@ pub use core_view::pubsub;
 pub use core_view::stream_supervision;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
+#[cfg(all(feature = "transfer-endpoint", not(feature = "replay-cache")))]
+pub use core_view::zid;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(feature = "replay-cache")]
 pub use core_view::{decl_watch, get, get_end, query, zid};
@@ -97,7 +99,8 @@ pub use core_view::{decl_watch, get, get_end, query, zid};
     feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/additional.rs"]
 pub mod additional;
@@ -105,7 +108,8 @@ pub mod additional;
     feature = "e2e-sender",
     feature = "e2e-receiver",
     feature = "instance-key",
-    feature = "message-payload"
+    feature = "message-payload",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/e2e.rs"]
 mod e2e;
@@ -140,7 +144,8 @@ pub mod proto_file;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "message-payload"
+    feature = "message-payload",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/refusal_slot.rs"]
 mod refusal_slot;
@@ -155,6 +160,7 @@ pub mod replay_subscriber;
     feature = "instance-key",
     feature = "message-catalog",
     feature = "replay-cache",
+    feature = "transfer-endpoint",
     feature = "transfer-sender"
 ))]
 #[path = "../../wz-capi-pico/src/sized.rs"]
@@ -164,7 +170,8 @@ mod sized;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-payload",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/sized_in.rs"]
 mod sized_in;
@@ -173,7 +180,8 @@ mod sized_in;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-payload",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/sized_options.rs"]
 mod sized_options;
@@ -186,10 +194,14 @@ mod sized_options;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-payload",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/option_defaults.rs"]
 mod option_defaults;
+#[cfg(feature = "transfer-endpoint")]
+#[path = "../../wz-capi-pico/src/transfer_endpoint.rs"]
+pub mod transfer_endpoint;
 #[cfg(feature = "transfer-receiver")]
 #[path = "../../wz-capi-pico/src/transfer_receiver.rs"]
 pub mod transfer_receiver;

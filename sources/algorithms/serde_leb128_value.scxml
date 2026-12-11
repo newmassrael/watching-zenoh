@@ -30,7 +30,7 @@
     <sce:var name="value" type="uint64" init="0"/>
     <sce:var name="length" type="uint32" init="0"/>
     <sce:var name="i" type="uint32" init="0"/>
-    <sce:while cond="length === 0 &amp;&amp; i &lt; len(bytes)">
+    <sce:while cond="length === 0 &amp;&amp; i &lt; len(bytes)" max-iter="10">
       <sce:var name="b" type="uint8" init="bytes[i]"/>
       <sce:if cond="i === 9">
         <sce:require cond="b &lt; 2"/>

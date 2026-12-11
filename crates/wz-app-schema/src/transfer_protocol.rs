@@ -54,7 +54,8 @@
 //!   `roles` gives numbers of the message their meaning ([`Role`]); the rest are left alone.
 //! * A protocol has exactly one `piece` class, its layout a `record`: the chunk follows the header.
 //!   With no other class it is a message cut into pieces that say everything themselves. A
-//!   protocol whose messages state no `id` moves one transfer at a time.
+//!   protocol whose messages state no `id` moves one transfer at a time of each message its
+//!   messages tell apart (`target` below).
 //! * `pieces.size` is needed when a piece says its `index` and not its `offset`: the bytes of every
 //!   piece but the last, a number, or `"first"`, as many as the transfer's first piece has.
 //!   `pieces.order` is `"any"`, the default, or `"strict"`: a piece out of its turn ends the transfer.
@@ -66,7 +67,17 @@
 //!   `broken` is why an endpoint gives up a message that cannot become whole, and `lease` one that
 //!   was silent for longer than it may.
 //! * `target` says whose name the `target` role's number is: the table of keys called `keys`, which
-//!   the whole message is read under once it is joined.
+//!   the whole message is read under once it is joined. The `key` role says which instance of that
+//!   message a transfer moves: transfers of one target under two keys are two transfers, and a
+//!   protocol whose messages state no `id` tells them apart by these two where every message
+//!   states them.
+//! * `version` is the number the `version` role holds in every message this protocol writes, and
+//!   required where a message states one. A message of another version is no message of this
+//!   one's: an offer is refused, a piece gives its transfer up (the reason `version`, else
+//!   `broken`), and any other is passed over. `gone` is the reason a transfer is given up for when
+//!   no link reaches its other side any more.
+//! * `total_max` is the largest message moved: [`MAX_TOTAL_BYTES`] (64 MiB) where it is
+//!   left out.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -102,6 +113,12 @@ pub const BROKEN: &str = "broken";
 
 /// The reason of an abort for a transfer silent for longer than it may.
 pub const LEASE: &str = "lease";
+
+/// The reason of an abort for a message written in another version of the protocol.
+pub const VERSION: &str = "version";
+
+/// The reason of an abort for a transfer whose other side no link reaches any more.
+pub const GONE: &str = "gone";
 
 /// One class of a channel's messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +203,7 @@ pub struct TransferProtocol {
     results: Named,
     reasons: Named,
     target_keys: Option<String>,
+    version: Option<u64>,
     total_max: u64,
 }
 
@@ -223,6 +241,7 @@ impl TransferProtocol {
                 "results",
                 "reasons",
                 "target",
+                "version",
                 "total_max",
             ],
         )?;
@@ -245,8 +264,12 @@ impl TransferProtocol {
         }
         let reasons = read_named(body, "reasons", &path)?;
         let target_keys = read_target(body, &path, &rows)?;
+        let version = read_version(body, &path, &rows)?;
         let max_at = path.key("total_max");
-        let total_max = max_at.read_uint(path.required(body, "total_max")?)?;
+        let total_max = match optional(body, "total_max") {
+            Some(value) => max_at.read_uint(value)?,
+            None => MAX_TOTAL_BYTES,
+        };
         if total_max == 0 || total_max > MAX_TOTAL_BYTES {
             return Err(max_at.refuse(sentence![
                 "`total_max` is 1 to ",
@@ -265,6 +288,7 @@ impl TransferProtocol {
             results,
             reasons,
             target_keys,
+            version,
             total_max,
         })
     }
@@ -323,6 +347,9 @@ impl TransferProtocol {
             refused: self.results.iter().map(|(_, value)| *value).find(refuses),
             broken: value_called(&self.reasons, BROKEN),
             lease: value_called(&self.reasons, LEASE),
+            other_version: value_called(&self.reasons, VERSION),
+            gone: value_called(&self.reasons, GONE),
+            version: self.version,
             total_max: self.total_max,
         }
     }
@@ -358,6 +385,12 @@ impl TransferProtocol {
     /// The table of keys a target's number is read by.
     pub fn target_keys(&self) -> Option<&str> {
         self.target_keys.as_deref()
+    }
+
+    /// The version of the protocol its messages are written in; `None` when none states one.
+    #[inline]
+    pub fn version(&self) -> Option<u64> {
+        self.version
     }
 
     /// The largest message this protocol moves.
@@ -770,6 +803,35 @@ fn read_target(
             let entries = at.object(value)?;
             at.check_keys(entries, &["keys"])?;
             read_name(&at.key("keys"), at.required(entries, "keys")?).map(Some)
+        }
+    }
+}
+
+fn read_version(
+    body: &Entries,
+    path: &Pointer<'_>,
+    rows: &Rows<'_>,
+) -> Result<Option<u64>, DocError> {
+    let at = path.key("version");
+    match (rows.states(Role::Version), optional(body, "version")) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(at.refuse("no message of this protocol states a `version`")),
+        (true, None) => Err(path.refuse(
+            "a message states a `version`, so `version` is the number this protocol's messages \
+             hold there",
+        )),
+        (true, Some(value)) => {
+            let version = at.read_uint(value)?;
+            let narrowest = rows.all().filter_map(|(_, row)| row.cell(Role::Version));
+            match narrowest.map(|cell| cell.max_value()).min() {
+                Some(most) if version > most => Err(at.refuse(sentence![
+                    "a message holds a `version` of at most ",
+                    most,
+                    ", never ",
+                    version
+                ])),
+                _ => Ok(Some(version)),
+            }
         }
     }
 }

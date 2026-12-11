@@ -10666,6 +10666,403 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5326": {
+      "decision_summary": "Two test forms of the session core build again.",
+      "changes_bullets": [
+        "fix(session-core): Build the fixed-buffer frame writer for its tests.",
+        "fix(session-core): Let a test form leave the walk-ending results unmade."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5327": {
+      "decision_summary": "The release builds of one face and one thread compile again.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe the one face nothing where each change is told."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5328": {
+      "decision_summary": "The release builds of one face and one thread compile again, and their tests build.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe the one face nothing where each change is told.",
+        "fix(capi-coop): Write no owed declarations where none are kept."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5329": {
+      "decision_summary": "A wait told to no link ends where it is made, and an endpoint's metadata is read in one walk.",
+      "changes_bullets": [
+        "docs(size): Record a wait told to no link and the reading of E2.",
+        "refactor(capi-coop): End a wait where it is made when no link is told.",
+        "docs(size): Keep E2's readings to the cases the ledger names.",
+        "docs(size): Take an endpoint's metadata read in one walk as a step.",
+        "refactor(runtime-coop): Read an endpoint's metadata in one walk."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5330": {
+      "decision_summary": "An opcount run is judged by whether its count overran its time, not by late operations it caught up.",
+      "changes_bullets": [
+        "fix(bench): Judge an opcount run by its overrun, not its late operations."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5331": {
+      "decision_summary": "Two bodies both looks and both reads inlined are made once, and an address is written over a zeroed room.",
+      "changes_bullets": [
+        "docs(size): Name the branch and family E3 and E4 land from.",
+        "docs(size): Make once the bodies both looks and both reads inline.",
+        "refactor(engine): Make once the bodies both looks and both reads inline."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5332": {
+      "decision_summary": "A program drives a transfer endpoint through its own zext doors, with no session.",
+      "changes_bullets": [
+        "feat(capi-pico): Add the transfer endpoint doors."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5333": {
+      "decision_summary": "A get on the one-lock form writes its request after its take, and two host-socket tests move to the simulated world.",
+      "changes_bullets": [
+        "fix(coop): Write a get's request after its take in the one-lock form.",
+        "test(capi-coop): Read a program's locator to the longest kind's bound.",
+        "test(capi-coop): Try a waiting get's lock without a second thread.",
+        "test(capi-coop): Wrap the note of the waiting get's test.",
+        "test(capi-coop): Run the link sets and filter scopes in the world.",
+        "test(capi-coop): Name the sets' session where a build keeps sets."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5334": {
+      "decision_summary": "Which level, size or speed, each library image is built at reads from one table.",
+      "changes_bullets": [
+        "build(capi): Define the C library's size level as a profile.",
+        "feat(size): Choose each image's level in one table.",
+        "refactor(size): Build each case and reference at its image's level.",
+        "docs(size): Record img-S12's reading and the table of levels.",
+        "feat(perf): Build arm W at a level a run names."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5335": {
+      "decision_summary": "A socket's failure is read into its fault by one body per socket type.",
+      "changes_bullets": [
+        "docs(size): Read a socket's failure into its fault by one body.",
+        "refactor(runtime-coop): Read a socket's failure into its fault once."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5336": {
+      "decision_summary": "A generated package starts from upstream's lock overlaid with the repository's, so its tokio resolves.",
+      "changes_bullets": [
+        "fix(z8): Start the examples' lock from the repository's own."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5337": {
+      "decision_summary": "The transfer endpoint form also builds the refusal slot module it now uses.",
+      "changes_bullets": [
+        "fix(capi-pico): Build the refusal slot for the transfer endpoint."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5338": {
+      "decision_summary": "Every perf board is read after each landing, and a run brings its whole directory back.",
+      "changes_bullets": [
+        "feat(perf): Read main's performance after each landing, by board."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5339": {
+      "decision_summary": "The SCE pin moves to 3924 and out/ is regenerated at that pin, with the keyexpr match it brings.",
+      "changes_bullets": [
+        "test(keyexpr-match): Hold the relation's match code to the glob walk.",
+        "feat(keyexpr-match): Relate keys by one programme and one chunk step.",
+        "test(keyexpr-match): Draw the switches of the generated pairs.",
+        "test(keyexpr-match): Time each relation of the matcher.",
+        "build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).",
+        "build(sce): Regenerate at the moved pin, loops and inputs bounded.",
+        "chore(deploy): Drop the inline rule's wait, which the new pin ends.",
+        "fix(session-core): Remember a heap node's resets in small tables.",
+        "fix(scripts): Build the generator alone, not SCE's workspace.",
+        "build(sce): Move the SCE pin to be19906af40f.",
+        "fix(session-core): Take a heap node's reset without a panic site.",
+        "fix(formal): Take TLC and its JDK from SCE's own installer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5340": {
+      "decision_summary": "The code generators are built once and kept, so a regeneration that moves nothing costs seconds.",
+      "changes_bullets": [
+        "test(keyexpr-match): Hold the relation's match code to the glob walk.",
+        "feat(keyexpr-match): Relate keys by one programme and one chunk step.",
+        "test(keyexpr-match): Draw the switches of the generated pairs.",
+        "test(keyexpr-match): Time each relation of the matcher.",
+        "build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).",
+        "build(sce): Regenerate at the moved pin, loops and inputs bounded.",
+        "chore(deploy): Drop the inline rule's wait, which the new pin ends.",
+        "fix(session-core): Remember a heap node's resets in small tables.",
+        "fix(scripts): Build the generator alone, not SCE's workspace.",
+        "build(sce): Move the SCE pin to be19906af40f.",
+        "fix(session-core): Take a heap node's reset without a panic site.",
+        "fix(formal): Take TLC and its JDK from SCE's own installer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5341": {
+      "decision_summary": "An op profile can also print each function with what it calls.",
+      "changes_bullets": [
+        "feat(bench): List an opprofile run's top functions inclusive on request."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5342": {
+      "decision_summary": "A ring place is named by one trait the faces share, as the first step of the ring place design.",
+      "changes_bullets": [
+        "feat(session-core): Give the link driver the ring's contract."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5343": {
+      "decision_summary": "A peer's pools are lent in one span and written in place, so a session lends no stack copy.",
+      "changes_bullets": [
+        "feat(rss): Trace a registered profile's library for its run-text list."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5344": {
+      "decision_summary": "The selftest gate judges one member or its table, and lists its check units with a pinned Python.",
+      "changes_bullets": [
+        "test(keyexpr-match): Hold the relation's match code to the glob walk.",
+        "feat(keyexpr-match): Relate keys by one programme and one chunk step.",
+        "test(keyexpr-match): Draw the switches of the generated pairs.",
+        "test(keyexpr-match): Time each relation of the matcher.",
+        "build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).",
+        "build(sce): Regenerate at the moved pin, loops and inputs bounded.",
+        "chore(deploy): Drop the inline rule's wait, which the new pin ends.",
+        "fix(session-core): Remember a heap node's resets in small tables.",
+        "fix(scripts): Build the generator alone, not SCE's workspace.",
+        "build(sce): Move the SCE pin to be19906af40f.",
+        "fix(session-core): Take a heap node's reset without a panic site.",
+        "fix(formal): Take TLC and its JDK from SCE's own installer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5345": {
+      "decision_summary": "The plugin loader is held back from AP full with the cooperative run it only serves.",
+      "changes_bullets": [
+        "fix(ap-demo): Hold the plugin loader back with the cooperative run."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5346": {
+      "decision_summary": "A transfer is keyed and versioned, and ends when its peer's link goes.",
+      "changes_bullets": [
+        "feat(app-frame): Key and version a transfer, end it when a link goes.",
+        "test(capture): Move the revision table and a link test to what is said."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5347": {
+      "decision_summary": "The coop arm of the fan-in builds with the environment of its own build.",
+      "changes_bullets": [
+        "fix(pico-compare): Give the coop arm the environment of its own build."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5348": {
+      "decision_summary": "The build names its package at each cargo call, so the lanes that call it are read again.",
+      "changes_bullets": [
+        "fix(wz-verify): Spell the package at each cargo call of the build."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
@@ -11543,6 +11940,11 @@
       "source": "open-debt register",
       "reason": "OPEN, UNREPRODUCED: Layer E6h test wz_storage_host_plugins_section_from_a_config_file_serves_via_pico read an empty answer once on a hosted run (the key boot/a was not served) and passed on the next head. Commits between the passing and the failing head touched none of the runtime, session-core, demo and storage crates, so the cause is a race inside the host: the storage host applies the config file's plugins section on the FIRST client session and serves ONE client session at a time, so either the put reached the first session before the storage started on it, or the second session was bound after the query was answered. Round 4444 made the final assertion print the host's whole log; the item closes when a failing run's log names which order occurred and the order is fixed in the host (not in the test), or when a stress run on the build machine shows it cannot happen."
     },
+    "debt-engine-swap-cells-not-won": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11; owner: the cooperative engine wins every cell, a TIE is no win): a cell of an engine swap (deploy/engine_swap_perf.json, held by scripts/lib/engine_swap_perf_gate.py) that the cooperative engine does not win from the tokio engine. Measured: each swap's cells on both engines, the ratio coop over tokio (inverted for a figure better higher) and its interval. Now: swap zenoh-c-client-peer, cell ping-pong-8B-median reads 26 us against 27, ratio 0.963 [0.963, 1.0], a TIE (run host-c-engines-20261211T004714-25 on pc5, tree 0f6cbe02a4); every other measured cell wins. Target: the whole interval below 1 (coop at most tokio, strictly) in every cell. A cell marked losing names this debt as its paid_by. Closes when every measured cell of every swap is won."
+    },
     "debt-ext-fields-read-from-bounded-body": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -11613,6 +12015,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (c7 integration round): the port trait takes the stated set (and the other three statements: admission retry, all-or-none, target peer) and every engine decides; the tokio registry honours them, the router engine, the cooperative engine and a C router-node session refuse each by name (StatementNotHonoured / LinksNotHonoured, Z_EUNAVAILABLE in C); none ignores a stated value."
     },
+    "debt-linux-pico-perf-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): wz's pico C ABI against zenoh-pico on the Linux performance matrix. Measured: scripts/pico-compare.sh perf (arm W the release-shaped library, arm P zenoh-pico 1.10.2 as the same build, configs/zenoh-pico_defconfig), each figure of each cell the cost ratio W over P judged by scripts/host-bench/perf_matrix.py --gate, held in deploy/pico_perf_ceiling.json. Now: the table's 84 rows are unfilled; the matrix of 2026-12-01 read tcp off rtt 1024 B p50 1.194 [1.079, 1.259] and tcp on rtt 8 B p50 1.175 [1.134, 1.249] (debt-pico-unicast-receive-and-get-cost holds the cost behind them). A row a run fills that is not a WIN is filed under this debt. Target: every row W at most P (locked to WIN). Closes when no row of the table names this debt."
+    },
     "debt-machine-properties-branch-unjudged": {
       "status": "active",
       "source": "open-debt register",
@@ -11632,6 +12039,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: on the cooperative engine's Mbed TLS host arm the client trusts only the CA the configuration names; upstream zenoh 1.10.2 adds the webpki root store to it (io/zenoh-links/zenoh-link-tls/src/utils.rs:352). The rustls arm landed with T2d follows upstream (webpki roots plus the configured CA), so only the Mbed arm differs. Closes when the Mbed host arm loads the same root set as upstream, or the preset states the narrower trust as its contract with an owner ruling."
+    },
+    "debt-mcu-speed-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11; named by deploy/pico_perf_ceiling_mcu.json since the runs of 2026-11-22 without a register row): wz's pico C ABI is behind zenoh-pico on the MCU speed matrix. Measured: scripts/mcu-speed.sh on QEMU mps2-an385 (cortex-m3, -icount shift 0), each figure of each cell the cost ratio W over P (wz over zenoh-pico, inverted for a figure better higher), gated by scripts/host-bench/mcu_speed.py. Now: 67 of the table's 76 rows are ratchets above 1, from 1.097 (mt put 1024 B msgs/s) to 3.656 (mt put 8 B stack bytes); the stack rows of the multi-threaded arm are the largest (3.5 to 3.7). Target: every row W at most P (cost ratio at most 1.0, the row locked to WIN). Closes when no row of the table names this debt."
     },
     "debt-memory-document-values-door": {
       "status": "deprecated",
@@ -11880,6 +12292,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on a Windows x64 host the performance matrix cannot measure most unicast throughput cells: their pinned CPUs read 0.2 to 6 percent foreign use (the plan's limit is 0.2), while every rtt cell and every multicast cell of the same run reads at most 0.14. Run of 2026-12-01: tcp batching off thr 13 of 18 cells disturbed, tcp on 6 of 18, udp off 6 of 9, udp on 3 of 9, and a second pass over tcp thr lost 20 of 36. Attributed 2026-12-02 by an ETW context-switch trace of one tcp batching-off thr cell: the foreign time on the pinned CPUs, about 0.3 percent, is the host's desktop processes (a browser 0.80, svchost 0.44, a screen-capture tool 0.25, System 0.18 percent of the pinned CPUs' busy time) and the harness's own PowerShell (0.29) and the console host made for each measured program (0.26); none of it is work the cell causes. The harness now starts the measured programs detached (no console host) and runs itself on the CPUs no cell is pinned to (scripts/host-bench/windows/perf_matrix.ps1): a tcp thr rerun of 2 reps read 8 of 24 cells disturbed on the first pass and 6 of 24 lost after the second. Until the rest measure the Windows table has no verdict for those rows. Paid when the cells measure: on a host whose desktop processes are kept off the pinned CPUs for a run (an owner choice on the owner's host) or on a quieter host."
+    },
+    "debt-windows-pico-perf-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): wz's pico C ABI is behind zenoh-pico on the Windows performance matrix, x64 and x86. Measured: scripts/host-bench/windows/perf_matrix.ps1 (arm W the library of the Windows package, arm P zenoh-pico built with MSVC as the same build), each figure of each cell the cost ratio W over P judged by scripts/host-bench/perf_matrix.py --gate, held in deploy/pico_perf_ceiling_windows.json (x64) and deploy/pico_perf_ceiling_windows_x86.json (x86). Now: x64 has 61 ratchets above 1, from 1.001 (multicast rtt 1024 B p50) to 1.216 (tcp off rtt 8 B pong cpu per rtt; the pong cpu rows are the largest, 1.14 to 1.22), 20 rows locked to WIN and 3 the reference lost; x86 has every row unfilled. Target: every row W at most P (locked to WIN). Not the unmeasured unicast throughput, which debt-windows-perf-unicast-throughput-unmeasured holds. Closes when no row of either table names this debt."
     },
     "debt-windows-s3-stop-unverified": {
       "status": "active",

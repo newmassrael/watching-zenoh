@@ -132,7 +132,7 @@ impl RowShape {
     }
 
     /// The bytes a pool of `rows` rows takes in an arena: its slot table's head, its column of
-    /// metadata, then its rows. `None` past [`MAX_POOL_ROWS`] or the address space.
+    /// metadata and its rows. `None` past [`MAX_POOL_ROWS`] or the address space.
     const fn pool_bytes(&self, rows: usize) -> Option<usize> {
         if rows > MAX_POOL_ROWS {
             return None;
@@ -695,12 +695,22 @@ impl<K: RowKind> PartialEq for RowPool<K> {
 impl<K: RowKind> Eq for RowPool<K> {}
 
 impl<K: RowKind> RowPool<K> {
-    /// A pool of `rows` rows lent from `arena`. Refused, taking nothing, past what is left or past
-    /// [`MAX_POOL_ROWS`].
+    /// A pool of `rows` rows, its head written at `head` and its rows lent from `arena`. Refused
+    /// past what `arena` has left or past [`MAX_POOL_ROWS`].
+    ///
+    /// # Safety
+    ///
+    /// As [`ChainSlots::lent_at`]'s: `head` is a chain table's head's bytes, aligned to
+    /// [`ARENA_ALIGN`], lent to nothing else and alive as long as `arena`'s memory.
     #[inline]
-    pub(crate) fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
+    pub(crate) unsafe fn lent_at(
+        head: NonNull<u8>,
+        arena: &mut Arena,
+        rows: usize,
+    ) -> Result<Self, LendRefused> {
         Ok(Self {
-            pool: Pool::lent(arena, rows, K::SHAPE.slot_bytes)?,
+            // SAFETY: the caller's.
+            pool: unsafe { Pool::lent_at(head, arena, rows, K::SHAPE.slot_bytes) }?,
             _kind: PhantomData,
         })
     }
@@ -1780,22 +1790,40 @@ pub(crate) struct SlotSpace {
 #[cfg(feature = "peer-row-pools")]
 impl SlotSpace {
     /// No rows: the slot of a kind the build keeps none of (the repeats without `alloc`, the
-    /// interests without `interest-future`), compiled where a build leaves such a slot.
-    #[cfg(any(
-        not(feature = "alloc"),
-        not(all(feature = "declare-subscriber", feature = "interest-future"))
-    ))]
+    /// interests without `interest-future`).
     pub(crate) const NONE: Self = Self {
         raw: RawSpace::NONE,
         shape: <Seq<u8> as RowKind>::SHAPE,
     };
 
     /// The rows of `pool`, laid out for `K`.
+    #[cfg(test)]
     pub(crate) fn of<K: RowKind>(pool: RowPool<K>) -> Self {
         Self {
             raw: RawSpace(Some(pool.pool)),
             shape: K::SHAPE,
         }
+    }
+
+    /// The rows of a pool of `rows` rows laid out for `shape`, its head written at `head` and its
+    /// rows lent from `arena`: one body for the pool of every slot, whatever its kind. Refused past
+    /// what `arena` has left or past [`MAX_POOL_ROWS`].
+    ///
+    /// # Safety
+    ///
+    /// As [`RowPool::lent_at`]'s.
+    pub(crate) unsafe fn lent_at(
+        head: NonNull<u8>,
+        arena: &mut Arena,
+        shape: &'static RowShape,
+        rows: usize,
+    ) -> Result<Self, LendRefused> {
+        // SAFETY: the caller's.
+        let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes) }?;
+        Ok(Self {
+            raw: RawSpace(Some(pool)),
+            shape,
+        })
     }
 
     /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid

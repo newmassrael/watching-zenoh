@@ -128,9 +128,8 @@ impl PosixTcpSocket {
     /// Read the connection's two ends from the kernel: the one way each connection here, dialled
     /// or accepted, learns them.
     fn learn_ends(&mut self) -> Result<(), PosixNetError> {
-        self.local = name_of(self.fd, libc::getsockname).map_err(PosixNetError::SockName)?;
-        self.peer = name_of(self.fd, libc::getpeername).map_err(PosixNetError::PeerName)?;
-        Ok(())
+        name_of(self.fd, libc::getsockname, &mut self.local).map_err(PosixNetError::SockName)?;
+        name_of(self.fd, libc::getpeername, &mut self.peer).map_err(PosixNetError::PeerName)
     }
 
     /// Hold what the kernel keeps of this stream for its reader to `bytes` (`SO_RCVBUF`, which
@@ -320,7 +319,7 @@ impl PosixTcpListener {
         if unsafe { libc::listen(fd, Self::BACKLOG) } != 0 {
             return Err(PosixNetError::Listen(errno()));
         }
-        this.local = name_of(fd, libc::getsockname).map_err(PosixNetError::SockName)?;
+        name_of(fd, libc::getsockname, &mut this.local).map_err(PosixNetError::SockName)?;
         Ok(this)
     }
 }

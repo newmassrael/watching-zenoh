@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xa9b4b62bd21a1263;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn locator_hint_end(declared: bool, hello: bool, permanent: bool, now_ms: u64, lifetime_ms: u64) -> Option<u64> {
     if declared && !permanent {
         return None;

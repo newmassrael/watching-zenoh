@@ -191,6 +191,41 @@ that can, with the guard of section 5 already on main.
 Removed, estimate: 900 to 1,600 B in each pico case: the walk 1,129, two comparators of about 300
 to 450 each, less the relation's arm in the programme and the comparator (100 to 400).
 
+### 4.5 What the branch builds, and what it leaves
+
+The documents are as 4.3 says, with two corrections found on the way:
+
+- The programme takes `r_first` (r is the relation's first side) and reads whose `**` stretches from
+  the relation: both sides' for the intersection, the first side's for the inclusion and the match.
+  A `**` that is a wildcard and does not stretch relates to no single chunk; the match's key reads
+  `**` as two bytes, so there it relates as a chunk. A row with no bit set ends the programme, and a
+  cell that neither the row above (at or past its column) nor its left neighbour reaches ends its row,
+  so a pair that differs early is not filled.
+- The pico cases link the GROWABLE backing (`alloc` on, `bounded-heapless` off), where a key has no
+  chunk bound and the walk is the first pass; only the fixed backing builds the programme alone.
+  Deleting the walk there needs the refusal of two keys of more than 63 chunks each to cover every
+  pair with a wildcard, not only `**` on both sides (the row holds 63 chunks): a change of what the
+  matcher answers, left to the owner. Without it the pico cases lose the two chunk steps and the
+  match's own document, and keep the walk.
+
+zenoh-pico answers the same relations without a bound in linear time
+(`vendor/zenoh-pico/include/zenoh-pico/session/keyexpr_match_template.h` @
+`bool _ZP_CAT(_z_keyexpr_forward, _ZP_KE_MATCH_OP)(const char *lbegin, const char *lend, const char *rbegin,`):
+the chunks before the first `**` matched from the front, those after the last from the back, the
+middle by a greedy search, and the keys cut at their verbatim chunks first. That is the structure a
+bound-free programme would take; it is larger than the walk it would replace.
+
+### 4.6 Step kx-M2: one matcher without a bound
+
+Refusing more pairs to delete the walk is not taken (2026-12-10): a key of more than 63 chunks
+with a wildcard is a key upstream answers, so the refusal would take from the presets' contract.
+The walk and the programme become one only as a matcher that answers every pair in linear time
+with no bound and no buffer: the chunks before the first stretching `**` of either key matched from
+the front, those after the last from the back, the keys cut at their verbatim chunks, and the
+middle by a greedy search, which is what the zenoh-pico template above does. It is filed as its own
+step, not started: whether its body comes under the walk and the programme together is to be
+measured, not assumed.
+
 ## 5. Tests
 
 - Red first: `keyexpr_canon::tests::every_writer_reads_each_byte_of_the_text_once` counts the

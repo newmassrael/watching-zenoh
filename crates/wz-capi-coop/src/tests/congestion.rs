@@ -379,6 +379,7 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
 #[cfg(not(feature = "tx-held-wait"))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -1972,49 +1973,31 @@ mod stalled_link {
         );
     }
 
-    /// Another thread's take of a session's lock, made inside the next wait for room on its link.
-    struct TakenInTheWait {
-        /// Whether that take ended within its bound, once the wait ran it.
+    /// A try of a session's lock made inside the next wait for room on its link, as another
+    /// thread's take would find it there.
+    struct TriedInTheWait {
+        /// Whether the lock was free, once the wait ran it.
         free: Rc<std::cell::Cell<Option<bool>>>,
-        /// The thread, joined once the send that waited returned.
-        taking: Rc<RefCell<Option<std::thread::JoinHandle<()>>>>,
     }
 
-    impl TakenInTheWait {
-        /// Inside the next wait for room on the link of `sender`, another thread takes the
-        /// session's lock and lets it go at once; the wait gives room for one write once that
-        /// take ended or its five seconds did.
+    impl TriedInTheWait {
+        /// Inside the next wait for room on the link of `sender`, the session's lock is tried and
+        /// let go of at once, and the wait then gives room for one write.
         fn arm(sim: &Sim, sender: &EngineHold<IpEngine>) -> Self {
-            use std::time::{Duration, Instant};
-
             let free = Rc::new(std::cell::Cell::new(None));
-            let taking = Rc::new(RefCell::new(None));
             {
                 let free = Rc::clone(&free);
-                let taking = Rc::clone(&taking);
                 let sender = EngineHold::clone(sender);
                 sim.beside_withheld_room(move || {
-                    let other = EngineHold::clone(&sender);
-                    let take = std::thread::spawn(move || {
-                        let _ = other.services();
-                    });
-                    let bound = Instant::now() + Duration::from_secs(5);
-                    while !take.is_finished() && Instant::now() < bound {
-                        std::thread::yield_now();
-                    }
-                    free.set(Some(take.is_finished()));
-                    *taking.borrow_mut() = Some(take);
+                    free.set(Some(sender.lock_is_free()));
                     super::super::sim::room_for_one_write(STAND_IN_AT);
                 });
             }
-            Self { free, taking }
+            Self { free }
         }
 
         /// Whether the session's lock was free inside the wait, `None` where no wait ran.
-        fn joined(self) -> Option<bool> {
-            if let Some(take) = self.taking.borrow_mut().take() {
-                take.join().expect("the other thread's hold ends");
-            }
+        fn free(self) -> Option<bool> {
             self.free.get()
         }
     }
@@ -2064,11 +2047,11 @@ mod stalled_link {
 
     /// A blocking get whose link has no room for its request waits for that room with nothing of
     /// the session held, as a blocking publish does (`Session::until_room`): inside the wait
-    /// another thread takes the session's lock and lets it go at once, and the room given there
-    /// for one write takes the waiting request, so the get is issued and its peer reads it once the
-    /// link has room again. CONTROL: blocking publishes filled the link's queue first. Turned red by
-    /// a get whose request waits for its link's room under the session's lock, in its own send:
-    /// the wait is spent there, the get refused with its link's expiry, and any other thread's
+    /// the session's lock is free to another thread's take, and the room given there for one write
+    /// takes the waiting request, so the get is issued and its peer reads it once the link has
+    /// room again. CONTROL: blocking publishes filled the link's queue first. Turned red by a get
+    /// whose request waits for its link's room under the session's lock, in its own send: the
+    /// wait is spent there, the get refused with its link's expiry, and any other thread's
     /// take of the session waits it out.
     #[cfg(feature = "query")]
     #[test]
@@ -2081,12 +2064,12 @@ mod stalled_link {
             let asker = opened_on_a_stalling_link(&sim, 0xbd);
             sim.withhold_room(STAND_IN_AT);
             fill_until_a_send_waits(&sim, &asker, seed);
-            let taken = TakenInTheWait::arm(&sim, &asker);
+            let tried = TriedInTheWait::arm(&sim, &asker);
             let queries = peer.seen(|seen| seen.queries);
             // A get that may not be dropped, as zenoh-pico's default get options make it.
             let blocking = remote_get().with_congestion_control(CongestionControl::Block);
             let asked = ask(&asker, "demo/stall/q", &blocking, None).0;
-            let free = taken.joined();
+            let free = tried.free();
             assert_eq!(
                 asked,
                 Ok(1),
@@ -2108,9 +2091,53 @@ mod stalled_link {
         });
     }
 
+    /// A get made while its link owes its peer a declaration it had no room for is written after
+    /// it, once: inside the get's wait for room the link is given room again, and the peer reads
+    /// the declaration and one query. CONTROL: blocking publishes filled the link's queue before
+    /// the declaration was made. Turned red by a get written past the owed declaration, refused
+    /// for it, or written both by the hold that tells the face the declaration and by the passes
+    /// after it (`Session::own_after_take`).
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_behind_an_owed_declaration_is_written_once_after_it() {
+        use super::super::get::{ask, remote_get};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = opened_on_a_stalling_link(&sim, 0xc0);
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &asker, seed);
+            let before = peer.seen(|seen| (seen.subscribers.len(), seen.queries));
+            subscribe(&asker, "demo/stall/s").expect("the subscriber is declared");
+            let waited = Rc::new(std::cell::Cell::new(false));
+            {
+                let waited = Rc::clone(&waited);
+                sim.beside_withheld_room(move || {
+                    waited.set(true);
+                    super::super::sim::room_again(STAND_IN_AT);
+                });
+            }
+            let blocking = remote_get().with_congestion_control(CongestionControl::Block);
+            let asked = ask(&asker, "demo/stall/q", &blocking, None).0;
+            assert!(
+                waited.get(),
+                "CONTROL: the get waited for room (seed {seed:#x})"
+            );
+            assert_eq!(asked, Ok(1), "the get is issued (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &asker), "the session is kept");
+            let after = peer.seen(|seen| (seen.subscribers.len(), seen.queries));
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                (1, 1),
+                "the peer reads the declaration and the query once each (seed {seed:#x})"
+            );
+        });
+    }
+
     /// A declaration whose link has no room for it waits for none, in every form: the face is owed
     /// it, and the peer reads it once the link has room again, written by the face's read. No wait
-    /// for room runs, so another thread armed to take the session's lock inside one never runs.
+    /// for room runs, so a try of the session's lock armed inside one never runs.
     /// CONTROL: blocking publishes filled the link's queue first. Turned red by a declaration that
     /// waits for its link's room under the take that made it, which holds every other take of the
     /// session (docs/design/kept-room-and-owed-retractions.md), and by an owed declaration the
@@ -2123,10 +2150,10 @@ mod stalled_link {
             let sender = opened_on_a_stalling_link(&sim, 0xbe);
             sim.withhold_room(STAND_IN_AT);
             fill_until_a_send_waits(&sim, &sender, seed);
-            let taken = TakenInTheWait::arm(&sim, &sender);
+            let tried = TriedInTheWait::arm(&sim, &sender);
             let before = peer.seen(|seen| seen.subscribers.len());
             let declared = subscribe(&sender, "demo/stall/s");
-            let free = taken.joined();
+            let free = tried.free();
             assert!(
                 declared.is_ok(),
                 "the subscriber is declared: {declared:?} (seed {seed:#x})"
@@ -2166,9 +2193,9 @@ mod stalled_link {
             );
             sim.withhold_room(STAND_IN_AT);
             fill_until_a_send_waits(&sim, &sender, seed);
-            let taken = TakenInTheWait::arm(&sim, &sender);
+            let tried = TriedInTheWait::arm(&sim, &sender);
             let retracted = sender.undeclare_entity(row);
-            let free = taken.joined();
+            let free = tried.free();
             assert_eq!(
                 retracted,
                 wz_capi_port::Retraction::Retracted,
