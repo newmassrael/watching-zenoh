@@ -258,6 +258,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/registry/placed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/replay/at_once.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
@@ -403,6 +404,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/step_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/two_groups.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/told_at_once.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ticker.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/timestamps.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/transmit_hold.rs` | excluded: test | Test-only file by its name. |

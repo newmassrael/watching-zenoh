@@ -3,10 +3,11 @@
 A change of the declarations is made under the session's take, and a write that waited for a
 link's room there would hold every other operation of the session behind it: where the faces
 share the session's send lock (`wz_send_lock`), where one lock holds the state and every link
-(`wz_one_lock`), and in a build of one thread, which has no other thread to make the room. A
-read that waited for room is the cycle of docs/design/reader-stops-for-room.md. This note is how a
-change of the declarations reaches each face without any take of the session, or its read,
-waiting for a link's room, in every form of the coop engine.
+(`wz_one_lock`), and in a build of one thread with more than one face, where the other faces wait
+with it. A read that waited for room is the cycle of docs/design/reader-stops-for-room.md. This
+note is how a change of the declarations reaches each face without any take of the session, or
+its read, waiting for a link's room, in every form of the coop engine but the one of section 6,
+whose one face and one thread leave nothing behind such a wait.
 
 ## 1. The tables keep what each face was told
 
@@ -17,8 +18,9 @@ keeps its slot past its going (`RawSlots::keep` in `slot_map.rs`): it leaves eve
 its callback is let go of as any row's, but no row takes the slot and its generation stays, so
 its told set still names the faces its retraction is owed to, and what that retraction says is
 kept beside the set. Beside them, a mark of the faces that may be owed something. Every form of
-the coop engine keeps them (`CoopTables::TOLD_KEPT`); tables that keep none (`Untold`, zero
-bytes) are those of the engines outside it, the C ABI core's (`wz-capi-core`) among them.
+the coop engine but that of section 6 keeps them (`CoopTables::TOLD_KEPT`); tables that keep
+none (`Untold`, zero bytes) are that form's and those of the engines outside it, the C ABI
+core's (`wz-capi-core`) among them.
 
 What a face is owed is read off this state, not kept as copies of messages: a declaration that
 stands and was not told to the face, and a retraction of a row that went while the face was told
@@ -54,10 +56,12 @@ stays owed. The writer runs:
   to a face that is marked;
 - in a turn of a replay: a link that comes up holds nothing (`forget_told`) and is owed every
   declaration that stands, at the replay's pace;
-- in the form that writes plans (`wz_plans`), under the face's own send place and then the
-  session's lock, as a plan's leg is written: after a decision that left a face owing, before the
-  plan's legs, and before a leg to a face still owed, which stands behind it as a face with no
-  room does (`Session::write_told`, `tell_owed_on`); a replay's turn is written the same way.
+- in the form that writes plans (`wz_plans`), under the decision's own take, each face whose send
+  place is free, its place tried alone (`Session::write_told_decided`); a face whose place another
+  send holds is written once the take is let go of, under its place and then the session's lock,
+  as a plan's leg is written (`Session::write_told_of`, `tell_owed_on`). Both come before the
+  plan's legs, and a leg to a face still owed stands behind it as a face with no room does; a
+  replay's turn is written under the place and then the lock too.
   A face another send's wait for its room stands on is passed over there as a leg passes it
   (`Session::passes_over`): the room its link makes is that send's, and the face's read writes
   what it is owed after.
@@ -112,7 +116,7 @@ filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
 | threads, one lock | `wz_one_lock` | 16 | 136 |
 | threads, plans | `wz_plans` | 16 | 136 |
 | one thread, listen | `wz_one_send_place` | 16 | 136 |
-| one thread, dial alone | `wz_dial_alone` | 1 | 16 |
+| one thread, dial alone | `wz_told_at_once` | none | none (section 6) |
 | threads, one lock, dial alone | `wz_one_lock`, neither `listen` nor `group` | 1 | 16 |
 | threads, groups beside links | `group`, `multicast-beside-unicast` | 16 | 136 |
 
@@ -121,3 +125,19 @@ sixteen words. A build for a small part states its faces: with `MAX_FACES` at mo
 group) `W` is one and a row costs 16 bytes. A build that takes no face beside its dial role's
 holds that face alone, so it counts one face whatever `MAX_FACES` says, and its rows cost 16
 bytes at every bound (`a_build_that_takes_no_face_counts_its_dial_face_alone`).
+
+## 6. A session of one face and one thread
+
+Where the build takes no face beside its dial role's and runs one thread, and joins no group,
+routes nothing and answers no Interest (`wz_told_at_once`, `build.rs`), nothing waits behind a
+change that waits for its link's room: the thread that makes it is the one that would read, and
+its one link is the one it waits on. So a change is sent where it is made and waits there, as
+zenoh-pico's send waits in its socket's write, and a link that makes no room within the wait of a
+message that may not be dropped ends (`engine/replay/at_once.rs`). What the peer of a link that
+stands was told is then every row the tables hold, and nothing of it is kept: no told set, no
+kept slot, no retraction owed, no face marked.
+
+A link that comes up is told the rows that stand in the order of section 1, one walk of their
+places (`SessionTables::next_declared`), and a paced replay keeps the place of the next one
+(`Replay::next`). A row or a retraction at a place the replay has not reached is left to it: the
+row is told in its turn, and a row that went before its turn is told as neither.
