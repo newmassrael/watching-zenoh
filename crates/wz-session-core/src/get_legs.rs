@@ -96,20 +96,16 @@ pub(crate) fn set_bit(owed: &mut [u64], at: usize) -> bool {
 
 /// The first place from `from` on whose bit `owed` sets, `None` past its words.
 pub(crate) fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
-    let (mut word, bit) = owed_bit(from)?;
-    // The bits of the first word from `from`'s on, every bit of each word after it.
-    let mut from_bit = !bit.wrapping_sub(1);
-    while let Some(held) = owed.get(word) {
-        let left = held & from_bit;
-        if left != 0 {
-            return word
-                .checked_mul(u64::BITS as usize)?
-                .checked_add(left.trailing_zeros() as usize);
-        }
-        word = word.checked_add(1)?;
-        from_bit = u64::MAX;
+    // Every walk of the told rows and of the faces owed steps by this, so it reads no checked
+    // arithmetic: a word's index times 64 is a place of a slice no larger than memory, and the
+    // shift of the first word takes `from`'s low six bits alone, as `wrapping_shl` masks it.
+    let mut word = from.wrapping_shr(u64::BITS.trailing_zeros());
+    let mut left = owed.get(word)? & u64::MAX.wrapping_shl(from as u32);
+    while left == 0 {
+        word = word.wrapping_add(1);
+        left = *owed.get(word)?;
     }
-    None
+    Some(word.wrapping_shl(u64::BITS.trailing_zeros()) | left.trailing_zeros() as usize)
 }
 
 /// Clear the bit of place `at` in `owed`: whether it was set.

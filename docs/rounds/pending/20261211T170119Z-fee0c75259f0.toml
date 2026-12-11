@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Step to the next set bit without checked arithmetic so first_bit_from inlines; pc5 Ir per declare -118/-163/-164 over the quiet form, images 0/-1875/-161 against 9b538bb6a9.
+'''
+changes = '''
+- refactor(session-core): Step to the next bit set without checked math.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''
