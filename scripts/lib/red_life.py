@@ -84,6 +84,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
@@ -99,6 +100,9 @@ DAYS = 14
 RECUR_DAYS = 14
 #: The one file the sheriff writes: a file items write too, merged by its rows (`red_lanes.py --merge`).
 WRITES = red_lanes.RED_LANES
+#: The branch a reading's change is committed on, before the commit it is read at (`land_change`):
+#: deploy/red-sheriff/run.sh deletes those that landed.
+SHERIFF_BRANCH = "red-sheriff"
 #: The longest first failing line kept in a row.
 LINE_MAX = 200
 
@@ -662,7 +666,7 @@ def cmd_sheriff(root: Path, repo: str | None, days: int, apply: bool, today: dt.
         print(line)
     if land:
         got = got._replace(text=landed_text(text, got.text))
-        rc, why = land_change(root, got.text, land_message(text, got), submit_item)
+        rc, why = land_change(root, WRITES, SHERIFF_BRANCH, got.text, land_message(text, got), submit_item)
         print(f"red-sheriff: {why}")
         return rc
     if apply and got.text != (text or ""):
@@ -744,25 +748,25 @@ def submit_item(root: Path, commit: str) -> int:
     return subprocess.run(["bash", "scripts/land.sh", "--wait", item], cwd=root, check=False).returncode
 
 
-def land_change(root: Path, text: str, message: str, submit: Callable[[Path, str], int]) -> tuple[int, str]:
-    """`--land`: the file written as `text`, committed alone on a branch named for the commit it
-    is read at, and submitted (`submit`), when it differs from the checkout's; nothing when it does
-    not, so a reading that changes nothing lands nothing. The checkout must be clean: what is
-    committed is the sheriff's reading and nothing else."""
-    path = root / WRITES
+def land_change(root: Path, file: str, branch: str, text: str, message: str,
+                submit: Callable[[Path, str], int]) -> tuple[int, str]:
+    """A sheriff's `--land` (this one's of WRITES, perf_landings.py's of its register): `file`, relative to
+    `root`, written as `text`, committed alone on the branch `<branch>-<the commit it is read at>`, and
+    submitted (`submit`), when it differs from the checkout's; nothing when it does not, so a reading
+    that changes nothing lands nothing. The checkout must be clean: what is committed is the sheriff's
+    reading and nothing else."""
+    path = root / file
     if git(root, "status", "--porcelain").strip():
         return EXIT_USAGE, "the checkout is not clean, so its change would not be the sheriff's alone"
     if (path.read_text(encoding="utf-8") if path.is_file() else "") == text:
         return EXIT_OK, "no row changes: nothing to land"
     base = git(root, "rev-parse", "HEAD").strip()
-    git(root, "switch", "-q", "-C", f"red-sheriff-{base[:12]}")
+    git(root, "switch", "-q", "-C", f"{branch}-{base[:12]}")
     path.write_text(text, encoding="utf-8")
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix="red-sheriff-") as scratch:
+    with tempfile.TemporaryDirectory(prefix=f"{branch}-") as scratch:
         msg = Path(scratch) / "message"
         msg.write_text(message, encoding="utf-8")
-        git(root, "commit", "-q", "-F", str(msg), "--", WRITES)
+        git(root, "commit", "-q", "-F", str(msg), "--", file)
     rc = submit(root, git(root, "rev-parse", "HEAD").strip())
     return rc, f"submitted the rows read at {base[:12]} to the landing queue (land.sh exit {rc})"
 
@@ -874,8 +878,6 @@ def cmd_own(root: Path, unit: str, owner: str) -> int:
 
 
 def selftest() -> int:
-    import tempfile
-
     failures: list[str] = []
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -1058,17 +1060,17 @@ def selftest() -> int:
             return 0
 
         same = (repo / red_lanes.RED_LANES).read_text(encoding="utf-8")
-        rc, why = land_change(repo, same, "x\n", submit)
+        rc, why = land_change(repo, WRITES, SHERIFF_BRANCH, same, "x\n", submit)
         # Red when a reading that changes nothing lands an item, or a dirty checkout's change is
         # committed as the sheriff's.
         expect("a reading that changes no row lands nothing",
                rc == 0 and not submitted and g("rev-parse", "HEAD") == landing, why)
         (repo / "a").write_text("dirty", encoding="utf-8")
-        rc, why = land_change(repo, text, "x\n", submit)
+        rc, why = land_change(repo, WRITES, SHERIFF_BRANCH, text, "x\n", submit)
         expect("a checkout that is not clean lands nothing", rc == EXIT_USAGE and not submitted, why)
         g("checkout", "-q", "--", "a")
         message = land_message(same, got)
-        rc, why = land_change(repo, got.text, message, submit)
+        rc, why = land_change(repo, WRITES, SHERIFF_BRANCH, got.text, message, submit)
         changed = g("show", "--name-only", "--format=", "HEAD").split()
         expect("a reading that changes rows is one commit of the file alone, on a branch named for its "
                "base, submitted once",
