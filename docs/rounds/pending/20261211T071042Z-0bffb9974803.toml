@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two test forms of the session core build again.
+'''
+changes = '''
+- fix(session-core): Build the fixed-buffer frame writer for its tests.
+- fix(session-core): Let a test form leave the walk-ending results unmade.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

@@ -423,25 +423,12 @@ fn owned_frame(
 /// already written stay in the buffer, so the caller rolls back with
 /// [`TxBuf::truncate`] to the length it saw before the call.
 // The union of its callers: see [`frame_flags`].
-// Its readers: [`encode_frame_envelope`] and the fixed-buffer tests.
+// Its readers: [`encode_frame_envelope`] and the fixed-buffer tests, all of them tests with
+// an allocator.
 #[cfg(all(
-    any(
-        feature = "alloc",
-        all(
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "codec-declare",
-            ),
-            any(feature = "session-unicast", feature = "session-multicast")
-        )
-    ),
-    any(
-        all(test, feature = "codec-push"),
-        all(feature = "alloc", test, feature = "transport-qos")
-    )
+    test,
+    feature = "alloc",
+    any(feature = "codec-push", feature = "transport-qos")
 ))]
 pub(crate) fn encode_frame_envelope_into<P>(
     buf: &mut EncodeBuf<'_>,
