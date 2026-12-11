@@ -721,7 +721,7 @@ fn append_entry(bytes: &mut Vec<u8>, entry: &[u8]) -> usize {
 fn z64_entry(room: &mut [u8; Z64_ENTRY_ROOM], header: u8, value: u64) -> &[u8] {
     let [first, body @ ..] = room;
     *first = header;
-    let len = wz_codecs::vle::encode_zint(body, value);
+    let len = wz_codecs::vle::encode_zint_out(body, value);
     room.get(..len.saturating_add(1)).unwrap_or_default()
 }
 

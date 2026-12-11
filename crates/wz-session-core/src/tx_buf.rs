@@ -529,14 +529,15 @@ where
     }
 
     // Out of line, so the narrower forms are a call to this body and not a copy of the encoder at
-    // each width. The whole VLE in one append, or refused whole. Encoded on the stack by the loop a
-    // Put's head encodes its payload's length with (`PutHead::write`), and not by the trait's
-    // writer: that one zeroes a buffer of the codec's widest VLE and hands the bytes through a
-    // call of its own, which cost a frame's sequence number some sixty instructions more.
+    // each width. The whole VLE in one append, or refused whole. Encoded by the codec crate's one
+    // out-of-line loop, and not by the trait's writer, whose encoder works the length out apart and
+    // walks it again, which cost a frame's sequence number some sixty instructions more. The loop
+    // is a call here, as there: each buffer type a sink is made over holds its own copy of this
+    // body.
     #[inline(never)]
     fn write_vle_u64(&mut self, v: u64) -> Result<(), CodecError> {
         let mut out = [0u8; wz_codecs::vle::VLE_LEN];
-        let len = wz_codecs::vle::encode_zint(&mut out, v);
+        let len = wz_codecs::vle::encode_zint_out(&mut out, v);
         self.write_bytes(out.get(..len).unwrap_or(&out))
     }
 }

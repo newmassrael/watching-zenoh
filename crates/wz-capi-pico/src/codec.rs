@@ -52,24 +52,22 @@ pub unsafe extern "C" fn _z_zint64_encode_buf(buf: *mut u8, v: u64) -> u8 {
     encode_zint_into(&mut *buf.cast::<[u8; VLE_LEN]>(), v) as u8
 }
 
-/// Write the VLE encoding of `v` into `out`, returning the byte count: [`encode_zint`], out of
-/// line, for this export and the serializer's sequence lengths, each of which would otherwise hold
-/// its own copy of the encoder's loop.
-#[inline(never)]
-pub(crate) fn encode_zint_into(out: &mut [u8; VLE_LEN], v: u64) -> usize {
-    encode_zint(out, v)
-}
+// The VLE encoding of a value into a buffer, returning the byte count: the codec crate's one
+// out-of-line loop, for this export and the serializer's sequence lengths, which the session's
+// sinks call too, so the library holds one body of it.
+pub(crate) use wz_codecs::vle::encode_zint_out as encode_zint_into;
 
 // The codec ITSELF is `wz_codecs::vle` — one implementation, both ABIs,
 // because zenoh-c's `ze_serializer_*` writes the same VLE lengths this one does
 // and two copies of a wire-format encoder drift while each stays green against
 // its own decoder. What remains in this file is the pico ABI's EXPORTS, which
 // are surface even when their bodies are one line.
-pub(crate) use wz_codecs::vle::{decode_zint, encode_zint, VLE_LEN};
+pub(crate) use wz_codecs::vle::{decode_zint, VLE_LEN};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_codecs::vle::encode_zint;
 
     /// The encoder and decoder are INVERSES across every rung, including the
     /// ninth-byte asymmetry where a naive decoder reads one byte too many.

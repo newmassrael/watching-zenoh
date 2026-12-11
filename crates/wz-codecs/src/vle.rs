@@ -72,6 +72,14 @@ pub fn encode_zint(out: &mut [u8; VLE_LEN], v: u64) -> usize {
     }
 }
 
+/// [`encode_zint`] out of line: the one body of the loop for every writer that hands the bytes it
+/// encodes on to a sink or a buffer, so each holds a call and not a copy of the loop, which the
+/// optimizer may unroll over every rung.
+#[inline(never)]
+pub fn encode_zint_out(out: &mut [u8; VLE_LEN], v: u64) -> usize {
+    encode_zint(out, v)
+}
+
 /// Read a VLE value from `input`, returning `(value, bytes_consumed)` or `None`
 /// when the input ends mid-encoding.
 ///
