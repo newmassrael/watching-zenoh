@@ -35,9 +35,8 @@ unsafe impl Send for Cells {}
 impl Cells {
     fn new(len: usize) -> Self {
         // Taken zeroed of the allocator, which hands pages that read as zero without writing
-        // them, rather than written a cell at a time: a transport takes a remainder for each link
-        // place of a session at its open (`AppLinkTable::provision`), so a byte-wise fill costs
-        // the open the whole bound of every place, in time and in resident memory.
+        // them, rather than written a cell at a time: a byte-wise fill costs the link the whole
+        // bound, in time and in resident memory, before a byte is held.
         let bytes: Box<[u8]> = alloc::vec![0u8; len].into_boxed_slice();
         let len = bytes.len();
         // `UnsafeCell<u8>` has the layout of `u8`, so this is the allocation of a

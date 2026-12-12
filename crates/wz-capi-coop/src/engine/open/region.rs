@@ -301,15 +301,16 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }
-    // The links are told the rows the session takes before they are lent anything, so the
-    // program's transport, the one stack that keeps a table of them, takes its room once.
-    #[cfg(feature = "app-transport")]
-    links.count_rows(plan.links(), crate::arena::ports_of(config));
-    lend_links(links, records);
+    // The program's transport, the one stack that keeps a table of rows, is lent them first,
+    // and then told the rows the session takes before its links are lent anything, so it takes
+    // its room of the heap once, and none where its rows were lent.
     #[cfg(feature = "app-transport")]
     if let Some(queues) = program_queues {
         links.lend_program_queues(queues);
     }
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
+    lend_links(links, records);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {

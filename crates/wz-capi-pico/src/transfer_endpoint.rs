@@ -25,7 +25,10 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
+use core::mem::MaybeUninit;
+use core::ptr::addr_of_mut;
 
+use wz_app_frame::e2e_profile::DocError;
 use wz_app_frame::transfer_endpoint::{
     Admission, End, Endpoint, Event, Failure, MessageSlot, NewRefused, Node, Offer, Options,
     Outcome, PlaceSlot, Put, Receiver, ReceiverSlot, Refusal, SendRefused, Storage, Unjudged,
@@ -37,7 +40,7 @@ use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
+    adopt_in, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{preset, write_defaults, Defaults};
@@ -956,103 +959,137 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
         let Some(text) = utf8_arg(protocol_json) else {
             return Z_EINVAL;
         };
-        let protocol = match TransferProtocol::parse(text) {
-            Ok(protocol) => protocol,
-            Err(why) => {
-                write_refusal(refusal, &sentence!["transfer protocol: ", why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+        let Some(protocol) = read_protocol(text, refusal) else {
+            return Z_ERR_CONFIG_INVALID_VALUE;
         };
         let held = Held::new(protocol, &shape);
-        // The protocol and the slots are the endpoint's until `Held` frees them, after the endpoint
-        // is dropped; the room is the program's `need` bytes, lent until the drop.
-        let storage = Storage {
+        let room = if need == 0 {
+            &mut []
+        } else {
+            core::slice::from_raw_parts_mut(storage, need)
+        };
+        match made(held, room, options, shape.receivers) {
+            Ok(handle) => {
+                (*this_).handle = handle;
+                Z_OK
+            }
+            Err(why) => {
+                refuse_endpoint(refusal, why);
+                Z_ERR_CONFIG_INVALID_VALUE
+            }
+        }
+    })
+}
+
+/// The protocol `text` describes, or `None` with the reason in `refusal`. Out of line, so the
+/// parse's answer, its refusal among them, is in a frame of its own and not beside the endpoint
+/// made after it.
+///
+/// # Safety
+/// `refusal` is null or writable.
+#[inline(never)]
+unsafe fn read_protocol(text: &str, refusal: *mut z_owned_string_t) -> Option<TransferProtocol> {
+    match TransferProtocol::parse(text) {
+        Ok(protocol) => Some(protocol),
+        Err(why) => {
+            refuse_protocol(refusal, &why);
+            None
+        }
+    }
+}
+
+/// Tell `refusal` why the protocol is refused, in a frame only a refusal takes.
+///
+/// # Safety
+/// `refusal` is null or writable.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_protocol(refusal: *mut z_owned_string_t, why: &DocError) {
+    write_refusal(refusal, &sentence!["transfer protocol: ", why]);
+}
+
+/// The endpoint of the protocol `held` keeps, receiving in `room` as `options` says, boxed with
+/// the rest of its state behind a handle word, or why none is made. The box is taken once the
+/// protocol is judged fit, and the endpoint and each other part written in it where it stays
+/// (`adopt_in`), so none of them is a value whole in a frame on its way there.
+// `held`'s protocol and slots are the endpoint's until `Held` frees them, after the endpoint is
+// dropped; `room` is the program's, lent until the drop.
+#[inline(never)]
+fn made(
+    held: Held,
+    room: &'static mut [u8],
+    options: Options,
+    receivers: usize,
+) -> Result<*mut c_void, NewRefused> {
+    // SAFETY: the slots and the protocol were made by `Held::new` and are freed by its drop
+    // alone, after the endpoint that borrows them.
+    let storage = unsafe {
+        Storage {
             messages: &mut *held.messages,
             receivers: &mut *held.receivers,
             places: &mut *held.places,
-            room: if need == 0 {
-                &mut []
-            } else {
-                core::slice::from_raw_parts_mut(storage, need)
-            },
-        };
-        let plan = (*held.protocol).plan();
-        let endpoint = match Endpoint::new(plan, options, storage) {
-            Ok(endpoint) => endpoint,
-            Err(NewRefused::NoPiece) => {
-                write_refusal(
-                    refusal,
-                    "transfer protocol: no class of its messages is a piece",
-                );
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            Err(NewRefused::NoPieceBytes) => {
-                write_refusal(
-                    refusal,
-                    "options: piece_bytes is 0, and nothing bounds the size of a piece",
-                );
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            Err(NewRefused::PieceBytes) => {
-                write_refusal(
-                    refusal,
-                    "options: piece_bytes is more than a piece carries in a sample of put_bytes, or \
-                     other than the size the transfer protocol states",
-                );
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            Err(NewRefused::PutBytes) => {
-                write_refusal(
-                    refusal,
-                    "options: put_bytes is less than a message of the transfer protocol, or a \
-                     piece's header",
-                );
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            // A `stall_ms` of 0 is read as the default.
-            Err(NewRefused::StallMs) => {
-                write_refusal(refusal, "options: stall_ms is 0");
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            // A `decide_ms` of 0 is read as the default.
-            Err(NewRefused::DecideMs) => {
-                write_refusal(refusal, "options: decide_ms is 0");
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            // A `judge_ms` of 0 is read as the default.
-            Err(NewRefused::JudgeMs) => {
-                write_refusal(refusal, "options: judge_ms is 0");
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            Err(NewRefused::EndsPastLease) => {
-                write_refusal(refusal, "options: end_ms times ends is more than lease_ms");
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            Err(NewRefused::JudgingPastLease) => {
-                write_refusal(
-                    refusal,
-                    "options: decide_ms or judge_ms, where the program judges, is more than \
-                     lease_ms",
-                );
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
-        };
-        let state = State {
+            room,
+        }
+    };
+    // SAFETY: as above.
+    let plan = unsafe { (*held.protocol).plan() };
+    let admitted = Endpoint::fit(plan, options, storage)?;
+    // SAFETY: each field of the state is written once, at the place `adopt_in` hands, before it
+    // returns.
+    let handle = unsafe {
+        adopt_in(|state: *mut State| {
+            let endpoint = Endpoint::new_in(
+                &mut *addr_of_mut!((*state).endpoint)
+                    .cast::<MaybeUninit<Endpoint<'static, 'static>>>(),
+                admitted,
+            );
+            let sample = vec![0; endpoint.sample_bytes()];
+            addr_of_mut!((*state).sample).write(sample);
+            addr_of_mut!((*state).to).write(Vec::with_capacity(receivers));
+            addr_of_mut!((*state).receivers).write(receivers);
+            addr_of_mut!((*state).held).write(held);
             #[cfg(all(
                 feature = "publication-options",
                 feature = "link-peer",
                 feature = "connectivity"
             ))]
-            bound: None,
-            sample: vec![0; endpoint.sample_bytes()],
-            endpoint,
-            to: Vec::with_capacity(shape.receivers),
-            receivers: shape.receivers,
-            held,
-        };
-        (*this_).handle = adopt(state);
-        Z_OK
-    })
+            addr_of_mut!((*state).bound).write(None);
+        })
+    };
+    Ok(handle)
+}
+
+/// Tell `refusal` why no endpoint is made of the options and the protocol, in a frame only a
+/// refusal takes.
+///
+/// # Safety
+/// `refusal` is null or writable.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_endpoint(refusal: *mut z_owned_string_t, why: NewRefused) {
+    let text = match why {
+        NewRefused::NoPiece => "transfer protocol: no class of its messages is a piece",
+        NewRefused::NoPieceBytes => {
+            "options: piece_bytes is 0, and nothing bounds the size of a piece"
+        }
+        NewRefused::PieceBytes => {
+            "options: piece_bytes is more than a piece carries in a sample of put_bytes, or \
+             other than the size the transfer protocol states"
+        }
+        NewRefused::PutBytes => {
+            "options: put_bytes is less than a message of the transfer protocol, or a \
+             piece's header"
+        }
+        // A `stall_ms`, `decide_ms` or `judge_ms` of 0 is read as the default.
+        NewRefused::StallMs => "options: stall_ms is 0",
+        NewRefused::DecideMs => "options: decide_ms is 0",
+        NewRefused::JudgeMs => "options: judge_ms is 0",
+        NewRefused::EndsPastLease => "options: end_ms times ends is more than lease_ms",
+        NewRefused::JudgingPastLease => {
+            "options: decide_ms or judge_ms, where the program judges, is more than lease_ms"
+        }
+    };
+    write_refusal(refusal, text);
 }
 
 /// The place of the channel called `name` in the protocol's list, written to `out`: the

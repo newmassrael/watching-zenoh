@@ -157,15 +157,20 @@ const OWED_JOBS: u8 = 8;
 /// The bits of a row's owner that name the owner's place; the run it was given in is above them.
 const PLACE_BITS: u32 = 8;
 
+/// The owners a row's mark may name: the pool's places, and past them the tasks of the session's
+/// paths (`path_tasks`), which own rows of their own session alone.
+#[cfg(feature = "link-tasks")]
+const MARKED: usize = MOST_OWNERS + super::path_tasks::MOST_PATH_TASKS;
+#[cfg(not(feature = "link-tasks"))]
+const MARKED: usize = MOST_OWNERS;
+
 // An owner's place is written in the low byte, so no owner is the mark of none.
-const _: () = assert!(MOST_OWNERS < (1 << PLACE_BITS) - 1);
+const _: () = assert!(MARKED < (1 << PLACE_BITS) - 1);
 
 /// The owner `member` of the run `run` as a row writes it: the run's low bits above the place,
 /// as many as tell a run from the ones beside it.
 fn mark(member: usize, run: usize) -> Option<u32> {
-    let place = u32::try_from(member)
-        .ok()
-        .filter(|_| member < MOST_OWNERS)?;
+    let place = u32::try_from(member).ok().filter(|_| member < MARKED)?;
     // Only the run's low bits: the runs a row's owner is read across are next to each other.
     let run = u32::try_from(run % (1 << (u32::BITS - PLACE_BITS))).ok()?;
     Some((run << PLACE_BITS) | place)

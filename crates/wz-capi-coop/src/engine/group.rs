@@ -1689,9 +1689,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 abi: core::marker::PhantomData,
                 // A group's Pushes are handed under its step's hold, which keeps nothing apart.
                 #[cfg(wz_pushes_apart)]
-                apart: super::pinned::PushApart::new(),
+                apart: super::push::receive::PushApart::new(),
                 #[cfg(wz_push_runs)]
-                repeats: super::repeats::PushRepeats::new(),
+                repeats: super::push::repeats::PushRepeats::new(),
                 // A link's, which a group's records never owe: the group's is in its row's
                 // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]

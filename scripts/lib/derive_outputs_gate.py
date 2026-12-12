@@ -32,6 +32,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR), the
       census's count of jobs those timings derive (test_sets.SHARDS_DIR) and the pending files it
       folds in and deletes (<dir>, its GONE_DIR and its times).
+  python3 -I scripts/lib/size_register_gate.py --file-landed
+      the rows of the size steps that landed (size_register_gate.LANDED), whole, and the pending
+      records it files and deletes (size_register_gate.PENDING, `*.toml`).
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
@@ -100,6 +103,7 @@ FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
+SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 
 Read = Callable[[Path], str]
@@ -264,6 +268,9 @@ def writes_of(run: str, read: Read) -> Writes:
         return test_sets_writes(run)
     if run.strip() == SIZE_VIEW_RUN:
         return writes([(size_register_gate.VIEW.as_posix(), WHOLE)])
+    if run.strip() == SIZE_FILE_RUN:
+        return writes([(size_register_gate.LANDED.as_posix(), WHOLE),
+                       (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
@@ -520,6 +527,12 @@ def selftest() -> int:
     wide = check(view_bx.replace('"docs/size/README.md"', '"docs/size/**"'), read, [])
     expect("a size view output wider than the view is named",
            any("'docs/size/**' is not a pattern its code writes" in f for f in wide), wide)
+    filing = writes_of(SIZE_FILE_RUN, read)
+    # Red if the landed rows are read as a file an item edits the rest of: only the filing writes
+    # them, so a conflict there is settled by filing again.
+    expect("the size steps' filing writes the landed rows whole and consumes the records",
+           filing == {"deploy/size-steps/landed.toml": WHOLE, "deploy/size-steps/pending/*.toml": CONSUMED},
+           filing)
     regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},

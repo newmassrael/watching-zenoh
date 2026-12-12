@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The record a host with no heap lends its scouting window: each Hello the window takes kept as
-//! the datagram it arrived in, in one arena of bytes, and read through the codec's view of those
+//! the datagram it arrived in, in bytes the host lends, and read through the codec's view of those
 //! bytes when it is delivered.
 //!
 //! zenoh-pico bounds a Hello by its datagram and its heap alone: its decoder reads every locator
@@ -17,7 +17,6 @@
 
 use wz_codecs::whatami::WhatAmI;
 
-use crate::bounded::{rows_of, rows_of_mut};
 use crate::caps;
 use crate::ext_admit::{ChainRules, ScoutingExtRule};
 use crate::limits::RuntimeLimits;
@@ -48,82 +47,200 @@ pub const fn hello_wire_bytes(locators: usize, locator_len: usize) -> usize {
         .saturating_add(locators.saturating_mul(locator))
 }
 
-/// A table's arena: storage, which only the build can size, so its length reads the build's
-/// bounds. It holds `MAX_SCOUT_HELLOS` of the largest Hello a window kept whole before it kept
-/// bytes, `SCOUT_HELLO_LOCATORS` locators of the build's `MAX_LOCATOR_LEN`, so a window whose
-/// every Hello is that large records as many as before. It judges no locator: a reader lends one
-/// by the runtime limits' longest ([`TableHello::read`]).
-type Arena = [u8; {
-    // The bounds named in the length's own block, where a reader of limits sees them size the
-    // array and nothing else.
-    let locators = caps::SCOUT_HELLO_LOCATORS;
-    let locator_len = caps::MAX_LOCATOR_LEN;
-    caps::MAX_SCOUT_HELLOS * hello_wire_bytes(locators, locator_len)
-}];
+/// The most bytes of Hellos a table records: it keeps where each ends in 16 bits. Bytes it is lent
+/// past them it leaves alone.
+pub const MOST_RECORD_BYTES: usize = 0xFFFF;
 
-/// The bytes of a table's arena.
-pub const ARENA_BYTES: usize = core::mem::size_of::<Arena>();
-
-/// The Hellos a window records, in arrival order, as the bytes each arrived in: at most
-/// `MAX_SCOUT_HELLOS` of them within [`ARENA_BYTES`]. A Hello the table has no room for is
-/// counted and not recorded.
-///
-/// Every field of an empty table is zero, so a `static` of one ([`Self::new`]) is memory the
-/// image reserves and its file holds none of, and one laid in memory a host was handed
-/// ([`Self::empty_in`]) is written there as zeroes alone; a window clears the table it is lent
-/// ([`Self::clear`]) and writes only the bytes of the Hellos it takes.
-pub struct HelloTable {
-    bytes: Arena,
-    /// Where each recorded Hello ends in `bytes`; the first begins at zero and each other where
-    /// the one before it ends.
-    ends: [usize; caps::MAX_SCOUT_HELLOS],
-    held: usize,
+/// Where each mark lies in the head of a table's bytes ([`MARKS_BYTES`]): each a native-endian
+/// 16-bit word but the count of Hellos refused, which no bound of the table holds and so takes 32.
+mod at {
+    /// How many Hellos are recorded.
+    pub(super) const HELD: usize = 0;
+    /// Where the recorded Hellos end and the next begins: the last of [`ENDS`], kept beside them
+    /// so the room a window reads into is found without a walk of them.
+    pub(super) const END: usize = 2;
     /// The length of the Hello staged after those recorded, zero when none is: one that did not
     /// fit stages nothing, and its commit is counted as refused.
-    staged: usize,
-    refused: usize,
+    pub(super) const STAGED: usize = 4;
+    pub(super) const REFUSED: usize = 6;
+    /// How the table reads a Hello's chain: [`READS_PAST`] and [`BODY_RULES`].
+    pub(super) const RULES: usize = 10;
+    /// Where each recorded Hello ends in the bytes after the marks, `MAX_SCOUT_HELLOS` of them;
+    /// the first begins at zero and each other where the one before it ends.
+    pub(super) const ENDS: usize = 12;
+
     /// Whether a Hello's chain is read past an unknown mandatory entry
-    /// ([`ScoutingExtRule::ReadPast`]) or refused at it ([`ScoutingExtRule::Refuse`]), as the
-    /// host asked for its window ([`Self::read_chains_by`]): refused until it asks, as zenoh-pico's
-    /// scout reads it. A flag, so an empty table stays all zero.
-    reads_past: bool,
+    /// ([`super::ScoutingExtRule::ReadPast`]) or refused at it, as the host asked for its window
+    /// ([`super::HelloTable::read_chains_by`]): refused until it asks, as zenoh-pico's scout
+    /// reads it.
+    pub(super) const READS_PAST: u8 = 1;
     /// Whether a Hello's chain is judged by C33's rules as well as zenoh-pico's reading
-    /// ([`ChainRules::Body`]), as the host asked for its window ([`Self::read_chains_by`]): by
-    /// zenoh-pico's alone until it asks. A flag, so an empty table stays all zero.
+    /// ([`super::ChainRules::Body`]), as the host asked for its window: by zenoh-pico's alone
+    /// until it asks.
     #[cfg(feature = "ext-body-rules")]
-    body_rules: bool,
+    pub(super) const BODY_RULES: u8 = 2;
 }
 
-impl Default for HelloTable {
-    fn default() -> Self {
-        Self::new()
+/// The bytes a table's marks take at the head of the bytes it is lent: where its Hellos end and
+/// what it counted, every one zero in a table of none.
+pub const MARKS_BYTES: usize = at::ENDS.saturating_add(caps::MAX_SCOUT_HELLOS.saturating_mul(2));
+
+/// The marks of a table, in the head of the bytes it is lent, so the storage a host lends is all a
+/// table takes and zeroing it is all a table of none needs.
+struct Marks<'a> {
+    head: &'a mut [u8; MARKS_BYTES],
+}
+
+impl Marks<'_> {
+    fn word(&self, at: usize) -> usize {
+        self.head
+            .get(at..)
+            .and_then(<[u8]>::first_chunk::<2>)
+            .map_or(0, |word| usize::from(u16::from_ne_bytes(*word)))
     }
-}
 
-impl HelloTable {
-    /// A table of no Hello, which a `static` can hold.
-    pub const fn new() -> Self {
-        Self {
-            bytes: [0; ARENA_BYTES],
-            ends: [0; caps::MAX_SCOUT_HELLOS],
-            held: 0,
-            staged: 0,
-            refused: 0,
-            reads_past: false,
-            #[cfg(feature = "ext-body-rules")]
-            body_rules: false,
+    /// Set the word at `at` to `value`, which the table's bounds keep within 16 bits
+    /// ([`MOST_RECORD_BYTES`], and `MAX_SCOUT_HELLOS` as `caps` holds it).
+    fn set_word(&mut self, at: usize, value: usize) {
+        if let Some(word) = self
+            .head
+            .get_mut(at..)
+            .and_then(<[u8]>::first_chunk_mut::<2>)
+        {
+            *word = u16::try_from(value).unwrap_or(u16::MAX).to_ne_bytes();
         }
     }
 
-    /// A table of no Hello, as [`Self::new`] makes one, written in place at `place` with no copy
-    /// of it on any stack: what a host lays in memory it was handed for one window.
-    ///
-    /// # Safety
-    /// `place` is valid for writes of a table and aligned for one; what it held is not dropped.
-    pub unsafe fn empty_in(place: core::ptr::NonNull<Self>) {
-        // SAFETY: the caller's. Every field is an integer, an array of integers or a flag, each
-        // zero in the table `Self::new` makes, so all zero bytes are that table.
-        unsafe { place.as_ptr().write_bytes(0, 1) };
+    fn held(&self) -> usize {
+        self.word(at::HELD)
+    }
+
+    fn end(&self) -> usize {
+        self.word(at::END)
+    }
+
+    fn staged(&self) -> usize {
+        self.word(at::STAGED)
+    }
+
+    /// Where the `k`th Hello recorded ends; `None` past those recorded.
+    fn end_of(&self, k: usize) -> Option<usize> {
+        (k < self.held()).then(|| self.word(at::ENDS.saturating_add(k.saturating_mul(2))))
+    }
+
+    fn refused(&self) -> usize {
+        self.head
+            .get(at::REFUSED..)
+            .and_then(<[u8]>::first_chunk::<4>)
+            .map_or(0, |count| {
+                usize::try_from(u32::from_ne_bytes(*count)).unwrap_or(usize::MAX)
+            })
+    }
+
+    fn count_refused(&mut self) {
+        if let Some(count) = self
+            .head
+            .get_mut(at::REFUSED..)
+            .and_then(<[u8]>::first_chunk_mut::<4>)
+        {
+            *count = u32::from_ne_bytes(*count).saturating_add(1).to_ne_bytes();
+        }
+    }
+
+    fn rules(&self) -> u8 {
+        self.head.get(at::RULES).copied().unwrap_or(0)
+    }
+
+    fn chain_rules(&self) -> ChainRules {
+        #[cfg(feature = "ext-body-rules")]
+        if self.rules() & at::BODY_RULES != 0 {
+            return ChainRules::Body;
+        }
+        ChainRules::Pico
+    }
+
+    fn chains(&self) -> ScoutingExtRule {
+        if self.rules() & at::READS_PAST != 0 {
+            ScoutingExtRule::ReadPast
+        } else {
+            ScoutingExtRule::Refuse
+        }
+    }
+
+    /// Stage `bytes`, which lie after the Hellos recorded when `in_place`, as the Hello the
+    /// window takes next: whether it is a Hello the window advances on. One with no row, or not in
+    /// place, stages nothing and is counted when the machine takes it.
+    fn stage_at(&mut self, bytes: &[u8], exit_on_first: bool, in_place: bool) -> bool {
+        self.set_word(at::STAGED, 0);
+        let Some(advertised) = advertised_locators(bytes, self.chains(), self.chain_rules()) else {
+            return false;
+        };
+        if !hello_advances_window(exit_on_first, advertised) {
+            return false;
+        }
+        if in_place && self.held() < caps::MAX_SCOUT_HELLOS {
+            self.set_word(at::STAGED, bytes.len());
+        }
+        true
+    }
+}
+
+/// The marks of a table a window reads each datagram into ([`HelloTable::reading`]): what it
+/// stages lies where it was read, after the Hellos recorded.
+impl HelloRecord for Marks<'_> {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.stage_at(bytes, exit_on_first, true)
+    }
+
+    fn commit(&mut self) {
+        let (held, staged) = (self.held(), self.staged());
+        if staged != 0 && held < caps::MAX_SCOUT_HELLOS {
+            let end = self.end().saturating_add(staged);
+            self.set_word(at::ENDS.saturating_add(held.saturating_mul(2)), end);
+            self.set_word(at::END, end);
+            self.set_word(at::HELD, held.saturating_add(1));
+        } else {
+            self.count_refused();
+        }
+        self.set_word(at::STAGED, 0);
+    }
+
+    fn cut_short(&mut self) {
+        self.count_refused();
+    }
+
+    fn read_from(&self) -> usize {
+        self.end()
+    }
+}
+
+/// The Hellos a window records, in arrival order, as the bytes each arrived in, in bytes its host
+/// lends for the window: at most `MAX_SCOUT_HELLOS` of them, as many as the bytes hold. A Hello
+/// the table has no room for is counted and not recorded.
+///
+/// The table's marks lie in the head of the bytes ([`MARKS_BYTES`]), and a window reads each
+/// datagram into the bytes after the Hellos recorded ([`Self::reading`]), so a Hello it takes is
+/// recorded where it was read and the bytes are all the storage a window's Hellos take: zenoh-pico
+/// keeps the same list on its heap, a Hello at a time. A datagram longer than the bytes left is read
+/// cut short, and one that names a Hello is counted as one the table had no room for.
+pub struct HelloTable<'a> {
+    marks: Marks<'a>,
+    bytes: &'a mut [u8],
+}
+
+impl<'a> HelloTable<'a> {
+    /// A table of no Hello over `bytes`, its marks in their first [`MARKS_BYTES`] and its Hellos
+    /// in at most [`MOST_RECORD_BYTES`] after them, whose chains are read as zenoh-pico's scout
+    /// reads them until its host asks otherwise ([`Self::read_chains_by`]). `None` for bytes too
+    /// short to hold the marks.
+    pub fn over(bytes: &'a mut [u8]) -> Option<Self> {
+        let (head, rest) = bytes.split_first_chunk_mut::<MARKS_BYTES>()?;
+        head.fill(0);
+        let held = rest.len().min(MOST_RECORD_BYTES);
+        Some(Self {
+            marks: Marks { head },
+            bytes: rest.get_mut(..held)?,
+        })
     }
 
     /// Read each Hello's chain by `chains`, and judge it by `rules`, from the next Hello staged
@@ -131,72 +248,47 @@ impl HelloTable {
     /// the table to, `ScoutingExtRule::under` the session's `scouting-ext-read-past` policy and
     /// `ChainRules::under` its `ext-body-rules` policy. A cleared table keeps them.
     pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
-        self.reads_past = chains == ScoutingExtRule::ReadPast;
+        let mut flags = 0;
+        if chains == ScoutingExtRule::ReadPast {
+            flags |= at::READS_PAST;
+        }
         #[cfg(feature = "ext-body-rules")]
-        {
-            self.body_rules = rules == ChainRules::Body;
+        if rules == ChainRules::Body {
+            flags |= at::BODY_RULES;
         }
         #[cfg(not(feature = "ext-body-rules"))]
         let _ = rules;
+        if let Some(byte) = self.marks.head.get_mut(at::RULES) {
+            *byte = flags;
+        }
     }
 
     /// The rules each Hello's chain is judged by ([`Self::read_chains_by`]).
     pub fn chain_rules(&self) -> ChainRules {
-        #[cfg(feature = "ext-body-rules")]
-        if self.body_rules {
-            return ChainRules::Body;
-        }
-        ChainRules::Pico
+        self.marks.chain_rules()
     }
 
     /// The rule each Hello's chain is read by ([`Self::read_chains_by`]).
     pub fn chains(&self) -> ScoutingExtRule {
-        if self.reads_past {
-            ScoutingExtRule::ReadPast
-        } else {
-            ScoutingExtRule::Refuse
-        }
+        self.marks.chains()
     }
 
     /// No Hello recorded and none refused, for the next window.
     pub fn clear(&mut self) {
-        self.held = 0;
-        self.staged = 0;
-        self.refused = 0;
-    }
-
-    /// The ends of the rows, their count read as data (`bounded::rows_of`): every walk and lookup of them is
-    /// one body whatever the build's `MAX_SCOUT_HELLOS`, where the array's own is compiled to it.
-    fn ends(&self) -> &[usize] {
-        rows_of(&self.ends)
-    }
-
-    /// The arena of the rows' bytes, its length read as data, as [`Self::ends`].
-    fn bytes(&self) -> &[u8] {
-        rows_of(&self.bytes)
-    }
-
-    /// Where the recorded Hellos end, and the next one begins.
-    fn recorded_end(&self) -> usize {
-        self.held
-            .checked_sub(1)
-            .and_then(|last| self.ends().get(last))
-            .copied()
-            .unwrap_or(0)
+        if let Some(counts) = self.marks.head.get_mut(..at::RULES) {
+            counts.fill(0);
+        }
     }
 
     /// The `k`th Hello recorded.
     fn entry(&self, k: usize) -> Option<TableHello<'_>> {
-        if k >= self.held {
-            return None;
-        }
+        let end = self.marks.end_of(k)?;
         let start = match k.checked_sub(1) {
-            Some(before) => *self.ends().get(before)?,
+            Some(before) => self.marks.end_of(before)?,
             None => 0,
         };
-        let end = *self.ends().get(k)?;
         Some(TableHello {
-            bytes: self.bytes().get(start..end)?,
+            bytes: self.bytes.get(start..end)?,
             chains: self.chains(),
             rules: self.chain_rules(),
         })
@@ -204,7 +296,7 @@ impl HelloTable {
 
     /// The Hellos recorded, in arrival order.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = TableHello<'_>> + '_ {
-        (0..self.held).filter_map(|k| self.entry(k))
+        (0..self.marks.held()).filter_map(|k| self.entry(k))
     }
 
     /// The first Hello recorded.
@@ -214,78 +306,79 @@ impl HelloTable {
 
     /// How many Hellos are recorded.
     pub fn len(&self) -> usize {
-        self.held
+        self.marks.held()
     }
 
     /// Whether none is.
     pub fn is_empty(&self) -> bool {
-        self.held == 0
+        self.marks.held() == 0
     }
 
     /// How many Hellos the window took and the table had no room for: past `MAX_SCOUT_HELLOS`, or
     /// past the bytes the Hellos before them left.
     pub fn refused(&self) -> usize {
-        self.refused
+        self.marks.refused()
+    }
+
+    /// The record a window takes Hellos into, and the bytes it records them in, which each
+    /// datagram is read into past the Hellos recorded ([`HelloRecord::read_from`]): a Hello the
+    /// window takes is recorded there, where it was read.
+    pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
+        (&mut self.marks, &mut *self.bytes)
     }
 
     /// Hand each Hello recorded to `on_hello` in upstream's delivery order, last responder first,
     /// lent where the table keeps it ([`super::deliver_in_upstream_order`] says why the
     /// order is upstream's): the number delivered.
     pub fn deliver_in_upstream_order(&self, mut on_hello: impl FnMut(TableHello<'_>)) -> usize {
-        // Walked from the last end down: each Hello begins where the one before it ends, so one
-        // pass reads each bound once, where an iterator of entries reversed bounds-checked both.
-        let mut ends = self.ends().get(..self.held).unwrap_or_default();
+        // Walked from the last down: each Hello ends where the one after it begins, so one pass
+        // reads each bound once.
         let (chains, rules) = (self.chains(), self.chain_rules());
-        while let Some((&end, before)) = ends.split_last() {
-            let start = before.last().copied().unwrap_or(0);
-            if let Some(bytes) = self.bytes().get(start..end) {
+        let held = self.marks.held();
+        let mut end = self.marks.end();
+        let mut k = held;
+        while let Some(this) = k.checked_sub(1) {
+            let start = this
+                .checked_sub(1)
+                .and_then(|before| self.marks.end_of(before))
+                .unwrap_or(0);
+            if let Some(bytes) = self.bytes.get(start..end) {
                 on_hello(TableHello {
                     bytes,
                     chains,
                     rules,
                 });
             }
-            ends = before;
+            end = start;
+            k = this;
         }
-        self.held
+        held
     }
 }
 
-impl HelloRecord for HelloTable {
+/// A table handed bytes read elsewhere copies them after the Hellos recorded, when they fit.
+impl HelloRecord for HelloTable<'_> {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        self.staged = 0;
-        let Some(advertised) = advertised_locators(bytes, self.chains(), self.chain_rules()) else {
-            return false;
+        let start = self.marks.end();
+        let room = start
+            .checked_add(bytes.len())
+            .and_then(|end| self.bytes.get_mut(start..end));
+        let in_place = match room {
+            Some(room) => {
+                room.copy_from_slice(bytes);
+                true
+            }
+            None => false,
         };
-        if !hello_advances_window(exit_on_first, advertised) {
-            return false;
-        }
-        // Copied after the Hellos recorded when there is a row and room for it; one that has
-        // neither still advances the window, and is counted when the machine takes it.
-        let start = self.recorded_end();
-        let rows = self.ends().len();
-        let arena = rows_of_mut(&mut self.bytes);
-        let room = (self.held < rows)
-            .then(|| start.checked_add(bytes.len()))
-            .flatten()
-            .and_then(|end| arena.get_mut(start..end));
-        if let Some(room) = room {
-            room.copy_from_slice(bytes);
-            self.staged = bytes.len();
-        }
-        true
+        self.marks.stage_at(bytes, exit_on_first, in_place)
     }
 
     fn commit(&mut self) {
-        let end = self.recorded_end().saturating_add(self.staged);
-        match rows_of_mut(&mut self.ends).get_mut(self.held) {
-            Some(slot) if self.staged != 0 => {
-                *slot = end;
-                self.held = self.held.saturating_add(1);
-            }
-            _ => self.refused = self.refused.saturating_add(1),
-        }
-        self.staged = 0;
+        self.marks.commit();
+    }
+
+    fn cut_short(&mut self) {
+        self.marks.cut_short();
     }
 }
 
@@ -305,8 +398,8 @@ fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules)
 
 /// The storage a lookup keeps the Hello of the node it found in ([`FirstHello`]), which only the
 /// build can size, so its length reads the build's bounds: one Hello of `SCOUT_HELLO_LOCATORS`
-/// locators of the build's `MAX_LOCATOR_LEN`, the largest a row of a table is sized for. It judges
-/// no locator, as a table's arena judges none.
+/// locators of the build's `MAX_LOCATOR_LEN`, the largest whose every locator a reader lends. It
+/// judges no locator, as a table's bytes judge none.
 pub type FirstHelloBytes = [u8; {
     // The bounds named in the length's own block, where a reader of limits sees them size the
     // array and nothing else.
@@ -317,6 +410,11 @@ pub type FirstHelloBytes = [u8; {
 
 /// The bytes of a lookup's record of one Hello ([`FirstHelloBytes`]).
 pub const FIRST_HELLO_BYTES: usize = core::mem::size_of::<FirstHelloBytes>();
+
+/// The bytes a test's table records in: `MAX_SCOUT_HELLOS` of the largest Hello whose every
+/// locator a reader lends, so a window of Hellos that large is bound by the count.
+#[cfg(test)]
+pub(crate) const TEST_TABLE_BYTES: usize = MARKS_BYTES + caps::MAX_SCOUT_HELLOS * FIRST_HELLO_BYTES;
 
 /// The record of a window that looks for one node: the first Hello it takes, kept whole where it
 /// was read, and none after it read. What a dial walk that looks its node up lends its window, in
@@ -375,15 +473,11 @@ impl FirstHello {
     }
 
     /// The record a window that ends at its first Hello takes it in, and the bytes it lies in:
-    /// each datagram is read to their start and handed to the window from there. No bytes where a
-    /// Hello is kept, so nothing is read over it; the reader stops at the Hello the window takes.
+    /// each datagram is read to their start and handed to the window from there. None is read
+    /// once a Hello is kept ([`HelloRecord::read_from`]), so nothing is read over it.
     pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
         let Self { bytes, mark } = self;
-        let room = match mark.kept {
-            0 => &mut bytes[..],
-            _ => &mut [],
-        };
-        (mark, room)
+        (mark, &mut bytes[..])
     }
 
     /// The Hello kept, lent where the record keeps it; `None` before a window took one.
@@ -416,6 +510,13 @@ impl HelloRecord for FirstMark {
     fn commit(&mut self) {
         self.kept = self.staged;
         self.staged = 0;
+    }
+
+    fn read_from(&self) -> usize {
+        match self.kept {
+            0 => 0,
+            _ => FIRST_HELLO_BYTES,
+        }
     }
 }
 

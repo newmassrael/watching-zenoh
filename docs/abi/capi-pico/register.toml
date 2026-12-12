@@ -1226,6 +1226,36 @@ and batch bounding the InitAck, its lease, keep-alive, origin and crossing read 
 listener's. A node's statement names no carrier, beacon interval or member cap.
 '''
 
+[[revision]]
+revision = 75
+major = 1
+records = ["link-dispatch", "link-tasks"]
+summary = '''
+A path's dispatch task (link-dispatch): the samples the links of a path that asks one at
+zext_config_set_path (dispatch_bytes, beside receive) deliver are copied into a lane of that many
+bytes and the subscribers' callbacks run, in order, on a thread named <path>/dispatch, which the
+session task doors count, name, arm, run and withdraw after the path's other tasks; once the bytes
+waiting reach the bound the path's read waits for it, and nothing is lost.
+
+A path's receive and lease tasks (link-tasks): the links of a path that asks a receive task at
+zext_config_set_path are read by a thread of the path's own, named as the path is, and those of a
+path that asks a lease task have their keep-alives sent by a thread named <path>/lease; the
+session task doors count, name, arm, run and withdraw each after the read task, and the read
+task's start and stop start and stop them. A session runs a receive task only while its
+concurrent-reads policy is on.
+'''
+
+[[revision]]
+revision = 76
+major = 1
+records = ["static-key-ids"]
+summary = '''
+The capability static-key-ids: a library built with a table of key ids every node of the deployment
+holds (the list WZ_STATIC_KEY_IDS names, placed by wz_config.py --static-key-ids) sends a key the
+table lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2420,3 +2450,18 @@ since = 70
 id = 138
 name = "entity-settings"
 since = 73
+
+[[capability]]
+id = 139
+name = "link-dispatch"
+since = 75
+
+[[capability]]
+id = 140
+name = "link-tasks"
+since = 75
+
+[[capability]]
+id = 141
+name = "static-key-ids"
+since = 76

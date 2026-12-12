@@ -1131,9 +1131,30 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
+# THE SIZE STEPS THAT LAND (scripts/lib/size_register_gate.py, "Landing"): an item that lands a size
+# step commits a record under deploy/size-steps/pending/ naming the step and the Change-Id of the
+# change that carries it; the filing writes each as a row of deploy/size-steps/landed.toml, which
+# nothing else writes, and deletes it, on the candidate, so whether a step landed is written by the
+# queue that lands it and never by hand. It reads the records, the register and the rows alone, no
+# history, and refuses to run outside this action (`BX_ACTION`). Run only where a candidate carries
+# a record; with none it is a recorded no-op. The inputs are what it reads; the outputs are the
+# rows, written whole, and the records it consumes.
+[actions.size-file]
+run = "python3 -I scripts/lib/size_register_gate.py --file-landed"
+inputs = [
+    "deploy/size-steps/**",
+    "deploy/size_register.toml",
+    "scripts/lib/size_register_gate.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/size-steps/landed.toml", "deploy/size-steps/pending/*.toml"]
+when = ["deploy/size-steps/pending/*.toml"]
+
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
-# the register rendered, a function of deploy/size_register.toml alone, written whole on every
-# landing. A lane commits the register and never the view, so two lanes that change different rows
+# the register rendered, a function of deploy/size_register.toml and the landed rows
+# (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing. A lane commits the register and never the view, so two lanes that change different rows
 # of the register do not meet in the view; two that do carry it merge with no conflict there
 # (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
 # gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
@@ -1144,6 +1165,7 @@ when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
 run = "python3 -I scripts/lib/size_register_gate.py --write-view"
 inputs = [
     "deploy/size_register.toml",
+    "deploy/size-steps/landed.toml",
     "scripts/lib/size_register_gate.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/tool_memory.py",
@@ -1257,7 +1279,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "size-view", "regen-codegen"]
+derive         = ["abi-file", "file-round", "test-sets", "size-file", "size-view", "regen-codegen"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
