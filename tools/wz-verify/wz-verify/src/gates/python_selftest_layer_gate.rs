@@ -1002,11 +1002,10 @@ fn judge(files: &[(String, String)], table_text: &str) -> Result<(Vec<String>, C
         let Some(reached) = reach.get(path) else {
             continue;
         };
-        let reached: Vec<&str> = reached.iter().map(|(source, _)| *source).collect();
         let stale: Vec<&str> = declared
             .iter()
             .copied()
-            .filter(|s| source_names.contains(s) && !reached.contains(s))
+            .filter(|s| source_names.contains(s) && !reached.iter().any(|(r, _)| r == s))
             .collect();
         if !stale.is_empty() {
             found.push(format!(
@@ -1015,15 +1014,20 @@ fn judge(files: &[(String, String)], table_text: &str) -> Result<(Vec<String>, C
                 stale.join(", ")
             ));
         }
-        let missing: Vec<&str> = reached
+        let missing: Vec<&(&str, String)> = reached
             .iter()
-            .copied()
-            .filter(|s| !declared.contains(s))
+            .filter(|(s, _)| !declared.contains(s))
             .collect();
         if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|(source, _)| *source).collect();
+            let trails: Vec<String> = missing
+                .iter()
+                .map(|(source, trail)| format!("{source}: {trail}"))
+                .collect();
             found.push(format!(
-                "`{path}` reaches {}, which its row does not declare",
-                missing.join(", ")
+                "`{path}` reaches {}, which its row does not declare ({})",
+                names.join(", "),
+                trails.join("; ")
             ));
         }
     }
@@ -1659,10 +1663,14 @@ fn table_expects() -> Vec<Expect> {
             true,
         ),
         expect(
-            "a source the row leaves out is a finding",
+            "a source the row leaves out is a finding, with its trail",
             has(
                 &t(&[("fx_method.py", Some("pending\tclock\tr"))]),
-                "fx_method.py` reaches thread, which its row does not declare",
+                "fx_method.py` reaches thread, which its row does not declare (thread: selftest -> ",
+                &files,
+            ) && has(
+                &t(&[("fx_method.py", Some("pending\tclock\tr"))]),
+                " -> threading.Thread)",
                 &files,
             ),
             true,
