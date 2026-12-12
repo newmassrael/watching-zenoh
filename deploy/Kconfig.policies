@@ -2202,7 +2202,9 @@ config WZ_POLICY_INTEREST_ANSWER
 	  its DeclareFinal, and for a future Interest the ones declared later, kept
 	  current through interest-future, which a session that turns this on turns on
 	  too, as zenoh's and zenoh-c's sessions answer. A build without the
-	  interest-answer capability has only off.
+	  interest-answer capability has only off. Off is the choice of a build that
+	  does not route: a build that routes keeps a client's future Interest with it
+	  off too, unanswered, for its router to answer once it holds the client's face.
 	  Upstream: zenoh-pico's unicast session answers no Interest a peer sends
 	  (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
 	  and tells a new peer its declarations once, ended by the DeclareFinal of

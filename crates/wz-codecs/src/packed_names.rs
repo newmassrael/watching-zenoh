@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A table of names held without a pointer: their texts one after another, and where each ends.
+//!
+//! A table of `&'static str` is a table of addresses, which the loader of a shared library
+//! relocates when it maps the library, writing the table's pages in every process that loads it
+//! whether or not the process reads a name (Drepper, *How To Write Shared Libraries*, section
+//! 2.4.3, an array of pointers to strings). [`PackedNames`] is the same names as bytes and `u16`
+//! ends, made when the library is compiled from the list its source writes, so a table its source
+//! states as names is read in place and its pages stay shared.
+
+/// The packed length of `names`: their lengths summed, the `LEN` of their [`PackedNames`].
+pub const fn packed_len(names: &[&str]) -> usize {
+    let mut len = 0;
+    let mut rest = names;
+    while let [name, tail @ ..] = rest {
+        len += name.len();
+        rest = tail;
+    }
+    len
+}
+
+/// `N` names: their `LEN` bytes of text, one name after another, and the end of each in the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedNames<const N: usize, const LEN: usize> {
+    text: [u8; LEN],
+    ends: [u16; N],
+}
+
+impl<const N: usize, const LEN: usize> PackedNames<N, LEN> {
+    /// `names` packed in their order. A `LEN` that is not their [`packed_len`], or a text past what
+    /// a `u16` end counts, is refused where the table is made, which a `static` makes when the
+    /// library is compiled.
+    pub const fn new(names: [&str; N]) -> Self {
+        assert!(
+            LEN <= u16::MAX as usize,
+            "the names' text is past what an end counts"
+        );
+        assert!(
+            LEN == packed_len(&names),
+            "LEN is not the names' packed length"
+        );
+        let mut text = [0u8; LEN];
+        let mut ends = [0u16; N];
+        let mut at = 0;
+        let mut i = 0;
+        while i < N {
+            let bytes = names[i].as_bytes();
+            let mut j = 0;
+            while j < bytes.len() {
+                text[at] = bytes[j];
+                at += 1;
+                j += 1;
+            }
+            // At most `LEN`, which the first assertion holds to a `u16`.
+            ends[i] = at as u16;
+            i += 1;
+        }
+        Self { text, ends }
+    }
+
+    /// How many names there are.
+    pub const fn len(&self) -> usize {
+        N
+    }
+
+    /// Whether there is no name.
+    pub const fn is_empty(&self) -> bool {
+        N == 0
+    }
+
+    /// The name at `index`, `None` past the last.
+    pub fn get(&self, index: usize) -> Option<&str> {
+        let end = usize::from(*self.ends.get(index)?);
+        let start = match index.checked_sub(1) {
+            Some(before) => usize::from(*self.ends.get(before)?),
+            None => 0,
+        };
+        // Each name's bytes are a whole `str` of the list the table was made of, so they are UTF-8.
+        core::str::from_utf8(self.text.get(start..end)?).ok()
+    }
+
+    /// The names in their order.
+    pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..N).filter_map(|index| self.get(index))
+    }
+
+    /// The index of the name that is `name`, the first when two are.
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.iter().position(|held| held == name)
+    }
+
+    /// Whether a name is `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.position(name).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: [&str; 4] = ["zenoh/bytes", "", "text/plain", "\u{e9}t\u{e9}"];
+    static NAMES: PackedNames<4, { packed_len(&LIST) }> = PackedNames::new(LIST);
+    static NONE: PackedNames<0, 0> = PackedNames::new([]);
+
+    /// Each name reads back as the list wrote it, an empty one and one of more than a byte a
+    /// character among them, and nothing past the last. Turned red by an end written before or
+    /// after its name, or a name read from the end of the one before it.
+    #[test]
+    fn each_name_reads_back_as_written() {
+        assert_eq!(NAMES.len(), LIST.len());
+        for (index, name) in LIST.iter().enumerate() {
+            assert_eq!(NAMES.get(index), Some(*name), "{index}");
+        }
+        assert_eq!(NAMES.get(LIST.len()), None);
+        assert!(NAMES.iter().eq(LIST.iter().copied()));
+        assert_eq!(NAMES.position("text/plain"), Some(2));
+        assert_eq!(NAMES.position("text/plai"), None);
+        assert!(NAMES.contains("") && !NAMES.contains("zenoh"));
+        assert!(NONE.is_empty() && NONE.get(0).is_none() && NONE.iter().next().is_none());
+    }
+}

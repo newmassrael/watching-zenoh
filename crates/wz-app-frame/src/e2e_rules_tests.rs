@@ -23,8 +23,8 @@ use alloc::vec::Vec;
 
 use crate::e2e_crc::{Crc, CrcParams};
 use crate::e2e_frame::{
-    build, build_template, check_template, expect, logical_value, open, part_value, BuildError,
-    OpenError, Values, ADDRESS,
+    build, build_template, check_template, expect, logical_value, open, open_view, part_value,
+    BuildError, OpenError, Values, ADDRESS,
 };
 use crate::e2e_judge::CounterWidthError;
 use crate::e2e_profile::{CounterErrors, DocError, JudgeRules, Profile};
@@ -2390,4 +2390,59 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
         .map(|(what, said, held)| (*what, said.clone(), held.as_str()))
         .collect();
     assert_texts(&texts);
+}
+
+/// A field or a part the profile does not have reads as 0 from an opened frame and is refused
+/// as a value to expect, and a frame opened under another profile is refused as what an
+/// expectation is compared with. Turned red by `OpenedView::raw`, `value` or `part`,
+/// `logical_value`, `part_value` or `expect` reading a place the profile does not name.
+#[test]
+fn a_place_the_profile_does_not_have_reads_as_nothing_and_is_refused_as_a_value() {
+    let p = left();
+    let values = left_values(ADDR_A);
+    let bytes = frame(&p, &values, 3, b"body");
+    let view = open_view(&p, &bytes).expect("the frame opens");
+    let past = p.fields().len();
+    let ident = p
+        .field_index("ident")
+        .expect("the left profile has an identifier");
+    assert_eq!(view.counter(&p), 3);
+    assert_eq!(view.part(&p, ident, 1), 0x0BEEF);
+    assert_eq!(view.raw(&p, past), 0);
+    assert_eq!(view.value(&p, past), 0);
+    assert_eq!(view.part(&p, past, 0), 0);
+    assert_eq!(view.part(&p, ident, 2), 0, "the identifier has two parts");
+
+    let refused = |result: Result<u64, BuildError>| match result {
+        Err(BuildError::Values(DocError::Invalid { path, reason })) => (path, reason),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(
+        refused(logical_value(&p, past, &values)),
+        (String::new(), format!("the profile has no field {past}"))
+    );
+    assert_eq!(
+        refused(part_value(&p, past, 0, &values)),
+        (String::new(), format!("the profile has no field {past}"))
+    );
+    assert_eq!(
+        refused(part_value(&p, ident, 2, &values)),
+        ("/ident".into(), "the field `ident` has no part 2".into())
+    );
+
+    // The right profile's third field is its length, which has no parts: the left one's
+    // identifier, third too, finds none there.
+    let r = right();
+    let other = open(&r, &frame(&r, &right_values(ADDR_A), 1, b"x")).expect("it opens");
+    let asked = Values::new().parts("ident", &[("sys", 0x5A1)]);
+    match expect(&p, &asked, &other) {
+        Err(DocError::Invalid { path, reason }) => {
+            assert_eq!(path, "/ident/sys");
+            assert!(reason.contains("another profile"), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let own = open(&p, &bytes).expect("it opens");
+    let found = expect(&p, &asked, &own).expect("the own frame is compared");
+    assert_eq!((found.checked, found.differences.len()), (1, 0));
 }

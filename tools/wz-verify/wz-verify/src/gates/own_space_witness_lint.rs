@@ -221,10 +221,29 @@ impl Gate for OwnSpaceWitnessLint {
         Some(READS)
     }
 
-    /// The cargo test log the witness lane names; any file stands for it.
+    /// The cargo test log the witness lane names, as a run that ran every witness of the tree
+    /// prints it.
     #[cfg(test)]
-    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
-        &[&["--executed", "tools/wz-verify/README.md"]]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<crate::gate::LaneRun> {
+        let cx = Context::new(crate::gate::this_repository());
+        let corpus = cx.corpus().expect("the tree's corpus reads");
+        let log: String = plane_files(corpus)
+            .expect("the planes read")
+            .iter()
+            .flat_map(|(_, text)| {
+                let (positive, anti) = witnesses(text);
+                positive.into_iter().chain(anti)
+            })
+            .map(|name| format!("test planes::{name} ... ok\n"))
+            .collect();
+        let log = crate::gate::lane_file(scratch, "witnesses.log", &log);
+        vec![crate::gate::LaneRun::of(&["--executed", &log])]
+    }
+
+    /// Its command line takes no `--selftest`, as its script's did not, and no lane runs one.
+    #[cfg(test)]
+    fn takes_selftest(&self) -> bool {
+        false
     }
 
     fn check_args(&self) -> &'static [&'static str] {

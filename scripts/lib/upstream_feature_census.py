@@ -224,7 +224,9 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
         "runtime_plugins",
         "adminspace-config-hotreload",
         "the config-diff-driven runtime plugin lifecycle -- upstream gates its "
-        "`PluginDiff` adminspace legs on this, and wz's hot-reload feature is "
+        "adminspace legs on this "
+        "(`zenoh/src/net/runtime/adminspace.rs` @ `diffs.push(PluginDiff::Start(request))`), "
+        "and wz's hot-reload feature is "
         "the same surface over its own registry",
     ),
     (

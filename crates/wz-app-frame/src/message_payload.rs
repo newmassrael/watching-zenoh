@@ -708,7 +708,7 @@ fn segment(part: &str) -> Option<(&str, Option<usize>)> {
     let (name, index) = match part.find('[') {
         None => (part, None),
         Some(open) => {
-            let digits = part[open + 1..].strip_suffix(']')?;
+            let digits = part.get(open + 1..)?.strip_suffix(']')?;
             let plain = !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && (digits.len() == 1 || !digits.starts_with('0'));

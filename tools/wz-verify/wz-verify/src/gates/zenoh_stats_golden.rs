@@ -191,6 +191,12 @@ impl Gate for ZenohStatsGolden {
         &[&["--header-selftest"]]
     }
 
+    /// Its command line takes no `--selftest`: its selftest is the lane form `--header-selftest`.
+    #[cfg(test)]
+    fn takes_selftest(&self) -> bool {
+        false
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--header"]
     }

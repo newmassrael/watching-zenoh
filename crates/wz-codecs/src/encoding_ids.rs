@@ -28,6 +28,8 @@
 //! disagree about how to render an unrecognised label, which is a question
 //! about the two C libraries and not about the wire.
 
+use crate::packed_names::{packed_len, PackedNames};
+
 /// zenoh-pico's `ENCODING_VALUES_ID_TO_STR` (`src/api/encoding.c:89`), 53
 /// entries, index = encoding id.
 ///
@@ -37,7 +39,7 @@
 /// is therefore invariant under any permutation, which a damage probe
 /// demonstrated by swapping two entries and staying green; the oracle test
 /// feeds entry `i` to the REAL pico and asserts pico assigns it id `i`, which
-/// is the only non-circular check.
+/// is the only non-circular check. Read at run time through [`ENCODING_NAMES`].
 pub const ENCODING_ID_TO_STR: [&str; 53] = [
     "zenoh/bytes",
     "zenoh/string",
@@ -94,6 +96,13 @@ pub const ENCODING_ID_TO_STR: [&str; 53] = [
     "video/vp9",
 ];
 
+/// [`ENCODING_ID_TO_STR`] packed ([`crate::packed_names`]): what a reader at run time reads an id's
+/// text from, so the library holds no table of the texts' addresses.
+pub static ENCODING_NAMES: PackedNames<
+    { ENCODING_ID_TO_STR.len() },
+    { packed_len(&ENCODING_ID_TO_STR) },
+> = PackedNames::new(ENCODING_ID_TO_STR);
+
 /// zenoh-pico's `ENCODING_SCHEMA_SEPARATOR` (`src/api/encoding.c:25`).
 pub const SCHEMA_SEPARATOR: char = ';';
 
@@ -116,8 +125,31 @@ pub const ENCODING_ID_UNKNOWN: u16 = 65535;
 /// about which id a string means would put a different byte on the wire, which
 /// is the one thing this module exists to prevent.
 pub fn lookup_id(candidate: &str) -> Option<u16> {
-    ENCODING_ID_TO_STR
+    ENCODING_NAMES
         .iter()
         .position(|entry| entry.as_bytes().starts_with(candidate.as_bytes()))
         .map(|i| i as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The packed table names each id as the authored one does, and the lookup reads it. Turned red
+    /// by an id whose packed text is not its entry, or a lookup that reads another table.
+    #[test]
+    fn the_packed_table_is_the_authored_one() {
+        assert!(ENCODING_NAMES.iter().eq(ENCODING_ID_TO_STR.iter().copied()));
+        assert_eq!(ENCODING_NAMES.get(ENCODING_ID_TO_STR.len()), None);
+        for (id, text) in ENCODING_ID_TO_STR.iter().enumerate() {
+            assert_eq!(ENCODING_NAMES.get(id), Some(*text));
+        }
+        assert_eq!(lookup_id("text/plain"), Some(4));
+        assert_eq!(
+            lookup_id("text/j"),
+            Some(6),
+            "a prefix matches, as pico's strncmp does"
+        );
+        assert_eq!(lookup_id("wz/unknown"), None);
+    }
 }

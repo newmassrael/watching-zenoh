@@ -173,7 +173,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 8;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 9;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -212,7 +212,9 @@ pub mod ext_interface {
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
         pub outbound_key_canon: bool,
-        pub reserved_tail: [u8; 7],
+        pub targeted_publication: bool,
+        pub link_peer_carried: bool,
+        pub reserved_tail: [u8; 5],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).
@@ -259,6 +261,11 @@ pub mod ext_interface {
             pub fn zext_interface_time_base_now_ms32(
                 time_base: *const super::time_base::zext_loaned_time_base_t,
                 out: *mut u32,
+            ) -> crate::result::ZResult;
+            #[cfg(all(feature = "time-base", feature = "transfer-endpoint"))]
+            pub fn zext_interface_time_base_now_ms64(
+                time_base: *const super::time_base::zext_loaned_time_base_t,
+                out: *mut u64,
             ) -> crate::result::ZResult;
             #[cfg(feature = "replay-cache")]
             pub fn zext_interface_declare_history_queryable(

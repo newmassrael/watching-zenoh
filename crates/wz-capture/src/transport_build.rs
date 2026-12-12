@@ -354,7 +354,7 @@ fn read_extensions(entries: &Entries) -> Result<Vec<OwnedExt>, DocError> {
     for (i, item) in items.iter().enumerate() {
         let path = at("/extensions", i);
         let ext = object(item, &path)?;
-        check_keys(ext, &["id", "mandatory", "unit", "z64", "zbuf"], &path)?;
+        check_keys(ext, "id, mandatory, unit, z64, zbuf", &path)?;
         let id = read_bounded(
             required(ext, "id", &path)?,
             &child(&path, "id"),
@@ -437,27 +437,10 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
     match message {
         "init_syn" | "init_ack" => {
             let ack = message == "init_ack";
-            let allowed: &[&str] = if ack {
-                &[
-                    "message",
-                    "version",
-                    "whatami",
-                    "zid",
-                    "resolution",
-                    "batch_size",
-                    "extensions",
-                    "cookie",
-                ]
+            let allowed = if ack {
+                "message, version, whatami, zid, resolution, batch_size, extensions, cookie"
             } else {
-                &[
-                    "message",
-                    "version",
-                    "whatami",
-                    "zid",
-                    "resolution",
-                    "batch_size",
-                    "extensions",
-                ]
+                "message, version, whatami, zid, resolution, batch_size, extensions"
             };
             check_keys(entries, allowed, "")?;
             let version = read_bounded(
@@ -476,7 +459,7 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
                     (None, None) => None,
                     (Some(resolution), Some(batch)) => {
                         let res = object(resolution, "/resolution")?;
-                        check_keys(res, &["frame_sn", "request_id"], "/resolution")?;
+                        check_keys(res, "frame_sn, request_id", "/resolution")?;
                         Some(SizeParams {
                             frame_sn_code: read_resolution(
                                 required(res, "frame_sn", "/resolution")?,
@@ -525,25 +508,10 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
         }
         "open_syn" | "open_ack" => {
             let ack = message == "open_ack";
-            let allowed: &[&str] = if ack {
-                &[
-                    "message",
-                    "lease_ms",
-                    "lease_unit",
-                    "initial_sn",
-                    "sn_resolution",
-                    "extensions",
-                ]
+            let allowed = if ack {
+                "message, lease_ms, lease_unit, initial_sn, sn_resolution, extensions"
             } else {
-                &[
-                    "message",
-                    "lease_ms",
-                    "lease_unit",
-                    "initial_sn",
-                    "cookie",
-                    "sn_resolution",
-                    "extensions",
-                ]
+                "message, lease_ms, lease_unit, initial_sn, cookie, sn_resolution, extensions"
             };
             check_keys(entries, allowed, "")?;
             let ring = read_ring(entries)?;
@@ -576,14 +544,7 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
         "frame" => {
             check_keys(
                 entries,
-                &[
-                    "message",
-                    "reliable",
-                    "sn",
-                    "priority",
-                    "sn_resolution",
-                    "payload",
-                ],
+                "message, reliable, sn, priority, sn_resolution, payload",
                 "",
             )?;
             let ring = read_ring(entries)?;
@@ -599,17 +560,7 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
         "fragment" => {
             check_keys(
                 entries,
-                &[
-                    "message",
-                    "reliable",
-                    "more",
-                    "sn",
-                    "priority",
-                    "first",
-                    "drop",
-                    "sn_resolution",
-                    "payload",
-                ],
+                "message, reliable, more, sn, priority, first, drop, sn_resolution, payload",
                 "",
             )?;
             let ring = read_ring(entries)?;
@@ -626,11 +577,11 @@ fn compose(text: &str) -> Result<(Vec<u8>, Option<u64>), DocError> {
             Ok((wire, ring.map(|r| r.max)))
         }
         "keep_alive" => {
-            check_keys(entries, &["message"], "")?;
+            check_keys(entries, "message", "")?;
             Ok((compose_keep_alive(), None))
         }
         "close" => {
-            check_keys(entries, &["message", "reason", "session"], "")?;
+            check_keys(entries, "message, reason, session", "")?;
             let reason = read_bounded(
                 required(entries, "reason", "")?,
                 "/reason",

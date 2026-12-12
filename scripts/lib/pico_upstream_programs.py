@@ -884,7 +884,11 @@ PERF_UP = "Start listening."
 # client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
 PERF_PEER = ("peer",)
 PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
-_PERF_CLIENT_ARM = ("the stock zenohd 1.10.2 stops forwarding to the receiving side partway through, under the drop "
+# The router release the client arm's stall was measured against; the selftest holds it to the
+# router's pin (`zenohd_pin`), so a pin that moves leaves this reason unproven until the arm is
+# played again at the new release.
+PERF_CLIENT_MEASURED_AT = "1.10.2"
+_PERF_CLIENT_ARM = (f"the stock zenohd {PERF_CLIENT_MEASURED_AT} stops forwarding to the receiving side partway through, under the drop "
                     "congestion control the pair puts with (zenoh-pico's default), so the end packet never arrives: "
                     "with zenoh-pico on both sides it stalled in this runner (11 of 12 control plays of Platform runs "
                     "47994178989, 48069704321 and 48121151063 on Windows; 2 of 2 of Nightly run 48298372495 on "
@@ -1574,7 +1578,44 @@ def _unterminated_parse() -> str:
             "while on Linux it passed (Nightly run 48298372495)")
 
 
+# The lines the perf pair's end is decided by, at the pin, and their text: the sender puts each length
+# as fast as its loop turns and its one end packet as the last length's loop ends, then closes its
+# session; the receiver ends on that packet alone, its main thread spinning until it comes; the group
+# socket both read is opened with no receive buffer of its own. The selftest holds each line to the
+# vendored tree.
+PERF_END_SITES = {
+    "flood": ("tests/z_perf_tx.c", 33, "z_publisher_put(z_loan(*pub), z_move(payload), NULL);"),
+    "end": ("tests/z_perf_tx.c", 102, "z_publisher_put(z_loan(pub), z_move(payload), NULL);"),
+    "close": ("tests/z_perf_tx.c", 106, "z_drop(z_move(s));"),
+    "ends_on": ("tests/z_perf_rx.c", 53, "if (data_len == 1) {"),
+    "spin": ("tests/z_perf_rx.c", 110, "while (!test_end) {"),
+    "socket": ("src/link/transport/udp/udp_multicast_posix.c", 169,
+               "sock->_fd = socket(rep._iptcp->ai_family, rep._iptcp->ai_socktype, rep._iptcp->ai_protocol);"),
+}
+
+
+def _perf_end_site(name: str) -> str:
+    path, line, _ = PERF_END_SITES[name]
+    return f"`vendor/zenoh-pico/{path}:{line}`"
+
+
+def _perf_end() -> str:
+    flood, end, close, ends_on, spin, sock = (_perf_end_site(n) for n in
+                                              ("flood", "end", "close", "ends_on", "spin", "socket"))
+    return (f"zenoh-pico's sender puts each length as fast as its loop turns ({flood}), nothing on the loopback "
+            f"pacing it, and its one end packet the moment the last length's loop ends ({end}), droppable as "
+            f"every put of the pair is, then closes its session ({close}); the receiver ends on that packet "
+            f"alone ({ends_on}), its main thread spinning a core until it comes ({spin}), and reads the group "
+            f"on a socket that keeps the host's default receive buffer ({sock}, no SO_RCVBUF after it), where "
+            "Linux drops a datagram that finds the buffer full. A receiver still behind the last length's "
+            "flood loses the end packet and never ends: with zenoh-pico on both sides in the peer arm, each in "
+            "a namespace sandbox, the receiver ended 1 of 4 control plays of a Linux run of 2026-12-12, every "
+            "one counting each length from 65536 down to 8 and the other three hearing no end packet")
+
+
 HOST_CANNOT_CARRY = {
+    ("linux", "tests/z_perf_tx"): _perf_end(),
+    ("linux", "tests/z_perf_rx"): _perf_end(),
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
@@ -2988,9 +3029,11 @@ def make_values(text: str) -> dict[str, int]:
 
 # The function of scripts/lib/wz-builds.sh that builds wz's library of one zenoh-pico header arm.
 # The integration arm's is the one zenoh-pico's own API tests and its client test link
-# (`pico_upstream_api_tests_on_wz`).
+# (`pico_upstream_api_tests_on_wz`). It hands the arm's environment words to the function that
+# runs the arm's cargo build (`HEADER_BUILD`), as its fourth argument.
 WZ_BUILDS = ROOT / "scripts" / "lib" / "wz-builds.sh"
 ARM_BUILD = "pico_build_arm"
+HEADER_BUILD = "pico_build_header_arm"
 
 
 def host_program_env() -> list[str]:
@@ -2999,24 +3042,35 @@ def host_program_env() -> list[str]:
     return [f"WZ_LIMIT_{name}={value}" for name, value in HOST_PROGRAM_LIMITS.items()]
 
 
+def shell_function_body(text: str, name: str) -> str | None:
+    """The body of the shell function `name` defined in `text`, or None where it defines none."""
+    found = re.search(rf"^(?P<indent>[ \t]*){name}\(\) \{{\n(?P<body>.*?)^(?P=indent)\}}$", text, re.M | re.S)
+    return None if found is None else found["body"]
+
+
 def integration_build_findings(text: str) -> list[str]:
     """What keeps the integration arm's library of wz-builds.sh (`text`) from being built at the counts
     zenoh-pico's own tests hold a host session to: the arms' function reads them from this module
-    (`--host-program-env`) for that arm and hands them to its cargo build. A build that states none keeps the
+    (`--host-program-env`) for that arm and hands them, among the arm's environment words, to the
+    function that runs its cargo build, which runs cargo under them. A build that states none keeps the
     defaults, an MCU's, and its client test's ten thousand gets are refused past sixteen."""
-    found = re.search(rf"^(?P<indent>[ \t]*){ARM_BUILD}\(\) \{{\n(?P<body>.*?)^(?P=indent)\}}$",
-                      text, re.M | re.S)
-    if found is None:
+    body = shell_function_body(text, ARM_BUILD)
+    if body is None:
         return [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"]
-    body = found["body"]
     out = []
     if re.search(r'\[\[ "\$1" == integration \]\]; then\n\s*'
                  r'host_env="\$\(python3 scripts/lib/pico_upstream_programs\.py --host-program-env\)"',
                  body) is None:
         out.append(f"{ARM_BUILD} reads no host count for the integration arm "
                    "(pico_upstream_programs.py --host-program-env)")
-    if re.search(r"\$host_env cargo build -p wz-capi-pico-lib\b", body) is None:
-        out.append(f"{ARM_BUILD} hands its cargo build no host count ($host_env)")
+    if re.search(rf'^\s*{HEADER_BUILD} "\$1" "[^"\n]*" "[^"\n]*" "[^"\n]*\$host_env\b[^"\n]*"\s*$',
+                 body, re.M) is None:
+        out.append(f"{ARM_BUILD} hands {HEADER_BUILD} no host count ($host_env in its environment words)")
+    header = shell_function_body(text, HEADER_BUILD)
+    if header is None:
+        out.append(f"scripts/lib/wz-builds.sh defines no {HEADER_BUILD}")
+    elif re.search(r"\benv \$4 cargo build -p wz-capi-pico-lib\b", header) is None:
+        out.append(f"{HEADER_BUILD} runs its cargo build under no environment words (env $4)")
     return out
 
 
@@ -3140,9 +3194,17 @@ def batch_words(words: list[str]) -> str:
 KCONFIGLIB_SCRIPT = "scripts/provision-kconfiglib.sh"
 ZENOHD_SCRIPT = "scripts/build-zenohd.sh"
 MBEDTLS_SCRIPT = "scripts/install-mbedtls.sh"
+# The router's pin as its script declares it (`ZENOHD_VERSION="${ZENOHD_VERSION:-<release>}"`).
+ZENOHD_PIN_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([^}"]+)\}"', re.M)
 # Where the router's and the Mbed TLS's scripts put them, under the artifact root.
 ZENOHD_PRODUCT = "target/zenohd/zenohd"
 MBEDTLS_PRODUCT = "target/mbedtls"
+
+
+def zenohd_pin(text: str) -> str | None:
+    """The router release the script `text` of `ZENOHD_SCRIPT` pins, or None where it pins none."""
+    found = ZENOHD_PIN_RE.search(text)
+    return None if found is None else found[1]
 
 
 def run_provider(script: str, env: dict[str, str]) -> int:
@@ -4944,14 +5006,14 @@ def selftest() -> int:
            and not instrumented("                 U malloc@GLIBC_2.2.5\n", "address"))
     reports = [Record("subject", Proc("t.c"), 1, "up\n==7==ERROR: AddressSanitizer: heap-use-after-free on x\nmore\n"),
                Record("peer", Proc("p.c"), 0, "WARNING: ThreadSanitizer: data race (pid=9)\n"),
-               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race f.c:3 in g\n"),
+               Record("other", Proc("o.c"), 0, "", err="SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g\n"),
                Record("quiet", Proc("q.c"), 0, "runtime error: none here\n")]
     found_reports = sanitizer_findings(reports, {"subject", "other", "quiet"})
     expect("a report is read from the output and the standard error of a process built against the library, its "
            "first line said, and not from a peer's or a process that printed none",
            found_reports == ["the subject printed a sanitizer's report: ==7==ERROR: AddressSanitizer: "
                              "heap-use-after-free on x",
-                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race f.c:3 in g"],
+                             "the other printed a sanitizer's report: SUMMARY: ThreadSanitizer: data race /w/f.c:3 in g"],
            found_reports)
 
     def sanitized_runner(sanitizer: str) -> Runner:
@@ -5562,10 +5624,26 @@ def selftest() -> int:
     expect("the perf pair plays its peer arm in both orders, on every host, with no router, in a network of its own",
            len(perf) == 2 and all(not sc.router and sc.router_port is None and sc.own_network == PERF_GROUP
                                   and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
-                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf)
-           and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
+                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf), perf)
+    # Red if the perf pair is declared on a host other than Linux, or for a reason other than the end
+    # packet its own text puts droppable and waits on.
+    perf_rows = {key: why for key, why in HOST_CANNOT_CARRY.items() if key[1].startswith("tests/z_perf_")}
+    expect("the perf pair is declared not carried on Linux alone, for the end packet its own text waits on",
+           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end()}
+           and all(_perf_end_site(name) in why for name in PERF_END_SITES for why in perf_rows.values()),
+           sorted(perf_rows))
+    if (PICO / "CMakeLists.txt").is_file():
+        shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the perf pair's end is cited by reads its text in the vendored tree", not shifted, shifted)
     expect("the perf pair's client arm is the arm not judged, with its reason",
            set(ARMS_NOT_JUDGED) == {("tests/z_perf_tx", "client"), ("tests/z_perf_rx", "client")})
+    pinned = zenohd_pin((ROOT / ZENOHD_SCRIPT).read_text(encoding="utf-8"))
+    expect("the client arm's reason was measured at the router's pin; a pin that moved plays the arm again",
+           pinned == PERF_CLIENT_MEASURED_AT, (pinned, PERF_CLIENT_MEASURED_AT))
+    expect("a router script's pin is read from its declared default, and one that declares none pins nothing",
+           zenohd_pin('ZENOHD_VERSION="${ZENOHD_VERSION:-0.0.1}"\n') == "0.0.1"
+           and zenohd_pin('echo "$ZENOHD_VERSION"\n') is None)
     for (sc_id, arm), why in ARMS_NOT_JUDGED.items():
         playing = [sc for sc in SCENARIOS if sc.id == sc_id]
         expect(f"{sc_id} is not judged in its {arm} arm, a scenario plays it in another, and says why",
@@ -5797,18 +5875,22 @@ def selftest() -> int:
     found = integration_build_findings(WZ_BUILDS.read_text(encoding="utf-8"))
     expect("wz-builds.sh builds the integration arm's library at the counts zenoh-pico's own tests hold a "
            "host session to", found == [], found)
-    stated = ('pico_build_arm() {\n'
+    stated = ('pico_build_header_arm() {\n'
+              '    (cd crates && env $4 cargo build -p wz-capi-pico-lib --no-default-features \\\n'
+              '}\n'
+              'pico_build_arm() {\n'
               '    if [[ "$1" == integration ]]; then\n'
               '        host_env="$(python3 scripts/lib/pico_upstream_programs.py --host-program-env)" || return 1\n'
               '    fi\n'
-              '    (cd crates && env $arm_env $host_env cargo build -p wz-capi-pico-lib \\\n'
+              '    pico_build_header_arm "$1" "$header" "$target" "$arm_env $host_env"\n'
               '}\n')
     expect("an integration build that reads no host count, or hands its cargo none, is named, and one "
            "that does both is not",
            integration_build_findings(stated) == []
-           and len(integration_build_findings("pico_build_arm() {\n    cargo build\n}\n")) == 2
+           and len(integration_build_findings("pico_build_arm() {\n    cargo build\n}\n")) == 3
            and len(integration_build_findings(stated.replace("integration", "local"))) == 1
-           and len(integration_build_findings(stated.replace("$host_env ", ""))) == 1
+           and len(integration_build_findings(stated.replace(" $host_env", ""))) == 1
+           and len(integration_build_findings(stated.replace("env $4 ", ""))) == 1
            and integration_build_findings("") == [f"scripts/lib/wz-builds.sh defines no {ARM_BUILD}"])
     expect("zenoh-pico's CMake default of a value switch is its anchored limit's default, and a switch "
            "anchored to no limit has none",

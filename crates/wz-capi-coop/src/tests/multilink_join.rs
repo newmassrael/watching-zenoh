@@ -722,7 +722,7 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
 /// goes whole, whichever link reads it, and tells the joined link went before the face, with its
 /// own link: upstream's receiver deletes the whole transport on a Close of the session read on any
 /// of its links and removes the one link only on a Close of the link
-/// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`). A peer writes a
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if session {`). A peer writes a
 /// Close of the session once it holds one link to this end (`close_scope_is_session`), so the
 /// listener loses one of the two connections (`Sim::end_stream_at`), whose end reaches the
 /// dialler late (`Sim::hold_input_at`), and then closes its session over the other: the dialler
@@ -918,7 +918,7 @@ fn a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first()
 /// the read of the joined link wakes: the owner's set holds the face's own link alone, whose end is
 /// in flight (`Sim::hold_input_at`), so nothing of the face's own makes its wait end, as upstream
 /// deletes the whole transport on a Close of the session read on any of its links
-/// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`). The dialler's read
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if session {`). The dialler's read
 /// is a driven team of two owners the world turns only where the wait of each would end, the clock
 /// standing still, so the order of the turns is the world's alone and nothing sleeps. CONTROL: the
 /// face went to an owner, each link to an owner of its own, and the dialler holds both links once

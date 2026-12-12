@@ -2234,6 +2234,40 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         owed
     }
 
+    /// A linked client's Interest of face `face`, lent where its frame lies, which the session
+    /// answers none of: its FUTURE half kept, as `Self::answer_link_interest` keeps one, and
+    /// nothing answered, for the router the session may make to hold with the face
+    /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
+    /// table no longer holds keeps nothing.
+    #[cfg(feature = "keeps-client-interests")]
+    pub(super) fn keep_client_interest(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
+        let Some(interest) = record.interest() else {
+            return;
+        };
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        ) else {
+            return;
+        };
+        set.peer.subscribers_mut().take_link_interest(
+            &mut app.tables,
+            interest,
+            record.sender(),
+            true,
+            &mut |_, _| false,
+        );
+    }
+
     /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where
     /// its link had no room (`Self::answer_link_interest`), from where it stopped, through `sink`
     /// as one burst: the rows from there the tables held when the Interest was read and hold

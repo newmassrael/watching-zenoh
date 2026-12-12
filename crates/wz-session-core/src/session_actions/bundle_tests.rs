@@ -3066,6 +3066,7 @@ mod handshake_records {
 
     use super::bundle;
 
+    #[cfg(feature = "codec-init-body")]
     const ACCEPTS: bool = cfg!(feature = "session-unicast-accept");
 
     /// The InitSyn's zid where the cookie binds it and where the routing reads it, its role,

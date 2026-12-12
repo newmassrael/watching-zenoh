@@ -6794,8 +6794,20 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
-// One session in two groups, each member stepped by the test's turns.
-#[cfg(all(feature = "group", feature = "app-transport"))]
+// A build that holds one group refuses a second, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    not(feature = "multicast-beside-unicast")
+))]
+mod one_group;
+// One session in two groups, each member stepped by the test's turns: a build that holds its
+// groups beside one another.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
 mod two_groups;
 // The session's traffic policy held to its groups where it governs them, each member stepped by
 // the test's turns.

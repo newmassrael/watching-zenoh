@@ -897,6 +897,11 @@ pub mod lent {
 #[path = "encoding_ids.rs"]
 pub mod encoding_ids;
 
+// A table of names a shared library reads in place, with no pointer for its loader to relocate:
+// the encoding ids' table above, and the generated tables of names above this crate.
+#[path = "packed_names.rs"]
+pub mod packed_names;
+
 // The VLE (`zint`) codec of zenoh's serialization format, which both C ABIs export, moved down
 // from `wz-capi-core` for the encoding id table's reason (see the module's own header).
 #[path = "vle.rs"]

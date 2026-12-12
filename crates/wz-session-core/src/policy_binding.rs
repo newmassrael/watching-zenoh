@@ -36,7 +36,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::policy::SessionPolicy;
+use crate::policy::{SessionPolicy, SnapshotField};
 
 /// What holds one value of a policy or a limit. Each scope lies inside the one before it, except
 /// that a link and an entity are both inside a session and neither inside the other.
@@ -575,6 +575,10 @@ impl<P: PolicyValue + fmt::Debug> core::error::Error for OutsideDomain<P> {}
 /// it for every policy's value type, and [`PolicyEntry::of`] makes the policy's row of the table
 /// the open-stage reader dispatches on.
 pub trait PolicyField: PolicyValue {
+    /// Where the policy's row reaches its field and its names: for each policy of the build, its
+    /// field of the snapshot.
+    const FIELD: FieldAt;
+
     /// Selects `value` in `policy` through the field's `select_*`, which refuses a value the
     /// build's domain leaves out and then leaves `policy` as it was.
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>>;
@@ -815,18 +819,72 @@ pub enum SelectError {
     OutsideDomain(ValueSet),
 }
 
+/// Where a policy's row reaches its field of [`SessionPolicy`] and its names
+/// ([`PolicyField::FIELD`]). A field of the build's snapshot is named, not addressed, so a table
+/// of rows holds no address a loader relocates.
+#[derive(Clone, Copy, Debug)]
+pub enum FieldAt {
+    /// The field of the build's snapshot the policy selects into.
+    Snapshot(SnapshotField),
+    /// A policy a test of this crate makes, which no field of the snapshot holds: its names and
+    /// the readers of its value.
+    #[cfg(test)]
+    Fixture {
+        names: &'static str,
+        select: fn(&mut SessionPolicy, usize) -> bool,
+        held: fn(&SessionPolicy) -> usize,
+    },
+}
+
+impl FieldAt {
+    /// The field of a policy a test makes, read through its own [`PolicyField`].
+    #[cfg(test)]
+    pub(crate) const fn fixture<P: PolicyField>() -> Self {
+        Self::Fixture {
+            names: P::NAMES,
+            select: select_at::<P>,
+            held: held_at::<P>,
+        }
+    }
+
+    /// The policy's id and each value's after a NUL ([`PolicyValue::NAMES`]).
+    const fn names(self) -> &'static str {
+        match self {
+            Self::Snapshot(field) => field.names(),
+            #[cfg(test)]
+            Self::Fixture { names, .. } => names,
+        }
+    }
+
+    /// Selects the value at `index` of the policy's values in `policy` ([`select_at`]).
+    fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
+        match self {
+            Self::Snapshot(field) => field.select(policy, index),
+            #[cfg(test)]
+            Self::Fixture { select, .. } => select(policy, index),
+        }
+    }
+
+    /// The place among the policy's values of the one `policy` holds ([`held_at`]).
+    fn held(self, policy: &SessionPolicy) -> usize {
+        match self {
+            Self::Snapshot(field) => field.held(policy),
+            #[cfg(test)]
+            Self::Fixture { held, .. } => held(policy),
+        }
+    }
+}
+
 /// One policy as a reader that names it by its id sees it: its id, the ids of its values, its
 /// binding, the build's domain, and the field of [`SessionPolicy`] it selects into. The generated
 /// `POLICIES` holds one for every policy, in the order of the snapshot's fields.
 #[derive(Clone, Copy, Debug)]
 pub struct PolicyEntry {
-    /// The policy's id and each value's after a NUL ([`PolicyValue::NAMES`]).
-    names: &'static str,
-    select: fn(&mut SessionPolicy, usize) -> bool,
-    held: fn(&SessionPolicy) -> usize,
+    /// The field, which holds the policy's names.
+    field: FieldAt,
     domain: u32,
     binding: Binding,
-    /// How long the policy's id is: where the NUL before its first value lies in `names`.
+    /// How long the policy's id is: where the NUL before its first value lies in its names.
     id_len: u8,
     /// How many values the policy has.
     values: u8,
@@ -835,18 +893,17 @@ pub struct PolicyEntry {
 impl PolicyEntry {
     /// The entry of the policy whose value type is `P`.
     pub const fn of<P: PolicyField>() -> Self {
+        // The field's names, not the type's, so a field named for another policy is refused.
         assert!(
-            names_are(P::NAMES, P::POLICY, P::IDS),
-            "a policy's names are not its id and its values"
+            names_are(P::FIELD.names(), P::POLICY, P::IDS),
+            "a policy's field does not name its id and its values"
         );
         assert!(
             P::POLICY.len() <= u8::MAX as usize && P::IDS.len() <= u8::MAX as usize,
             "a policy's id or its values are past what a row counts"
         );
         Self {
-            names: P::NAMES,
-            select: select_at::<P>,
-            held: held_at::<P>,
+            field: P::FIELD,
             domain: P::DOMAIN.bits,
             binding: P::BINDING,
             id_len: P::POLICY.len() as u8,
@@ -858,7 +915,8 @@ impl PolicyEntry {
     // One body for every reader of an id, rather than its cut copied into each.
     #[inline(never)]
     pub fn id(&self) -> &'static str {
-        self.names
+        self.field
+            .names()
             .get(..usize::from(self.id_len))
             .unwrap_or_default()
     }
@@ -867,7 +925,7 @@ impl PolicyEntry {
     /// cut of the names, and which a constant can make.
     pub const fn is_named(&self, id: &str) -> bool {
         matches!(
-            strip_name(self.names.as_bytes(), id.as_bytes()),
+            strip_name(self.field.names().as_bytes(), id.as_bytes()),
             Some([] | [0, ..])
         )
     }
@@ -875,7 +933,7 @@ impl PolicyEntry {
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
     pub const fn values(&self) -> ValueNames {
         ValueNames {
-            names: self.names,
+            names: self.field.names(),
             from: self.id_len,
             len: self.values,
         }
@@ -900,7 +958,7 @@ impl PolicyEntry {
         let Some(index) = self.values().position(value) else {
             return Err(SelectError::NoSuchValue);
         };
-        if (self.select)(policy, index) {
+        if self.field.select(policy, index) {
             Ok(())
         } else {
             Err(SelectError::OutsideDomain(self.domain()))
@@ -910,14 +968,16 @@ impl PolicyEntry {
     /// The id of the value `policy` holds.
     pub fn value_in(&self, policy: &SessionPolicy) -> &'static str {
         // The place of the held value among the policy's values, which the entry was made from.
-        self.values().get((self.held)(policy)).unwrap_or_default()
+        self.values()
+            .get(self.field.held(policy))
+            .unwrap_or_default()
     }
 }
 
 /// The selection behind [`PolicyEntry::select`]: the value at `index` of [`PolicyValue::ALL`],
 /// through [`PolicyField::select_in`]; false where the build's domain refuses it or `index` is
 /// past the last value.
-fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize) -> bool {
+pub(crate) fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize) -> bool {
     match P::ALL.get(index) {
         Some(&value) => P::select_in(policy, value).is_ok(),
         None => false,
@@ -925,7 +985,7 @@ fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize) -> bool {
 }
 
 /// The position in [`PolicyValue::ALL`] of the value `policy` holds of `P`.
-fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
+pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
     P::held_in(policy).index()
 }
 
@@ -1239,6 +1299,34 @@ mod tests {
         assert!(!names_are("pa\0b", "p", &["b"]));
     }
 
+    /// Every row of the build's table names a field of the snapshot no other row names, whose
+    /// names start with the row's id; a row a test makes reads its own names. Turned red by an arm
+    /// of `SnapshotField::names` that reads another policy's, or a fixture's row that reads a field.
+    #[test]
+    fn each_row_names_its_own_field_and_reads_its_names_there() {
+        let rows = &crate::policy::POLICIES;
+        for (place, entry) in rows.iter().enumerate() {
+            let FieldAt::Snapshot(field) = entry.field else {
+                panic!("the row at {place} is not a field of the snapshot");
+            };
+            assert_eq!(field.names().split('\0').next(), Some(entry.id()));
+            let named = rows
+                .iter()
+                .filter(|row| matches!(row.field, FieldAt::Snapshot(other) if other == field))
+                .count();
+            assert_eq!(named, 1, "{}", entry.id());
+        }
+        let fixture = FieldAt::Fixture {
+            names: "test-fixture\0off\0on",
+            select: |_, index| index == 1,
+            held: |_| 1,
+        };
+        assert_eq!(fixture.names(), "test-fixture\0off\0on");
+        let mut policy = SessionPolicy::defaults();
+        assert!(fixture.select(&mut policy, 1) && !fixture.select(&mut policy, 0));
+        assert_eq!(fixture.held(&policy), 1);
+    }
+
     /// Every row of the build's table reads back each value at its place, finds each by its id,
     /// in a constant too, and is named by its id alone: not by a part of it nor by more.
     #[test]
@@ -1262,7 +1350,7 @@ mod tests {
             assert_eq!(values.position(id), None, "{id}");
             assert_eq!(values.place_of("no-such-value"), None, "{id}");
             assert_eq!(entry.value_in(&SessionPolicy::defaults()), {
-                let held = (entry.held)(&SessionPolicy::defaults());
+                let held = entry.field.held(&SessionPolicy::defaults());
                 values.get(held).unwrap()
             });
         }

@@ -139,12 +139,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("deploy/zephyr-capi-pico/rust/Cargo.toml", '"os-zephyr"'),
         ),
     ),
-    ("wz-capi-pico", "tls-mbedtls"): Exemption(
-        "lane",
-        "the cooperative engine's secure channel, refused beside the tokio engine every leg of "
-        "this crate keeps; lane C1co runs its files (SKIPS of the tests gate say the same)",
-        (("scripts/run-ci.sh", '_runci_guarded_test "C1co tls os-host"'),),
-    ),
     ("wz-capi-pico", "transport-qos"): Exemption(
         "forward",
         "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "

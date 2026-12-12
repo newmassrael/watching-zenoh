@@ -3331,6 +3331,11 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+      # The arms' build options are the build configuration reader's (`wz_config.py
+      # --pico-arm-options`), whose profile resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
       - name: Build zenoh-pico CLI binaries
         run: bash scripts/build-zenoh-pico-cli.sh
 

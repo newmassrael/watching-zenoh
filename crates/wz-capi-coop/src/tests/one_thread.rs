@@ -1020,28 +1020,6 @@ mod group {
         );
     }
 
-    /// Without `multicast-beside-unicast` a session joins one group: one that names a second is
-    /// refused by the second's row before the stack is asked to join either. Turned red by an open
-    /// that joins the first and then refuses, or joins both.
-    #[cfg(not(feature = "multicast-beside-unicast"))]
-    #[test]
-    fn a_second_group_is_refused_before_either_is_joined() {
-        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-
-        let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
-        let second = config.groups[0].clone();
-        config.groups.push(second);
-        assert_eq!(
-            open_member(&network, 1, config).err(),
-            Some(OpenError::Group(EndpointRefusal::new(
-                EndpointAt::Group(1),
-                Refusal::SecondGroup,
-            )))
-        );
-        assert_eq!(network.joins_of(1), 0, "neither group was asked for");
-    }
-
     /// A session whose one group its stack will not join is refused by the group's row, and the
     /// refused join leaves the stack holding no link of it, so the same member opens again over
     /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers

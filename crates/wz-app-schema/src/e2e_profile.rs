@@ -183,6 +183,7 @@
 //! reads the profile by are `#[inline]`, so their code is made where they are
 //! called.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -196,8 +197,8 @@ use crate::judge_config::{CounterRules, JudgeConfig};
 // The reader of such documents, the pointer a reader walks one with and the refusal it gives are
 // re-exported here, where the profile readers have always named them.
 pub use crate::json_doc::{
-    array, at, check_distinct, check_keys, child, object, optional, read_bool, read_json,
-    read_string, read_uint, required, DocError, Entries, Pointer, MAX_JSON_DEPTH,
+    array, at, check_distinct, check_keys, child, key_names, object, optional, read_bool,
+    read_json, read_string, read_uint, required, DocError, Entries, Pointer, MAX_JSON_DEPTH,
 };
 
 /// Most fields a profile may declare.
@@ -337,8 +338,9 @@ pub struct CrcSpec {
     /// Index of the field the CRC is written to.
     pub field: usize,
     /// The engine, built from the profile's parameters once, when the profile
-    /// is read.
-    pub engine: Crc,
+    /// is read, in a block of its own that the profile's readers pass up by
+    /// its pointer.
+    pub engine: Box<Crc>,
     /// What is fed, in this order.
     pub cover: Vec<Cover>,
 }
@@ -525,9 +527,7 @@ impl Profile {
         let entries = doc.object(root)?;
         doc.check_keys(
             entries,
-            &[
-                "name", "fields", "crc", "length", "counter", "slot", "judge", "cell", "frame",
-            ],
+            "name, fields, crc, length, counter, slot, judge, cell, frame",
         )?;
 
         let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
@@ -713,14 +713,19 @@ impl Profile {
     pub fn max_gap_limit(&self) -> u64 {
         self.counter
             .max_gap_ceiling
-            .unwrap_or_else(|| self.fields[self.counter.field].max_value())
+            .unwrap_or_else(|| self.counter_field().map_or(0, Field::max_value))
+    }
+
+    /// The counter's field, which the profile's reader made one of its fields.
+    fn counter_field(&self) -> Option<&Field> {
+        self.fields.get(self.counter.field)
     }
 
     /// What a judge of this profile's frames is configured with.
     pub fn judge_config(&self) -> JudgeConfig {
         let counter = &self.counter;
         JudgeConfig {
-            counter_bytes: self.fields[counter.field].bytes,
+            counter_bytes: self.counter_field().map_or(0, |field| field.bytes),
             max_gap: counter.max_gap,
             timeout_ms: counter.timeout_ms,
         }
@@ -744,7 +749,8 @@ impl Profile {
         match &self.length.counts {
             LengthCounts::Frame => total,
             LengthCounts::FrameMinus(skipped) => {
-                let skipped: usize = skipped.iter().map(|&i| self.fields[i].bytes).sum();
+                let fields = skipped.iter().filter_map(|&i| self.fields.get(i));
+                let skipped: usize = fields.map(|field| field.bytes).sum();
                 total - skipped as u64
             }
         }
@@ -829,7 +835,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "bytes", "xor", "split", "derive", "max"])?;
+        here.check_keys(entries, "name, bytes, xor, split, derive, max")?;
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
         let (name, bytes) = read_field_head(&here, entries, &named)?;
@@ -854,7 +860,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
         };
         let parts = match optional(entries, "split") {
             None => Vec::new(),
-            Some(v) => read_split(v, &here.key("split"), bits, &SPLIT_KEYS)?,
+            Some(v) => read_split(v, &here.key("split"), bits, SPLIT_KEYS)?,
         };
         let derive = match optional(entries, "derive") {
             None => None,
@@ -891,14 +897,15 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
 }
 
 /// What a part of a profile's field states.
-const SPLIT_KEYS: [&str; 5] = ["name", "lsb", "width", "derive", "max"];
+const SPLIT_KEYS: &str = "name, lsb, width, derive, max";
 
-/// The parts `value` splits a field of `bits` bits into, each stating no other key than `keys`.
+/// The parts `value` splits a field of `bits` bits into, each stating no other key than `keys`
+/// ([`crate::json_doc::key_names`]).
 pub(crate) fn read_split(
     value: &Json5Value,
     path: &Pointer<'_>,
     bits: u8,
-    keys: &[&str],
+    keys: &str,
 ) -> Result<Vec<Part>, DocError> {
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_PARTS {
@@ -1011,7 +1018,7 @@ fn read_max(
 /// refused, since a constant is the caller's to state.
 fn read_derive(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Derive, DocError> {
     let entries = path.object(value)?;
-    path.check_keys(entries, &["from", "mask", "xor"])?;
+    path.check_keys(entries, "from, mask, xor")?;
     let from_at = path.key("from");
     let from = from_at.read_string(path.required(entries, "from")?)?;
     if from != ADDRESS_SOURCE {
@@ -1085,7 +1092,7 @@ fn plain(field: &Field, role: &str, path: &Pointer<'_>) -> Result<(), DocError> 
 /// `refout` and `xorout`, each refused at its own place. [`read_crc_object`]
 /// checks the keys of the object and reads the rest of it (which field, what
 /// is covered).
-fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocError> {
+fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Box<Crc>, DocError> {
     let width_at = path.key("width");
     let width = width_at.read_uint(path.required(entries, "width")?)?;
     if !u8::try_from(width).is_ok_and(|w| SUPPORTED_WIDTHS.contains(&w)) {
@@ -1109,7 +1116,7 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocErro
         refout: flag("refout")?,
         xorout: number("xorout")?,
     };
-    Crc::new(params).map_err(|e| match e {
+    Crc::boxed(params).map_err(|e| match e {
         CrcParamsError::UnsupportedWidth(_) => path.key("width").refuse(sentence![e]),
         CrcParamsError::DoesNotFit { what, .. } => path.key(what).refuse(sentence![e]),
     })
@@ -1170,7 +1177,7 @@ pub(crate) enum Covered {
 /// what is fed in that order.
 pub(crate) struct CrcObject {
     pub(crate) field: usize,
-    pub(crate) engine: Crc,
+    pub(crate) engine: Box<Crc>,
     pub(crate) cover: Vec<Covered>,
 }
 
@@ -1261,9 +1268,7 @@ pub(crate) fn read_crc_object(
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        &[
-            "field", "width", "poly", "init", "refin", "refout", "xorout", "cover",
-        ],
+        "field, width, poly, init, refin, refout, xorout, cover",
     )?;
 
     let field_at = path.key("field");
@@ -1358,7 +1363,7 @@ fn read_crc(
 fn read_length(value: &Json5Value, fields: &[Field]) -> Result<LengthSpec, DocError> {
     let path = Pointer::text("/length");
     let entries = path.object(value)?;
-    path.check_keys(entries, &["field", "counts", "fields"])?;
+    path.check_keys(entries, "field, counts, fields")?;
 
     let field_at = path.key("field");
     let field_name = field_at.read_string(path.required(entries, "field")?)?;
@@ -1414,7 +1419,7 @@ fn read_slot(
 ) -> Result<SlotSpec, DocError> {
     let path = Pointer::text("/slot");
     let entries = path.object(value)?;
-    path.check_keys(entries, &["message", "by_zid"])?;
+    path.check_keys(entries, "message, by_zid")?;
 
     let by_zid = match optional(entries, "by_zid") {
         Some(v) => path.key("by_zid").read_bool(v)?,
@@ -1449,13 +1454,7 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        &[
-            "field",
-            "max_gap",
-            "timeout_ms",
-            "max_gap_ceiling",
-            "baseline",
-        ],
+        "field, max_gap, timeout_ms, max_gap_ceiling, baseline",
     )?;
 
     let field_at = path.key("field");
@@ -1543,13 +1542,7 @@ fn read_rules(
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        &[
-            "ident",
-            "length",
-            "counter_errors",
-            "out_of_range",
-            "expect",
-        ],
+        "ident, length, counter_errors, out_of_range, expect",
     )?;
     let mut rules = JudgeRules::default();
     if let Some(v) = optional(entries, "ident") {
@@ -1617,7 +1610,7 @@ fn read_expect(
     for (i, item) in list_at.array(value)?.iter().enumerate() {
         let here = list_at.index(i);
         let named = here.object(item)?;
-        here.check_keys(named, &["field", "parts"])?;
+        here.check_keys(named, "field, parts")?;
         let field_at = here.key("field");
         let name = field_at.read_string(here.required(named, "field")?)?;
         let index = field_called(&fields, name, &field_at)?;
@@ -1680,7 +1673,7 @@ fn read_expect(
 fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocError> {
     let path = Pointer::text("/frame");
     let entries = path.object(value)?;
-    path.check_keys(entries, &["header_offset", "min_bytes", "max_bytes"])?;
+    path.check_keys(entries, "header_offset, min_bytes, max_bytes")?;
     let header_offset = match optional(entries, "header_offset") {
         None => 0,
         Some(v) => {
@@ -1748,7 +1741,7 @@ fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocE
 fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, DocError> {
     let path = Pointer::text("/cell");
     let entries = path.object(value)?;
-    path.check_keys(entries, &["field", "kind", "result", "sender"])?;
+    path.check_keys(entries, "field, kind, result, sender")?;
     let field_at = path.key("field");
     let field_name = field_at.read_string(path.required(entries, "field")?)?;
     let field = field_called(&fields, field_name, &field_at)?;

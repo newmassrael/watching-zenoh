@@ -282,21 +282,6 @@ pub(crate) unsafe fn hold_into(
     Z_OK
 }
 
-/// A hold of the time base `time_base` lends; `None` for a null loan or the gravestone.
-///
-/// # Safety
-/// `time_base` is null or a loan of a live time base.
-#[cfg(all(
-    not(wz_additional_apart),
-    feature = "transfer-endpoint",
-    feature = "publication-options",
-    feature = "link-peer",
-    feature = "connectivity"
-))]
-pub(crate) unsafe fn held(time_base: *const zext_loaned_time_base_t) -> Option<TimeBaseHold> {
-    hold_of(time_base).cloned()
-}
-
 /// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
 /// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
 /// 32 bits reads, derived here so that every reader of one time base judges one time.
@@ -323,6 +308,26 @@ pub(crate) unsafe fn now_ms32_into(
         return Z_ERR_NULL;
     };
     *out = hold.now_ms32();
+    Z_OK
+}
+
+/// The time of `time_base` in whole milliseconds kept in 64 bits, written to `out`: the extension
+/// interface's `zext_interface_time_base_now_ms64`, derived here as the 32-bit reading is.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(feature = "transfer-endpoint")]
+pub(crate) unsafe fn now_ms64_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut u64,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = hold.now_ns() / 1_000_000;
     Z_OK
 }
 

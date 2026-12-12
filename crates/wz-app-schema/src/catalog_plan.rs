@@ -25,7 +25,7 @@ use wz_session_core::keyexpr_canon::validate_keyexpr;
 use wz_session_core::sentence;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
-use crate::json_doc::{describe, Entries, Pointer, MAX_JSON_DEPTH};
+use crate::json_doc::{describe, key_names, Entries, Pointer, MAX_JSON_DEPTH};
 use crate::message_catalog_table::Limits;
 
 /// Deepest nesting a catalog may have: a profile document's own depth ([`MAX_JSON_DEPTH`]),
@@ -274,7 +274,7 @@ fn boolean(value: &Json5Value, at: &Pointer<'_>) -> Result<bool, Refusal> {
 /// Refuse a member twice: a repeat that resolved silently would make a typo read as a choice.
 fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refusal> {
     for (i, (key, _)) in entries.iter().enumerate() {
-        if entries[..i].iter().any(|(earlier, _)| earlier == key) {
+        if entries.iter().take(i).any(|(earlier, _)| earlier == key) {
             return Err(Refusal::new(
                 RefusalKind::DuplicateField,
                 &at.key(key),
@@ -287,26 +287,24 @@ fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refusal> {
 
 /// The object at `at`, whose members are those of the schema's `def`: an unknown member, a
 /// repeated one and a missing required one are refused, in that order.
-fn members<'v>(value: &'v Json5Value, at: &Pointer<'_>, def: &str) -> Result<&'v Entries, Refusal> {
+fn members<'v>(
+    value: &'v Json5Value,
+    at: &Pointer<'_>,
+    shape: Shape,
+) -> Result<&'v Entries, Refusal> {
     let entries = object(value, at)?;
-    let (allowed, required) = shape(def);
+    let allowed = shape.members();
     for (key, _) in entries {
-        if !allowed.contains(&key.as_str()) {
+        if !key_names(allowed).any(|name| name == key) {
             return Err(Refusal::new(
                 RefusalKind::UnknownField,
                 &at.key(key),
-                sentence![
-                    "unknown member `",
-                    key,
-                    "` (allowed here: ",
-                    allowed.join(", "),
-                    ")"
-                ],
+                sentence!["unknown member `", key, "` (allowed here: ", allowed, ")"],
             ));
         }
     }
     check_distinct(entries, at)?;
-    for key in required {
+    for key in key_names(shape.required()) {
         if get(entries, key).is_none() {
             return Err(Refusal::new(
                 RefusalKind::MissingField,
@@ -495,56 +493,85 @@ pub fn read_catalog(text: &str) -> Result<Json5Value, Refusal> {
     json5::parse(text).map_err(syntax)
 }
 
-/// The members of each object the catalog reads, and those required, by the schema's `$defs`
-/// name. The schema's own lists are held equal to these by a unit test.
-pub const SHAPES: [(&str, &[&str], &[&str]); 8] = [
-    (
-        "catalog",
-        &[
-            "nodes",
-            "e2e_profiles",
-            "segment_profiles",
-            "supervision",
-            "messages",
-        ],
-        &["nodes", "messages"],
-    ),
-    ("node", &["name", "address"], &["name"]),
-    (
-        "catalog_supervision",
-        &["start_delay_ms"],
-        &["start_delay_ms"],
-    ),
-    (
-        "message",
-        &[
-            "key_expr",
-            "id",
-            "publishers",
-            "subscribers",
-            "period_ms",
-            "protection",
-            "senders",
-            "instance_key",
-            "replay_depth",
-            "supervision",
-            "segment_profile",
-        ],
-        &["key_expr", "id", "publishers", "subscribers"],
-    ),
-    ("protection", &["profile", "values"], &["profile", "values"]),
-    ("sender", &["node", "id"], &["node", "id"]),
-    ("key_field", &["field", "values"], &["field", "values"]),
-    ("message_supervision", &["factor", "awaited"], &["factor"]),
-];
+/// An object the catalog reads, by its schema's `$defs` name. The schema's own lists of each
+/// one's members are held equal to [`Self::members`] and [`Self::required`] by a unit test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The catalog document.
+    Catalog,
+    /// One node.
+    Node,
+    /// The catalog's supervision.
+    CatalogSupervision,
+    /// One message.
+    Message,
+    /// A message's protection.
+    Protection,
+    /// A sender a receiver binds a slot to.
+    Sender,
+    /// A field of a message's instance key.
+    KeyField,
+    /// A message's supervision.
+    MessageSupervision,
+}
 
-/// The members and the required members of the object `def` of [`SHAPES`].
-fn shape(def: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    SHAPES
-        .iter()
-        .find(|(name, _, _)| *name == def)
-        .map(|(_, members, required)| (*members, *required))
-        .unwrap_or((&[], &[]))
+impl Shape {
+    /// Every object the catalog reads.
+    pub const ALL: [Self; 8] = [
+        Self::Catalog,
+        Self::Node,
+        Self::CatalogSupervision,
+        Self::Message,
+        Self::Protection,
+        Self::Sender,
+        Self::KeyField,
+        Self::MessageSupervision,
+    ];
+
+    /// Its `$defs` name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Catalog => "catalog",
+            Self::Node => "node",
+            Self::CatalogSupervision => "catalog_supervision",
+            Self::Message => "message",
+            Self::Protection => "protection",
+            Self::Sender => "sender",
+            Self::KeyField => "key_field",
+            Self::MessageSupervision => "message_supervision",
+        }
+    }
+
+    /// The members it may hold, as a key list is written ([`crate::json_doc::key_names`]).
+    pub fn members(self) -> &'static str {
+        match self {
+            Self::Catalog => "nodes, e2e_profiles, segment_profiles, supervision, messages",
+            Self::Node => "name, address",
+            Self::CatalogSupervision => "start_delay_ms",
+            Self::Message => {
+                "key_expr, id, publishers, subscribers, period_ms, protection, senders, \
+                 instance_key, replay_depth, supervision, segment_profile"
+            }
+            Self::Protection => "profile, values",
+            Self::Sender => "node, id",
+            Self::KeyField => "field, values",
+            Self::MessageSupervision => "factor, awaited",
+        }
+    }
+
+    /// The members it must hold, written as [`Self::members`] is.
+    pub fn required(self) -> &'static str {
+        match self {
+            Self::Catalog => "nodes, messages",
+            Self::Node => "name",
+            Self::CatalogSupervision => "start_delay_ms",
+            Self::Message => "key_expr, id, publishers, subscribers",
+            Self::Protection => "profile, values",
+            Self::Sender => "node, id",
+            Self::KeyField => "field, values",
+            Self::MessageSupervision => "factor",
+        }
+    }
 }
 
 /// One node.
@@ -770,7 +797,7 @@ impl CatalogPlan {
         limits: Limits,
         judge: &dyn CatalogJudge,
     ) -> Result<Self, Refusal> {
-        let entries = members(root, &Pointer::text(""), "catalog")?;
+        let entries = members(root, &Pointer::text(""), Shape::Catalog)?;
 
         let nodes = read_nodes(present(entries, "nodes"))?;
         let e2e_profiles = documents(
@@ -789,7 +816,7 @@ impl CatalogPlan {
             None => 0,
             Some(value) => {
                 let at = Pointer::text("/supervision");
-                let body = members(value, &at, "catalog_supervision")?;
+                let body = members(value, &at, Shape::CatalogSupervision)?;
                 bounded(
                     present(body, "start_delay_ms"),
                     &at.key("start_delay_ms"),
@@ -836,7 +863,7 @@ impl CatalogPlan {
         limits: Limits,
         judge: &dyn CatalogJudge,
     ) -> Result<Message, Refusal> {
-        let body = members(value, at, "message")?;
+        let body = members(value, at, Shape::Message)?;
         let key_at = at.key("key_expr");
         let key_expr = String::from(string(present(body, "key_expr"), &key_at)?);
         check_key_expr(&key_expr, &key_at)?;
@@ -970,7 +997,7 @@ impl CatalogPlan {
                         &item.key("node"),
                         sentence![
                             "`",
-                            self.nodes[sender.node].name,
+                            self.nodes.get(sender.node).map_or("", |node| &node.name),
                             "` does not publish the message"
                         ],
                     ));
@@ -998,15 +1025,12 @@ impl CatalogPlan {
             supervision,
             segment_profile,
         };
-        if let Some(protection) = &message.protection {
+        // A protection names a profile the catalog read: `read_protection` refused any other.
+        let profile = (message.protection.as_ref()).and_then(|p| self.e2e_profiles.get(p.profile));
+        if let Some(profile) = profile {
             let values_at = protection_at.key("values");
             judge
-                .protection(
-                    &self.e2e_profiles[protection.profile].tree,
-                    &message,
-                    &self.nodes,
-                    limits.sender_slots,
-                )
+                .protection(&profile.tree, &message, &self.nodes, limits.sender_slots)
                 .map_err(|refusal| match refusal {
                     ProtectionRefusal::Profile(reason) => {
                         Refusal::new(RefusalKind::E2eProfileInvalid, &values_at, reason)
@@ -1026,7 +1050,7 @@ impl CatalogPlan {
     }
 
     fn read_protection(&self, value: &Json5Value, at: &Pointer<'_>) -> Result<Protection, Refusal> {
-        let body = members(value, at, "protection")?;
+        let body = members(value, at, Shape::Protection)?;
         let profile_at = at.key("profile");
         let wanted = string(present(body, "profile"), &profile_at)?;
         let values = present(body, "values");
@@ -1068,7 +1092,7 @@ impl CatalogPlan {
         let mut read = Vec::with_capacity(items.len());
         for (j, item) in items.iter().enumerate() {
             let here = at.index(j);
-            let body = members(item, &here, "sender")?;
+            let body = members(item, &here, Shape::Sender)?;
             let node = string(present(body, "node"), &here.key("node"))?;
             let id = bounded(present(body, "id"), &here.key("id"), 0, u64::MAX, PLAIN)?;
             read.push((node, id));
@@ -1141,7 +1165,7 @@ fn read_nodes(value: &Json5Value) -> Result<Vec<Node>, Refusal> {
     let mut out: Vec<Node> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let here = at.index(i);
-        let body = members(item, &here, "node")?;
+        let body = members(item, &here, Shape::Node)?;
         let name_at = here.key("name");
         let node_name = name(present(body, "name"), &name_at)?;
         let address = match get(body, "address") {
@@ -1164,7 +1188,7 @@ fn read_nodes(value: &Json5Value) -> Result<Vec<Node>, Refusal> {
 }
 
 fn read_supervision(value: &Json5Value, at: &Pointer<'_>) -> Result<Supervision, Refusal> {
-    let body = members(value, at, "message_supervision")?;
+    let body = members(value, at, Shape::MessageSupervision)?;
     let factor = bounded(
         present(body, "factor"),
         &at.key("factor"),
@@ -1209,7 +1233,7 @@ fn read_instance_key(
     let mut out: Vec<KeyField> = Vec::with_capacity(items.len());
     for (j, item) in items.iter().enumerate() {
         let here = at.index(j);
-        let body = members(item, &here, "key_field")?;
+        let body = members(item, &here, Shape::KeyField)?;
         let field_at = here.key("field");
         let field = String::from(string(present(body, "field"), &field_at)?);
         if field.is_empty() {

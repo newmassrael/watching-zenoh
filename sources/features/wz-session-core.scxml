@@ -92,6 +92,7 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
+  <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
   <sce:feature name="growing-chains" requires="alloc reassembly"/>
   <sce:feature name="handshake-regions"/>
@@ -121,6 +122,7 @@
   <sce:feature name="link-dial-walk"/>
   <sce:feature name="link-loss-count"/>
   <sce:feature name="link-peer"/>
+  <sce:feature name="link-pipeline" requires="alloc"/>
   <sce:feature name="link-quic-datagram"/>
   <sce:feature name="link-report"/>
   <sce:feature name="link-sets"/>
@@ -145,6 +147,7 @@
   <sce:feature name="pool-monitor"/>
   <sce:feature name="process-runtime"/>
   <sce:feature name="publish-statements"/>
+  <sce:feature name="publish-targets" requires="publish-statements"/>
   <sce:feature name="pubsub-attachment" requires="attachment-bytes"/>
   <sce:feature name="pubsub-congestion-control" requires="pubsub-qos"/>
   <sce:feature name="pubsub-delete" requires="codec-push"/>
@@ -175,6 +178,7 @@
   <sce:feature name="request-put-del"/>
   <sce:feature name="resource-snapshot"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>
+  <sce:feature name="room-promises" requires="transport-tx-lend"/>
   <sce:feature name="routing-namespace" requires="alloc keyexpr-prefix"/>
   <sce:feature name="row-said-at"/>
   <sce:feature name="rx-control"/>
@@ -232,6 +236,7 @@
   <sce:feature name="tx-expiry-run"/>
   <sce:feature name="tx-fragment-credit"/>
   <sce:feature name="tx-held-wait"/>
+  <sce:feature name="tx-kept-chain" requires="alloc"/>
   <sce:feature name="tx-lend-only" requires="transport-tx-lend"/>
   <sce:feature name="wire-bincode" requires="alloc"/>
 </scxml>

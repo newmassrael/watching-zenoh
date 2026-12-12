@@ -608,6 +608,22 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
 ))]
 const SOURCED_ID_BASE: u64 = 1 << 62;
 
+/// The id the token the tables hold under `id` was declared by on the wire: `0` for one the
+/// peer declared by its keyexpr, held under an id of the tables' own ([`SOURCED_ID_BASE`]), which
+/// names it to no one else; `id` for any other.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    feature = "alloc"
+))]
+pub(crate) const fn wire_token_id(id: u64) -> u64 {
+    if id >= SOURCED_ID_BASE {
+        0
+    } else {
+        id
+    }
+}
+
 /// What its set lends of the tokens the peer declared, to read: each operation lent the set's key
 /// handle.
 impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
