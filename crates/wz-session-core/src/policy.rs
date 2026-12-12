@@ -1083,6 +1083,37 @@ mod tests {
         }
     }
 
+    /// A build that serves zenoh-pico's ABI alone, and states neither a policy only the build decides
+    /// that zenoh-pico gives a value of its own nor that value's allowance, is built at that value,
+    /// and a session the build opens at its defaults runs it, as one of the pico ABI does. A build
+    /// of no original, or of another beside zenoh-pico, opens at upstream's. Turned red by a
+    /// default that reads upstream's value in a build that serves zenoh-pico alone (`unstated`),
+    /// or zenoh-pico's in another.
+    #[test]
+    fn a_build_that_serves_zenoh_pico_alone_opens_at_its_values_of_the_build_only_policies() {
+        let pico = Original::ZenohPico;
+        let alone = cfg!(feature = "original-zenoh-pico")
+            && !cfg!(feature = "original-zenoh-c")
+            && !cfg!(feature = "original-zenoh");
+        let defaults = SessionPolicy::defaults();
+        if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
+            let opens = if alone {
+                LeaseExpiry::OnceALease
+            } else {
+                LeaseExpiry::AfterLastReceipt
+            };
+            assert_eq!(defaults.lease_expiry(), opens);
+        }
+        if !HeldRepliesAtDeadline::STATED && !HeldRepliesAtDeadline::own_allowance_stated(pico) {
+            let opens = if alone {
+                HeldRepliesAtDeadline::Discard
+            } else {
+                HeldRepliesAtDeadline::Deliver
+            };
+            assert_eq!(defaults.held_replies_at_deadline(), opens);
+        }
+    }
+
     /// `ask` opens whatever the links' forms, and `omit` only where every link is `shared`.
     /// Turned red by an `admitted` that lets `omit` through without the shared form.
     #[test]

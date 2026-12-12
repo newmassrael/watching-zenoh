@@ -474,7 +474,6 @@ fn bundle() -> (
 }
 
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
-#[cfg(feature = "original-zenoh-pico")]
 fn bundle_with_lease_expiry(
     rule: crate::policy::LeaseExpiry,
 ) -> (
@@ -487,7 +486,7 @@ fn bundle_with_lease_expiry(
     params
         .policy
         .select_lease_expiry(rule)
-        .expect("a build serving zenoh-pico holds both rules");
+        .expect("inside the domain");
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
@@ -7254,62 +7253,54 @@ mod link_stamps {
         assert_eq!(deadline, stamp_ms + 1 + lease, "and no later than it must");
     }
 
-    /// A message read 8 s after the establishment, under a 10 s lease: under zenoh's rule the lease
-    /// runs out a lease after it, and a later receipt moves that; under zenoh-pico's the lease is
-    /// judged at each multiple of it, so the link is lost at the judgment after the one that ends
-    /// the receipt's lease, a receipt in the same lease moves nothing and one in the next moves it
-    /// a lease. The CONTROL is zenoh's rule over the same receipts. Turned red by a lease that reads
-    /// no rule, or reads it off the build and not the session, or by a deadline under
-    /// `once-a-lease` off the multiples of the lease or moved by a receipt in the same lease.
-    #[cfg(feature = "original-zenoh-pico")]
+    /// Messages read 8 s, 8.5 s and 9 s after the establishment, under a 10 s lease: under
+    /// `after-last-receipt` the lease runs out a lease after each; under `once-a-lease` it is
+    /// judged at each multiple of the lease, so the link is lost at the judgment after the one
+    /// that ends the receipt's lease, a receipt in the same lease moves nothing and one in the
+    /// next moves it a lease. Each rule the build's domain holds is read (a build that serves
+    /// zenoh-pico alone holds its rule alone); where it holds both, one is the CONTROL of the
+    /// other. Turned red by a lease that reads no rule, or reads it off the build and not the
+    /// session, or by a deadline under `once-a-lease` off the multiples of the lease or moved by
+    /// a receipt in the same lease.
     #[test]
     fn a_receipt_moves_the_lease_or_keeps_the_link_by_the_rule_the_session_states() {
         use crate::policy::LeaseExpiry;
         use crate::policy_binding::PolicyValue;
-        // A build that states its rule holds that one alone (`binding = "build"`): there is no other
-        // to set beside it.
-        if !(LeaseExpiry::DOMAIN.contains(LeaseExpiry::AfterLastReceipt)
-            && LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease))
-        {
-            return;
-        }
-        let (zenoh, _zenoh_link) = super::bundle_with_lease_expiry(LeaseExpiry::AfterLastReceipt);
-        let (pico, _pico_link) = super::bundle_with_lease_expiry(LeaseExpiry::OnceALease);
-        for actions in [&zenoh, &pico] {
-            actions.link.set_lease_armed(true);
-            actions.link.fact_established_at(|slot| *slot = Some(1_000));
-            actions.stamp_rx_activity_at(9_000);
-        }
-        let lease = pico.adopted_lease_ms();
-        assert_eq!(lease, 10_000, "the bundle's lease, no peer's");
+        const LEASE: u64 = 10_000;
         let wake = |actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>| {
             crate::drive::lease_deadlines(actions).map(crate::drive::LeaseDeadlines::wake)
         };
-        assert_eq!(
-            wake(&zenoh),
-            Some(9_000 + 1 + lease),
-            "CONTROL: a lease after the receipt"
-        );
-        assert_eq!(
-            wake(&pico),
-            Some(2 * lease),
-            "the judgment after the one that ends the receipt's lease"
-        );
-        for actions in [&zenoh, &pico] {
-            actions.stamp_rx_activity_at(9_500);
+        let mut read = 0;
+        // The rule and when the link is lost after each receipt.
+        for (rule, lost_at) in [
+            (
+                LeaseExpiry::AfterLastReceipt,
+                [9_000 + 1 + LEASE, 9_500 + 1 + LEASE, LEASE + 1 + LEASE],
+            ),
+            (LeaseExpiry::OnceALease, [2 * LEASE, 2 * LEASE, 3 * LEASE]),
+        ] {
+            if !LeaseExpiry::DOMAIN.contains(rule) {
+                continue;
+            }
+            read += 1;
+            let (actions, _link) = super::bundle_with_lease_expiry(rule);
+            actions.link.set_lease_armed(true);
+            actions.link.fact_established_at(|slot| *slot = Some(1_000));
+            assert_eq!(
+                actions.adopted_lease_ms(),
+                LEASE,
+                "the bundle's lease, no peer's"
+            );
+            for (receipt, lost) in [9_000, 9_500, LEASE].into_iter().zip(lost_at) {
+                actions.stamp_rx_activity_at(receipt);
+                assert_eq!(
+                    wake(&actions),
+                    Some(lost),
+                    "{rule:?}: after a receipt at {receipt}"
+                );
+            }
         }
-        assert_eq!(wake(&zenoh), Some(9_500 + 1 + lease), "CONTROL: moved");
-        assert_eq!(
-            wake(&pico),
-            Some(2 * lease),
-            "a receipt in the same lease moves nothing"
-        );
-        pico.stamp_rx_activity_at(lease);
-        assert_eq!(
-            wake(&pico),
-            Some(3 * lease),
-            "one in the next lease moves it a lease"
-        );
+        assert!(read >= 1, "a build holds its default rule");
     }
 
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease

@@ -3944,27 +3944,29 @@ mod tests {
     /// by the judgment that ends it and let go by the next, and a receipt in a later lease keeps
     /// it a lease longer. A and B, admitted at 1 s with a 5 s lease, and B heard at 3 s, are both
     /// due at 10 s; B, heard again at 7 s, is kept past it and let go at 15 s, as A is at 10 s.
-    /// The CONTROL is `after-last-receipt` over the same receipts, where each is let go a lease
-    /// after it was last heard. Turned red by a member let go off the multiples of the lease, or
-    /// by one a receipt in the lease of the last moves.
+    /// Under `after-last-receipt` each is let go a lease after it was last heard: A at 6.001 s,
+    /// B at 12.001 s. Each rule the build's domain holds is read (a build that serves zenoh-pico
+    /// alone holds its rule alone); where it holds both, one is the CONTROL of the other. Turned
+    /// red by a member let go off the multiples of the lease, or by one a receipt in the lease of
+    /// the last moves.
     #[test]
     fn a_member_heard_since_the_last_judgment_is_kept_and_one_not_is_let_go() {
         use crate::policy::LeaseExpiry;
-        use crate::policy_binding::PolicyValue;
-        // A build that states its rule holds that one alone (`binding = "build"`): there is no other
-        // to set beside it.
-        if !(LeaseExpiry::DOMAIN.contains(LeaseExpiry::AfterLastReceipt)
-            && LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease))
-        {
-            return;
-        }
-        let mut zenoh = running_dispatcher::<4>(5_000);
-        let mut pico = running_with::<4>(MulticastConfig {
-            lease_expiry: crate::policy_binding::Bound::select(LeaseExpiry::OnceALease)
-                .expect("a build serving zenoh-pico holds its rule"),
-            ..MulticastConfig::new(5_000)
-        });
-        for d in [&mut zenoh, &mut pico] {
+        use crate::policy_binding::{Bound, PolicyValue};
+        let mut read = 0;
+        // The rule, the first due of both members and B's after it is heard at 7 s.
+        for (rule, first_due, b_due) in [
+            (LeaseExpiry::AfterLastReceipt, 6_001, 12_001),
+            (LeaseExpiry::OnceALease, 10_000, 15_000),
+        ] {
+            if !LeaseExpiry::DOMAIN.contains(rule) {
+                continue;
+            }
+            read += 1;
+            let mut d = running_with::<4>(MulticastConfig {
+                lease_expiry: Bound::select(rule).expect("inside the domain"),
+                ..MulticastConfig::new(5_000)
+            });
             assert_eq!(
                 d.ingest_join(ZID_A, SRC_A, sn0(), 1_000),
                 JoinOutcome::Admitted
@@ -3974,47 +3976,32 @@ mod tests {
                 JoinOutcome::Admitted
             );
             assert!(d.refresh_by_src(SRC_B, 3_000), "B heard later");
+            let mut walk = LapseWalk::new();
+            assert!(
+                d.sweep_one(first_due - 1, &mut walk, &mut |_| {}).is_none(),
+                "{rule:?}: no member is let go before the first due"
+            );
+            assert_eq!(walk.next_due_ms(), first_due, "{rule:?}: the first due");
+            assert!(d.refresh_by_src(SRC_B, 7_000), "B heard again");
+            let mut walk = LapseWalk::new();
+            let lost = d.sweep_one(first_due, &mut walk, &mut |_| {});
+            assert!(
+                matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()),
+                "{rule:?}: A, heard nothing since it was admitted, is let go"
+            );
+            assert!(
+                d.sweep_one(first_due, &mut walk, &mut |_| {}).is_none(),
+                "{rule:?}: B, heard since, is kept"
+            );
+            assert_eq!(walk.next_due_ms(), b_due, "{rule:?}: B's due");
+            let mut walk = LapseWalk::new();
+            assert!(
+                d.sweep_one(b_due, &mut walk, &mut |_| {}).is_some(),
+                "{rule:?}: B, heard nothing since, is let go"
+            );
+            assert_eq!(d.active_peers(), 0);
         }
-        let mut walk = LapseWalk::new();
-        assert!(zenoh.sweep_one(6_001, &mut walk, &mut |_| {}).is_some());
-        assert!(zenoh.sweep_one(6_001, &mut walk, &mut |_| {}).is_none());
-        assert_eq!(
-            walk.next_due_ms(),
-            8_001,
-            "CONTROL: B's receipt moved its due"
-        );
-
-        let mut walk = LapseWalk::new();
-        assert!(
-            pico.sweep_one(9_999, &mut walk, &mut |_| {}).is_none(),
-            "the judgment at 5 s kept both"
-        );
-        assert_eq!(
-            walk.next_due_ms(),
-            10_000,
-            "B's receipt in the same lease moved nothing"
-        );
-        assert!(
-            pico.refresh_by_src(SRC_B, 7_000),
-            "B heard in the next lease"
-        );
-        let mut walk = LapseWalk::new();
-        let lost = pico.sweep_one(10_000, &mut walk, &mut |_| {});
-        assert!(
-            matches!(lost, Some(Some(ref lost)) if lost.peer.as_slice() == ZID_A.as_slice()),
-            "A, heard nothing since 5 s, is let go"
-        );
-        assert!(
-            pico.sweep_one(10_000, &mut walk, &mut |_| {}).is_none(),
-            "B, heard since, is kept"
-        );
-        assert_eq!(walk.next_due_ms(), 15_000);
-        let mut walk = LapseWalk::new();
-        assert!(
-            pico.sweep_one(15_000, &mut walk, &mut |_| {}).is_some(),
-            "B, heard nothing since 10 s, is let go"
-        );
-        assert_eq!(pico.active_peers(), 0);
+        assert!(read >= 1, "a build holds its default rule");
     }
 
     /// One walk at the members' lease due lets go of the member whose lease lapsed and reads the
