@@ -79,7 +79,7 @@ use wz_session_core::text_out::{show, Hex, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_profile::{read_json, DocError, Pointer};
-use crate::segment_profile::{crc_over, OffsetUnit, SegmentProfile};
+use crate::segment_profile::{crc_over, Field, OffsetUnit, SegmentProfile};
 
 /// What a sender does after the message that carried the largest transfer
 /// number its field holds.
@@ -295,12 +295,17 @@ impl SegmentSender {
 
     /// The transfer field's name.
     pub fn transfer_field(&self) -> &str {
-        &self.profile.fields()[self.profile.transfer()].name
+        self.transfer().map_or("", |field| &field.name)
     }
 
     /// The largest value the transfer field holds.
     pub fn transfer_max(&self) -> u64 {
-        self.profile.fields()[self.profile.transfer()].max_value()
+        self.transfer().map_or(0, Field::max_value)
+    }
+
+    /// The transfer field, which the profile's reader made one of its fields.
+    fn transfer(&self) -> Option<&Field> {
+        self.profile.fields().get(self.profile.transfer())
     }
 
     /// Cut `message` into chunks of `chunk_bytes` and hand each piece, header
@@ -421,20 +426,29 @@ impl SegmentSender {
         let fields = p.fields();
         let pieces = message.len().div_ceil(chunk_bytes);
         for (sent, chunk) in message.chunks(chunk_bytes).enumerate() {
-            header.copy_from_slice(template);
-            fields[p.transfer()].write(header, transfer);
-            fields[p.total()].write(header, message.len() as u64);
+            // The template's own length: the buffer it was cloned from is written again.
+            header.clear();
+            header.extend_from_slice(template);
+            let mut put = |index: usize, value: u64| {
+                if let Some(field) = fields.get(index) {
+                    field.write(header, value);
+                }
+            };
+            put(p.transfer(), transfer);
+            put(p.total(), message.len() as u64);
             let offset = match p.offset_unit() {
                 OffsetUnit::Bytes => sent * chunk_bytes,
                 OffsetUnit::Segments => sent,
             };
-            fields[p.offset()].write(header, offset as u64);
+            put(p.offset(), offset as u64);
             if let Some(last) = p.last() {
-                fields[last].write(header, u64::from(sent + 1 == pieces));
+                put(last, u64::from(sent + 1 == pieces));
             }
             if let Some(spec) = p.crc() {
                 let crc = crc_over(p, spec, header, chunk);
-                fields[spec.field].write(header, crc);
+                if let Some(field) = fields.get(spec.field) {
+                    field.write(header, crc);
+                }
             }
             if !emit(header, chunk) {
                 return sent;
@@ -492,7 +506,10 @@ impl SegmentSender {
     }
 
     fn fits(&self, index: usize, value: u64) -> Result<(), Refusal> {
-        let field = &self.profile.fields()[index];
+        // Every role names a field of the profile's.
+        let Some(field) = self.profile.fields().get(index) else {
+            return Ok(());
+        };
         let max = field.max_value();
         if value > max {
             return Err(Refusal::DoesNotFit {
