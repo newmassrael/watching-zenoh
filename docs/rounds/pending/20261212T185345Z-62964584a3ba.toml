@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Root the cargo workspace at the repository so a crate's hash no longer follows its checkout path, and key kept size and capability-cost builds by the tools that made them.
+'''
+changes = '''
+- fix(size): Key kept builds by the tools that made them.
+- fix(build): Copy a gitlink as the checkout holds it.
+- test(build): Assert a library is the same bytes built in two places.
+- build: Root the cargo workspace at the checkout.
+'''
+verification = '''
+- build_tools, size_verdict, capability_cost_gate selftests; build_path_independence rc 0 (two checkouts, byte-identical images); regen-codegen passes; size verdict 8/16/8 rodata only, text 0
+'''
+carry = '''
+- none
+'''
