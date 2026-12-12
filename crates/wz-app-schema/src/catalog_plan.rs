@@ -274,7 +274,7 @@ fn boolean(value: &Json5Value, at: &Pointer<'_>) -> Result<bool, Refusal> {
 /// Refuse a member twice: a repeat that resolved silently would make a typo read as a choice.
 fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refusal> {
     for (i, (key, _)) in entries.iter().enumerate() {
-        if entries[..i].iter().any(|(earlier, _)| earlier == key) {
+        if entries.iter().take(i).any(|(earlier, _)| earlier == key) {
             return Err(Refusal::new(
                 RefusalKind::DuplicateField,
                 &at.key(key),
@@ -997,7 +997,7 @@ impl CatalogPlan {
                         &item.key("node"),
                         sentence![
                             "`",
-                            self.nodes[sender.node].name,
+                            self.nodes.get(sender.node).map_or("", |node| &node.name),
                             "` does not publish the message"
                         ],
                     ));
@@ -1025,15 +1025,12 @@ impl CatalogPlan {
             supervision,
             segment_profile,
         };
-        if let Some(protection) = &message.protection {
+        // A protection names a profile the catalog read: `read_protection` refused any other.
+        let profile = (message.protection.as_ref()).and_then(|p| self.e2e_profiles.get(p.profile));
+        if let Some(profile) = profile {
             let values_at = protection_at.key("values");
             judge
-                .protection(
-                    &self.e2e_profiles[protection.profile].tree,
-                    &message,
-                    &self.nodes,
-                    limits.sender_slots,
-                )
+                .protection(&profile.tree, &message, &self.nodes, limits.sender_slots)
                 .map_err(|refusal| match refusal {
                     ProtectionRefusal::Profile(reason) => {
                         Refusal::new(RefusalKind::E2eProfileInvalid, &values_at, reason)
