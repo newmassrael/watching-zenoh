@@ -1787,6 +1787,8 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
             Self::Now(_) | Self::Later { .. } | Self::Silent => None,
         }
     }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 impl From<OpenedLink<SimPump, crate::LinkCount>> for PlannedDial {

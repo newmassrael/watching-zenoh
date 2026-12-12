@@ -526,6 +526,10 @@ where
             Self::Made(dial) => dial.answer_wait(),
         }
     }
+
+    // Where either stack's dials may name one.
+    const NAMES_ANSWER: bool =
+        <D as PendingDial<P, N>>::NAMES_ANSWER || <E as PendingDial<Q, N>>::NAMES_ANSWER;
 }
 
 /// A link made at once is a dial answered already.

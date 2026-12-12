@@ -1216,6 +1216,8 @@ where
             AppDialing::Pending(pending) => pending.answer_wait(),
         }
     }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 impl<N: CountKind, P> From<OpenedLink<AppPump<N>, N>> for AppDial<N, P> {
@@ -1290,6 +1292,8 @@ where
     fn answer_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.held.as_ref()?.handle))
     }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A stream listener over the program's transport: the streams the program accepts on it.
@@ -3350,6 +3354,19 @@ mod tests {
         };
         assert_eq!(made.answer_wait(), Some(WaitOn::AppLink(first)));
         assert_eq!(refused.answer_wait(), Some(WaitOn::AppLink(second)));
+        fn names_answer<
+            P: crate::session_drive::SharedPump<N>,
+            N: CountKind,
+            D: PendingDial<P, N>,
+        >(
+            _: &D,
+        ) -> bool {
+            D::NAMES_ANSWER
+        }
+        assert!(
+            names_answer(&made),
+            "the program's dials say they name their answers, so a read gathers them"
+        );
         let woken = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
         let waker = core::task::Waker::from(Arc::clone(&woken));
         let answer = |handle| LinkWait::room(WaitOn::AppLink(handle));

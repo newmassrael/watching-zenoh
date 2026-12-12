@@ -9044,10 +9044,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tell_found(&self, core: &mut EngineState<L, C, Abi>, wait: &IdleWait) {
         core.engine.transport.links.seen(&core.faces, wait);
-        // A dial the wait found answered is asked by the face's next look, made now: its life's
-        // own look at a dial under way is paced on the session's clock, which a clock the program
-        // moves leaves where it was, and a read that does not look would wait on the answer again
-        // and find it at once.
+        if core.engine.transport.links.dials_name_answers() {
+            self.look_at_answered_dials(core, wait);
+        }
+        #[cfg(feature = "scout-answer")]
+        core.answer_scouts(wait);
+    }
+
+    /// Have each face whose dial `wait` found answered looked at by its next look, made now
+    /// (`LinkSupervisor::dials_answered`): its life's own look at a dial under way is paced on the
+    /// session's clock, which a clock the program moves leaves where it was, and a read that did
+    /// not look would wait on the answer again and find it at once. Out of line: each read that
+    /// tells a wait reaches it.
+    #[inline(never)]
+    fn look_at_answered_dials(&self, core: &EngineState<L, C, Abi>, wait: &IdleWait) {
         for at in core
             .engine
             .transport
@@ -9058,8 +9068,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.arm_life(face, 0);
             }
         }
-        #[cfg(feature = "scout-answer")]
-        core.answer_scouts(wait);
     }
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is

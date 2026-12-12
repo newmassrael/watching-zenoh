@@ -329,6 +329,7 @@ impl<
             } else if let Some(on) = place
                 .dials
                 .as_ref()
+                .filter(|_| self.dials_name_answers())
                 .and_then(|dial| dial.pending.answer_wait())
             {
                 // A dial whose stack gives word of its answer is waited on for it, beside its
@@ -501,6 +502,14 @@ impl<
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = wait;
+    }
+
+    /// Whether the session's dials may name their answers to a wait
+    /// ([`PendingDial::NAMES_ANSWER`]): known when compiled, so a stack whose dials never do
+    /// builds neither the entry nor the look for one.
+    #[inline(always)]
+    pub fn dials_name_answers(&self) -> bool {
+        <L::Dial as PendingDial<L::Pump, N>>::NAMES_ANSWER
     }
 
     /// The places of `faces` whose dial under way named an answer `wait` found ready

@@ -241,6 +241,9 @@ where
             Self::Quic(dial) => dial.answer_wait(),
         }
     }
+
+    // The stack's own dials name none.
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
 }
 
 /// A link made at once is the stack's: a QUIC link is made by its handshake.

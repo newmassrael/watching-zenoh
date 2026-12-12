@@ -2726,6 +2726,11 @@ pub trait PendingDial<
     fn answer_wait(&self) -> Option<WaitOn> {
         None
     }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
+    const NAMES_ANSWER: bool = false;
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
