@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The boots of a host parity run (docs/upstream-parity.md section 5b): upstream's own example programs,
-built once against the original (arm P) and once against the wz preset that stands in for it (arm W),
-run on one host in alternating boots. It writes a run directory of the shape the verdict module reads
+built once against the original (arm P), once against the wz preset that stands in for it (arm W) and
+once against each other wz build a family ships in that place (an --arm, such as C), run on one host in
+boots that take turns. It writes a run directory of the shape the verdict module reads
 (`scripts/lib/kit_compare.py --run <dir>`), the shape the kit lane's compare runs have:
 
     <run>/manifest.tsv              one line per boot: round, image, the boot's directory
@@ -14,7 +15,11 @@ run on one host in alternating boots. It writes a run directory of the shape the
 A BOOT is one image running every workload once, each program started afresh:
 
   * rtt        z_pong listens, z_ping connects and makes --pings round trips of 8 bytes after its
-               warm-up; the boot's figure is the median round trip (microseconds);
+               warm-up; the boot's figure is the median round trip (microseconds). The C families read it
+               in nanoseconds: rtt_clock.c (--rtt-clock-shim), preloaded into z_ping of both arms, times the
+               interval z_ping times on CLOCK_MONOTONIC, and the figure is the nearest-rank median of those
+               round trips, as perf_probe.c takes its p50, held to the microsecond of the one z_ping
+               printed. The other families read what z_ping printed;
   * nodrop_<n>B  the throughput cell: the no-drop rate of n bytes (nodrop.py's search, RFC 2544: the
                highest rate OFFERED at which every message is delivered), paced_pub and count_sub both of
                the arm, and the CPU of the two per message in a trial at that rate with the publisher
@@ -57,23 +62,25 @@ seconds the workload had, at most 10 percent); an invalid one is run again, up t
 functional workload (pubsub, query) that did not deliver is run again, up to three times. A workload
 that never became valid leaves its metrics out of the boot and says why in `lost`.
 
-The ORDER of the boots alternates by round (A B, B A, A B, ...) as the kit lane's compare does, so a
-drift of the host over the run falls on both images alike.
+The ORDER of the boots turns by round: with two images it alternates (A B, B A, A B, ...) as the kit
+lane's compare does, and with more each round starts one image later (A B C, B C A, C A B, ...), so a
+drift of the host over the run falls on every image alike.
 
     parity.py --family pico|c|rust --bin-dir DIR --run DIR --boots N --image KEY --reference KEY
               --rss-wrapper PATH [--sizes 8,1024] [--client-cpus CPUS] [--server-cpus CPUS] [--pings 20000]
-              [--warmup-s 3] [--window-s 10] [--nodrop-trial-s 3] [--heap-shim PATH]
-              [--size-binary P=PATH --size-binary W=PATH] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
+              [--warmup-s 3] [--window-s 10] [--nodrop-trial-s 3] [--heap-shim PATH] [--rtt-clock-shim PATH]
+              [--arm ARM=KEY ...] [--size-binary ARM=PATH ...] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
     parity.py --selftest
               the launcher, built here with cc, read from a runner that holds BALLAST_MIB
 
-DIR holds <program>_P and <program>_W for z_put z_sub z_get z_queryable z_pub_thr z_sub_thr z_ping
-z_pong, and for the C families paced_pub and count_sub. The client side (z_ping, z_pub_thr, z_put,
-z_get, paced_pub) is pinned to the client role and the server side to the server role of the one rule of
-cpu_layout.py (plan pair): a side whose flag names CPUs is held to them once checked, a side whose flag is
-unset is derived from the host's topology, and the runner itself is pinned to the harness's core. Every
-boot's host.json carries the layout (`layout`, the record), which kit_compare.py holds to one per run; a
-boot written before the record is read as the old fixed default, LEGACY_LAYOUT.
+DIR holds <program>_P, <program>_W and <program>_<ARM> of each --arm for z_put z_sub z_get z_queryable
+z_pub_thr z_sub_thr z_ping z_pong, and for the C families paced_pub and count_sub. The client side
+(z_ping, z_pub_thr, z_put, z_get, paced_pub) is pinned to the client role and the server side to the
+server role of the one rule of cpu_layout.py (plan pair): a side whose flag names CPUs is held to them
+once checked, a side whose flag is unset is derived from the host's topology, and the runner itself is
+pinned to the harness's core. Every boot's host.json carries the layout (`layout`, the record), which
+kit_compare.py holds to one per run; a boot written before the record is read as the old fixed default,
+LEGACY_LAYOUT.
 """
 
 from __future__ import annotations
@@ -161,6 +168,30 @@ def parse_fan_in(text: str) -> tuple[int, int, int]:
     return publishers, work_us, size
 
 
+#: The arms every run has: the original and the wz preset that stands in for it.
+BASE_ARMS = ("P", "W")
+#: An arm's name, the suffix of its programs in the bin directory.
+ARM_NAME = re.compile(r"^[A-Z]$")
+
+
+def parse_arm(text: str, taken: set[str]) -> tuple[str, str]:
+    """--arm ARM=KEY: one more wz image of the run, its programs <program>_<ARM> and its boots keyed KEY. ARM is
+    one capital letter no arm of `taken` is; KEY is not empty."""
+    arm, sep, key = text.partition("=")
+    if not sep or not ARM_NAME.match(arm) or not key:
+        raise ValueError(f"--arm takes ARM=KEY, ARM one capital letter and KEY not empty, not {text!r}")
+    if arm in taken:
+        raise ValueError(f"--arm {text!r}: the run has an arm {arm} already")
+    return arm, key
+
+
+def boot_order(arms: list[str], rnd: int) -> list[str]:
+    """The arms of round `rnd` (from 1) in the order they boot: the list turned one place a round, so two arms
+    alternate and each of several holds each place once in as many rounds."""
+    turn = (rnd - 1) % len(arms)
+    return arms[turn:] + arms[:turn]
+
+
 def wanted(steps: list[str] | None, name: str) -> bool:
     return steps is None or any(name == s or name.startswith(s + "_") for s in steps)
 
@@ -190,7 +221,7 @@ def programs_of_step(family: str, name: str) -> tuple[str, ...]:
 
 
 def programs_needed(family: str, plan: list[tuple[str, bool]]) -> list[str]:
-    """The programs a run of the plan needs in the bin directory, each as <program>_P and <program>_W."""
+    """The programs a run of the plan needs in the bin directory, each as <program>_<arm> of every arm."""
     return list(dict.fromkeys(p for name, _ in plan for p in programs_of_step(family, name)))
 
 
@@ -219,6 +250,34 @@ def rtt_median(rtts: list[float]) -> float:
     if all(rtt.is_integer() for rtt in rtts):
         return statistics.median_grouped(rtts, interval=1)
     return statistics.median(rtts)
+
+
+def clock_median_us(data: bytes, pings: int) -> float:
+    """The median round trip of z_ping, in microseconds with the nanoseconds kept, from what rtt_clock.c
+    wrote while it ran: its last `pings` words are the measured loop's, one a ping, after the warm-up's.
+    The nearest-rank median, as perf_probe.c takes its p50. Lost when the file holds fewer, or a word of
+    a start the shim did not see made (-1), or a write cut short."""
+    if pings < 1:
+        raise Lost("no round trip was asked of z_ping")
+    if len(data) % 8:
+        raise Lost(f"rtt_clock.c left {len(data)} bytes, not whole words: a write was cut short")
+    words = struct.unpack(f"={len(data) // 8}q", data)
+    if len(words) < pings:
+        raise Lost(f"rtt_clock.c timed {len(words)} intervals, fewer than the {pings} round trips "
+                   "(was the shim preloaded?)")
+    trips = sorted(words[len(words) - pings:])
+    if trips[0] < 0:
+        raise Lost("rtt_clock.c was asked the time since a start it did not see made")
+    return trips[(pings + 1) // 2 - 1] / 1000.0
+
+
+def agrees_with_printed(timed: float, printed: list[float]) -> bool:
+    """Whether the shim's median round trip (clock_median_us) is the one z_ping printed in whole
+    microseconds, the nearest-rank median of its lines: in that microsecond, or the one beside it either
+    way, since the shim's reads stand a few nanoseconds from the library's and can carry a round trip that
+    ends at a microsecond's edge across it."""
+    whole = sorted(printed)[(len(printed) + 1) // 2 - 1] if printed else -2.0
+    return whole - 1.0 <= timed < whole + 2.0
 
 
 def shortfall(before: list[float], window: list[float], published: list[float]) -> str:
@@ -414,10 +473,13 @@ class Boot:
     def program(self, name: str) -> str:
         return str(pathlib.Path(self.args.bin_dir) / f"{name}_{self.arm}")
 
-    def start(self, name: str, argv: list[str], side: str, tag: str, heap: bool = False) -> Process:
+    def start(self, name: str, argv: list[str], side: str, tag: str, heap: bool = False,
+              clock: bool = False) -> Process:
         env = {}
         if heap:
             env = {"LD_PRELOAD": self.args.heap_shim, "HEAP_PEAK_FILE": str(self.dir / f"{tag}.{name}.heap")}
+        elif clock:
+            env = {"LD_PRELOAD": self.args.rtt_clock_shim, "RTT_CLOCK_FILE": str(self.dir / f"{tag}.{name}.rtt")}
         cpus = self.args.client_cpus if side == "client" else self.args.server_cpus
         return Process([self.program(name), *argv], cpus, self.dir / f"{tag}.{name}.out", env,
                        self.args.rss_wrapper)
@@ -463,12 +525,20 @@ class Boot:
     def rtt(self) -> dict[str, float]:
         args = self.args
 
+        # zenoh-c's clock doors are what the shim stands in front of, so the families built against its
+        # header are read in nanoseconds and the others as they print.
+        clocked = self.family == "c"
+        if clocked and not args.rtt_clock_shim:
+            raise Lost("a C family's round trip is read in nanoseconds by rtt_clock.c (--rtt-clock-shim), "
+                       "and none was given")
+
         def body():
             where = endpoint()
             pong = self.start("z_pong", common(self.family, "listen", where), "server", "rtt")
             try:
                 self.await_server(pong, "z_pong", where)
-                ping = self.start("z_ping", ping_args(self.family, args.pings, args.warmup_s, where), "client", "rtt")
+                ping = self.start("z_ping", ping_args(self.family, args.pings, args.warmup_s, where), "client", "rtt",
+                                  clock=clocked)
                 done = ping.reap(args.warmup_s + 120.0)
                 ping.stop()
             finally:
@@ -479,7 +549,14 @@ class Boot:
             rtts = [float(m.group(1)) for m in map(reader, ping.text().splitlines()) if m]
             if len(rtts) != args.pings:
                 raise Lost(f"z_ping printed {len(rtts)} round trips of {args.pings}")
-            return {"rtt_us": rtt_median(rtts), "rss_kib_rtt": ping.rss_kib() + pong.rss_kib()}, [ping, pong]
+            figure = rtt_median(rtts)
+            if clocked:
+                path = self.dir / "rtt.z_ping.rtt"
+                figure = clock_median_us(path.read_bytes() if path.exists() else b"", args.pings)
+                if not agrees_with_printed(figure, rtts):
+                    raise Lost(f"the shim's median round trip, {figure:.3f} us, is not in the microsecond of the "
+                               "one z_ping printed: it timed other intervals than z_ping's")
+            return {"rtt_us": figure, "rss_kib_rtt": ping.rss_kib() + pong.rss_kib()}, [ping, pong]
 
         return self.timed(body)
 
@@ -828,6 +905,98 @@ def cmd_selftest() -> int:
                bare.rusage is not None and int(bare.rusage.ru_maxrss) >= held)
         expect("a program started without the launcher is refused a peak RSS", rss_or_none(bare) is None)
 
+        # The clock shim, over a stand-in for the library's two clock doors and a program that calls them as
+        # z_ping does: a warm-up that asks one start many times, then round trips of one start each.
+        stub = where / "stub"
+        stub.mkdir()
+        (stub / "zenoh.h").write_text(
+            "#include <stdint.h>\n"
+            "typedef struct z_clock_t { uint64_t t; const void *t_base; } z_clock_t;\n"
+            "uint64_t z_clock_elapsed_us(const struct z_clock_t *time);\n"
+            "struct z_clock_t z_clock_now(void);\n", encoding="ascii")
+        (stub / "clock.c").write_text(
+            "#include <time.h>\n#include \"zenoh.h\"\n"
+            "static uint64_t ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);\n"
+            "  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }\n"
+            "z_clock_t z_clock_now(void) { z_clock_t c = {ns(), 0}; return c; }\n"
+            "uint64_t z_clock_elapsed_us(const z_clock_t *c) { return (ns() - c->t) / 1000u; }\n", encoding="ascii")
+        (stub / "ping.c").write_text(
+            "#include <stdio.h>\n#include <string.h>\n#include <time.h>\n#include \"zenoh.h\"\n"
+            "int main(int argc, char **argv) {\n"
+            "  struct timespec pause = {0, 2000000};\n"
+            "  z_clock_t warm = z_clock_now();\n"
+            "  for (int i = 0; i < 5; i++) z_clock_elapsed_us(&warm);\n"
+            "  for (int i = 0; i < 3; i++) {\n"
+            "    z_clock_t start = z_clock_now();\n"
+            "    nanosleep(&pause, NULL);\n"
+            "    printf(\"8 bytes: seq=%d rtt=%luus, lat=%luus\\n\", i, (unsigned long)z_clock_elapsed_us(&start), 0ul);\n"
+            "  }\n"
+            "  if (argc > 1 && strcmp(argv[1], \"forged\") == 0) {\n"
+            "    z_clock_t forged = {1, 0};\n"
+            "    z_clock_elapsed_us(&forged);\n"
+            "  }\n"
+            "  return 0;\n}\n", encoding="ascii")
+        shim_source = pathlib.Path(__file__).resolve().parent / "rtt_clock.c"
+        builds = [
+            ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-I{stub}", "-o",
+             str(where / "rtt_clock.so"), str(shim_source)],
+            ["cc", "-O2", "-shared", "-fPIC", f"-I{stub}", "-o", str(stub / "libzclock.so"), str(stub / "clock.c")],
+            ["cc", "-O2", f"-I{stub}", "-o", str(stub / "ping"), str(stub / "ping.c"), f"-L{stub}", "-lzclock",
+             f"-Wl,-rpath,{stub}"],
+        ]
+        failed = next((b for b in (subprocess.run(c, capture_output=True, text=True) for c in builds)
+                       if b.returncode != 0), None)
+        if failed is not None:
+            print(f"  {failed.args}:\n{failed.stdout}{failed.stderr}", file=sys.stderr)
+        expect("rtt_clock.c builds against the clock doors' header with every warning an error", failed is None)
+
+        def clocked(*argv: str, preload: bool = True) -> tuple[str, bytes]:
+            out = where / "clocked.rtt"
+            out.unlink(missing_ok=True)
+            env = dict(os.environ, RTT_CLOCK_FILE=str(out))
+            if preload:
+                env["LD_PRELOAD"] = str(where / "rtt_clock.so")
+            ran = subprocess.run([str(stub / "ping"), *argv], capture_output=True, text=True, env=env, timeout=30)
+            return ran.stdout, out.read_bytes() if out.exists() else b""
+
+        def lost_of(data: bytes, pings: int) -> str:
+            try:
+                clock_median_us(data, pings)
+            except Lost as why:
+                return str(why)
+            return ""
+
+        if failed is None:
+            printed, data = clocked()
+            trips = [float(m.group(1)) for m in map(RTT_TAGGED.search, printed.splitlines()) if m]
+            timed = None if lost_of(data, 3) else clock_median_us(data, 3)
+            expect("the shim writes a word for each time asked, the warm-up's and the round trips'",
+                   len(data) == 8 * (5 + 3))
+            expect("the shim's round trips are the program's, in nanoseconds, within the microsecond it printed",
+                   len(trips) == 3 and timed is not None and timed >= 2000.0
+                   and agrees_with_printed(timed, trips))
+            expect("the shim hands the program the library's answer: what it printed is whole microseconds",
+                   all(t.is_integer() for t in trips))
+            _, forged = clocked("forged")
+            expect("a start the shim did not see made is a word of -1, and refuses the reading",
+                   len(forged) == 8 * (5 + 3 + 1) and struct.unpack("=q", forged[-8:])[0] == -1
+                   and "did not see made" in lost_of(forged, 4)
+                   and not lost_of(forged[:-8], 3))
+            _, bare = clocked(preload=False)
+            expect("control: the program run without the shim leaves no words, and no reading",
+                   bare == b"" and "fewer than the 3 round trips" in lost_of(bare, 3))
+    words = struct.pack("=7q", 99999, 99999, 1500, 2600, 2400, 2500, 2700)
+    expect("the round trips are the last words, the warm-up's before them left out",
+           clock_median_us(words, 5) == 2.5)
+    expect("the median of an even count is the nearest rank's, the lower middle, as perf_probe.c takes its p50",
+           clock_median_us(words, 4) == 2.5 and clock_median_us(struct.pack("=4q", 1000, 2000, 3000, 4000), 4) == 2.0)
+    expect("a file cut inside a word is refused", "not whole words" in lost_of(words[:-3], 5))
+    expect("no round trip asked is refused, not read as a median", "no round trip" in lost_of(words, 0))
+    expect("a timed median in the printed one's microsecond, or one beside it, agrees with it, and one past is not",
+           agrees_with_printed(26.4, [25.0, 26.0, 27.0]) and agrees_with_printed(25.0, [26.0])
+           and agrees_with_printed(27.99, [26.0]) and not agrees_with_printed(28.0, [26.0])
+           and not agrees_with_printed(24.99, [26.0]) and not agrees_with_printed(0.0, []))
+
     full = step_plan([8, 1024], True, [], None)
     expect("a family with a paced pair needs it beside upstream's programs, and the Rust family does not",
            set(programs_needed("pico", full)) == set(PROGRAMS + NODROP_PROGRAMS)
@@ -850,6 +1019,22 @@ def cmd_selftest() -> int:
            programs_needed("rust", engines) == ["z_ping", "z_pong"])
     expect("--steps thr is the diagnostic pair, not the heap step of the same pair",
            step_plan([8], True, [], ["thr"]) == [("thr_8B", False)])
+    expect("two arms alternate by round, P first, as the kit lane's compare does",
+           [boot_order(["P", "W"], r) for r in range(1, 5)] == [["P", "W"], ["W", "P"], ["P", "W"], ["W", "P"]])
+    turns = [boot_order(["P", "W", "C"], r) for r in range(1, 5)]
+    expect("three arms each hold each place once in three rounds, and the fourth round is the first again",
+           turns[:3] == [["P", "W", "C"], ["W", "C", "P"], ["C", "P", "W"]] and turns[3] == turns[0]
+           and all(sorted(t[i] for t in turns[:3]) == ["C", "P", "W"] for i in range(3)))
+    expect("--arm C=KEY names arm C keyed KEY",
+           parse_arm("C=wz-host-c-peer", set(BASE_ARMS)) == ("C", "wz-host-c-peer"))
+    unnamed = []
+    for text in ("C", "C=", "c=x", "CD=x", "1=x", "P=x", "W=x"):
+        try:
+            parse_arm(text, set(BASE_ARMS))
+        except ValueError:
+            unnamed.append(text)
+    expect("an arm with no key, a name not one capital letter, or the name of an arm the run has is refused",
+           unnamed == ["C", "C=", "c=x", "CD=x", "1=x", "P=x", "W=x"])
     refused = []
     for text in ("4", "0:1", "4:x", "4:1:0", "1:2:3:4"):
         try:
@@ -907,7 +1092,11 @@ def main() -> int:
     parser.add_argument("--window-s", type=float, default=10.0)
     parser.add_argument("--nodrop-trial-s", type=int, default=3, help="seconds of a trial of the no-drop search")
     parser.add_argument("--heap-shim", default="")
+    parser.add_argument("--rtt-clock-shim", default="",
+                        help="rtt_clock.c built against the zenoh-c headers, which times a C family's round trips")
     parser.add_argument("--rss-wrapper", required=True, help="the launcher built from fork_rss.c")
+    parser.add_argument("--arm", action="append", default=[],
+                        help="ARM=KEY, one more wz image beside W, its programs <program>_<ARM>")
     parser.add_argument("--size-binary", action="append", default=[], help="ARM=PATH, the file of an arm's size cells")
     parser.add_argument("--steps", default="", help="the steps a boot runs, comma separated; all when empty")
     parser.add_argument("--fan-in", action="append", default=[], help="N:W[:S], a fan-in step (the C families)")
@@ -917,19 +1106,34 @@ def main() -> int:
     except ValueError as why:
         print(f"parity: {why}", flush=True)
         return 64
+    keys = dict(zip(BASE_ARMS, (args.reference, args.image)))
+    try:
+        for text in args.arm:
+            arm, key = parse_arm(text, set(keys))
+            keys[arm] = key
+    except ValueError as why:
+        print(f"parity: {why}", flush=True)
+        return 64
+    if len(set(keys.values())) != len(keys):
+        print(f"parity: two arms share a key ({', '.join(f'{a}={k}' for a, k in keys.items())}), and a key is "
+              "the image its boots are read as", flush=True)
+        return 64
     steps = [s for s in args.steps.split(",") if s] or None
     args.plan = step_plan([int(s) for s in args.sizes.split(",")], bool(args.heap_shim), fan_ins, steps)
     if not args.plan:
         print(f"parity: --steps {args.steps} names no step of this run", flush=True)
         return 64
 
-    missing = [f"{p}_{arm}" for p in programs_needed(args.family, args.plan) for arm in "PW"
+    missing = [f"{p}_{arm}" for p in programs_needed(args.family, args.plan) for arm in keys
                if not os.access(pathlib.Path(args.bin_dir) / f"{p}_{arm}", os.X_OK)]
     if missing:
         print(f"parity: NOT-MEASURED, {args.bin_dir} lacks {', '.join(missing)}", flush=True)
         return 2
     if args.heap_shim and not os.path.isfile(args.heap_shim):
         print(f"parity: NOT-MEASURED, no heap shim at {args.heap_shim}", flush=True)
+        return 2
+    if args.rtt_clock_shim and not os.path.isfile(args.rtt_clock_shim):
+        print(f"parity: NOT-MEASURED, no clock shim at {args.rtt_clock_shim}", flush=True)
         return 2
     if not os.access(args.rss_wrapper, os.X_OK):
         print(f"parity: NOT-MEASURED, no launcher that reads a peak resident set at {args.rss_wrapper}", flush=True)
@@ -943,16 +1147,17 @@ def main() -> int:
     args.client_cpus, args.server_cpus = layout.spec("client"), layout.spec("server")
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=False)
-    keys = {"P": args.reference, "W": args.image}
     for spec in args.size_binary:
         arm, _, path = spec.partition("=")
         if arm not in keys or not path:
-            print(f"parity: --size-binary takes P=PATH or W=PATH, not {spec}", flush=True)
+            print(f"parity: --size-binary takes ARM=PATH of an arm of the run ({', '.join(keys)}), not {spec}",
+                  flush=True)
             return 64
         keep_sizes(run, keys[arm], path)
 
-    print(f"parity: family {args.family}, {args.boots} boots of {keys['P']} (P) and {keys['W']} (W), "
-          f"alternating; client side on {args.client_cpus}, server side on {args.server_cpus}; "
+    images = ", ".join(f"{key} ({arm})" for arm, key in keys.items())
+    print(f"parity: family {args.family}, {args.boots} boots of each of {images}, taking turns; "
+          f"client side on {args.client_cpus}, server side on {args.server_cpus}; "
           f"sizes {args.sizes}; {args.pings} round trips; no-drop trials of {args.nodrop_trial_s} s; "
           f"free-running throughput (diagnostic) window {args.window_s:g} s after {args.warmup_s:g} s; "
           f"heap shim {'on' if args.heap_shim else 'off'}; steps {', '.join(n for n, _ in args.plan)}", flush=True)
@@ -960,8 +1165,7 @@ def main() -> int:
     layout.pin_harness()
     with (run / "manifest.tsv").open("w", encoding="utf-8") as manifest:
         for rnd in range(1, args.boots + 1):
-            order = ("P", "W") if rnd % 2 else ("W", "P")
-            for arm in order:
+            for arm in boot_order(list(keys), rnd):
                 key = keys[arm]
                 sub = f"{key}-r{rnd}"
                 (run / sub).mkdir()

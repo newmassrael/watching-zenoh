@@ -383,6 +383,7 @@ choreography is built once (section 8).
 | GK4 | one owed answer: a member's Interest whose answer the socket refused is owed in the row's cells (`RowCells::owed`, an `OwedAnswer` as a link's, kept and gone on with where it lies, reached by the group's notes with the read slot held) and goes on from the refused reply, as a link's does, not written again from its first row; the row's look arms the row's tick while one is owed. Not in the face's records nor in the read slot's pump: `FaceRecords::owed_answer` stays a field of a build that answers a linked peer (`interest-answer`), and a key buffer in the pump would grow every face's read column | `OwedAsk`, `MemberAsk::owed`, `RowCells`' owed flag and its moves (`owe_answer`, `RowCells::owes_answer`, `take_owed`) | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final` (red on the old body, which wrote the answer again whole), `owed::an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk`, `replay::tests::a_member_answer_stops_at_a_refusal_and_goes_on_where_it_stopped`, `replay::tests::a_link_and_a_member_answer_go_on_alike_past_rows_that_came_and_went` | 400 to 800 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value: the join held in its row by the body that makes it, which carries the open by `GroupOpening::after`, and built by its row's turn alone, the seat out of line (`build_answered_join`), which inlined into the look grows the pdef image; the open's first turns stay after every group is joined, so a group whose first step fails is judged with the groups after it held | the open's own seat of a join, `GroupRow::place`'s by-value parts, `hold_group_room`, `GroupFace::carry_opening`, `GroupFace::owe_liveliness_ask`, `GroupFace::room` | `a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row`, `a_groups_place_names_the_row_it_was_placed_for`, `a_lost_group_is_joined_again_at_its_rows_due`, `a_join_again_goes_on_with_the_open_where_the_join_before_left_it`, `a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens` | 800 to 1,500 |
 | GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire, and one door for the group's replies: a query's replies written with the row's send place held before the session's lock, the order of the turn (`s1-link-life-owner.md` 8.11), so none is tried and dropped while another holder has the place | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group`, `RowReplies`, `GroupReplies` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,300 to 3,600 |
+| GK5 | the group's upkeep as its row's life, as a face's link's is: the end's reading, a join again and the build of an answered join driven by the row's one look as a face's look drives its link (`Session::look`, `DirectFace::places_first`), not by the group's own look, step and look again; registered by the coordinator (2026-12-12) to follow GK3, its figure measured at its own tip | `group_look`'s, `step_group`'s and `group_step`'s choreography, `group_look_placed`, the group arm of `Groups::upkeep_group` | `tests::group_congested`'s two lock-order pins (GK2c), `tests::group`, `tests::host_group` (lane) | not estimated |
 
 A member's owed answer goes on from where it stopped as a link's does, so the two share the
 rule of section 4.1 and the one scan (`replay::answer_interest`), and differ only in what a row is
@@ -398,6 +399,16 @@ group's read does not stop while an answer is owed, as a link's does, since it s
 a new member's ask finds the owed answer first and, still refused, is answered with nothing and
 counted as one dropped reply. GK2a (below) deletes `RowReplies`; `StageReplies` stays, the one
 body every reply to a group is written by.
+
+Landed, as the register states them (`deploy/size_register.toml`), each figure the `api` image's
+against the main its landing merged onto. GK4 -1,159, at the landing that carried the first half of
+GK3 with it (`937a583727`, the join held in its row as it is made), whose bytes that figure holds.
+GK3 -295, its second half (`28132fcd80`, `b4b90114be`: the join built by its row's first turn,
+the seat out of the look); the four bodies GK3 names (`hold_group_room`,
+`GroupFace::carry_opening`, `GroupFace::owe_liveliness_ask`, `GroupFace::room`) are on main no
+more (read at `f353a33bc5`). GK2 -621, its halves GK2a and GK2b. Of the bodies GK2 named, the
+group's look, step, row turn and the link's leave of a group are not deleted by it: they are
+GK5's, and the seat's own turn (`lead_group_row`) GK2c's.
 
 GK2a, one door for a group's replies. No reply is written to a group under the session's lock:
 each is written under the group row's send place, held before that lock, the order of the turn
@@ -445,6 +456,25 @@ Pinned in three forms (one thread, the send lock, the one lock) and with plans:
 `tests::group_congested::a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once`,
 `tests::group::cut::a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once`,
 red in each form with `left` emptied.
+
+GK2c, a group's look in the order of a face's (`s1-link-life-owner.md` 8.11-3: the read slot,
+the send place where the look owes it, then the session's lock). A look that finds under the lock
+a change of the group's send half owed (`GroupFace::changes_send_half`) no longer lets the lock
+go and takes it again. Where another thread's send may hold the place (`wz_place_waits`) the look
+leaves the place owed in the row (`DirectFace::places_first`, the field a face's look reads; the
+group writes no `handshake_owed`), and its turn makes the next look at once
+(`Session::group_look_placed`), which takes the place and then the lock, so the open's first JOIN
+still leaves in the open's own turn. On one thread the place is taken under the lock, as a face's
+parts are placed there (`Session::begin_handshake`): no take on one thread waits, and no rank is
+checked (`crate::form::rank_waited`). The one-lock form is unchanged. Every read that turns a
+group's row takes the one arm, `Session::group_row_turn`: the walk's, the open's first, an
+owner's and the seat's, whose giving of the row to an owner (`lead`) replaces
+`lead_group_row`. Pinned in four forms by
+`tests::group_congested::a_lost_groups_end_is_read_by_looks_that_take_the_session_once` and
+`tests::group_congested::a_lost_group_is_joined_again_by_looks_that_take_the_session_once`,
+which count a look's takes of the lock (`Takes::group_look_locks`) against its looks: red in the
+plans, send-lock and one-thread forms on the body that let the lock go and took it again, green
+in the one-lock form, which never did.
 
 A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
 behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).

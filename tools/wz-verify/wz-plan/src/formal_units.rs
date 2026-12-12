@@ -12,8 +12,6 @@ use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `PLAN_SCHEMA`: the schema word of a line of the judge's plan.
-pub const PLAN_SCHEMA: &str = "sce-formal-plan/1";
 /// `PRODUCT_SCHEMA`: the schema word of the product.
 pub const PRODUCT_SCHEMA: &str = "wz-formal-units/1";
 /// `PRODUCT_ACTION`: the product action of bx.toml that makes the units.

@@ -2848,6 +2848,12 @@ pub(crate) struct Takes {
     /// session, to let the session's link go and read the end (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
+    /// The looks of a group's row (`direct`), and the takes of the session's lock they made: one
+    /// each, as a face's look takes it once.
+    #[cfg(feature = "group")]
+    pub(crate) group_looks: core::sync::atomic::AtomicUsize,
+    #[cfg(feature = "group")]
+    pub(crate) group_look_locks: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
@@ -3763,7 +3769,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         SeatHeld(self.lock_called())
     }
 
+    // Out of line: a wait blocks, and its let-go before the wait is one body for every seat's
+    // wait rather than a copy in each reader that waits.
     #[cfg(feature = "threads")]
+    #[inline(never)]
     fn wait<'a>(&'a self, held: SeatHeld<'a, L, C, Abi>) -> SeatHeld<'a, L, C, Abi> {
         SeatHeld(held.0.wait(&self.changed))
     }
@@ -6640,6 +6649,15 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
 }
 
 impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
+    /// Lets go of what the tables left of a declaration's order: the point a declaration's leftovers
+    /// end. Called only once the session's lock is let go of, never under it, so nothing the order
+    /// owns ends inside the tables. What it owns there ends here: the program's callback of an
+    /// order the session refused before taking it, or a write filter's key made for a link where a
+    /// key owns its rest (`wz-capi-port`'s `owned-key-rests`). In a form where the order owns
+    /// nothing with a drop, this does nothing.
+    #[inline(always)]
+    fn release_after_lock(_order: Option<Self>) {}
+
     /// The table the row of the entity is kept in: `None` for a kind this build keeps no row of,
     /// which another crate of the build turned on in the port.
     fn table(&self) -> Option<DeclaredTable> {
@@ -21671,7 +21689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
             },
         );
-        drop(unmade);
+        RowOrder::release_after_lock(unmade);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
