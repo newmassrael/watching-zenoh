@@ -759,7 +759,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let (keyexpr, held) = match resolve_viewed_parts_held_over(
             parts,
             naming.spaces(keys).from_sender(origin.sender),
-            subs.own_space(),
+            subs.own_space().as_ref(),
             ComposeRoom::buffer(compose, frame),
         ) {
             Ok(Some(resolved)) => resolved,
@@ -799,7 +799,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let keyexpr: &'r str = match resolve_viewed_parts_copied(
             &parts,
             naming.spaces(keys).from_sender(origin.sender),
-            subs.own_space(),
+            subs.own_space().as_ref(),
             &mut *key,
         ) {
             Ok(Some(KeyAt::Frame(text))) => text,
