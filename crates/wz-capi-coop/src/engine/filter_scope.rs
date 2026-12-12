@@ -278,18 +278,10 @@ impl<'k> Reach<'k> {
 
     /// The node a write addressed to it is sent on one group that holds it for, where no face
     /// reaches it (`NodeFallback::Groups`, `wz_session_core::peer_target::fallback_leg`); `None`
-    /// for a reach that sends no write to a group for one node, and in a build that sends none.
-    #[cfg(feature = "group")]
+    /// for a reach that sends no write to a group for one node.
+    #[cfg(feature = "publish-fallback")]
     pub(super) fn write_fallback_node(self) -> Option<SessionZid> {
-        #[cfg(feature = "publish-fallback")]
-        {
-            self.node.filter(|_| self.writes_fall_back)
-        }
-        #[cfg(not(feature = "publish-fallback"))]
-        {
-            let _ = self;
-            None
-        }
+        self.node.filter(|_| self.writes_fall_back)
     }
 
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
@@ -318,7 +310,7 @@ impl<'k> Reach<'k> {
 
     /// Whether the write goes to the face whose row is `row`.
     pub(super) fn face(self, row: &FaceRow) -> bool {
-        self.uses_link(row)
+        self.links.admits(link_sets::face_link(row))
             && self
                 .matching
                 .is_none_or(|matching| matching.declared_on(row))
@@ -327,6 +319,7 @@ impl<'k> Reach<'k> {
     /// Whether the write may use the link of the face whose row is `row`, whatever its peer
     /// declared: a node whose face is up on such a link is reached there, so a write to it falls
     /// back to no group even where the filter sends it no copy.
+    #[cfg(feature = "publish-fallback")]
     pub(super) fn uses_link(self, row: &FaceRow) -> bool {
         self.links.admits(link_sets::face_link(row))
     }
@@ -353,11 +346,12 @@ impl<'k> Reach<'k> {
     ) -> Option<GroupPlaces> {
         // A write or a get addressed to one node goes to no group, unless it falls back to the
         // groups that hold the node: a get is asked of those its legs' walk asks alone, a write is
-        // sent on the one the session's take picks (`Groups::groups_reached`).
-        if self.addresses_a_node()
-            && self.fallback_node().is_none()
-            && self.write_fallback_node().is_none()
-        {
+        // sent on the one the session's take picks (`Groups::groups_reached`), so each walks them.
+        #[cfg(feature = "publish-fallback")]
+        let addresses_a_node = self.addresses_a_node() && self.write_fallback_node().is_none();
+        #[cfg(not(feature = "publish-fallback"))]
+        let addresses_a_node = self.addresses_a_node();
+        if addresses_a_node && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
         if self.matching.is_none() && link_sets::states_no_set(self.links) {

@@ -473,25 +473,26 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
         how: FaceSend,
         sender: u64,
     ) -> LegSent {
+        #[cfg(not(wz_write_reports))]
+        let _ = at;
         let sent = self.send_to(actions, how, sender);
+        #[cfg(wz_write_reports)]
         self.settle(at, &sent);
         sent
     }
 
+    #[cfg(wz_write_reports)]
     fn on_no_link(&self, at: usize) {
-        #[cfg(wz_write_reports)]
         if let Some(report) = self.report {
             report.settle(at, link_report::LinkOutcome::NoRoute);
         }
-        #[cfg(not(wz_write_reports))]
-        let _ = at;
     }
 }
 
 impl LinkLeg<'_> {
     /// Settle the face at place `at` in the put's report as its send `sent` came to
     /// ([`Self::settle_fate`]).
-    #[cfg(wz_send_lock)]
+    #[cfg(all(wz_send_lock, wz_write_reports))]
     fn settle(&self, at: usize, sent: &LegSent) {
         self.settle_fate(at, sent.fate, &sent.outcome);
     }
@@ -500,14 +501,11 @@ impl LinkLeg<'_> {
     /// (`fate`) and what the send answered the put (`outcome`) say. A send its link had no room
     /// for settles nothing: its pass waits for that room, and the face stays noted as dropped
     /// should the wait be spent. Nothing for a put that states no report.
-    #[cfg(any(wz_face_places, wz_send_lock))]
+    #[cfg(wz_write_reports)]
     fn settle_fate(&self, at: usize, fate: LegFate, outcome: &Result<usize, FanoutError>) {
-        #[cfg(wz_write_reports)]
         if let Some(report) = self.report.filter(|_| fate != LegFate::NoRoom) {
             report.settle(at, link_report::of_leg(fate == LegFate::Took, outcome));
         }
-        #[cfg(not(wz_write_reports))]
-        let _ = (at, fate, outcome);
     }
 
     /// The key the link of `actions` names the put by and the parts its Push is written from.
@@ -2565,7 +2563,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if to_group {
             let sent = self
-                .put_on_group_rows_after_take(Self::leg_group_put(&publication, &leg), groups)
+                .put_on_group_rows_after_take(
+                    Self::group_put(
+                        &publication,
+                        leg.put.send,
+                        #[cfg(wz_write_reports)]
+                        leg.report,
+                    ),
+                    groups,
+                )
                 .answer();
             drop(send);
             return (Some(Answer::Through(keyexpr)), sent);
@@ -2573,9 +2579,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The groups beside the links are sent the put once, under the send lock the faces' first
         // pass is made under; a group that took it is a face that took it for the put's answer.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = wait.beside(
-            self.put_on_group_rows_after_take(Self::leg_group_put(&publication, &leg), groups),
-        );
+        let groups = wait.beside(self.put_on_group_rows_after_take(
+            Self::group_put(
+                &publication,
+                leg.put.send,
+                #[cfg(wz_write_reports)]
+                leg.report,
+            ),
+            groups,
+        ));
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
         let sent = self.walk_passes(&leg, &reached, wait, self.chain_sender(), None, Some(send));
@@ -2704,9 +2716,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     FaceSend::Probe
                 };
                 let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                    let at = tx.leg_place().unwrap_or(0);
                     let Some(alone) = tx.alone_wire() else {
-                        leg.settle_fate(at, LegFate::TookNothing, &Ok(0));
+                        #[cfg(wz_write_reports)]
+                        leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
                         return Ok(0);
                     };
                     // A frame the face's link holds open in the program's batch window takes the
@@ -2718,9 +2730,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             self.takes.joined.fetch_add(1, Ordering::Relaxed);
                         }
                         wait.joined();
-                        leg.settle_fate(at, LegFate::Took, &Ok(0));
+                        #[cfg(wz_write_reports)]
+                        leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::Took, &Ok(0));
                         return Ok(0);
                     }
+                    let at = tx.leg_place().unwrap_or(0);
                     if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
                         no_room.insert(at);
                         return Ok(0);
@@ -2728,6 +2742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let kept = alone.actions.kept_chain_sent(sender);
                     let mut sent = Ok(0);
                     let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+                    #[cfg(wz_write_reports)]
                     leg.settle_fate(at, fate, &sent);
                     wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
                     if fate == LegFate::NoRoom {
@@ -3435,7 +3450,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self
                     .put_on_group_rows_held(
                         &core.0,
-                        Self::group_put(put, leg.put.send),
+                        Self::group_put(
+                            put,
+                            leg.put.send,
+                            #[cfg(wz_write_reports)]
+                            leg.report,
+                        ),
                         leg.put.reach,
                         None,
                     )
@@ -3448,7 +3468,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     debug_assert!(send.is_some(), "a put's take holds the session's send lock");
                     drop(core);
                     let sent = self
-                        .put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups)
+                        .put_on_group_rows_after_take(
+                            Self::group_put(
+                                put,
+                                leg.put.send,
+                                #[cfg(wz_write_reports)]
+                                leg.report,
+                            ),
+                            groups,
+                        )
                         .answer();
                     drop(send);
                     return sent;
@@ -3459,7 +3487,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 groups = self
                     .put_on_group_rows_held(
                         &core.0,
-                        Self::group_put(put, leg.put.send),
+                        Self::group_put(
+                            put,
+                            leg.put.send,
+                            #[cfg(wz_write_reports)]
+                            leg.report,
+                        ),
                         leg.put.reach,
                         None,
                     )
@@ -3706,7 +3739,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group's one write, on the group whose face lies at its fixed place.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if !core.engine.config.groups.is_empty() {
-            let group_put = Self::group_put(put, leg.put.send);
+            let group_put = Self::group_put(
+                put,
+                leg.put.send,
+                #[cfg(wz_write_reports)]
+                leg.report,
+            );
             return self
                 .put_on_group_rows_held(core, group_put, leg.put.reach, fan.skip)
                 .answer();
@@ -3722,7 +3760,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if groups {
             let rows = self.put_on_group_rows_held(
                 core,
-                Self::group_put(put, leg.put.send),
+                Self::group_put(
+                    put,
+                    leg.put.send,
+                    #[cfg(wz_write_reports)]
+                    leg.report,
+                ),
                 leg.put.reach,
                 skip,
             );
@@ -3873,29 +3916,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The publication `put` as each group is sent it by the leg `leg`, riding as the leg is sent
-    /// and noting its group in the put's report where the leg carries one.
-    #[cfg(all(feature = "group", wz_send_lock))]
-    #[inline(always)]
-    fn leg_group_put<'p>(put: &'p Publication<'p>, leg: &LinkLeg<'p>) -> GroupPut<'p> {
-        #[cfg(wz_write_reports)]
-        {
-            GroupPut {
-                report: leg.report,
-                ..Self::group_put(put, leg.put.send)
-            }
-        }
-        #[cfg(not(wz_write_reports))]
-        {
-            Self::group_put(put, leg.put.send)
-        }
-    }
-
-    /// The publication `put` as each group is sent it, riding as `send` says.
+    /// The publication `put` as each group is sent it, riding as `send` says, each group noted in
+    /// `report`, the put's report of its sends, where it states one.
     #[cfg(all(feature = "group", not(wz_face_places)))]
     pub(in crate::engine) fn group_put<'p>(
         put: &'p Publication<'p>,
         send: wz_session_core::session_actions::SendAs,
+        #[cfg(wz_write_reports)] report: Option<&'p link_report::ReportedLegs<'p>>,
     ) -> GroupPut<'p> {
         GroupPut {
             keyexpr: put.keyexpr,
@@ -3907,7 +3934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             priority: send.priority,
             shm: put.body.shm,
             #[cfg(wz_write_reports)]
-            report: None,
+            report,
         }
     }
 
@@ -3943,7 +3970,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups = self
             .put_on_group_rows_held(
                 &core.0,
-                Self::group_put(put, leg.put.send),
+                Self::group_put(
+                    put,
+                    leg.put.send,
+                    #[cfg(wz_write_reports)]
+                    leg.report,
+                ),
                 leg.put.reach,
                 None,
             )
