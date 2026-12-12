@@ -1657,7 +1657,8 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 after = ["GK2c"]
-deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed", "Groups::upkeep_group"]
+estimate = [1500, 3000]
+deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed", "Groups::upkeep_group", "Groups::group_join_judged", "Groups::group_link_judged", "Groups::group_refused", "GroupOpening", "GroupFace::changes_send_half"]
 
 [[step]]
 id = "GKN-1"
