@@ -5916,6 +5916,8 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "//! domain must hold: a constant after each type evaluates its domain, so a build that states a",
         "//! value outside it does not compile. A field holds no byte for a limit whose domain is one value.",
         "",
+        "use wz_codecs::packed_names::{packed_len, PackedNames};",
+        "",
         "use crate::caps;",
         "use crate::limit_binding::{",
         "    limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, Limited,",
@@ -5983,12 +5985,24 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// snapshot holds it and a document that states it is refused by name. The build's value is",
         "/// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the",
         "/// most the process reserves.",
-    ] + rust_static_array(f"pub static CAPACITY_LIMITS: [&str; {len(ids)}] =", ids) + [
+    ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", ids) + [
         "",
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
         "/// the most the process reserves, and the first open's config the count it does reserve.",
     ] + rust_static_array(f"pub static PROCESS_OPEN_COUNTS: [&str; {len(counted)}] =", counted)
+
+
+def packed_names_rust(name: str, list_name: str, items: list[str]) -> list[str]:
+    """The `static` `name`, the Rust words `items` packed (`wz_codecs::packed_names`), after its
+    doc comment, and the list `list_name` it is made of: a table a shared library reads in place,
+    which a table of the words' addresses is not, its loader relocating that in every process."""
+    head = f"pub static {name}: PackedNames<{len(items)}, {{ packed_len(&{list_name}) }}> ="
+    tail = f"PackedNames::new({list_name});"
+    one = f"{head} {tail}"
+    static = [one] if len(one) <= RUST_MAX_WIDTH else [head, f"    {tail}"]
+    return static + ["", f"/// The words [`{name}`] packs, in its order."] + rust_static_array(
+        f"const {list_name}: [&str; {len(items)}] =", items)
 
 
 def first_sentence(text: str) -> str:
@@ -12431,15 +12445,17 @@ Close early.
            and "pub struct MaxA;" not in emit_rust_limit_snapshots(cdecl))
     bsnap = emit_rust_limit_snapshots(bdecl)
     expect("a capacity alone is named in CAPACITY_LIMITS, and a limit a later stage decides is not",
-           'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
-           and "pub static CAPACITY_LIMITS: [&str; 0] = [];" in bsnap)
+           'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
+           and "pub static CAPACITY_LIMITS: PackedNames<1, { packed_len(&CAPACITY_LIMIT_IDS) }>"
+           in emit_rust_limit_snapshots(cdecl)
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in bsnap)
     podecl = decl_of(read_decl_toml(
         limit_text(storage='"capacity"', scope='"runtime"')
         .replace('kind = "bound"\n', 'kind = "bound"\nprocess_open_count = true\n', 1)))
     posnap = emit_rust_limit_snapshots(podecl)
     expect("a capacity the first open counts is named in PROCESS_OPEN_COUNTS and stays a capacity",
            'pub static PROCESS_OPEN_COUNTS: [&str; 1] = ["MAX_A"];' in posnap
-           and 'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in posnap
+           and 'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in posnap
            and "pub static PROCESS_OPEN_COUNTS: [&str; 0] = [];"
            in emit_rust_limit_snapshots(cdecl))
     expect("a limit read from the snapshot says so in its LimitSpec, and one read from the build",

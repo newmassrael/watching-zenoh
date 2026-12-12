@@ -1519,7 +1519,6 @@ impl FoundLimit {
         }
         CAPACITY_LIMITS
             .iter()
-            .copied()
             .find(|capacity| *capacity == id)
             .map(Self::Capacity)
     }
@@ -3585,7 +3584,7 @@ mod tests {
     #[test]
     fn a_capacity_alone_is_in_neither_snapshot_and_is_refused_by_name() {
         assert!(CAPACITY_LIMITS.contains(&"MAX_TASKS"));
-        for capacity in CAPACITY_LIMITS.iter().copied() {
+        for capacity in CAPACITY_LIMITS.iter() {
             assert!(
                 SESSION_LIMITS.iter().all(|entry| entry.id() != capacity),
                 "{capacity}"
