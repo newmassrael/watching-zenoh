@@ -8726,8 +8726,8 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_while_its_word_holds() {
     let row = tables.write_filters().get(filter).unwrap();
     assert!(row.planned_put("demo/x", NOW).is_none(), "no plan yet");
     assert!(
-        row.planned_put("demo/x", u64::MAX).is_none(),
-        "no word reads a plan never made"
+        row.planned_put("demo/x", 0).is_none(),
+        "nor the word a sender starts at"
     );
     assert!(
         !row.keep_plan(NamedKey::literal("demo/x").unwrap(), NOW),
