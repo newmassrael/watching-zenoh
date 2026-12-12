@@ -1548,6 +1548,16 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# The prover it runs holds gigabytes a module, which this budget does not count; bx places the run on a
+# machine that holds the pinned prover (`[commands.tlaps-proofs]` of bx.toml).
+[tool."tlaps_proofs.py"]
+mem_mb = 512
+where = "bx"
+
+[tool."tlaps_proofs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."token_plane_parity_gate.py"]
 mem_mb = 512
 where = "local"

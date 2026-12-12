@@ -3982,6 +3982,10 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
+    # The runner of the TLAPS proofs (`bx --command tlaps-proofs`): the modules it runs, the budget it
+    # reads, tlapm's verdict and the measured solver's counts, over literals; the proofs need the
+    # pinned prover and are no part of this layer.
+    _runci_leg tlaps_proofs.selftest -- python3 scripts/lib/tlaps_proofs.py --selftest
     # The supply path of the pinned Python interpreter a check unit of the selftests runs
     # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
     # literals, no network and no process.
