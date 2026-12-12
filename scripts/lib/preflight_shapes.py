@@ -3298,6 +3298,12 @@ def clippy_calls(where: str, configs: list[tuple[str, str, list[str]]], zephyr: 
             for crate, label, args in configs]
 
 
+#: The label the `allfeat_clippy_plan` gate gives a member's default configuration
+#: (`DEFAULT_LABEL` in tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs), which Layer C1bf
+#: clippies and no set of `doc_feature_sets` is.
+C1BF_DEFAULT_LABEL = "default"
+
+
 @dataclass
 class Workspace:
     """What the planners of the feature lanes read of the crates workspace, read once."""
@@ -3340,7 +3346,9 @@ def features_provider(ws: Workspace) -> Provider:
             return [], []
         by = {}
         for crate, label, a in ws.configs:
-            by.setdefault(crate, []).append((crate, label, a))
+            # The gate clippies a member's declared sets; its default configuration is C1bf's alone.
+            if label != C1BF_DEFAULT_LABEL:
+                by.setdefault(crate, []).append((crate, label, a))
         calls: list[Call] = []
         unread: list[Unread] = []
         for pkg, mode in ws.members:
@@ -4510,8 +4518,11 @@ def selftest() -> int:
     expect("with no argument, the hook rows", len(calls) == 1)
     _, unread = legs_provider(legs_tree, ["--census"], "here")
     expect("the census is said", len(unread) == 1)
+    # Red if the features gate is read as clippying a member's default configuration, which only
+    # Layer C1bf plans.
     feats = features_provider(Workspace([("p", "all", ["--all-targets", "--all-features"]),
-                                         ("q", "tokio", ["--lib", "--features", "t"])],
+                                         ("q", "tokio", ["--lib", "--features", "t"]),
+                                         ("q", C1BF_DEFAULT_LABEL, ["--all-targets"])],
                                         [("p", "all-targets"), ("q", "sets"), ("w", "excluded")], ["Z=1"]))
     calls, _ = feats(tree, [], "here")
     expect("the features gate's members at their tiers", [(c.env, c.argv[:4]) for c in calls] == [

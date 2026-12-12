@@ -15830,7 +15830,12 @@ layer_c1s_runtime_tokio_multicast_tests() {
 # so a crate states once what it can hold at once. A set whose test targets
 # cannot be built on its own configuration narrows its targets in the same table
 # (`clippy-targets`, with the reason beside it; wz-tls-mbedtls's slot set is the
-# library alone). The population is not a list
+# library alone). Each member that declares a feature is clippied once more as
+# it builds when no one names a feature, every target, alone: Layer C2's
+# workspace build unifies the features every member asks of a crate, so a test
+# that imports a module its own crate's default build leaves out compiles there
+# and in every largest configuration, and fails for whoever builds the crate
+# alone (`DEFAULT_LABEL` of the plan). The population is not a list
 # of crates that show one shape of the defect (a `cfg`-gated `pub` field): such a
 # list goes red each time a crate grows the shape, and leaves out every break of
 # another shape (a type that changes with a feature, an item a feature removes).
