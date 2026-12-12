@@ -398,10 +398,10 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held (`pinned`'s `hand_push_apart`).
     #[cfg(wz_pushes_apart)]
-    pub(super) apart: super::pinned::PushApart,
+    pub(super) apart: super::push::receive::PushApart,
     /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
     #[cfg(wz_push_runs)]
-    pub(super) repeats: super::repeats::PushRepeats<Abi>,
+    pub(super) repeats: super::push::repeats::PushRepeats<Abi>,
     /// What is left of the answer to a peer's Interest the link had no room for, which the read
     /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
     /// made anew with it.
@@ -499,10 +499,10 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held.
     #[cfg(wz_pushes_apart)]
-    apart: &'a mut super::pinned::PushApart,
+    apart: &'a mut super::push::receive::PushApart,
     /// The Pushes the read keeps, known again by their bytes and handed as a run.
     #[cfg(wz_push_runs)]
-    repeats: &'a mut super::repeats::PushRepeats<Abi>,
+    repeats: &'a mut super::push::repeats::PushRepeats<Abi>,
     /// The Final of the Request the step refused for want of a row, on the reader's own stack
     /// until the session's lock is let go of and the face's send place can be held for it
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
@@ -588,7 +588,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// once the session's lock is let go of, as [`Self::end_arrivals`] leaves one
     /// (`keep_final`).
     #[cfg(feature = "queryable")]
-    pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+    pub(super) fn owe_final(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
         keep_final(
             self.plane,
             self.generation,
@@ -627,7 +631,7 @@ fn keep_final<Abi: EngineCallbacks>(
     generation: u64,
     at: usize,
     rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
 ) {
     let (held, due) = plane.with_holds(|holds| {
@@ -652,7 +656,7 @@ fn leave_unheld_final(
     generation: u64,
     rid: wz_session_core::wire_id::RequestId,
     at: usize,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
 ) {
     left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
@@ -703,7 +707,7 @@ struct DirectSink<
     /// The call of the run of Pushes the step hands now, and how many more of its frame's records
     /// are read alone to be kept (`Self::asks_repeats`).
     #[cfg(wz_push_runs)]
-    run: super::repeats::PushRun<'a, L, C, Abi>,
+    run: super::push::repeats::PushRun<'a, L, C, Abi>,
     #[cfg(wz_push_runs)]
     kept_left: usize,
 }
@@ -737,9 +741,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            run: super::repeats::PushRun::none(engine),
+            run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
-            kept_left: super::repeats::KEPT_A_FRAME,
+            kept_left: super::push::repeats::KEPT_A_FRAME,
         }
     }
 
@@ -759,7 +763,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
             #[cfg(wz_push_runs)]
-            run: super::repeats::PushRun::none(engine),
+            run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
             kept_left: 0,
         }
@@ -1187,9 +1191,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = self.engine.live() else {
             return AfterRecord::NOTHING;
         };
-        let face = self.records.face;
         match kind {
-            // Handed to its subscribers one row at a time (`pinned`).
+            // Handed to its subscribers one row at a time (`push::receive`).
             RecordKind::Push => {
                 #[cfg(test)]
                 self.engine
@@ -1202,7 +1205,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
                 self.engine.hand_lent_push_held(
                     held,
-                    face,
+                    self.records.face,
                     record,
                     #[cfg(wz_pushes_apart)]
                     apart,
@@ -1264,7 +1267,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let mut held = held;
                 self.engine.time_out_due_gets(&mut held.0);
                 held.0.hand().dispatch_reply(
-                    face,
+                    self.records.face,
                     #[cfg(wz_group_senders)]
                     self.sender(),
                     record,
@@ -1306,7 +1309,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "gossip")]
             RecordKind::Oam => {
                 let mut held = held;
-                held.0.engine.hear_gossip(face.id(), record);
+                held.0.engine.hear_gossip(self.records.face.id(), record);
                 AfterRecord::NOTHING
             }
             #[cfg(not(feature = "queryable"))]
@@ -1763,7 +1766,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         {
             self.run.end();
-            self.kept_left = super::repeats::KEPT_A_FRAME;
+            self.kept_left = super::push::repeats::KEPT_A_FRAME;
         }
     }
 
@@ -2304,7 +2307,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
 ) -> bool {
     let ask = actions.set_room_ask(ask);
@@ -15690,7 +15693,6 @@ mod keep_final_tests {
     use super::keep_final;
     use core::cell::Cell;
     use wz_session_core::query_plane::UnsentFinal;
-    use wz_session_core::sample::QosLevel;
 
     type Abi = wz_capi_port::PortCallbacks;
 
@@ -15702,8 +15704,16 @@ mod keep_final_tests {
     fn a_final_no_row_holds_is_left_for_the_faces_send_place() {
         let plane = crate::engine::query::leaked_plane::<Abi>(1);
         let left = Cell::new(None);
-        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
-        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        keep_final(
+            &plane,
+            5,
+            3,
+            7,
+            wz_session_core::sample::QosLevel::DEFAULT,
+            &left,
+        );
+        let qos =
+            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
         assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
         assert!(
             !plane.with_holds(|holds| holds.has_unsent()),
@@ -15722,9 +15732,17 @@ mod keep_final_tests {
             "CONTROL: the query takes the row"
         );
         let left = Cell::new(None);
-        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
+        keep_final(
+            &plane,
+            5,
+            3,
+            7,
+            wz_session_core::sample::QosLevel::DEFAULT,
+            &left,
+        );
         assert_eq!(left.get(), None, "nothing is left for the place");
-        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        let qos =
+            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
         assert_eq!(
             plane.with_holds(|holds| holds.owed_at(3)),
             Some(UnsentFinal::of(5, 7, 3, qos)),
