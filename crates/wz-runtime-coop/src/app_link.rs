@@ -72,6 +72,7 @@ use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
@@ -1809,6 +1810,18 @@ impl GroupReceive for AppGroupReceive {
 /// `P` is the place every link holds its socket in ([`crate::erased_socket`]): the links' own two
 /// sockets' ([`AppSockets`]) until the composer of these links and a host's beside them, whose
 /// drivers share one body, states one place for all ([`AppLinks::placed_in`]).
+/// How [`AppLinks::make_in`] sets the links it makes: what the builders of [`AppLinks`] set one
+/// by one.
+pub struct AppMaking {
+    /// The length of each datagram link's receive buffer ([`AppLinks::with_rx_capacity`]).
+    pub rx_capacity: usize,
+    /// Whether the links' owner waits for their input ([`AppLinks::waited_by_owner`]).
+    pub owner_waits: bool,
+    /// The sleep every bounded open of the links waits on, on the session's clock
+    /// ([`AppLinks::with_open_bound`]); `None` for the wall clock's.
+    pub open_bound: Option<OpenBound>,
+}
+
 pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     transport: SessionTransport,
     /// The waits of the transport, made with the links: every link they open shares its wake.
@@ -2009,6 +2022,56 @@ impl<N: CountKind, P> AppLinks<N, P> {
             joined: self.joined,
             place: PhantomData,
             rows: self.rows,
+        }
+    }
+
+    /// Make links over `transport` where they lie, at `at`, set as `making` says: the links
+    /// [`AppLinks::new`] then [`Self::counted_by`], [`Self::placed_in`],
+    /// [`Self::with_rx_capacity`], [`Self::waited_by_owner`] and [`Self::with_open_bound`] make,
+    /// each field written once where it stays, so the links are never a value on the stack of what
+    /// makes them, however many groups' ports they hold room for. A place that does not hold both
+    /// sockets of these links is refused at compile time.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking) {
+        const {
+            assert!(
+                ErasedSocket::<P>::fits::<AppSockets>(),
+                "the place holds both sockets of the program's links"
+            );
+        }
+        let AppMaking {
+            rx_capacity,
+            owner_waits,
+            open_bound,
+        } = making;
+        let mut waits = AppWaits::new(Arc::clone(&transport.transport));
+        // The links' every bounded wait counts on the clock the bound sleeps on: a session has one.
+        if let Some(bound) = &open_bound {
+            waits.wake.count_on(bound);
+        }
+        let mut link_making = LinkMaking::DEFAULT;
+        link_making.owner_waits = owner_waits;
+        let at = at.as_ptr();
+        // SAFETY: the caller's: each field is written once through a pointer to it.
+        unsafe {
+            addr_of_mut!((*at).dial).write(AppStreamDial {
+                transport: transport.clone(),
+                waits: waits.clone(),
+                open_bound: open_bound.as_ref().map(Arc::clone),
+            });
+            addr_of_mut!((*at).transport).write(transport);
+            addr_of_mut!((*at).waits).write(waits);
+            addr_of_mut!((*at).datagram_rx).write(rx_capacity.clamp(1, DEFAULT_LINK_MTU));
+            addr_of_mut!((*at).open_bound).write(open_bound);
+            addr_of_mut!((*at).lent).write(Default::default());
+            addr_of_mut!((*at).making).write(link_making);
+            addr_of_mut!((*at).cells).write(Default::default());
+            addr_of_mut!((*at).group_rx).write(Default::default());
+            addr_of_mut!((*at).joined).write(JoinedPorts::default());
+            addr_of_mut!((*at).place).write(PhantomData);
+            addr_of_mut!((*at).rows).write(None);
         }
     }
 
@@ -4096,6 +4159,89 @@ mod tests {
             "each open let it go once it ended"
         );
         assert_eq!(until.armed_ms.load(ordering), OPEN_WAIT_MS);
+    }
+
+    /// Links made where they lie are set as the builders set them: the receive buffer cut to a
+    /// link's MTU, the owner waiting, and every bounded open, the stream dial's among them, arming
+    /// the one sleep they were given. The CONTROL makes the same links by the builders. Turned red
+    /// by a field `AppLinks::make_in` leaves at the default the builders do not, or a dial that
+    /// bounds its open by another sleep.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_are_set_as_the_builders_set_them() {
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let until = Arc::new(Until::default());
+        until.pass();
+        let built = AppLinks::new(session(&transport, 64))
+            .with_rx_capacity(usize::MAX)
+            .waited_by_owner()
+            .with_open_bound(Arc::clone(&until) as OpenBound);
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: usize::MAX,
+                    owner_waits: true,
+                    open_bound: Some(Arc::clone(&until) as OpenBound),
+                },
+            );
+            place.assume_init()
+        };
+        assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
+        assert_eq!(made.datagram_rx, built.datagram_rx);
+        assert!(made.making.owner_waits && built.making.owner_waits);
+        assert!(made.open_bound.is_some() && made.dial.open_bound.is_some());
+        assert!(
+            made.open_initiator(Locator::tcp(PEER)).is_err(),
+            "a stream dial past its bound is refused"
+        );
+        assert!(
+            made.open_initiator(Locator::udp(PEER)).is_err(),
+            "a datagram dial past its bound is refused"
+        );
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(
+            until.arms.load(ordering),
+            2,
+            "each open armed the one sleep"
+        );
+    }
+
+    /// Links made where they lie with nothing asked are the links `AppLinks::new` makes: a
+    /// receive buffer of at least one byte, waited on in their loop, bounded by the wall clock.
+    /// Turned red by a making that sets what was not asked.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
+        let transport = Arc::new(AppTransport::new(
+            Box::new(HostLock::new()),
+            Box::new(Unanswered),
+        ));
+        let fresh = AppLinks::new(session(&transport, 64));
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: 0,
+                    owner_waits: false,
+                    open_bound: None,
+                },
+            );
+            place.assume_init()
+        };
+        assert_eq!(made.datagram_rx, 1, "a buffer is at least one byte");
+        assert!(!made.making.owner_waits && !fresh.making.owner_waits);
+        assert!(made.open_bound.is_none() && made.dial.open_bound.is_none());
+        assert!(fresh.open_bound.is_none());
     }
 
     /// The links open each link held by its session's sink, the one owner, and read by its pump

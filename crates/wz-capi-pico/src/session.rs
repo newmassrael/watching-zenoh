@@ -3079,26 +3079,23 @@ pub(crate) struct OpenRequest {
 const INITIAL_FINAL: wz_capi_coop::InitialFinal =
     wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
 
-/// `links` whose opens wait on the clock of the session they are for: its time base's, for a
-/// session on one (`time_base`), so an open the program has not reported up is given up when the
-/// program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
-/// opens wait on, which the open sets aside in the time base.
+/// The sleep every open of a session's links over the program's transport waits on: its time
+/// base's, for a session on one (`time_base`), so an open the program has not reported up is given
+/// up when the program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses
+/// the slot of that sleep, which the open sets aside in the time base.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
-fn app_links_on(
-    links: AppLinks,
+fn app_open_bound(
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Result<AppLinks, ZResult> {
-    match crate::time_base::open_bound(time_base) {
-        Ok(Some(bound)) => Ok(links.with_open_bound(bound)),
-        Ok(None) => Ok(links),
-        Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-    }
+) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
+    crate::time_base::open_bound(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 
-/// `links` as they are: a session on the host's clock waits the wall clock's bound.
+/// None: a session on the host's clock waits the wall clock's bound.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_links_on<T>(links: AppLinks, _time_base: Option<&T>) -> Result<AppLinks, ZResult> {
-    Ok(links)
+fn app_open_bound<T>(
+    _time_base: Option<&T>,
+) -> Result<Option<wz_capi_coop::app_link::OpenBound>, ZResult> {
+    Ok(None)
 }
 
 /// The faces a session holds besides the one it dials: none for one that listens on nothing
@@ -5513,29 +5510,44 @@ fn stacked_links(links: ReadSocketLinks, stage: StackStage<'_>) -> Result<PicoLi
     #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
     let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
-    let links = match app_transport {
-        Some(transport) => match app_links_on(
-            wz_capi_coop::app_link::AppLinks::new(
-                wz_session_core::app_transport::SessionTransport::new(transport, limits),
-            )
-            .counted_by::<wz_capi_coop::LinkCount>()
-            .placed_in::<BuildPlace>()
-            .with_rx_capacity(limits.pico_unicast_batch_bytes())
-            .waited_by_owner(),
-            program_time,
-        ) {
-            // A session whose links ride both stacks holds the host's beside the program's
-            // transport, each link opened over the one its endpoint states.
-            #[cfg(feature = "link-settings")]
-            Ok(app_links) if both_stacks => {
-                PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links)
-            }
-            Ok(app_links) => PicoLinks::Right(app_links),
-            Err(refused) => return Err(refused),
-        },
-        None => PicoLinks::Left(links),
+    let Some(transport) = app_transport
+    else {
+        return Ok(PicoLinks::Left(links));
     };
-    Ok(links)
+    // The program's links are made where they lie, set as the builders would set them, and moved
+    // once into the links the open answers: no chain of their values lies in this frame.
+    #[cfg(feature = "app-transport")]
+    let app_links = {
+        let open_bound = app_open_bound(program_time)?;
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        unsafe {
+            AppLinks::make_in(
+                core::ptr::NonNull::from(&mut place).cast(),
+                wz_session_core::app_transport::SessionTransport::new(transport, limits),
+                wz_capi_coop::app_link::AppMaking {
+                    rx_capacity: limits.pico_unicast_batch_bytes(),
+                    owner_waits: true,
+                    open_bound,
+                },
+            );
+            place.assume_init()
+        }
+    };
+    // A session whose links ride both stacks holds the host's beside the program's transport,
+    // each link opened over the one its endpoint states.
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    if both_stacks {
+        return Ok(PicoLinks::both::<wz_capi_coop::LinkCount>(links, app_links));
+    }
+    #[cfg(feature = "app-transport")]
+    {
+        Ok(PicoLinks::Right(app_links))
+    }
+    #[cfg(not(feature = "app-transport"))]
+    {
+        Ok(links)
+    }
 }
 
 /// Undo what `before` declared into a session the open is about to drop.
