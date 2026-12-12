@@ -370,6 +370,9 @@ impl<P: Storage> PeerTables<P> {
     /// next read: what the holder of the faces does for each face as the session's tables count
     /// their moves from the start again
     /// ([`crate::session_tables::SessionTables::turn_plans`]).
+    // Out of line: the holder's walk of its faces hands each face to a closure, which would
+    // otherwise carry this walk twice, in its body and in the shim that calls it.
+    #[inline(never)]
     pub fn forget_plans(&self) {
         self.subscribers.forget_plans(&self.keys);
     }

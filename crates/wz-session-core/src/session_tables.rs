@@ -8046,27 +8046,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The places of the one table of entities whose rows' patterns meet `key`, each by the rule
-    /// of the record its kind is handed ([`pattern_meets`]): the plan of the key, compiled.
-    fn compiled(&self, key: &str) -> PlannedRows {
-        Self::compiled_from(self.entity_rows(), key)
-    }
-
-    /// [`Self::compiled`] over `entities`, the rows of the one table of entities: one body for
-    /// a plan compiled as it is missed and one compiled again as it is read after a move.
+    /// of the record its kind is handed ([`pattern_meets`]): the plan of the key, compiled. Out of
+    /// line: a plan compiled as it is read, one compiled as it is missed and the question whether a
+    /// sample of the session's own reaches a row share this body and its walk of the rows.
     #[inline(never)]
-    fn compiled_from<'r>(
-        entities: impl Iterator<Item = (SubscriberHandle, &'r Subscriber<F, P>)>,
-        key: &str,
-    ) -> PlannedRows
-    where
-        F: 'r,
-        P: 'r,
-    {
+    fn compiled(&self, key: &str) -> PlannedRows {
         #[cfg(test)]
         plans::COMPILES.with(|count| count.set(count.get() + 1));
         let facts = KeyFacts::of(key);
         let mut rows = PlannedRows::EMPTY;
-        for (handle, row) in entities {
+        for (handle, row) in self.entity_rows() {
             if pattern_meets(row, key, facts) {
                 let held = rows.insert(handle.place());
                 debug_assert!(held, "a plan has a bit for every place of the table");
