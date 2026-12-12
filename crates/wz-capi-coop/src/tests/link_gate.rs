@@ -142,8 +142,8 @@ fn barrier(engine: &IpEngine) {
         .expect("a put the links carry");
 }
 
-/// The pushes each of `routers` was sent, read once every one of them received a barrier sent
-/// after what the test sent and the session rests: each barrier is left out.
+/// What each of `routers` was sent since the last reading, read once every one of them received a
+/// barrier sent after it and the session rests, the barrier left out.
 fn pushes_after_a_barrier<const N: usize>(
     sim: &Sim,
     engine: &EngineHold<IpEngine>,
@@ -158,7 +158,11 @@ fn pushes_after_a_barrier<const N: usize>(
             .all(|(router, before)| router.seen(|s| s.pushes) > before)
     });
     sim.rest(engine);
-    routers.map(|router| router.seen(|s| s.pushes) - 1)
+    let mut sent = [0; N];
+    for ((sent, router), before) in sent.iter_mut().zip(routers).zip(before) {
+        *sent = router.seen(|s| s.pushes) - before - 1;
+    }
+    sent
 }
 
 /// What the publisher `filter`'s gates kept off its links, and whether its history went.
@@ -182,11 +186,11 @@ fn a_link_comes_up_gated_and_opens_once_the_wait_passed() {
         let filter = publisher(&engine);
         assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
         subscribed(&sim, &engine, filter, &[&router]);
-        let [sent] = pushes_after_a_barrier(&sim, &engine, [&router]);
+        pushes_after_a_barrier(&sim, &engine, [&router]);
         put(&engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, &engine, [&router]),
-            [sent],
+            [0],
             "seed {seed:#x}: the gate is closed"
         );
         assert_eq!(
@@ -201,7 +205,7 @@ fn a_link_comes_up_gated_and_opens_once_the_wait_passed() {
         put(&engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, &engine, [&router]),
-            [sent + 1],
+            [1],
             "seed {seed:#x}: the wait passed"
         );
         assert_eq!(
@@ -238,11 +242,11 @@ fn a_history_gone_before_its_publisher_is_reported_and_its_gates_open_by_the_wai
         sim.reads_until(&engine, "the new queryable's final", || {
             router.seen(|s| s.answers.contains(&"final"))
         });
-        let [sent] = pushes_after_a_barrier(&sim, &engine, [&router]);
+        pushes_after_a_barrier(&sim, &engine, [&router]);
         put(&engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, &engine, [&router]),
-            [sent],
+            [0],
             "seed {seed:#x}: no answer opens the gate of a history gone"
         );
         assert_eq!(
@@ -257,7 +261,7 @@ fn a_history_gone_before_its_publisher_is_reported_and_its_gates_open_by_the_wai
         put(&engine, filter);
         assert_eq!(
             pushes_after_a_barrier(&sim, &engine, [&router]),
-            [sent + 1],
+            [1],
             "seed {seed:#x}: the wait opens it"
         );
     });
@@ -393,12 +397,11 @@ mod two_links {
             let filter = publisher(&engine);
             assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
             subscribed(&sim, &engine, filter, &[&first, &second]);
-            let [first_sent, second_sent] =
-                pushes_after_a_barrier(&sim, &engine, [&first, &second]);
+            pushes_after_a_barrier(&sim, &engine, [&first, &second]);
             put(&engine, filter);
             assert_eq!(
                 pushes_after_a_barrier(&sim, &engine, [&first, &second]),
-                [first_sent, second_sent],
+                [0, 0],
                 "CONTROL, seed {seed:#x}: both gates closed"
             );
             first.send(Command::Query(7, ASKED));
@@ -408,7 +411,7 @@ mod two_links {
             put(&engine, filter);
             assert_eq!(
                 pushes_after_a_barrier(&sim, &engine, [&first, &second]),
-                [first_sent + 1, second_sent],
+                [1, 0],
                 "seed {seed:#x}: the first link's gate alone opened"
             );
             assert_eq!(
