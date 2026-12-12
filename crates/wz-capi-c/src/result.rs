@@ -43,6 +43,10 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
         wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
+        // A group whose link was lost: zenoh-c's put hands the message to its transports and is
+        // told nothing of a link that failed under one, so its caller is answered success, as a
+        // congestion drop is.
+        wz_capi_port::FanoutError::LinkLost => Z_OK,
     }
 }
 
@@ -243,6 +247,11 @@ mod tests {
             publish_refusal(FanoutError::NoRoom),
             Z_EGENERIC,
             "a blocking message refused for want of room is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::LinkLost),
+            Z_OK,
+            "a group's lost link is nothing zenoh-c's put is told of"
         );
     }
 

@@ -174,6 +174,9 @@ impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D
 pub struct GroupLinkCell<T> {
     transport: RefCell<T>,
     open: Cell<bool>,
+    /// Whether the transport was opened once (`GroupLink::lost`): a link let go of is no longer
+    /// open, and one that never carried lost nothing.
+    carried: Cell<bool>,
     /// Whether the session that held the transport ended ([`GroupLink::end`]): written by the
     /// session's reader as the session ends, with no hold of the half that sends, and read by
     /// whoever holds that half, which carries nothing from then, though it is let go of only by
@@ -187,6 +190,7 @@ impl<T: GroupTransport> GroupLinkCell<T> {
         Self {
             transport: RefCell::new(transport),
             open: Cell::new(false),
+            carried: Cell::new(false),
             ended: AtomicBool::new(false),
         }
     }
@@ -296,6 +300,23 @@ impl<T: GroupTransport> GroupSender<T> {
 }
 
 impl<T: GroupTransport> GroupLink<T> {
+    /// Whether the transport carried and lost its link: its session ended, or its socket failed
+    /// while it was open (its carrier is down), so nothing sent on it leaves from then, let go of
+    /// or not. One never opened has lost nothing. A transport its holder is writing through at
+    /// this moment is read as not lost; the write that holds it answers for itself.
+    pub fn lost(&self) -> bool {
+        let cell = self.cell();
+        if !cell.carried.get() {
+            return false;
+        }
+        cell.ended.load(Ordering::Acquire)
+            || (cell.open.get()
+                && cell
+                    .transport
+                    .try_borrow()
+                    .is_ok_and(|transport| !transport.carrier_up()))
+    }
+
     /// Let the transport go if it was opened and is not let go of yet, whether its session ended
     /// or not: what the holder of the half that sends does once, however often it is asked.
     pub fn let_go(&mut self) {
@@ -309,6 +330,9 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn open(&mut self) -> bool {
         let opened = self.cell().transport.borrow_mut().open();
         self.cell().open.set(opened);
+        if opened {
+            self.cell().carried.set(true);
+        }
         opened
     }
 
@@ -446,6 +470,8 @@ mod tests {
         paces_gone: usize,
         /// Whether the stack fails every send.
         fail: bool,
+        /// Whether the stack reports the group's carrier down.
+        down: bool,
     }
 
     /// A transport of the stack: it holds one of the stack's group tables until it is dropped.
@@ -478,7 +504,7 @@ mod tests {
         fn service(&self) {}
 
         fn carrier_up(&self) -> bool {
-            true
+            !self.0.borrow().down
         }
 
         // The beacon leaves this way, whatever room there is: what it advertises is what is read.
@@ -1283,6 +1309,40 @@ mod tests {
         let _ = push_put(stage, "second");
         assert_eq!(taken(&wire), ["join", "first"], "nothing after the end");
     }
+
+    /// A link that carried is lost once its carrier is down or its session ended, let go of or
+    /// not, and one never opened has lost nothing, its session ended or not. The CONTROL is the
+    /// opened link with its carrier up. Turned red by `GroupLink::lost` reading only the session's
+    /// end, reading the link's open flag for its end, or reading a link never opened as lost.
+    #[test]
+    fn a_link_is_lost_once_its_carrier_is_down_or_its_session_ended() {
+        let (wire, other) = (wire(8), wire(8));
+        let placed = joined(&wire, &SessionLimits::defaults());
+        let link = placed.link();
+        assert!(!link.lost(), "CONTROL: open, its carrier up");
+        wire.borrow_mut().down = true;
+        assert!(link.lost(), "its carrier is down");
+        wire.borrow_mut().down = false;
+        assert!(!link.lost(), "its carrier is up again");
+        link.end();
+        assert!(link.lost(), "its session ended");
+        let mut held = link;
+        held.let_go();
+        assert!(link.lost(), "a link let go of after its end stays lost");
+
+        let socket = Socket::join(&other).expect("the stack's table is free");
+        other.borrow_mut().down = true;
+        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
+        // SAFETY: the box does not move and outlives the handle, which nothing else holds.
+        let unopened = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        assert!(!unopened.lost(), "a link not opened has lost nothing");
+        unopened.end();
+        assert!(
+            !unopened.lost(),
+            "a link never opened lost nothing, its session ended or not"
+        );
+    }
+
     /// A group's counts reach its partitions of a node's registry only from the moment the
     /// registry asks for them, beside the session's counters, which count everything; a member
     /// that left is handed out once, with its link closed. The CONTROL is the read before the ask,

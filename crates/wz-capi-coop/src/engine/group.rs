@@ -2512,8 +2512,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel as it is pushed onto the group's stage, and written by this call.
     /// Where the read steps the group's session, a group whose link is not open (a join not yet
-    /// seated, a session that ended) is sent nothing.
+    /// seated, a session that ended) is sent nothing. A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing.
     pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
+        if self.link_lost() {
+            return Err(FanoutError::LinkLost);
+        }
         if !self.is_live() {
             return Ok(0);
         }
@@ -2584,7 +2590,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             |message| self.push(message),
         )
         .map_err(|_| FanoutError::ExceedsCapacity)?;
-        Ok(0)
+        self.sent_unless_lost(0)
+    }
+
+    /// `sent`, or the group's lost link where the send that was just made lost it
+    /// (`Self::link_lost`).
+    fn sent_unless_lost(&self, sent: usize) -> Result<usize, FanoutError> {
+        if self.link_lost() {
+            Err(FanoutError::LinkLost)
+        } else {
+            Ok(sent)
+        }
     }
 }
 
@@ -2630,9 +2646,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }) {
             Some(PushOutcome::Pushed) => {
                 reservation.commit();
-                Ok(0)
+                self.sent_unless_lost(0)
             }
-            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => Ok(0),
+            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => {
+                self.sent_unless_lost(0)
+            }
             Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
         }
     }
@@ -2640,6 +2658,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Whether the group's link is open: a join seated and its session not ended.
     pub(super) fn is_live(&self) -> bool {
         self.link.is_some_and(|link| link.is_open())
+    }
+
+    /// Whether the group's link carried and was lost (`GroupLink::lost`): its socket refused a
+    /// send for good, or its session ended. A join whose link went before it was seated has none.
+    fn link_lost(&self) -> bool {
+        self.link.is_some_and(|link| link.lost())
     }
 
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
