@@ -5220,12 +5220,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let kind = row.callback.kind();
                 // A reader apart from the tables reads a subscriber's row until it is told the
                 // row goes, so it is told before the row is retired or leaves its slot.
-                let told = row
-                    .callback
-                    .samples()
-                    .is_some()
+                let read_apart = row.callback.samples().is_some();
+                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+                    && read_apart)
                     .then(|| core::ptr::NonNull::from(row));
-                moves.going::<Subscriber<F, P>>(handle.place(), told.is_some());
+                moves.going::<Subscriber<F, P>>(handle.place(), read_apart);
                 ListenerGoing {
                     filter: listener_of::<F, P>(row).map(|listener| listener.filter),
                     table: DeclaredTable::of_listener(kind),
