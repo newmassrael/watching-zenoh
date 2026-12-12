@@ -6387,7 +6387,7 @@ class _Space:
         self.everything = False
         #: the texts whose cargo calls a function's parameters decide, read with the words its calls
         #: give (`_given_calls`) once every text that may call it is read
-        self.positional: list[str] = []
+        self.positional: list[tuple[str, str]] = []
 
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
@@ -6672,7 +6672,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                      for call, _, _, why in calls]
             given = bool(_PARAMETERS.search(body)) and any(waits)
             if given:
-                space.positional.append(text)
+                space.positional.append((text, where))
             for (call, got, call_links, why), wait in zip(calls, waits):
                 if why and call.sub in CARGO_FORMATS:
                     # A formatter in a workspace not seen reads the sources of whichever it is.
@@ -6684,7 +6684,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask(), call.features_known, call.unread_features)
+                    r.form(call.sub, got, call.ask(), call.features_known,
+                           f"{call.unread_features} in {where}" if call.unread_features else "")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6707,8 +6708,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             for named_then, text_then, where_then, reading_then in _resolve_reads(r):
                 _apply_named(ctx, r, named_then, "python", text_then, where_then, reading_then, set(), queue)
     for space in r.spaces.values():
-        for text in space.positional:
-            _given_calls(ctx, r, space, text)
+        for text, where in space.positional:
+            _given_calls(ctx, r, space, text, where)
         space.positional.clear()
 
 
@@ -6891,7 +6892,7 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
             queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
 
 
-def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> None:
     """The cargo calls of `text` that a function's parameters decide, read in each function it
     defines (`units`) as each call of the function runs them (`given_sites`, `given_texts`); a call
     that leaves one unread is unresolved, as the text alone would leave it. A forward of the words
@@ -6923,7 +6924,8 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask(), call.features_known, call.unread_features)
+                    r.form(call.sub, got, call.ask(), call.features_known,
+                           f"{call.unread_features} in {where}" if call.unread_features else "")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
