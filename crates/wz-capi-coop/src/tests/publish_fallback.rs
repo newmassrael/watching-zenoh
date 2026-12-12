@@ -474,14 +474,14 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 /// noted them.
 #[cfg(feature = "link-report")]
 #[derive(Debug, Default)]
-struct Noted(
-    Mutex<
-        Vec<(
-            Option<LinkSlot>,
-            Option<SessionZid>,
-            wz_session_core::link_report::LinkOutcome,
-        )>,
-    >,
+struct Noted(Mutex<Vec<NotedSend>>);
+
+/// One entry of a [`Noted`] report: the link's slot, the node at its far end and the outcome.
+#[cfg(feature = "link-report")]
+type NotedSend = (
+    Option<LinkSlot>,
+    Option<SessionZid>,
+    wz_session_core::link_report::LinkOutcome,
 );
 
 #[cfg(feature = "link-report")]
