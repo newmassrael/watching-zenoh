@@ -13689,6 +13689,21 @@
       "carry_forward_bullets": [
         "the package builds and verifies the i686 twin."
       ]
+    },
+    "Round 5491": {
+      "decision_summary": "Keep the lock check alive when cargo fails offline.",
+      "changes_bullets": [
+        "fix(githooks): Keep the lock check alive when cargo fails."
+      ],
+      "verification_bullets": [
+        "lock-offline-grade --selftest 11/11; the pre-commit hook on the returned item 1897 merged with this fix runs to the end rc0 (it died silently with rc 101 before); static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "resubmit item 1897 and the merge-landed items after this lands."
+      ]
     }
   },
   "inventory_entries": {
