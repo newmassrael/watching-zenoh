@@ -1220,6 +1220,39 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
 }
 
+/// The next turn of a paced replay, read off the faces the tables mark owed, is the turn a read of
+/// every face finds while the replay waits between its turns, and none once it is done. CONTROL:
+/// the read of every face finds the turn the replay waits on. Turned red by a replay begun at a
+/// place the tables do not mark (`forget_told` in `Replays::started_replay`), or by a read that
+/// passes over a marked face (`Replays::paced_turn_ms`).
+#[cfg(all(feature = "std", not(wz_told_at_once)))]
+#[test]
+fn a_paced_replays_next_turn_is_read_off_the_faces_marked_owed() {
+    // A build that reaches no pace replays in one lap, and no turn waits on a time.
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let pace = ReplayPacing::new(1, 400);
+    let (_router, engine, _) = reconnected(&["t/1", "t/2", "t/3"], pace);
+    let (marked, every) = engine.replay_turn_read_both_ways();
+    assert!(
+        every.is_some(),
+        "CONTROL: the replay waits on its next turn"
+    );
+    assert_eq!(
+        marked, every,
+        "the marked faces hold the turn every face holds"
+    );
+    until(&engine, "the replay to finish", || {
+        engine.declarations_synced()
+    });
+    assert_eq!(
+        engine.replay_turn_read_both_ways(),
+        (None, None),
+        "a finished replay waits on no turn"
+    );
+}
+
 /// Each of a session's faces read for changes owed in one walk, and place by place, with every face
 /// first marked owed or not, then a subscriber declared and told to `router`: the walk agrees with
 /// the read of each place at each step, finds the router's face once every face is marked, and

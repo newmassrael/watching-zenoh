@@ -13352,11 +13352,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = [
             #[cfg(feature = "query")]
             self.next_get_deadline(),
-            self.faces
-                .faces()
-                .filter_map(|face| face.up.replay.next_turn_ms())
-                .min()
-                .map(at_us),
+            self.replay_turn_ms().map(at_us),
             #[cfg(all(
                 feature = "ticker",
                 not(all(feature = "threads", any(feature = "listen", feature = "group")))
@@ -13469,7 +13465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Out of line: the open's look and the read's look each settle the ledger, and each inlined
-    // carried the walk of the faces' replay turns and the ledger's settle of its own.
+    // carried the read of the replays' turns and the ledger's settle of its own.
     #[inline(never)]
     fn settle_ledger(&mut self) {
         // The tables keep the earliest deadline of a standing get, a snapshot's among them, read
@@ -13481,10 +13477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its peer, which only the bookkeeping takes. A face's due held here would be the one its
         // look saw before its step moved it, and would owe the bookkeeping at the next look.
         let (links_due_us, unsettled) = (
-            self.faces
-                .faces()
-                .filter_map(|face| face.up.replay.next_turn_ms())
-                .min()
+            self.replay_turn_ms()
                 .map_or(u64::MAX, |turn_ms| turn_ms.saturating_mul(1000)),
             false,
         );

@@ -722,6 +722,27 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// The mark of a place that holds no face is taken off on the way.
     #[cfg(not(wz_told_at_once))]
     fn owing_changes(&mut self) -> super::ToldFaces;
+
+    /// When the next turn of a replay under way is due, in milliseconds of the session's clock
+    /// (`Replay::next_turn_ms`): what the session's dues read beside its other deadlines. Never
+    /// in a build that reaches no pace, which reads no face for it.
+    #[inline(always)]
+    fn replay_turn_ms(&self) -> Option<u64> {
+        if ReplayPacing::REACHABLE {
+            self.paced_turn_ms()
+        } else {
+            None
+        }
+    }
+
+    /// `Self::replay_turn_ms` in a build that reaches a pace: read off the faces the tables mark
+    /// as owed (`SessionTables::next_owing_face`) alone. A replay begins at a face the tables mark
+    /// (`forget_told`), and the mark stays while the replay is under way, as only a write that left
+    /// the replay done or the face gone takes it off: a session whose faces owe nothing reads no
+    /// face, where a walk of every face read each one's replay at every wait. Where each change is
+    /// sent as it is made (`wz_told_at_once`) the tables mark nothing, and the one face, the dial
+    /// role's, is read where it lies.
+    fn paced_turn_ms(&self) -> Option<u64>;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1246,6 +1267,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         owing
+    }
+
+    // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
+    #[inline(never)]
+    fn paced_turn_ms(&self) -> Option<u64> {
+        #[cfg(not(wz_told_at_once))]
+        {
+            let tables = super::tables(&self.app);
+            let mut earliest: Option<u64> = None;
+            let mut from = 0;
+            while let Some(at) = tables.next_owing_face(from) {
+                from = at.saturating_add(1);
+                let turn = self
+                    .faces
+                    .face(at)
+                    .and_then(|face| face.up.replay.next_turn_ms());
+                if let Some(turn) = turn {
+                    earliest = Some(earliest.map_or(turn, |held| held.min(turn)));
+                }
+            }
+            earliest
+        }
+        #[cfg(wz_told_at_once)]
+        {
+            self.faces
+                .face(0)
+                .and_then(|face| face.up.replay.next_turn_ms())
+        }
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -2808,6 +2857,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|&at| super::tables(&core.app).owes_face(at))
             .collect();
         (marked, places)
+    }
+
+    /// When the next turn of a replay under way is due, read off the faces the tables mark owed
+    /// (`Replays::replay_turn_ms`) and off every face of the table: what a test holds the two
+    /// reads equal by.
+    pub(crate) fn replay_turn_read_both_ways(&self) -> (Option<u64>, Option<u64>) {
+        let Some(live) = self.live() else {
+            return (None, None);
+        };
+        let core = &live.0;
+        let every = core
+            .faces
+            .faces()
+            .filter_map(|face| face.up.replay.next_turn_ms())
+            .min();
+        (core.replay_turn_ms(), every)
     }
 }
 
