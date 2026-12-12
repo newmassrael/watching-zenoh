@@ -932,31 +932,27 @@ fn take_from<const N: usize>(
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
+///
+/// No bit past the pool's records is ever set, so the word's lowest clear bit is the lowest free
+/// record, and every record is held when the word has no clear bit (a pool of a whole word) or
+/// its lowest lies past the last record. The two refusals are the whole test: a mask of the
+/// pool's bits would cost a pool shorter than a word two more operations on every take.
 #[cfg(any(unix, windows))]
 fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
-    let count = pool.records.len();
-    let all = match u32::try_from(count).ok().and_then(|n| 1u64.checked_shl(n)) {
-        Some(past) => past - 1,
-        None => u64::MAX,
-    };
     let mut taken = pool.taken.load(Ordering::Relaxed);
-    let index = loop {
-        let free = all & !taken;
-        if free == 0 {
-            return None;
-        }
-        let index = free.trailing_zeros();
+    let (index, record) = loop {
+        let index = core::num::NonZeroU64::new(!taken)?.trailing_zeros();
+        let record = pool.records.get(index as usize)?;
         match pool.taken.compare_exchange_weak(
             taken,
             taken | (1 << index),
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => break index,
+            Ok(_) => break (index, record),
             Err(now) => taken = now,
         }
     };
-    let record = pool.records.get(index as usize)?;
     record
         .holders
         .store(HELD_BY_HANDLE | HELD_BY_THREAD, Ordering::Relaxed);
@@ -1952,6 +1948,37 @@ mod tests {
             record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
         }
         assert_eq!(free_records(&POOL), 3);
+    }
+
+    /// A pool of a whole word of records answers each of them, the last at the word's last bit,
+    /// and none once every bit is set, and the record given back is taken again. CONTROL: the
+    /// first take is the first record. Turned red by a take that answers a record, or shifts past
+    /// the word, when the word has no clear bit.
+    #[test]
+    fn a_pool_of_a_whole_word_answers_none_once_every_bit_is_set() {
+        static POOL: ThreadPool<[ThreadRecord; WORD_RECORDS]> = pool();
+        let first = take_record(&POOL).expect("a free record");
+        assert!(
+            core::ptr::eq(first, &POOL.records[0]),
+            "CONTROL: the first record"
+        );
+        let mut last = first;
+        for _ in 1..WORD_RECORDS {
+            last = take_record(&POOL).expect("a free record");
+        }
+        assert!(core::ptr::eq(last, &POOL.records[WORD_RECORDS - 1]));
+        assert_eq!(POOL.taken.load(Ordering::SeqCst), u64::MAX);
+        assert!(take_record(&POOL).is_none(), "every record is held");
+        last.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        let again = take_record(&POOL).expect("the record given back");
+        assert!(
+            core::ptr::eq(again, last),
+            "the record given back is taken again"
+        );
+        for record in &POOL.records {
+            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        }
+        assert_eq!(free_records(&POOL), WORD_RECORDS);
     }
 
     /// A take past the first pool's records is answered from the next pool's lowest free one, a
