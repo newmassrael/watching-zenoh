@@ -224,10 +224,13 @@ pub fn of_build(
             .any(|(_, abis)| abis.contains(&abi)),
         "{abi:?} is not an ABI of the declaration"
     );
-    // The pico ABI has one engine, the cooperative one; the zenoh-c ABI runs on it where the build
-    // names its feature and on the tokio engine otherwise, as the core does.
-    let coop = abi == "pico" || (abi == "c" && has_feature(items::C_COOP_ENGINE_FEATURE));
-    let engine = if coop { "coop" } else { "tokio" };
+    // Each C ABI has one engine, the cooperative one, whatever its build names; the core runs on
+    // the tokio engine.
+    let engine = if abi == "pico" || abi == "c" {
+        "coop"
+    } else {
+        "tokio"
+    };
     let platform = if abi == "pico" {
         items::PLATFORM_FEATURES
             .iter()
@@ -535,28 +538,18 @@ mod tests {
             "the platform alone moves the digest"
         );
         let c = of_build("c", |id| id == "os-zephyr", |_| None);
-        assert_eq!((c.engine, c.platform), ("tokio", "host"));
+        assert_eq!((c.engine, c.platform), ("coop", "host"));
     }
 
     #[test]
-    fn a_zenoh_c_build_states_the_engine_its_features_put_it_on() {
+    fn a_zenoh_c_build_states_its_one_engine_whatever_it_names() {
+        // The control: a build that names the engine's feature.
         let coop = of_build("c", |id| id == "os-host", |_| None);
-        let tokio = of_build("c", |_| false, |_| None);
-        let router = of_build(
-            "c",
-            |id| id == "engine-tokio" || id == "router-node",
-            |_| None,
-        );
+        let bare = of_build("c", |_| false, |_| None);
+        let router = of_build("c", |id| id == "os-host" || id == "router-node", |_| None);
         assert_eq!(coop.engine, "coop");
-        assert_eq!(tokio.engine, "tokio");
-        assert_eq!(router.engine, "tokio");
-        assert_ne!(
-            coop.digest(),
-            tokio.digest(),
-            "the engine alone moves the digest"
-        );
-        // Either engine opens its sessions from a zenoh document, so the policies stay.
-        assert_eq!(coop.policies, tokio.policies);
+        assert_eq!(bare.engine, "coop");
+        assert_eq!(router.engine, "coop");
     }
 
     /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
