@@ -768,6 +768,39 @@ owner = "dllheap-1212"
 measured = ["pico-api-coop-nostd=+15", "pico-client-coop-nostd=+0"]
 
 [[step]]
+id = "S4-rest"
+title = "the rest of the sessions, transport and driver layers, walked by body past D8-left"
+design = "docs/design/d8-rust-residue.md"
+section = "7"
+status = "not-started"
+families = ["rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "s4-layerwalk"
+after = ["D8-left"]
+
+[[step]]
+id = "S4-query"
+title = "the driver's query bodies above zenoh-pico's, walked by body past irb-R1"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "6"
+status = "not-started"
+families = ["query"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "s4-layerwalk"
+after = ["irb-R1"]
+
+[[step]]
+id = "S4-liveliness"
+title = "the driver's liveliness bodies above zenoh-pico's, walked by body past irb-R1"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "6"
+status = "not-started"
+families = ["liveliness"]
+cases = ["pico-api-coop-nostd"]
+owner = "s4-layerwalk"
+after = ["irb-R1"]
+
+[[step]]
 id = "B1b2"
 title = "the lookup one call of the stepped scout z_scout uses"
 design = "docs/size/steps/b1-read-turn.md"
@@ -1494,7 +1527,6 @@ id = "irb-R1"
 title = "one unit for the driver's waits, the one conversion at the call that waits"
 design = "docs/size/readings/inlined-runtime-bytes.md"
 section = "6"
-status = "branch"
 branch = "sz-dleft-1210"
 families = ["tasks", "read-turn", "platform", "liveliness", "query"]
 cases = ["*"]
@@ -1757,7 +1789,6 @@ id = "D8-left"
 title = "the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves"
 design = "docs/design/d8-rust-residue.md"
 section = "7"
-status = "branch"
 branch = "sized-d8l3-1210"
 families = ["residue", "rest"]
 cases = ["*"]

@@ -257,3 +257,14 @@ step = "heap-P1"
 change = "Ifa4d2cbb4c653c2097969ddf69e8e15f648ec08c"
 commit = "f67b952aed"
 unmeasured = "a RAM step, not judged by image bytes"
+
+[[landed]]
+step = "D8-left"
+change = "I13afc514b0e2fb70ff76b80101f73cd90b19a8dd"
+commit = "187eb0f363"
+
+[[landed]]
+step = "irb-R1"
+change = "I2c9b29114824444131fc6c7afd710e0c440cb97a"
+commit = "7c35501cf6"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
