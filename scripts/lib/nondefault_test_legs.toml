@@ -2582,6 +2582,17 @@
 "wz-capi-pico:*:922450bd" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:922450bd e2e-supervision" = ""
 
+# The release client library's form, the size verdict's image without `std`
+# (`pico-client-coop-nostd`): the crate's whole suite in exactly the features that library is
+# built with. The one leg in this form ran a single test, and every other run of the crate adds
+# features, so what compiles only without the features they add ran nowhere else.
+"wz-capi-pico:*:9a73be3d" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:9a73be3d -default" = ""
+"wz-capi-pico:*:9a73be3d link-tcp" = ""
+"wz-capi-pico:*:9a73be3d link-udp" = ""
+"wz-capi-pico:*:9a73be3d os-host" = ""
+"wz-capi-pico:*:9a73be3d single-thread" = ""
+
 # The node's resource snapshot taken and read from C (`zext_snapshot_*`): the target that
 # handshakes two sessions, takes a snapshot of the one that listened and reads it back as
 # bytes (`snapshot_doors`, which `Cargo.toml` requires the feature, and the peer mode, for),
