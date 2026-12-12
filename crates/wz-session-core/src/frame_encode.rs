@@ -142,8 +142,8 @@ use wz_codecs::wire_const;
     all(feature = "codec-fragment", feature = "reassembly")
 ))]
 use crate::qos::Priority;
-// `TxBuf` is needed for the method calls only when `EncodeBuf` is a concrete
-// type (no lending); on a `dyn TxBuf` the methods resolve without the import.
+// `TxBuf` is needed for the method calls on `EncodeBuf`, which a build that
+// writes no frame here does not make.
 #[allow(unused_imports)]
 use crate::tx_buf::{EncodeBuf, TxBuf, TxSink};
 
@@ -1327,10 +1327,10 @@ pub fn write_fragment(
         }
         #[cfg(feature = "transport-tx-lend")]
         FragmentBody::Encoded(encode) => {
-            let mut window = BodyWindow::new(&mut *buf, span.start, span.end);
+            let mut window = crate::tx_buf::Window::new(span.start, span.end);
             {
-                let mut sink = TxSink::new(&mut window);
-                encode.write_body(&mut sink)?;
+                let windowed = buf.window(&mut window).ok_or(CodecError::BufferOverflow)?;
+                encode.write_body(&mut TxSink::new(windowed))?;
             }
             window.reached()
         }
@@ -1370,86 +1370,6 @@ pub fn write_stop_fragment(
         span.drop_marker,
         ext_qos,
     )
-}
-
-/// A destination that keeps only the bytes of `[start, end)` of what is written
-/// through it and forwards them to `inner`; every other byte is counted and
-/// dropped. What lets one fragment of a message be encoded straight into its
-/// slot: the encoder runs as it always does, and the slot receives exactly its
-/// fragment's range of the message, with no copy of the message in between.
-///
-/// Its length is the MESSAGE position, not the bytes kept, because that is what
-/// an encoder reads back through its sink (`SceSink::position`) and the two must
-/// agree for the encoder to behave as it does over a whole buffer. It is only
-/// ever written through a `TxSink`, which neither reads the written bytes back
-/// nor rolls them back: what it forwarded is read from `inner`, so `as_slice`
-/// holds nothing of its own and `truncate` cannot un-forward a byte.
-#[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
-struct BodyWindow<'w, 'i> {
-    inner: &'w mut (dyn TxBuf<Error = CodecError> + 'i),
-    start: usize,
-    end: usize,
-    /// Message bytes written through the window so far.
-    pos: usize,
-}
-
-#[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
-impl<'w, 'i> BodyWindow<'w, 'i> {
-    fn new(inner: &'w mut (dyn TxBuf<Error = CodecError> + 'i), start: usize, end: usize) -> Self {
-        Self {
-            inner,
-            start,
-            end,
-            pos: 0,
-        }
-    }
-
-    /// The message length written through the window.
-    fn reached(&self) -> usize {
-        self.pos
-    }
-}
-
-#[cfg(all(feature = "transport-fragmentation", feature = "transport-tx-lend"))]
-impl TxBuf for BodyWindow<'_, '_> {
-    type Error = CodecError;
-
-    fn len(&self) -> usize {
-        self.pos
-    }
-
-    fn as_slice(&self) -> &[u8] {
-        &[]
-    }
-
-    fn truncate(&mut self, _len: usize) {}
-
-    fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
-        let to = self.pos.checked_add(1).ok_or(CodecError::BufferOverflow)?;
-        if (self.start..self.end).contains(&self.pos) {
-            self.inner.append_byte(byte)?;
-        }
-        self.pos = to;
-        Ok(())
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        let from = self.pos;
-        let to = from
-            .checked_add(bytes.len())
-            .ok_or(CodecError::BufferOverflow)?;
-        let lo = core::cmp::max(from, self.start);
-        let hi = core::cmp::min(to, self.end);
-        if lo < hi {
-            // `from <= lo < hi <= to`: the window's part of `bytes`.
-            let part = bytes
-                .get(lo.saturating_sub(from)..hi.saturating_sub(from))
-                .ok_or(CodecError::BufferOverflow)?;
-            self.inner.append(part)?;
-        }
-        self.pos = to;
-        Ok(())
-    }
 }
 
 /// R2238 (open-debt item 580) — the STOP FRAGMENT that announces an abandoned
@@ -2005,7 +1925,7 @@ mod tests {
                 let mut storage = [0u8; 256];
                 let mut slot = SliceTxBuf::new(&mut storage);
                 encode_frame_envelope_into(
-                    &mut slot,
+                    &mut EncodeBuf::from(&mut slot),
                     sn,
                     frame_flags(reliable),
                     None,
@@ -2034,14 +1954,26 @@ mod tests {
 
         let mut exact = alloc::vec![0u8; want.len()];
         let mut slot = SliceTxBuf::new(&mut exact);
-        encode_frame_envelope_into(&mut slot, 0x80, frame_flags(true), None, push_body(&push))
-            .expect("a slot of exactly the frame's length takes it");
+        encode_frame_envelope_into(
+            &mut EncodeBuf::from(&mut slot),
+            0x80,
+            frame_flags(true),
+            None,
+            push_body(&push),
+        )
+        .expect("a slot of exactly the frame's length takes it");
         assert_eq!(slot.as_slice(), want.as_slice());
 
         let mut short = alloc::vec![0u8; want.len() - 1];
         let mut slot = SliceTxBuf::new(&mut short);
         assert_eq!(
-            encode_frame_envelope_into(&mut slot, 0x80, frame_flags(true), None, push_body(&push)),
+            encode_frame_envelope_into(
+                &mut EncodeBuf::from(&mut slot),
+                0x80,
+                frame_flags(true),
+                None,
+                push_body(&push),
+            ),
             Err(CodecError::BufferOverflow),
             "a frame one byte past the slot is an error and not a panic"
         );
@@ -2050,7 +1982,7 @@ mod tests {
     /// The Frame header lands in its buffer in one write, whatever the width of its SN and whether
     /// it carries the QoS extension, and is the bytes the codec writes; a buffer too short for it
     /// is left as it was. Turned red by a header written into its buffer a byte or a field at a
-    /// time, which a slot answers through its table at each.
+    /// time, each a call of the buffer's dispatch.
     #[cfg(all(
         feature = "codec-push",
         feature = "transport-tx-lend",
@@ -2100,7 +2032,14 @@ mod tests {
                         room: usize::MAX,
                         writes: 0,
                     };
-                    begin_frame(&mut buf, sn, frame_flags(reliable), ext_qos).expect("room");
+                    let probe: &mut dyn TxBuf<Error = CodecError> = &mut buf;
+                    begin_frame(
+                        &mut EncodeBuf::from(probe),
+                        sn,
+                        frame_flags(reliable),
+                        ext_qos,
+                    )
+                    .expect("room");
                     assert_eq!(buf.bytes, want, "sn {sn:#x} reliable {reliable}");
                     assert_eq!(buf.writes, 1, "sn {sn:#x} reliable {reliable}");
 
@@ -2109,8 +2048,14 @@ mod tests {
                         room: want.len(),
                         writes: 0,
                     };
+                    let probe: &mut dyn TxBuf<Error = CodecError> = &mut short;
                     assert_eq!(
-                        begin_frame(&mut short, sn, frame_flags(reliable), ext_qos),
+                        begin_frame(
+                            &mut EncodeBuf::from(probe),
+                            sn,
+                            frame_flags(reliable),
+                            ext_qos
+                        ),
                         Err(CodecError::BufferOverflow)
                     );
                     assert_eq!(
@@ -2136,7 +2081,8 @@ mod tests {
         let push = empty_payload_push();
         let mut storage = [0u8; 24];
         let mut slot = SliceTxBuf::new(&mut storage);
-        begin_frame(&mut slot, 5, frame_flags(true), None).expect("the prefix fits");
+        begin_frame(&mut EncodeBuf::from(&mut slot), 5, frame_flags(true), None)
+            .expect("the prefix fits");
         let open = slot.as_slice().to_vec();
 
         // Append bodies until one is refused; every refusal must leave the
@@ -2572,16 +2518,20 @@ mod fragment_tests {
             for reliable in [false, true] {
                 for ext_qos in [None, Some(Priority::InteractiveHigh)] {
                     let mut stop = Vec::new();
-                    write_stop_fragment(&mut stop, sn, reliable, ext_qos)
-                        .expect("a stop fragment encodes");
+                    crate::tx_buf::over_vec(&mut stop, |buf| {
+                        write_stop_fragment(buf, sn, reliable, ext_qos)
+                    })
+                    .expect("a stop fragment encodes");
                     let mut want = Vec::new();
-                    write_fragment(
-                        &mut want,
-                        &FragmentSpan::stop(sn),
-                        FragmentBody::Bytes(&[]),
-                        reliable,
-                        ext_qos,
-                    )
+                    crate::tx_buf::over_vec(&mut want, |buf| {
+                        write_fragment(
+                            buf,
+                            &FragmentSpan::stop(sn),
+                            FragmentBody::Bytes(&[]),
+                            reliable,
+                            ext_qos,
+                        )
+                    })
                     .expect("the stop span encodes");
                     assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
                 }
@@ -2959,12 +2909,9 @@ mod fragment_tests {
         let mut tx_sn = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(0x02));
         let sn = tx_sn.mint(Priority::DEFAULT, true);
         let mut frame = Vec::new();
-        super::begin_frame(
-            &mut frame,
-            crate::sn::to_wire(sn),
-            super::frame_flags(true),
-            None,
-        )
+        crate::tx_buf::over_vec(&mut frame, |buf| {
+            super::begin_frame(buf, crate::sn::to_wire(sn), super::frame_flags(true), None)
+        })
         .expect("a Vec grows, so its sink is infallible");
         frame.extend_from_slice(&[0xCD; 16]);
         let after_mint = tx_sn.clone();
@@ -2990,12 +2937,9 @@ mod fragment_tests {
         let sn = tx_sn.mint(Priority::DEFAULT, true);
         let body: Vec<u8> = (0..200u32).map(|i| (i * 3) as u8).collect();
         let mut frame = Vec::new();
-        super::begin_frame(
-            &mut frame,
-            crate::sn::to_wire(sn),
-            super::frame_flags(true),
-            None,
-        )
+        crate::tx_buf::over_vec(&mut frame, |buf| {
+            super::begin_frame(buf, crate::sn::to_wire(sn), super::frame_flags(true), None)
+        })
         .expect("a Vec grows, so its sink is infallible");
         frame.extend_from_slice(&body);
 

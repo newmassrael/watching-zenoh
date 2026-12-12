@@ -5620,7 +5620,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
                     crate::handshake_encode::encode_init_into(
@@ -5664,7 +5664,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 use crate::handshake_encode::encode_open_head_into;
                 #[cfg(wz_held_answer)]
-                let start = buf.len();
+                let start = crate::tx_buf::TxBuf::len(buf);
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
@@ -5738,7 +5738,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if held.is_empty() {
                         return Err(sce_forge_runtime::codec::CodecError::BufferOverflow);
                     }
-                    buf.append(&held[..])
+                    crate::tx_buf::TxBuf::append(buf, &held[..])
                 })?;
             }
         }
@@ -5752,7 +5752,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
     fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
         if holds_answer(role) {
-            self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
+            self.hold_handshake_answer(
+                crate::tx_buf::TxBuf::as_slice(buf)
+                    .get(start..)
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -5906,7 +5910,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
             let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
             if crate::handshake_encode::encode_close_into(
-                &mut buf,
+                &mut crate::tx_buf::EncodeBuf::from(&mut buf),
                 reason,
                 self.close_scope_is_session(),
             )

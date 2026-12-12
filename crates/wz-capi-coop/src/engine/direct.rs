@@ -16196,7 +16196,7 @@ fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKin
     let mut storage = [0u8; 4];
     let mut close = wz_session_core::tx_buf::SliceTxBuf::new(&mut storage);
     if wz_session_core::handshake_encode::encode_close_into(
-        &mut close,
+        &mut wz_session_core::tx_buf::EncodeBuf::from(&mut close),
         wz_session_core::close_reason::CloseReason::MaxLinks as u8,
         false,
     )

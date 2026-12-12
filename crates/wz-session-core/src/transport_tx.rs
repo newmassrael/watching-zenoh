@@ -1694,7 +1694,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // one writer of lent bytes.
             let mut frame = crate::tx_buf::SliceTxBuf::new(record.bytes_mut());
             let written = write
-                .write_lent(&mut frame)
+                .write_lent(&mut crate::tx_buf::EncodeBuf::from(&mut frame))
                 .map(|()| crate::tx_buf::TxBuf::len(&frame));
             let len = match written {
                 Ok(len) => len,

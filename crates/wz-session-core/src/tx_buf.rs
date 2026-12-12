@@ -26,12 +26,13 @@
 //!   its link to lend. They are the codec's, in a submodule of their own that
 //!   the size ledger places with the codec, and are re-exported here.
 //!
-//! The trait is object safe on purpose: in a build that lends a slot
-//! (`transport-tx-lend`) the encoders take `&mut dyn TxBuf` ([`EncodeBuf`]), so
-//! the choice of destination does not multiply their instantiations, and the
-//! MCU profile does not carry a copy of the framing code per buffer type. A
-//! build that never lends names the vector itself instead: the sink then cannot
-//! refuse a write and the encoders are as small as they were over `VecSink`.
+//! In a build that lends a slot (`transport-tx-lend`) the encoders take
+//! [`EncodeBuf`], one handle over the closed set of buffers the build writes
+//! into, so the choice of destination does not multiply their instantiations,
+//! the MCU profile does not carry a copy of the framing code per buffer type,
+//! and no write goes through a table of function pointers. A build that never
+//! lends names the vector itself instead: the sink then cannot refuse a write
+//! and the encoders are as small as they were over `VecSink`.
 //!
 //! The targets are spelled out in full: this page's text is merged with the
 //! outer doc on `pub mod tx_buf;` and the merged text resolves its relative
@@ -187,46 +188,71 @@ impl TxBuf for SliceTxBuf<'_> {
     }
 
     fn as_slice(&self) -> &[u8] {
-        // `len` only moves to the end of a window found in `storage`.
-        self.storage.get(..self.len).unwrap_or_default()
+        slice_written(self.storage, self.len)
     }
 
     fn truncate(&mut self, len: usize) {
-        if len < self.len {
-            self.len = len;
-        }
+        slice_truncate(&mut self.len, len);
     }
 
     fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        // A write past the end finds no window, and is refused whole.
-        // A sum past `usize` would wrap below `len`, which names no window: refused all the same.
-        let end = self.len.wrapping_add(bytes.len());
-        let into = self
-            .storage
-            .get_mut(self.len..end)
-            .ok_or(CodecError::BufferOverflow)?;
-        into.copy_from_slice(bytes);
-        self.len = end;
-        Ok(())
+        slice_append(self.storage, &mut self.len, bytes)
     }
 
     fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
-        let end = self.len.wrapping_add(n);
-        let window = self
-            .storage
-            .get_mut(self.len..end)
-            .ok_or(CodecError::BufferOverflow)?;
-        self.len = end;
-        Ok(Some(window))
+        slice_reserve(self.storage, &mut self.len, n)
     }
 
     fn reserve_rest(&mut self) -> Option<&mut [u8]> {
-        let end = self.storage.len();
-        // `len` never passes the storage's end, so the rest is a window, empty at worst.
-        let window = self.storage.get_mut(self.len..)?;
-        self.len = end;
-        Some(window)
+        slice_reserve_rest(self.storage, &mut self.len)
     }
+}
+
+// The bodies of a slice buffer's writes, over its storage and its length apart, so a slice buffer
+// and the encoders' handle on one ([`EncodeBuf`]) write through the same code.
+
+/// The bytes written: `len` only moves to the end of a window found in `storage`.
+fn slice_written(storage: &[u8], len: usize) -> &[u8] {
+    storage.get(..len).unwrap_or_default()
+}
+
+fn slice_truncate(len: &mut usize, to: usize) {
+    if to < *len {
+        *len = to;
+    }
+}
+
+fn slice_append(storage: &mut [u8], len: &mut usize, bytes: &[u8]) -> Result<(), CodecError> {
+    // A write past the end finds no window, and is refused whole.
+    // A sum past `usize` would wrap below `len`, which names no window: refused all the same.
+    let end = len.wrapping_add(bytes.len());
+    let into = storage
+        .get_mut(*len..end)
+        .ok_or(CodecError::BufferOverflow)?;
+    into.copy_from_slice(bytes);
+    *len = end;
+    Ok(())
+}
+
+fn slice_reserve<'s>(
+    storage: &'s mut [u8],
+    len: &mut usize,
+    n: usize,
+) -> Result<Option<&'s mut [u8]>, CodecError> {
+    let end = len.wrapping_add(n);
+    let window = storage
+        .get_mut(*len..end)
+        .ok_or(CodecError::BufferOverflow)?;
+    *len = end;
+    Ok(Some(window))
+}
+
+fn slice_reserve_rest<'s>(storage: &'s mut [u8], len: &mut usize) -> Option<&'s mut [u8]> {
+    let end = storage.len();
+    // `len` never passes the storage's end, so the rest is a window, empty at worst.
+    let window = storage.get_mut(*len..)?;
+    *len = end;
+    Some(window)
 }
 
 /// A [`TxBuf`] that keeps no byte and counts the ones written to it.
@@ -282,26 +308,560 @@ impl TxBuf for CountTxBuf {
 /// the buffer, not the buffer's absolute length, so codec emit stays
 /// positionally consistent when the destination already holds a frame prefix
 /// (the batching writer appends a message to an open frame).
-pub struct TxSink<'a, B: TxBuf + ?Sized = EncodeBuf<'a>> {
-    buf: &'a mut B,
+///
+/// It holds its buffer by `B`: the handle the body encoders write ([`SinkBuf`]), or a mutable
+/// borrow of a buffer of any type ([`Self::over`]).
+pub struct TxSink<'a, B: TxBuf = SinkBuf<'a>> {
+    buf: B,
     start: usize,
+    held: core::marker::PhantomData<&'a ()>,
 }
 
-/// The buffer type every body encoder is written against.
+/// What the sink the body encoders write holds its buffer by: the closed handle
+/// ([`EncodeBuf`]) in a build that lends outbound slots, a borrow of the heap's vector in one
+/// that never does.
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+pub type SinkBuf<'a> = EncodeBuf<'a>;
+/// See the lending form above.
+#[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+pub type SinkBuf<'a> = &'a mut alloc::vec::Vec<u8>;
+
+/// A buffer borrowed mutably is the buffer: what lets a sink hold a borrow of a buffer of any
+/// type ([`TxSink::over`]).
+impl<T: TxBuf + ?Sized> TxBuf for &mut T {
+    type Error = T::Error;
+
+    fn len(&self) -> usize {
+        (**self).len()
+    }
+
+    fn is_empty(&self) -> bool {
+        (**self).is_empty()
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        (**self).as_slice()
+    }
+
+    fn truncate(&mut self, len: usize) {
+        (**self).truncate(len);
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        (**self).append(bytes)
+    }
+
+    fn append_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+        (**self).append_byte(byte)
+    }
+
+    fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, Self::Error> {
+        (**self).reserve(n)
+    }
+
+    fn reserve_rest(&mut self) -> Option<&mut [u8]> {
+        (**self).reserve_rest()
+    }
+}
+
+/// The buffer every body encoder is written against, in a build that lends outbound slots
+/// (`transport-tx-lend`) or has no heap: a mutable borrow of one of the buffers the build writes
+/// a frame into, so one encoder serves a heap vector and a link's slot alike.
 ///
-/// A build that lends outbound slots (`transport-tx-lend`) writes through
-/// `dyn TxBuf`, so one encoder serves a heap vector and a link's slot alike.
-/// A build that never lends names the vector itself: its sink then cannot
-/// refuse a write, the codec's `?` after each write folds away, and the
-/// encoders are the size they were when they wrote a `VecSink`. The choice is
-/// a feature and not a generic parameter because the link a session writes to
-/// is a trait object, so no type reachable from the session can prove that a
+/// The set is closed: a buffer is handed over by its `From`, and a buffer of a type it does not
+/// name is a compile error where it is handed over. Each write is one match over the set, so the
+/// encoders call no table of function pointers, which a shared library's loader would relocate.
+/// A build that never lends names the vector itself: its sink then cannot refuse a write, the
+/// codec's `?` after each write folds away, and the encoders are the size they were when they
+/// wrote a `VecSink`. The choice is a feature and not a generic parameter because the link a
+/// session writes to is a trait object, so no type reachable from the session can prove that a
 /// slot is never lent.
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-pub type EncodeBuf<'a> = dyn TxBuf<Error = CodecError> + 'a;
+pub struct EncodeBuf<'a> {
+    to: To<'a>,
+    /// The part of the message that reaches the buffer, for a fragment written where it lies.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        feature = "transport-tx-lend",
+        feature = "storage-profile"
+    ))]
+    window: Option<&'a mut Window>,
+}
 /// See the lending form above.
 #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
 pub type EncodeBuf<'a> = alloc::vec::Vec<u8>;
+
+/// The buffers an [`EncodeBuf`] is a borrow of.
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+enum To<'a> {
+    /// A [`SliceTxBuf`]'s storage and length.
+    Slice {
+        storage: &'a mut [u8],
+        len: &'a mut usize,
+    },
+    Count(&'a mut CountTxBuf),
+    #[cfg(feature = "alloc")]
+    Vec(&'a mut alloc::vec::Vec<u8>),
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "transport-tx-lend",
+        wz_data_send,
+        any(feature = "session-multicast", feature = "session-unicast"),
+        feature = "storage-profile"
+    ))]
+    Digest(&'a mut crate::send_place::MessageDigest),
+    /// A buffer of a test's own, to watch how the encoders write.
+    #[cfg(test)]
+    Probe(&'a mut (dyn TxBuf<Error = CodecError> + 'a)),
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl To<'_> {
+    /// The same buffer, for a shorter borrow.
+    fn again(&mut self) -> To<'_> {
+        match self {
+            Self::Slice { storage, len } => To::Slice { storage, len },
+            Self::Count(count) => To::Count(count),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => To::Vec(vector),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => To::Digest(digest),
+            #[cfg(test)]
+            Self::Probe(probe) => To::Probe(&mut **probe),
+        }
+    }
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl TxBuf for To<'_> {
+    type Error = CodecError;
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice { len, .. } => **len,
+            Self::Count(count) => count.len(),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => vector.len(),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.len(),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.len(),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Slice { storage, len } => slice_written(storage, **len),
+            Self::Count(count) => count.as_slice(),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => vector.as_slice(),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.as_slice(),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn truncate(&mut self, to: usize) {
+        match self {
+            Self::Slice { len, .. } => slice_truncate(len, to),
+            Self::Count(count) => count.truncate(to),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => vector.truncate(to),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.truncate(to),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.truncate(to),
+        }
+    }
+
+    #[inline]
+    fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        match self {
+            Self::Slice { storage, len } => slice_append(storage, len, bytes),
+            Self::Count(count) => count.append(bytes),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => TxBuf::append(&mut **vector, bytes),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.append(bytes),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.append(bytes),
+        }
+    }
+
+    #[inline]
+    fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
+        match self {
+            Self::Slice { storage, len } => slice_append(storage, len, &[byte]),
+            Self::Count(count) => count.append_byte(byte),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => TxBuf::append_byte(&mut **vector, byte),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.append_byte(byte),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.append_byte(byte),
+        }
+    }
+
+    #[inline]
+    fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
+        match self {
+            Self::Slice { storage, len } => slice_reserve(storage, len, n),
+            Self::Count(count) => count.reserve(n),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => TxBuf::reserve(&mut **vector, n),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.reserve(n),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.reserve(n),
+        }
+    }
+
+    #[inline]
+    fn reserve_rest(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Slice { storage, len } => slice_reserve_rest(storage, len),
+            Self::Count(count) => count.reserve_rest(),
+            #[cfg(feature = "alloc")]
+            Self::Vec(vector) => TxBuf::reserve_rest(&mut **vector),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            Self::Digest(digest) => digest.reserve_rest(),
+            #[cfg(test)]
+            Self::Probe(probe) => probe.reserve_rest(),
+        }
+    }
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl<'a> EncodeBuf<'a> {
+    fn of(to: To<'a>) -> Self {
+        Self {
+            to,
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            window: None,
+        }
+    }
+
+    /// The same buffer, for a shorter borrow: what a writer handed `&mut EncodeBuf` hands on.
+    pub fn again(&mut self) -> EncodeBuf<'_> {
+        EncodeBuf {
+            to: self.to.again(),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            window: self.window.as_deref_mut(),
+        }
+    }
+
+    /// This buffer seen through `window`: of what is written through it, only the bytes from the
+    /// window's start up to its end reach the buffer. `None` for a buffer that is a window
+    /// already: a fragment is not cut from a fragment.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        feature = "transport-tx-lend",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn window<'s>(&'s mut self, window: &'s mut Window) -> Option<EncodeBuf<'s>> {
+        if self.window.is_some() {
+            return None;
+        }
+        Some(EncodeBuf {
+            to: self.to.again(),
+            window: Some(window),
+        })
+    }
+}
+
+// Each write is one body for every buffer of the set: a call of it at each place an encoder
+// writes, where the trait object it replaces was a call through a table.
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl TxBuf for EncodeBuf<'_> {
+    type Error = CodecError;
+
+    #[inline(never)]
+    fn len(&self) -> usize {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if let Some(window) = &self.window {
+            return window.pos;
+        }
+        self.to.len()
+    }
+
+    #[inline(never)]
+    fn as_slice(&self) -> &[u8] {
+        // A window holds nothing of its own: what it passed on is read from the buffer.
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if self.window.is_some() {
+            return &[];
+        }
+        self.to.as_slice()
+    }
+
+    #[inline(never)]
+    fn truncate(&mut self, len: usize) {
+        // A window cannot take back a byte it passed on, and is never rolled back.
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if self.window.is_some() {
+            return;
+        }
+        self.to.truncate(len);
+    }
+
+    #[inline(never)]
+    fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if let Some(window) = self.window.as_deref_mut() {
+            return window.pass(bytes, &mut self.to);
+        }
+        self.to.append(bytes)
+    }
+
+    #[inline(never)]
+    fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if let Some(window) = self.window.as_deref_mut() {
+            return window.pass(&[byte], &mut self.to);
+        }
+        self.to.append_byte(byte)
+    }
+
+    #[inline(never)]
+    fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if self.window.is_some() {
+            return Ok(None);
+        }
+        self.to.reserve(n)
+    }
+
+    #[inline(never)]
+    fn reserve_rest(&mut self) -> Option<&mut [u8]> {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            feature = "transport-tx-lend",
+            feature = "storage-profile"
+        ))]
+        if self.window.is_some() {
+            return None;
+        }
+        self.to.reserve_rest()
+    }
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl<'a, 'b> From<&'a mut EncodeBuf<'b>> for EncodeBuf<'a> {
+    fn from(buf: &'a mut EncodeBuf<'b>) -> Self {
+        buf.again()
+    }
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl<'a, 'b> From<&'a mut SliceTxBuf<'b>> for EncodeBuf<'a> {
+    fn from(buf: &'a mut SliceTxBuf<'b>) -> Self {
+        Self::of(To::Slice {
+            storage: &mut *buf.storage,
+            len: &mut buf.len,
+        })
+    }
+}
+
+#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+impl<'a> From<&'a mut CountTxBuf> for EncodeBuf<'a> {
+    fn from(count: &'a mut CountTxBuf) -> Self {
+        Self::of(To::Count(count))
+    }
+}
+
+#[cfg(all(feature = "transport-tx-lend", feature = "alloc"))]
+impl<'a> From<&'a mut alloc::vec::Vec<u8>> for EncodeBuf<'a> {
+    fn from(vector: &'a mut alloc::vec::Vec<u8>) -> Self {
+        Self::of(To::Vec(vector))
+    }
+}
+
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend",
+    wz_data_send,
+    any(feature = "session-multicast", feature = "session-unicast"),
+    feature = "storage-profile"
+))]
+impl<'a> From<&'a mut crate::send_place::MessageDigest> for EncodeBuf<'a> {
+    fn from(digest: &'a mut crate::send_place::MessageDigest) -> Self {
+        Self::of(To::Digest(digest))
+    }
+}
+
+#[cfg(all(test, any(feature = "transport-tx-lend", not(feature = "alloc"))))]
+impl<'a> From<&'a mut (dyn TxBuf<Error = CodecError> + 'a)> for EncodeBuf<'a> {
+    fn from(probe: &'a mut (dyn TxBuf<Error = CodecError> + 'a)) -> Self {
+        Self::of(To::Probe(probe))
+    }
+}
+
+/// Run `write` over `vector` as the buffer the build's encoders are written against.
+#[cfg(feature = "alloc")]
+pub fn over_vec<R>(
+    vector: &mut alloc::vec::Vec<u8>,
+    write: impl FnOnce(&mut EncodeBuf<'_>) -> R,
+) -> R {
+    #[cfg(feature = "transport-tx-lend")]
+    {
+        write(&mut EncodeBuf::from(vector))
+    }
+    #[cfg(not(feature = "transport-tx-lend"))]
+    {
+        write(vector)
+    }
+}
+
+/// The part of a message that reaches the buffer an [`EncodeBuf::window`] is made over: the bytes
+/// from `start` up to `end` of what is written through it, every other byte counted and dropped.
+/// What lets one fragment of a message be encoded straight into its slot: the encoder runs as it
+/// always does, and the slot receives exactly its fragment's range of the message, with no copy of
+/// the message in between.
+///
+/// The buffer's length seen through it is the MESSAGE position, not the bytes kept, because that
+/// is what an encoder reads back through its sink (`SceSink::position`) and the two must agree for
+/// the encoder to behave as it does over a whole buffer.
+#[cfg(all(
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend",
+    feature = "storage-profile"
+))]
+pub(crate) struct Window {
+    start: usize,
+    end: usize,
+    /// Message bytes written through the window so far.
+    pos: usize,
+}
+
+#[cfg(all(
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend",
+    feature = "storage-profile"
+))]
+impl Window {
+    /// The window over the bytes from `start` up to `end` of a message, nothing written yet.
+    pub(crate) fn new(start: usize, end: usize) -> Self {
+        Self { start, end, pos: 0 }
+    }
+
+    /// The message length written through the window.
+    pub(crate) fn reached(&self) -> usize {
+        self.pos
+    }
+
+    /// Count `bytes` as written and pass the window's part of them on to `to`.
+    fn pass(&mut self, bytes: &[u8], to: &mut To<'_>) -> Result<(), CodecError> {
+        let from = self.pos;
+        let reach = from
+            .checked_add(bytes.len())
+            .ok_or(CodecError::BufferOverflow)?;
+        let lo = core::cmp::max(from, self.start);
+        let hi = core::cmp::min(reach, self.end);
+        if lo < hi {
+            // `from <= lo < hi <= reach`: the window's part of `bytes`.
+            let part = bytes
+                .get(lo.saturating_sub(from)..hi.saturating_sub(from))
+                .ok_or(CodecError::BufferOverflow)?;
+            to.append(part)?;
+        }
+        self.pos = reach;
+        Ok(())
+    }
+}
 
 /// Whether this build is the LEND-ONLY profile (`tx-lend-only`, fixed-memory
 /// step S4): every frame the session sends is encoded into a slot its link
@@ -460,20 +1020,30 @@ macro_rules! __refuse_session_keeps_keyexprs {
     };
 }
 
-impl<'a> TxSink<'a, EncodeBuf<'a>> {
-    /// Wrap `buf`; the position starts at the buffer's current length.
-    pub fn new(buf: &'a mut EncodeBuf<'a>) -> Self {
-        let start = buf.len();
-        Self { buf, start }
+impl<'a> TxSink<'a> {
+    /// Wrap `buf`, a buffer of the build's closed set ([`SinkBuf`]); the position starts at the
+    /// buffer's current length.
+    pub fn new(buf: impl Into<SinkBuf<'a>>) -> Self {
+        Self::holding(buf.into())
     }
 }
 
-impl<'a, B: TxBuf + ?Sized> TxSink<'a, B> {
+impl<'a, B: TxBuf + ?Sized> TxSink<'a, &'a mut B> {
     /// Wrap a buffer of any type; the position starts at its current length. [`Self::new`] is
-    /// this for the one buffer type the build's encoders are written against.
+    /// this for the buffers the build's encoders are written against.
     pub fn over(buf: &'a mut B) -> Self {
+        Self::holding(buf)
+    }
+}
+
+impl<B: TxBuf> TxSink<'_, B> {
+    fn holding(buf: B) -> Self {
         let start = buf.len();
-        Self { buf, start }
+        Self {
+            buf,
+            start,
+            held: core::marker::PhantomData,
+        }
     }
 
     /// The next `n` bytes of the buffer as a window to fill, or `None` when the buffer hands
@@ -497,7 +1067,7 @@ impl<'a, B: TxBuf + ?Sized> TxSink<'a, B> {
     }
 }
 
-impl<B: TxBuf + ?Sized> SceSink for TxSink<'_, B>
+impl<B: TxBuf> SceSink for TxSink<'_, B>
 where
     CodecError: From<B::Error>,
 {
@@ -990,5 +1560,121 @@ mod tests {
         buf.truncate(1);
         assert_eq!(buf.len(), 1);
         assert!(!buf.is_empty());
+    }
+
+    /// The handle over a slot writes into the slot's storage and moves the slot's length, and a
+    /// write past the end is refused whole. Turned red by a handle that writes a copy of the slot,
+    /// or keeps part of a write that does not fit.
+    #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+    #[test]
+    fn handle_over_a_slot_writes_the_slot() {
+        let mut storage = [0u8; 4];
+        let mut slot = SliceTxBuf::new(&mut storage);
+        {
+            let mut buf = EncodeBuf::from(&mut slot);
+            buf.append(&[1, 2]).unwrap();
+            buf.append_byte(3).unwrap();
+            assert_eq!(buf.len(), 3);
+            assert_eq!(buf.as_slice(), &[1, 2, 3]);
+            assert_eq!(buf.append(&[4, 5]), Err(CodecError::BufferOverflow));
+            assert_eq!(buf.len(), 3, "a refused write keeps nothing");
+            buf.truncate(1);
+            let room = buf.reserve(2).unwrap().expect("a slot hands out a window");
+            room.copy_from_slice(&[7, 8]);
+            assert!(buf.reserve(2).is_err(), "past the end");
+        }
+        assert_eq!(slot.as_slice(), &[1, 7, 8]);
+        let mut storage = [0u8; 3];
+        let mut slot = SliceTxBuf::new(&mut storage);
+        {
+            let mut buf = EncodeBuf::from(&mut slot);
+            buf.append_byte(9).unwrap();
+            let rest = buf.reserve_rest().expect("the rest of a slot");
+            assert_eq!(rest.len(), 2);
+        }
+        assert_eq!(slot.len(), 3);
+    }
+
+    /// A handle handed on writes the buffer it was made over, and the count is a buffer of the
+    /// set as the slot is. Turned red by a handle handed on that writes elsewhere.
+    #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+    #[test]
+    fn handle_handed_on_writes_the_same_buffer() {
+        let mut count = CountTxBuf::default();
+        {
+            let mut buf = EncodeBuf::from(&mut count);
+            buf.append(&[1, 2]).unwrap();
+            {
+                let mut again = EncodeBuf::from(&mut buf);
+                again.append_byte(3).unwrap();
+                assert_eq!(again.len(), 3);
+            }
+            TxSink::new(&mut buf).write_bytes(&[4]).unwrap();
+            assert_eq!(buf.len(), 4);
+            assert!(buf.as_slice().is_empty(), "a count keeps no byte");
+            assert!(matches!(buf.reserve(1), Ok(None)));
+        }
+        assert_eq!(count.len(), 4);
+    }
+
+    /// A vector reached through `over_vec` is written as the vector is, in a build that lends a
+    /// slot and in one that does not. Turned red by `over_vec` that writes a vector of its own.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn handle_over_a_vector_writes_the_vector() {
+        let mut vector = alloc::vec![1u8];
+        let len = over_vec(&mut vector, |buf| {
+            TxBuf::append(buf, &[2, 3]).unwrap();
+            TxBuf::len(buf)
+        });
+        assert_eq!(len, 3);
+        assert_eq!(vector, [1, 2, 3]);
+    }
+
+    /// A window passes on only its range of what is written through it, reports the message
+    /// position, holds and hands out nothing, and is refused over a window. Turned red by a window
+    /// that passes on a byte outside its range, reports the bytes kept, or nests.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        feature = "transport-tx-lend",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn handle_through_a_window_keeps_its_range() {
+        let mut storage = [0u8; 8];
+        let mut slot = SliceTxBuf::new(&mut storage);
+        slot.append(&[0xAA]).unwrap();
+        let mut window = Window::new(2, 5);
+        {
+            let mut buf = EncodeBuf::from(&mut slot);
+            let mut windowed = buf
+                .window(&mut window)
+                .expect("a whole buffer takes a window");
+            windowed.append(&[1, 2, 3]).unwrap();
+            windowed.append_byte(4).unwrap();
+            windowed.append(&[5, 6]).unwrap();
+            assert_eq!(windowed.len(), 6, "the message position");
+            assert!(windowed.as_slice().is_empty());
+            windowed.truncate(0);
+            assert_eq!(windowed.len(), 6, "a window is never rolled back");
+            assert!(matches!(windowed.reserve(1), Ok(None)));
+            assert!(windowed.reserve_rest().is_none());
+            let mut inner = Window::new(0, 1);
+            assert!(
+                windowed.window(&mut inner).is_none(),
+                "no window of a window"
+            );
+        }
+        assert_eq!(window.reached(), 6);
+        assert_eq!(slot.as_slice(), &[0xAA, 3, 4, 5]);
+        // A part that does not fit the buffer is refused.
+        let mut storage = [0u8; 1];
+        let mut slot = SliceTxBuf::new(&mut storage);
+        let mut window = Window::new(0, 4);
+        let mut buf = EncodeBuf::from(&mut slot);
+        let mut windowed = buf
+            .window(&mut window)
+            .expect("a whole buffer takes a window");
+        assert_eq!(windowed.append(&[1, 2]), Err(CodecError::BufferOverflow));
     }
 }

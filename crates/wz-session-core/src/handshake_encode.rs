@@ -134,7 +134,9 @@ pub fn encode_init_with_caps(
     // be as long as upstream's u16 length lets it be. The vector grows to the
     // frame; a handshake is a few of these per session.
     let mut wire = Vec::new();
-    encode_init_into(&mut wire, params, caps, is_ack, extensions, cookie_override)?;
+    crate::tx_buf::over_vec(&mut wire, |buf| {
+        encode_init_into(buf, params, caps, is_ack, extensions, cookie_override)
+    })?;
     Ok(wire)
 }
 
@@ -578,14 +580,16 @@ pub(crate) fn encode_open_chain(
     // No reservation up front, for the reason `encode_init_with_caps` gives: an
     // Open body has no largest frame at all, its cookie length being a `usize`.
     let mut wire = Vec::new();
-    encode_open_into(
-        &mut wire,
-        params,
-        params.initial_sn,
-        is_ack,
-        cookie_override,
-        extensions,
-    )?;
+    crate::tx_buf::over_vec(&mut wire, |buf| {
+        encode_open_into(
+            buf,
+            params,
+            params.initial_sn,
+            is_ack,
+            cookie_override,
+            extensions,
+        )
+    })?;
     Ok(wire)
 }
 
@@ -1200,13 +1204,15 @@ mod tests {
             for params in [&bare, &named] {
                 let wire = super::encode_init(params, is_ack, &seeded, None).expect("encodes");
                 let mut direct = alloc::vec::Vec::new();
-                super::encode_init_patch_into(
-                    &mut direct,
-                    params,
-                    super::InitCaps::of(params),
-                    is_ack,
-                    None,
-                )
+                crate::tx_buf::over_vec(&mut direct, |buf| {
+                    super::encode_init_patch_into(
+                        buf,
+                        params,
+                        super::InitCaps::of(params),
+                        is_ack,
+                        None,
+                    )
+                })
                 .expect("encodes");
                 assert_eq!(
                     direct, wire,
@@ -1488,27 +1494,29 @@ mod tests {
                 let chain = &past[..len];
                 for cookie in [None, Some(&echoed[..])] {
                     let mut whole = alloc::vec::Vec::new();
-                    let whole_written = super::encode_open_into(
-                        &mut whole,
-                        &params,
-                        1234,
-                        is_ack,
-                        cookie,
-                        chain.into(),
-                    );
+                    let whole_written = crate::tx_buf::over_vec(&mut whole, |buf| {
+                        super::encode_open_into(buf, &params, 1234, is_ack, cookie, chain.into())
+                    });
                     let mut split = alloc::vec::Vec::new();
-                    super::encode_open_head_into(
-                        &mut split,
-                        &params,
-                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-                        params.lease_ms,
-                        1234,
-                        is_ack,
-                        cookie,
-                        !chain.is_empty(),
-                    )
+                    crate::tx_buf::over_vec(&mut split, |buf| {
+                        super::encode_open_head_into(
+                            buf,
+                            &params,
+                            #[cfg(all(
+                                feature = "link-settings",
+                                feature = "session-unicast-accept"
+                            ))]
+                            params.lease_ms,
+                            1234,
+                            is_ack,
+                            cookie,
+                            !chain.is_empty(),
+                        )
+                    })
                     .expect("head");
-                    let chain_written = super::encode_held_chain_into(&mut split, chain.into());
+                    let chain_written = crate::tx_buf::over_vec(&mut split, |buf| {
+                        super::encode_held_chain_into(buf, chain.into())
+                    });
                     if cfg!(feature = "session-fixed-storage") && len > super::STAGED_CHAIN_MAX {
                         // Past the bound: both forms refuse the chain itself, as each writes it
                         // through the one presentation (`with_parts`).
@@ -1538,9 +1546,13 @@ mod tests {
         ] {
             let held: alloc::vec::Vec<_> = bound.map(encode_remote_bound_ext).into_iter().collect();
             let mut staged = alloc::vec::Vec::new();
-            super::encode_held_chain_into(&mut staged, held.as_slice().into()).expect("held");
+            crate::tx_buf::over_vec(&mut staged, |buf| {
+                super::encode_held_chain_into(buf, held.as_slice().into())
+            })
+            .expect("held");
             let mut direct = alloc::vec::Vec::new();
-            super::encode_open_bound_into(&mut direct, bound).expect("direct");
+            crate::tx_buf::over_vec(&mut direct, |buf| super::encode_open_bound_into(buf, bound))
+                .expect("direct");
             assert_eq!(
                 direct, staged,
                 "bound {bound:?}: the held chain of its one entry"

@@ -762,7 +762,7 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     feature = "transport-tx-lend",
     wz_data_send
 ))]
-struct MessageDigest {
+pub(crate) struct MessageDigest {
     /// Bytes digested so far: the message position the encoder reads back.
     len: usize,
     digest: u64,
@@ -2105,11 +2105,11 @@ impl PlaceState {
         write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
     ) -> Result<(T, usize), CodecError> {
         let room = self.batch_from(io, at).ok_or(CodecError::BufferOverflow)?;
-        // Where the encoders write through `dyn TxBuf`, straight into the batch.
+        // Where the encoders write through the closed handle, straight into the batch.
         #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
         {
             let mut buf = crate::tx_buf::SliceTxBuf::new(room);
-            let answer = write(&mut buf)?;
+            let answer = write(&mut EncodeBuf::from(&mut buf))?;
             Ok((answer, crate::tx_buf::TxBuf::len(&buf)))
         }
         // Where they write the heap's vector, which refuses no write: written there and copied
@@ -3276,13 +3276,15 @@ mod tests {
         socket.room.set(8);
         assert!(!place.offer_held(&socket));
         let mut stop = Vec::new();
-        write_fragment(
-            &mut stop,
-            &FragmentSpan::stop(crate::sn::from_wire(1)),
-            FragmentBody::Bytes(&[]),
-            true,
-            None,
-        )
+        crate::tx_buf::over_vec(&mut stop, |buf| {
+            write_fragment(
+                buf,
+                &FragmentSpan::stop(crate::sn::from_wire(1)),
+                FragmentBody::Bytes(&[]),
+                true,
+                None,
+            )
+        })
         .expect("the stop fragment encodes");
         let seen = socket.seen();
         assert_eq!(seen.len(), 2);
@@ -3330,13 +3332,15 @@ mod tests {
             "a blocking message's chain cut once some of it left is its expiry"
         );
         let mut stop = Vec::new();
-        write_fragment(
-            &mut stop,
-            &FragmentSpan::stop(crate::sn::from_wire(1)),
-            FragmentBody::Bytes(&[]),
-            true,
-            None,
-        )
+        crate::tx_buf::over_vec(&mut stop, |buf| {
+            write_fragment(
+                buf,
+                &FragmentSpan::stop(crate::sn::from_wire(1)),
+                FragmentBody::Bytes(&[]),
+                true,
+                None,
+            )
+        })
         .expect("the stop fragment encodes");
         let seen = socket.seen();
         assert_eq!(seen.len(), 2, "the first fragment, then the stop");
@@ -3578,13 +3582,15 @@ mod tests {
             Ok(PushOutcome::ChainExpired)
         );
         let mut stop = Vec::new();
-        write_fragment(
-            &mut stop,
-            &FragmentSpan::stop(crate::sn::from_wire(1)),
-            FragmentBody::Bytes(&[]),
-            true,
-            None,
-        )
+        crate::tx_buf::over_vec(&mut stop, |buf| {
+            write_fragment(
+                buf,
+                &FragmentSpan::stop(crate::sn::from_wire(1)),
+                FragmentBody::Bytes(&[]),
+                true,
+                None,
+            )
+        })
         .expect("the stop fragment encodes");
         let seen = socket.seen();
         assert_eq!(seen.len(), 2, "the first fragment, then the stop");
