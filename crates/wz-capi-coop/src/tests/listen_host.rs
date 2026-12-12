@@ -2004,7 +2004,7 @@ fn two_faces_are_processed_in_parallel() {
             released: &released,
             ended: &ended,
             reads: 2,
-            session: &*listener,
+            session: &listener,
         };
         let peers = [0xc1, 0xc2].map(|id| {
             Stepped::new(open_with(CoopConfig {
