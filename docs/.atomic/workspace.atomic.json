@@ -13087,6 +13087,21 @@
       "carry_forward_bullets": [
         "Zpu advanced pubsub retransmission: a one-program selector, then a three-commit bisect."
       ]
+    },
+    "Round 5460": {
+      "decision_summary": "End a joined face whole when its peer closes the session on either link, as upstream deletes the whole transport.",
+      "changes_bullets": [
+        "fix(capi-coop): End a joined face whole on its peer's session Close."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd +0, pdef +0, api +0; multilink and sim tests 43 and 25 passed; clippy wz-capi-coop three forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owner-thread wake test and lock re-entry fail-fast next on the same branch."
+      ]
     }
   },
   "inventory_entries": {
