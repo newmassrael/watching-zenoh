@@ -1,6 +1,7 @@
 image ubuntu22
 clang
 cmake
+gdb
 libclang-dev
 perl
 pkg-config

@@ -481,12 +481,15 @@ run = "bash scripts/run-ci.sh"
 #
 # WHAT A MEASUREMENT LEAVES comes back with it (`artifacts`, bx RFC 0008 4.7): each mode of pico-compare.sh copies
 # its run's directory, its tables and callgrind files too, to target/pico-compare/last/<mode>/<host>/ as it ends
-# (`bench_keep_last`), the one place a command can name before its run, and the command names it. The run directory
+# (`bench_keep_last`), the one place a command can name before its run, and the command names it. The trace a run
+# lays its arms out by (perf_matrix.py lay-out, under target/pico-compare/perf/trace-<time>/) comes back too, its
+# probes' outputs and callgrind profiles, so a traced cell's ping and pong are read from the job that ran them. The run directory
 # on the machine that ran it is the slot's, which the next run takes; scripts/lib/perf_landings.py keeps what came
 # back by tree.
 [commands.pico-perf]
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
-artifacts = ["target/pico-compare/last/perf"]
+artifacts = ["target/pico-compare/last/perf", "target/pico-compare/perf/trace-*/run/**",
+             "target/pico-compare/perf/trace-*/profiles/**"]
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -561,7 +564,8 @@ local = "never"
 
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
-artifacts = ["target/pico-compare/last/perf"]
+artifacts = ["target/pico-compare/last/perf", "target/pico-compare/perf/trace-*/run/**",
+             "target/pico-compare/perf/trace-*/profiles/**"]
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -1424,6 +1428,8 @@ paths  = [
     "crates/wz-session-core/src/feature_bits_generated.rs",
     "crates/wz-session-core/src/limits_generated.rs",
     "crates/wz-session-core/src/policy_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/none_generated.rs",
     "deploy/Kconfig",
     "deploy/Kconfig.axes",
     "deploy/Kconfig.capabilities",

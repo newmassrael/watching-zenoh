@@ -215,6 +215,14 @@ Usage:
                                of the very library it measured, largest first, then each generic
                                body linked more than once: two trees' listings of one case,
                                built on one machine, diff into what moved its text
+    capability_cost_gate.py --frames ID PREFIX...
+                               build one size case as --symbols does and print the frame each
+                               function whose demangled name begins with a PREFIX lowers sp by
+                               in its prologue, as the stack gate reads one
+                               (stack_frame_gate.prologue_frames), one line a function: two
+                               trees' listings of one case, built on one machine, diff into
+                               what moved a frame. A prefix no function begins fails; an
+                               x86_64 or aarch64 host only
     capability_cost_gate.py --parts        the lane's parts, one a line, for the fleet's planner
     capability_cost_gate.py --selftest     grade the grader on synthetic input
 """
@@ -239,7 +247,7 @@ import tarfile
 import tempfile
 import time
 import types
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -252,6 +260,7 @@ import capi_library_build  # noqa: E402  (how a C library's build names its targ
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
+import stack_frame_gate  # noqa: E402  (the one reader of a function's prologue frame)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
     DEBT_PLACEHOLDER, HOST_CEILING, HOST_CEILING_SCHEMA, RATIO_TOLERANCE, TARGET_BUDGET, TARGET_RATCHET,
     TARGET_WIN, ceil_ratio, ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
@@ -3978,11 +3987,10 @@ def symbol_lines(text: int, bodies: list[Body]) -> list[str]:
     return lines
 
 
-def cmd_symbols(case_id: str) -> int:
-    """Build the size case `case_id` as `--measure` does (`build`, under its ABI's limits) and
-    print the code bodies of the library it measured (`symbol_lines`): the one build the
-    figure is read from, so its listing holds what the figure counts and nothing of another
-    build. No reference is built and nothing is graded."""
+def built_case(case_id: str) -> tuple[Measured, pathlib.Path] | int:
+    """Build the size case `case_id` as `--measure` does (`build`, under its ABI's limits): what
+    it measured and the library it measured, or the exit status of a case or a host that cannot
+    be built, its reason printed. No reference is built and nothing is graded."""
     case = next((case for case in CASES if case.id == case_id), None)
     if case is None:
         print(f"  capability-cost: no size case: {case_id}", file=sys.stderr)
@@ -4006,12 +4014,104 @@ def cmd_symbols(case_id: str) -> int:
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
     got = build(case, env, prefixes, limits)
-    lib = SHIPPED_TARGET / case.id / pathlib.PurePath(case.lib).name
+    return got, SHIPPED_TARGET / case.id / pathlib.PurePath(case.lib).name
+
+
+def cmd_symbols(case_id: str) -> int:
+    """Build the size case `case_id` (`built_case`) and print the code bodies of the library it
+    measured (`symbol_lines`): the one build the figure is read from, so its listing holds what
+    the figure counts and nothing of another build."""
+    built = built_case(case_id)
+    if isinstance(built, int):
+        return built
+    got, lib = built
     listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
                              capture_output=True, text=True, check=True).stdout
     for line in symbol_lines(got.text, code_bodies(listing)):
         print(line)
     return 0
+
+
+#: The hosts whose prologues `stack_frame_gate.prologue_frames` reads, by the first word of the
+#: target triple.
+FRAME_HOSTS = ("x86_64", "aarch64")
+
+
+def named_bodies(lines: Iterable[str], prefixes: list[str]) -> dict[str, list[Body]]:
+    """The code bodies of an `nm -S -C --defined-only` listing, its lines read as they come,
+    whose demangled name begins with each of `prefixes`: by prefix, each list by name. A body
+    two prefixes begin is under both."""
+    kept: list[str] = []
+    for line in lines:
+        parts = line.rstrip("\n").split(" ", 3)
+        if len(parts) == 4 and parts[3].startswith(tuple(prefixes)):
+            kept.append(" ".join(parts))
+    bodies = code_bodies("\n".join(kept))
+    return {prefix: sorted((body for body in bodies if body.name.startswith(prefix)),
+                           key=lambda body: (body.name, body.address))
+            for prefix in prefixes}
+
+
+def dump_frame(dump: str) -> int | None:
+    """The frame of the function an `objdump -d -C` of its address range prints, read as the
+    stack gate reads a prologue; None where the dump holds no function."""
+    read = stack_frame_gate.prologue_frames(dump)
+    return read[0][0] if read else None
+
+
+def frame_lines(prefixes: list[str], named: Mapping[str, list[Body]],
+                frame_of: Callable[[Body], int | None]) -> tuple[list[str], list[str]]:
+    """What `--frames` prints, a prefix at a time in the order given: each body the prefix begins
+    as `frame <bytes> <name>`, so two listings diff line by line; and the findings, a prefix no
+    body begins and a body whose range holds no function."""
+    lines: list[str] = []
+    findings: list[str] = []
+    for prefix in prefixes:
+        bodies = named.get(prefix, [])
+        if not bodies:
+            findings.append(f"no function's name begins with {prefix!r}")
+        for body in bodies:
+            frame = frame_of(body)
+            if frame is None:
+                findings.append(f"objdump printed no function at {body.address:#x} ({body.name})")
+            else:
+                lines.append(f"frame {frame} {body.name}")
+    return lines, findings
+
+
+def body_dump(lib: pathlib.Path, body: Body) -> str:
+    """`objdump -d -C` of one body's address range of `lib`, the form the stack gate reads."""
+    return subprocess.run(["objdump", "-d", "-C", f"--start-address={body.address:#x}",
+                           f"--stop-address={body.address + body.size:#x}", str(lib)],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def cmd_frames(case_id: str, prefixes: list[str]) -> int:
+    """Build the size case `case_id` (`built_case`) and print the prologue frame of each function
+    of the library it measured whose demangled name begins with one of `prefixes`
+    (`frame_lines`). The library is read a body at a time, its symbols as `nm` streams them, so
+    the run holds the dump of one function and never the library's."""
+    host = host_triple().split("-", 1)[0]
+    if host not in FRAME_HOSTS:
+        print(f"  capability-cost: --frames reads the prologues of {' and '.join(FRAME_HOSTS)}, "
+              f"and this host is {host}", file=sys.stderr)
+        return 2
+    built = built_case(case_id)
+    if isinstance(built, int):
+        return built
+    _, lib = built
+    with subprocess.Popen(["nm", "-S", "-C", "--defined-only", str(lib)],
+                          stdout=subprocess.PIPE, text=True) as nm:
+        named = named_bodies(nm.stdout or (), prefixes)
+    if nm.returncode != 0:
+        print(f"  capability-cost: nm {lib} exited {nm.returncode}", file=sys.stderr)
+        return 2
+    lines, findings = frame_lines(prefixes, named, lambda body: dump_frame(body_dump(lib, body)))
+    for line in lines:
+        print(line)
+    for finding in findings:
+        print(f"  capability-cost FAIL: {case_id}: {finding}", file=sys.stderr)
+    return 1 if findings else 0
 
 
 def cmd_selftest() -> int:
@@ -5343,6 +5443,34 @@ def cmd_selftest() -> int:
                "body 16 core::ptr::drop_glue::<a::C>",
                "dup 48 x3 core::ptr::drop_glue",
            ])
+    frame_listing = [
+        "0000000000002000 0000000000000040 T wz::a::open_on_coop",
+        "0000000000002100 0000000000000020 t wz::a::open_on_coop::<u8>",
+        "0000000000002200 0000000000000010 t wz::b::other",
+        "0000000000002300 0000000000000008 R wz::a::open_on_table",
+    ]
+    named = named_bodies(frame_listing, ["wz::a::open", "wz::b::"])
+    expect("--frames takes the code bodies each prefix begins, by name, and no data",
+           [body.name for body in named["wz::a::open"]]
+           == ["wz::a::open_on_coop", "wz::a::open_on_coop::<u8>"]
+           and [body.name for body in named["wz::b::"]] == ["wz::b::other"])
+    read_frames = {0x2000: 14584, 0x2100: 0, 0x2200: None}
+    lines, findings = frame_lines(["wz::a::open", "wz::c::"], named,
+                                  lambda body: read_frames[body.address])
+    expect("--frames prints a line a function, its frame then its name, and a prefix no "
+           "function begins is a finding",
+           lines == ["frame 14584 wz::a::open_on_coop", "frame 0 wz::a::open_on_coop::<u8>"]
+           and findings == ["no function's name begins with 'wz::c::'"])
+    lines, findings = frame_lines(["wz::b::"], named, lambda body: read_frames[body.address])
+    expect("a body objdump prints no function for is a finding, not a frame of 0",
+           lines == [] and len(findings) == 1 and "0x2200" in findings[0])
+    x86_dump = ("000000000013e230 <wz_capi_pico::session::open_on_coop>:\n"
+                "  13e230:\t55                   \tpush   %rbp\n"
+                "  13e231:\t48 81 ec 00 10 00 00 \tsub    $0x1000,%rsp\n"
+                "  13e238:\t48 c7 04 24 00 00 00 \tmovq   $0x0,(%rsp)\n"
+                "  13e240:\t48 81 ec c8 08 00 00 \tsub    $0x8c8,%rsp\n")
+    expect("a body's dump is read by the stack gate's reader: a push, a probed page and the rest",
+           dump_frame(x86_dump) == 8 + 0x1000 + 0x8C8 and dump_frame("\n") is None)
     green = {"duplicate_instantiation_bytes": 0x30,
              "bodies": [{"helper": "<wz::lock::CoreLock>::lock", "count": 1, "why": "w"}]}
     expect("a helper in the one body its row states, at the committed figure, keeps a case green",
@@ -5399,9 +5527,11 @@ def cmd_selftest() -> int:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[1] not in ("--check", "--measure", "--selftest", "--parts",
-                                        "--one-body", "--symbols") or (
+                                        "--one-body", "--symbols", "--frames") or (
         argv[1] in ("--selftest", "--parts") and len(argv) != 2
-    ) or (argv[1] == "--symbols" and len(argv) != 3):
+    ) or (argv[1] == "--symbols" and len(argv) != 3) or (
+        argv[1] == "--frames" and (len(argv) < 4 or "" in argv[3:])
+    ):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[1] == "--selftest":
@@ -5413,6 +5543,8 @@ def main(argv: list[str]) -> int:
         return cmd_one_body(argv[2:])
     if argv[1] == "--symbols":
         return cmd_symbols(argv[2])
+    if argv[1] == "--frames":
+        return cmd_frames(argv[2], argv[3:])
     asked = check_args(argv)
     if isinstance(asked, int):
         return asked

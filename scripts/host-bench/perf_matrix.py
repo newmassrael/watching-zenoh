@@ -1474,6 +1474,18 @@ def traced_record(record: dict) -> bool:
     return bool(record.get("text_trace") or record.get("fault_trace") or record.get("heap_count"))
 
 
+def traced_unfinished(cells: list[dict], pings: int) -> list[str]:
+    """The round-trip cells of a run under --trace-text whose ping did not make its round trips: none came back, or
+    more than a tenth of `pings` were given up at their timeout, where perf_probe.c's ping gives up the rest. Such a
+    trace counts the ping's spin and not the round trips' code, so the list a library is laid out by is not made of
+    it. Each named by its repetition, arm, transport, batching and size."""
+    return [f"r{cell['rep']} {cell['arm']} {cell['transport']} batching={'on' if cell['batching'] else 'off'} "
+            f"{cell['size']} B"
+            for cell in cells
+            if cell["workload"] == "rtt" and cell["status"] != "not-applicable"
+            and (cell["status"] == "lost" or cell["figures"].get("lost", 0) > pings // 10)]
+
+
 def searches_no_drop(arm: str, traced: bool) -> bool:
     """Whether a reference's saturating run that lost puts is searched down to its no-drop rate. The search
     is a figure (RFC 2544 throughput); a traced run has no figure to give, and its saturating run already
@@ -2123,6 +2135,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"perf-matrix: {sum(c['status'] == 'measured' for c in cells)} measured, "
           f"{sum(c['status'] == 'lost' for c in cells)} lost, "
           f"{sum(c['status'] == 'not-applicable' for c in cells)} not applicable; {run}/perf.json", flush=True)
+    unfinished = traced_unfinished(cells, args.pings) if args.trace_text else []
+    if unfinished:
+        print(f"perf-matrix: NOT-MEASURED, the traced round trips of {', '.join(unfinished)} were given up at their "
+              "timeout: the trace counted the ping's wait, not the round trips' code", flush=True)
+        return 2
     return 0
 
 
@@ -2415,11 +2432,16 @@ def laid_list(out: pathlib.Path, arm: str) -> pathlib.Path:
     return out / f"run-text-{arm}.ld"
 
 
+#: The tracer a list's trace ran its probes under, a word of the list's key: a trace under another tracer, or under
+#: the same one scheduling the probes' threads otherwise, runs other code as many times as it runs the run's.
+TRACE_TOOL_WORD = f"tool={' '.join(TEXT_TRACE_TOOL)}"
+
+
 def trace_words(arm: str, probe: bytes) -> list[str]:
     """What a trace of arm `arm` runs besides its library, as the words of its list's key (`run_text.plan_key`): the
-    transports of its cells, the traced run's arguments and the probe's source `probe`."""
+    transports of its cells, the traced run's arguments, the tracer and the probe's source `probe`."""
     return [f"transports={','.join(LAID_ARMS[arm])}", *(f"{flag}={value}" for flag, value in TRACE_RUN),
-            f"probe={hashlib.sha256(probe).hexdigest()}"]
+            TRACE_TOOL_WORD, f"probe={hashlib.sha256(probe).hexdigest()}"]
 
 
 def arm_traces(profiles: list[pathlib.Path], transports: tuple[str, ...]) -> list[pathlib.Path]:
@@ -2514,9 +2536,10 @@ EXTERNAL_LAID_TRANSPORTS = ("tcp", "udp", "multicast")
 def external_trace_words(record: dict, probe: bytes) -> list[str]:
     """What a trace of arm X runs besides its library, as the words of its list's key (`run_text.plan_key`): its
     transports, the traced run's arguments, the probe's source `probe` and the config.h the probe was compiled against
-    (the external record's `config_h_sha256`), which decides which of the library's doors the probe calls."""
+    (the external record's `config_h_sha256`), which decides which of the library's doors the probe calls, and the
+    tracer (`TRACE_TOOL_WORD`)."""
     return [f"transports={','.join(EXTERNAL_LAID_TRANSPORTS)}", *(f"{flag}={value}" for flag, value in TRACE_RUN),
-            f"probe={hashlib.sha256(probe).hexdigest()}", f"config_h={record['config_h_sha256']}"]
+            TRACE_TOOL_WORD, f"probe={hashlib.sha256(probe).hexdigest()}", f"config_h={record['config_h_sha256']}"]
 
 
 def cmd_lay_out_external(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
@@ -4710,6 +4733,18 @@ def cmd_selftest() -> int:
            and traced_record({"heap_count": True})
            and not traced_record({})
            and not traced_record({"text_trace": False, "fault_trace": False, "heap_count": False}))
+
+    def traced_cell(workload: str, status: str, lost: int | None, arm: str = "W") -> dict:
+        figures = {} if lost is None else {"lost": lost}
+        return {"rep": 1, "arm": arm, "transport": "udp", "batching": True, "workload": workload, "size": 8,
+                "status": status, "figures": figures}
+
+    expect("a traced round trip cell whose ping gave up its round trips, or brought none back, is named; one that "
+           "lost no more than a tenth of its pings, a throughput cell and a cell not applicable are not",
+           traced_unfinished([traced_cell("rtt", "measured", 51), traced_cell("rtt", "lost", None, "X"),
+                              traced_cell("rtt", "measured", 50), traced_cell("rtt", "measured", 0),
+                              traced_cell("thr", "lost", None), traced_cell("rtt", "not-applicable", None)], 500)
+           == ["r1 W udp batching=on 8 B", "r1 X udp batching=on 8 B"])
     shimmed = argparse.Namespace(heap_shim="/b/heap_peak.so", heap_sites=False)
     expect("a probe of a run with the heap shim preloads it and counts beside its output, and one without adds "
            "nothing",
@@ -5056,6 +5091,7 @@ def cmd_selftest() -> int:
            len({tuple(trace_words(arm, b"probe")) for arm in LAID_ARMS}) == len(LAID_ARMS)
            and trace_words("W", b"probe") != trace_words("W", b"probe, changed")
            and trace_words("W", b"probe") == trace_words("W", b"probe")
+           and TRACE_TOOL_WORD in trace_words("W", b"probe")
            and all(binary_name("W", transport, {}) == f"perf_probe_{arm}" for arm in LAID_ARMS
                    for transport in LAID_ARMS[arm]))
     profiles = [pathlib.Path(name) for name in ("r1-W-tcp-b-rtt-8.ping.11", "r1-W-udp-n-thr-64.pub.12",

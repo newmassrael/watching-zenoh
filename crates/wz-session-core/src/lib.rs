@@ -301,6 +301,10 @@ pub mod counter;
 // and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
 pub mod byte_run;
 
+// A borrowed callback as two words, with no vtable (`thin_fn_mut!`). Unconditional: it allocates
+// nothing and declares no type until a crate names a signature.
+pub mod thin_call;
+
 // The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
 // caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
 pub mod cache_chunk;
@@ -629,6 +633,12 @@ pub mod peer_target;
 // clean; under `link-report`, which upstream has no counterpart of.
 #[cfg(feature = "link-report")]
 pub mod link_report;
+
+// A gate on each link an entity's live traffic crosses, closed until the history that link owes
+// the entity is in. no_std + no_alloc clean; under `link-history-gate`, which upstream has no
+// counterpart of.
+#[cfg(feature = "link-history-gate")]
+pub mod link_gate;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc

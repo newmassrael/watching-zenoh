@@ -98,8 +98,12 @@ def text_symbols(listing: str) -> list[tuple[int, int, str]]:
 
 #: What a run with --trace-text starts each probe under: callgrind counts every function a process executes, a
 #: path run once (the open, the handshake) as surely as the loop, where a sampling profile misses what runs
-#: rarely; the names stay mangled, as the library's sections are named.
-TEXT_TRACE_TOOL = ("valgrind", "-q", "--tool=callgrind", "--demangle=no")
+#: rarely; the names stay mangled, as the library's sections are named. Valgrind runs one thread at a time, under a
+#: lock of its own; its default lock goes back to whichever thread takes it first, in practice the one that just let
+#: it go, so a ping that spins on its answer kept it while the read task that held the answer waited past every round
+#: trip's timeout, and the trace ran the round trips' code once in a second. Its fair lock hands it to the threads in
+#: the order they asked for it, so a thread that waits for it runs at the spinner's next system call.
+TEXT_TRACE_TOOL = ("valgrind", "-q", "--tool=callgrind", "--fair-sched=yes", "--demangle=no")
 #: The window a read fault on a file mapping maps around it from the page cache (the kernel's
 #: `fault_around_bytes`, 65536 unless an administrator changed it): the unit in which a library's text becomes
 #: resident.
@@ -933,6 +937,9 @@ def selftest() -> int:
         no_library = make_listed(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [], lambda library: "")
     expect("run-text refuses a library it cannot read, and writes no script",
            no_library == 2 and RUN_TEXT_SCRIPT.read_text(encoding="utf-8") == committed)
+    expect("a traced probe's threads take valgrind's lock in the order they asked for it, so a spinning ping "
+           "cannot keep it from the read task that holds its answer",
+           "--fair-sched=yes" in TEXT_TRACE_TOOL)
     expect("a traced probe runs under callgrind, its profile named by its cell, its role and its pid",
            traced_command(["/b/perf_probe_W", "sub", "-l", "x"], pathlib.Path("/t/r1.sub"))
            == [*TEXT_TRACE_TOOL, "--callgrind-out-file=/t/r1.sub.%p", "/b/perf_probe_W", "sub", "-l", "x"])

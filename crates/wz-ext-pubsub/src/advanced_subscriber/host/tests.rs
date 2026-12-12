@@ -107,6 +107,9 @@ struct GetRecord {
     stated: String,
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
+    /// The node the get was addressed to and where it was asked.
+    #[cfg(feature = "link-history-gate")]
+    addressed: (Option<SessionZid>, Locality),
     legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
     callback: Weak<ReplyCallback>,
@@ -169,6 +172,14 @@ pub(crate) struct Script {
     /// How many events were recorded each time the engine's let-goes were joined
     /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
     let_gos_joined: Mutex<Vec<usize>>,
+    /// Whether the engine tells its faces, and the watch it was handed.
+    #[cfg(feature = "link-history-gate")]
+    tells_faces: AtomicBool,
+    #[cfg(feature = "link-history-gate")]
+    faces: Mutex<Option<wz_session_core::face::FaceEventSink>>,
+    /// The peers the session holds, which [`SessionApi::next_peer`] lists.
+    #[cfg(feature = "link-history-gate")]
+    peers: Mutex<Vec<SessionZid>>,
 }
 
 /// A responder that records whom each reply written into it named.
@@ -786,6 +797,8 @@ impl wz_capi_port::SessionApi for Script {
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             destination: query.allowed_destination,
+            #[cfg(feature = "link-history-gate")]
+            addressed: (query.target_peer, query.allowed_destination),
             legs,
             owner,
             callback: kept,
@@ -909,8 +922,34 @@ impl wz_capi_port::SessionApi for Script {
         self.now.load(Ordering::SeqCst)
     }
 
+    #[cfg(not(feature = "link-history-gate"))]
     fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
         None
+    }
+
+    #[cfg(feature = "link-history-gate")]
+    fn next_peer(&self, from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
+        let at = usize::try_from(from).ok()?;
+        let zid = *self.peers.lock().unwrap().get(at)?;
+        Some((from, wz_capi_port::PeerIdentity { zid, whatami: 1 }))
+    }
+
+    #[cfg(feature = "link-history-gate")]
+    fn watch_faces(&self, sink: wz_session_core::face::FaceEventSink) -> Result<u64, Refusal> {
+        if !self.tells_faces.load(Ordering::SeqCst) {
+            return Err(Refusal::NotBuilt);
+        }
+        self.event("watch faces");
+        *self.faces.lock().unwrap() = Some(sink);
+        Ok(self.take_id())
+    }
+
+    #[cfg(feature = "link-history-gate")]
+    fn unwatch_faces(&self, _id: u64) -> bool {
+        self.event("unwatch faces");
+        // Let go of out of the table's lock, as an engine lets a watcher go.
+        let sink = self.faces.lock().unwrap().take();
+        sink.is_some()
     }
 
     fn face_link_at(
@@ -5063,4 +5102,249 @@ fn a_source_row_zeroed_runs_no_job_and_hands_back_the_one_it_ran() {
     assert_eq!(row.tag.load(Ordering::Relaxed), 8);
     assert_eq!(row.take(), Some(5));
     assert_eq!(row.take(), None, "a taken row runs none");
+}
+
+/// The gate of each link a subscriber's live samples come over: a link that comes up asks the
+/// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
+/// holds a new source's samples while a history get is out and hands them on after it.
+#[cfg(feature = "link-history-gate")]
+mod link_gates {
+    use super::*;
+    use wz_session_core::face::{FaceEventKind, FaceLinks, FaceSnapshot};
+
+    /// The node whose identity is the one byte `byte`.
+    fn node(byte: u8) -> SessionZid {
+        SessionZid::new(&[byte]).unwrap()
+    }
+
+    impl Script {
+        /// Tell the watch of the faces that the face of `node` came up or went, a group's member's
+        /// where `multicast`.
+        fn face(&self, kind: FaceEventKind, node: SessionZid, multicast: bool) {
+            let face = FaceSnapshot {
+                zid: node.to_padded(),
+                whatami: 1,
+                is_qos: false,
+                is_multicast: multicast,
+                is_shm: false,
+                links: FaceLinks::new(),
+                closed_whole: false,
+            };
+            let sink = self.faces.lock().unwrap().clone();
+            sink.expect("the faces are watched").tell(kind, &face);
+        }
+
+        /// What get `get` was addressed to, zero-padded as `peer_target::names_node` compares a
+        /// target with a link's node, and where it was asked.
+        fn addressed(&self, get: usize) -> (Option<[u8; 16]>, Locality) {
+            let (target, locality) = self.gets.lock().unwrap()[get].addressed;
+            (target.map(|zid| zid.to_padded()), locality)
+        }
+    }
+
+    /// Hand `sample` to `live` as one that came over the link of `node`.
+    fn over(live: &mut SampleFn, sample: &Sample, node: SessionZid) {
+        let mut record = sample.record();
+        record.link_peer = Some(node);
+        live(&record);
+    }
+
+    /// A subscriber of the history that gates its links, on an engine that tells its faces, with
+    /// the startup get ended so nothing is held for it.
+    fn gating(script: &Arc<Script>) -> Recorded {
+        script.tells_faces.store(true, Ordering::SeqCst);
+        let options = AdvancedSubscriberOptions::new()
+            .with_history(HistoryConfig::new())
+            .with_link_history();
+        let recorded = recording(script, options);
+        assert_eq!(script.get_count(), 1, "the startup get alone");
+        assert_eq!(
+            script.addressed(0).0,
+            None,
+            "the startup get asks every node"
+        );
+        script.end_leg(0, 0);
+        recorded
+    }
+
+    /// Turned red by a gate that holds rather than drops (`Admission::Closed => true` in
+    /// `links::stops` handed on) or by a link's get asked of every node (`links::addressed`
+    /// not applied in `ask`).
+    #[test]
+    fn a_link_that_comes_up_drops_its_live_samples_until_its_nodes_history_is_in() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = gating(&script);
+        assert!(script.events().contains(&"watch faces".to_owned()));
+
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        assert_eq!(script.get_count(), 2, "the link's history get");
+        assert_eq!(script.gets.lock().unwrap()[1].keyexpr, "demo/data/@adv/**");
+        assert_eq!(
+            script.addressed(1),
+            (Some(node(0x0B).to_padded()), Locality::Remote)
+        );
+
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "dropped while the history is out"
+        );
+        live(&Sample::new_put("demo/data", vec![99]).record());
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [99],
+            "a sample no link names passes"
+        );
+
+        script.reply(1, 0, &reply(4, 14));
+        assert_eq!(*delivered.lock().unwrap(), [99, 14]);
+        script.end_leg(1, 0);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [99, 14],
+            "the dropped sample is not handed on as the history ends, as a held one would be"
+        );
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
+        assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+    }
+
+    /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered
+    /// `false` in `links::stops`).
+    #[test]
+    fn a_sample_of_a_link_met_before_its_face_closes_its_gate_and_is_dropped() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0C));
+        assert!(delivered.lock().unwrap().is_empty());
+        assert_eq!(script.addressed(1).0, Some(node(0x0C).to_padded()));
+        script.face(FaceEventKind::Up, node(0x0C), false);
+        assert_eq!(
+            script.get_count(),
+            2,
+            "a gate already closed asks no second get"
+        );
+        script.end_leg(1, 0);
+        over(&mut live, &sample(6, 16), node(0x0C));
+        assert_eq!(*delivered.lock().unwrap(), [16]);
+    }
+
+    /// Turned red by the links read at the declaration left unknown (`links::meet_links` not
+    /// called).
+    #[test]
+    fn the_links_that_stand_at_the_declaration_are_not_gated() {
+        let script = Script::new(1);
+        script.peers.lock().unwrap().push(node(0x0B));
+        let (_subscriber, delivered, _misses) = gating(&script);
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [15]);
+        assert_eq!(script.get_count(), 1, "the startup get asked their history");
+    }
+
+    /// Turned red by a gate a face's going leaves standing (`forget` not called on
+    /// `FaceEventKind::Down`) or by a ticket that opens a later closing.
+    #[test]
+    fn the_end_of_a_gone_links_get_opens_no_gate_of_the_link_after_it() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        assert_eq!(
+            script.get_count(),
+            3,
+            "each link that comes up asks its history"
+        );
+        script.end_leg(1, 0);
+        let mut live = script.callback(0);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "the later link's gate stays closed"
+        );
+        script.end_leg(2, 0);
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [16]);
+    }
+
+    /// Turned red by a gate with no deadline (`until` of `links::close` past the get's timeout).
+    #[test]
+    fn a_gate_opens_at_its_gets_timeout() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        let mut live = script.callback(0);
+        script.now.store(9_999, Ordering::SeqCst);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert!(delivered.lock().unwrap().is_empty());
+        script.now.store(10_000, Ordering::SeqCst);
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            [16],
+            "the default timeout is ten seconds"
+        );
+    }
+
+    /// Turned red by a group's member gated (`face.is_multicast` not read in
+    /// `links::tell_face`).
+    #[test]
+    fn a_groups_member_closes_no_gate() {
+        let script = Script::new(1);
+        let (_subscriber, _delivered, _misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0D), true);
+        assert_eq!(script.get_count(), 1);
+    }
+
+    /// Turned red by the watch stopped after the subscription, or not at all (`face_watch` not
+    /// taken first in `Rows::retract`).
+    #[test]
+    fn the_teardown_stops_the_watch_of_the_faces_first() {
+        let script = Script::new(1);
+        let (subscriber, _delivered, _misses) = gating(&script);
+        drop(subscriber);
+        let events = script.events();
+        let unwatched = events.iter().position(|e| e == "unwatch faces");
+        let retracted = events.iter().position(|e| e == "retract demo/data");
+        assert!(unwatched.is_some() && unwatched < retracted, "{events:?}");
+        assert!(script.faces.lock().unwrap().is_none());
+    }
+
+    /// The declaration with no history refused before anything is declared, and one on an
+    /// engine that tells no faces refused with what stood retracted. Turned red by either check
+    /// dropped (`admitted`, `links::watch`'s refusal not answered).
+    #[test]
+    fn a_link_gate_is_refused_without_the_history_and_on_an_engine_that_tells_no_faces() {
+        let script = Script::new(1);
+        script.tells_faces.store(true, Ordering::SeqCst);
+        let refused = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new().with_link_history(),
+            |_: Delivery<'_>| {},
+            |_| {},
+        );
+        assert!(matches!(refused, Err(HostError::LinkGateWithoutHistory)));
+        assert!(script.events().is_empty(), "nothing was declared");
+
+        let script = Script::new(1);
+        let refused = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new()
+                .with_history(HistoryConfig::new())
+                .with_link_history(),
+            |_: Delivery<'_>| {},
+            |_| {},
+        );
+        assert!(matches!(refused, Err(HostError::Refused(_))));
+        assert!(
+            script.events().contains(&"retract demo/data".to_owned()),
+            "the subscription that stood was retracted: {:?}",
+            script.events()
+        );
+    }
 }
