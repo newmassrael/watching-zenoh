@@ -921,13 +921,13 @@ mod tests {
         };
         let mut cfg = config(false);
         assert_eq!(stated(&mut cfg, &node, &paced), Z_OK);
-        let held = LinkSettings {
+        let read = LinkSettings {
             lease_ms: Some(1_500),
             keep_alive: Some(3),
             batch_size: Some(512),
             ..LinkSettings::default()
         };
-        assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(held));
+        assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(read));
         assert_eq!(cfg.link_settings.node(&[0xa1]), None, "another node");
         assert_eq!(held(&cfg, DIAL), None, "no endpoint's statement");
         // Stated again, the node's statement is replaced whole.

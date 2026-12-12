@@ -1472,7 +1472,13 @@ impl HandshakeFacts {
     /// that statement's width and batch, so the InitAck answers within them and every reader of
     /// the negotiated ring and batch reads what it answered. A node no statement is made for is
     /// answered as the link's own statement says, `caps` as they are.
-    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    // Read where an InitSyn is recorded or a cookie restored; a build that does neither names no
+    // node to answer.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        any(feature = "codec-init-body", feature = "accept-cookie")
+    ))]
     pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
         let node = self
             .inbound_peer_zid
