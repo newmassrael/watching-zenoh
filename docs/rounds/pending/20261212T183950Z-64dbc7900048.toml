@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Write a link's group text and installed log sink without the formatting machinery, and merge main's arena link queues into the table.
+'''
+changes = '''
+- refactor(capi-pico): Keep a message's supervised streams as a run.
+- refactor(capi-pico): Log a scout or catalog refusal with no Debug form.
+- refactor(session-core): Log a refusal by its cause, not its text.
+- refactor(runtime-posix): Read the Windows adapter table by one walk.
+- refactor(capi-coop): Write group addresses and filter ids as numbers.
+- refactor(runtime-posix): Log a socket call's failure by call and code.
+'''
+verification = '''
+- size verdict nostd/pdef/api -8/-16/0; session-core named tests 7, pico config_e2e 8; clippy session-core, coop group-host, pico; static gates 14; agent size-verdict nostd -8 pdef 0 api 0
+'''
+carry = '''
+- none
+'''
