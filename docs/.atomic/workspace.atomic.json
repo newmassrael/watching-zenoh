@@ -12960,6 +12960,21 @@
       "carry_forward_bullets": [
         "GK5 code starts on S1R-8b."
       ]
+    },
+    "Round 5453": {
+      "decision_summary": "Call one out-of-line body of spell, chain_verdict and the two-piece RunRef::len, each larger inline than its call.",
+      "changes_bullets": [
+        "refactor(session-core): Call one body of a spelling, a verdict, a run."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd -1014, pdef -1264, api -1339; clippy wz-session-core default and advanced-cache rc0; static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc5 Ir with the next main measurement; generic families need a non-generic core, designed next."
+      ]
     }
   },
   "inventory_entries": {
