@@ -59,8 +59,11 @@ handed to are its writer's: they are taken off every frame between the closure a
 its writer in the byte's inline chain, and a closure is no family of its own. A linkage name
 names the writer (`f::{closure#N}`); a DW_AT_name does not, and the writer is read from the
 text, a closure being written inside it: the frame of the closure's own file whose first line is
-the last at or before the closure's (`writer_at`). A function inlined into another is counted
-in both families; a family's bytes count each byte once however deeply its copies nest.
+the last at or before the closure's (`writer_at`). Each byte is one copy's: the innermost frame
+that holds it and is counted (a family's, not a closure's handed down nor the language runtime's).
+So a function that only forwards to another and is inlined with it over the same bytes is no copy
+of its own, and a copy nested in another takes its bytes out of the outer one: no byte is a cost
+of two families.
 
 A function written in a file of the language runtime (Rust's core, alloc and std, a C
 toolchain's headers; `language_runtime_file`) is no family: its inlined code is its caller's, by
@@ -74,10 +77,14 @@ least `threshold.bytes`. Each case of the table holds a row per family over the 
 
 - A family whose copies hold no more bytes than the calls that would replace them is no cost of
   copying, whatever its count: outlined, each copy would be a call, and the body would be added.
-  Its bytes are at most its copies times the shortest call that hands one argument on the
-  library's machine (`CALL_SEQUENCE`, read from the ELF header: on x86-64 a `call rel32` and a
-  register move, 8 B), and it is read as under the threshold. A machine the table states no call
-  for exempts nothing.
+  It is read as under the threshold. Each copy's call is read at that copy, from the library's
+  own instructions (`objdump -d`, `copy_call`): a copy that already is a call of one body out of
+  line (calls or tail jumps of that body, on one path or several, beside them nothing that
+  computes: register moves, stack spills, the enclosing function's frame code and its own jumps)
+  is those calls, its outlining done; any other copy would be a `call rel32`
+  handing its first operand, formed as the copy forms it (the `lea` of its first memory operand's
+  address, a register move where it reads none). The reader knows x86-64 code; a library of
+  another machine reads no call, and exempts nothing.
 - A family over the threshold with no row fails: "outline it: one body, or name it hot with the
   reason". Outlining is the textbook form of base-sessions.md 6.5: the control's work one
   non-generic body out of line, its entry point `#[inline(never)]`. A family the receive, the
@@ -105,8 +112,9 @@ shard checks the table itself, which needs no build. By hand, `size_ledger_gate.
 writes the record this gate's `--measure ID` reads.
 Layer C0 runs `--selftest`, which holds the family names, the frame reader's names on a synthetic
 `.debug_info`, the record's freshness, the closure rule, the threshold and the ratchet on
-synthetic frames, the families of a slice of a real case's frames, and the committed table to its
-own rules.
+synthetic frames, the families of a slice of a real case's frames, the call read at a copy on
+listings of a real case's copies (one call, one access, a body of its own) and one copy of two
+functions inlined over the same bytes, and the committed table to its own rules.
 
 Usage:
     inline_copies_gate.py --check [--shards N --shard K | --part P] [ID...]
@@ -122,12 +130,14 @@ Exit codes: 0 the table holds, 1 a finding, 2 a usage error or a host that canno
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import pathlib
 import re
 import struct
+import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -147,17 +157,13 @@ REMEDY = "outline it: one body, or name it hot with the reason"
 # A closure's name: the function it is written in, then its own segment.
 _CLOSURE = re.compile(r"(.+)::\{closure#\d+\}")
 FAMILIES_SHOWN = 40
-# The shortest call that hands one argument, by ELF machine: the call instruction and one register
-# move into the first argument register. A copy no larger than this costs nothing an out-of-line
-# body would take back. Every family takes an operand (a receiver, a slot, a value); one that takes
-# none is read at one move too many, a few bytes a copy.
-EM_X86_64, EM_AARCH64, EM_ARM, EM_RISCV = 62, 183, 40, 243
-CALL_SEQUENCE = {
-    EM_X86_64: 5 + 3,  # call rel32; mov r64, r64
-    EM_AARCH64: 4 + 4,  # bl; mov x0, xN
-    EM_ARM: 4 + 2,  # Thumb-2 bl; mov r0, rN
-    EM_RISCV: 4 + 2,  # jal ra; c.mv a0, rN
-}
+# The machines an ELF header names that the gate tells apart: x86-64, whose code it reads, and
+# 32-bit Arm, which its selftest reads a header of in the other byte order.
+EM_X86_64, EM_ARM = 62, 40
+# x86-64: a call by a 32-bit displacement (E8 cd), and a move of one 64-bit register into another
+# (REX.W 89 /r), which hands an operand a copy holds in a register.
+CALL_REL32 = 5
+MOVE_REGISTER = 3
 
 
 # ── a family's name ────────────────────────────────────────────────────────────────────────────
@@ -240,21 +246,26 @@ def writer_at(chain: ledger.Chain, families: list[str | None], at: int,
 class Family:
     """What a library holds of one inlined function: its copies (inlined calls with a byte of
     their own), their bytes (each byte once, a closure handed to a copy taken off), the bytes of
-    its largest copy, and how many bodies (functions out of line) hold a copy."""
+    its largest copy, how many bodies (functions out of line) hold a copy, and the bytes of the
+    calls that would replace its copies (`copy_call`; 0 where no copy's call is read)."""
     name: str
     copies: int
     bytes: int
     largest: int
     bodies: int
+    call: int = 0
 
 
 def read_families(frames: Iterable[ledger.Frame], demangled: Mapping[str, str],
-                  place: Callable[[str], str]) -> tuple[dict[str, Family], int]:
+                  place: Callable[[str], str],
+                  call_of: Callable[[Sequence[tuple[int, int]], int], int] | None = None
+                  ) -> tuple[dict[str, Family], int]:
     """Each family of the inlined calls among `frames` (module doc, "What is read"), by its name,
     and the number of inlined calls with no family: no entry names their function, or only its
     DW_AT_name does and no file of it was read. `demangled` maps a linkage name (`symbol_text`)
     to its demangled text; a name it lacks, or maps to itself, is no linkage name. `place` names
-    the module a source file is (`source_module`)."""
+    the module a source file is (`source_module`). `call_of` reads the call that would replace
+    a copy from its own address ranges and its bytes; none reads no call."""
     names: dict[tuple[str, str | None], tuple[str | None, bool]] = {}
 
     def family_of(frame: ledger.Frame) -> tuple[str | None, bool]:
@@ -278,6 +289,7 @@ def read_families(frames: Iterable[ledger.Frame], demangled: Mapping[str, str],
     unnamed = {frame.entry for frame in held
                if frame.depth > 0 and frame.entry is not None and family_of(frame)[0] is None}
     own: dict[int, int] = {}
+    ranges: dict[int, list[tuple[int, int]]] = {}
     family_of_copy: dict[int, str] = {}
     body_of_copy: dict[int, int | None] = {}
     total: dict[str, int] = {}
@@ -293,7 +305,6 @@ def read_families(frames: Iterable[ledger.Frame], demangled: Mapping[str, str],
             if writer is not None:
                 handed.update(range(i + 1, writer))
         body = chain[-1].entry if chain[-1].depth == 0 else None
-        counted: set[str] = set()
         for i, frame in enumerate(chain):
             family = families[i]
             if (frame.depth == 0 or i in handed or frame.entry is None or family is None
@@ -301,21 +312,24 @@ def read_families(frames: Iterable[ledger.Frame], demangled: Mapping[str, str],
                     or (frame.home is not None and ledger.language_runtime_file(frame.home))):
                 continue
             own[frame.entry] = own.get(frame.entry, 0) + size
+            ranges.setdefault(frame.entry, []).append((start, end))
             family_of_copy[frame.entry] = family
             body_of_copy[frame.entry] = body
-            if family not in counted:
-                counted.add(family)
-                total[family] = total.get(family, 0) + size
+            total[family] = total.get(family, 0) + size
+            break
     sizes: dict[str, list[int]] = {}
     bodies: dict[str, set[int]] = {}
+    calls: dict[str, int] = {}
     for entry, size in own.items():
         family = family_of_copy[entry]
         sizes.setdefault(family, []).append(size)
         where = body_of_copy[entry]
         if where is not None:
             bodies.setdefault(family, set()).add(where)
+        if call_of is not None:
+            calls[family] = calls.get(family, 0) + call_of(ranges[entry], size)
     return ({family: Family(family, len(listed), total[family], max(listed),
-                            len(bodies.get(family, ())))
+                            len(bodies.get(family, ())), calls.get(family, 0))
              for family, listed in sizes.items()}, len(unnamed))
 
 
@@ -411,22 +425,178 @@ def elf_machine(head: bytes) -> int | None:
     return struct.unpack_from("<H" if head[5] == 1 else ">H", head, 18)[0]
 
 
-def call_bytes(lib: pathlib.Path) -> int:
-    """The shortest call that hands one argument on the machine `lib` is built for
-    (`CALL_SEQUENCE`), 0 for a machine the table states none for."""
+@dataclass(frozen=True)
+class Instruction:
+    """One instruction of a library's code: its address, its length in bytes, and its text as
+    `objdump -d -w -M intel` prints it (the mnemonic, then the operands), the comment objdump adds
+    after it taken off."""
+    at: int
+    size: int
+    text: str
+
+
+class CodeUnread(Exception):
+    """A library's code could not be listed."""
+
+
+_LISTED = re.compile(r"\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )+)\s*\t([^#]*)")
+# Prefixes objdump writes before a mnemonic, none of which changes what a copy would cost as a call.
+_PREFIXES = frozenset(("bnd", "notrack", "cs", "ds", "data16", "addr32"))
+# A jump to the first byte of a function (objdump names its target with no `+offset`): a tail call.
+_TO_A_FUNCTION = re.compile(r"[0-9a-f]+ <[^+>]+>")
+# A jump to a place inside a function (objdump names its target with an `+offset`).
+_LOCAL_JUMP = re.compile(r"[0-9a-f]+ <[^>]*\+0x[0-9a-f]+>")
+# The code of the function a copy lies in, which it keeps with a call in the copy's place.
+_FRAME_CODE = frozenset(("push", "pop", "ret", "nop", "endbr64", "int3"))
+# A move of data (`mov` and its sized, extending and vector forms) or the forming of an address.
+_MOVES = re.compile(r"mov[a-z]*|lea")
+_ADDRESS = re.compile(r"\[([^\]]+)\]")
+_SIB_BASES = frozenset(("rsp", "r12"))
+_DISPLACED_BASES = frozenset(("rbp", "r13"))
+
+
+def listed_code(text: str) -> list[Instruction]:
+    """The instructions of an `objdump -d -w -M intel` listing that shows their bytes, in address
+    order."""
+    out = [Instruction(int(found.group(1), 16), len(found.group(2).split()), found.group(3).strip())
+           for found in map(_LISTED.match, text.splitlines()) if found is not None]
+    out.sort(key=lambda insn: insn.at)
+    return out
+
+
+def split_text(text: str) -> tuple[str, str]:
+    """An instruction's mnemonic, its prefixes (`_PREFIXES`) taken off, and its operands."""
+    words = text.split()
+    while len(words) > 1 and words[0] in _PREFIXES:
+        words = words[1:]
+    return (words[0] if words else ""), " ".join(words[1:])
+
+
+def calls_a_body(insn: Instruction) -> bool:
+    """Whether the instruction calls a body out of line: a call, or a jump to a function's first
+    byte."""
+    mnemonic, operands = split_text(insn.text)
+    return mnemonic == "call" or (mnemonic == "jmp"
+                                  and _TO_A_FUNCTION.fullmatch(operands) is not None)
+
+
+def beside_a_call(insn: Instruction) -> bool:
+    """Whether the instruction is what a call keeps beside it and computes nothing of its own: the
+    enclosing function's frame code and its jumps to a place of its own, a register zeroed, a move
+    into a register (an argument handed, or a value kept or reloaded across the call), or a spill
+    to the stack."""
+    mnemonic, operands = split_text(insn.text)
+    target, _, source = operands.partition(",")
+    if mnemonic in _FRAME_CODE or (mnemonic in ("add", "sub") and target == "rsp"):
+        return True
+    if mnemonic == "jmp":
+        return _LOCAL_JUMP.fullmatch(operands) is not None
+    if mnemonic == "xor":
+        return target == source
+    if _MOVES.fullmatch(mnemonic) is None or not source:
+        return False
+    return ("[" not in target and "PTR" not in target) or "[rsp" in target
+
+
+def address_bytes(address: str) -> int:
+    """The bytes of a `lea` that forms `address` (an Intel operand's text between its brackets) in
+    a 64-bit register: REX.W, the opcode and ModRM; a SIB byte for an index, for a base of rsp or
+    r12, or for an address of no base; and the shortest displacement the address takes (none for
+    0 off a base other than rbp or r13, one byte to 127 either way, else four; four off rip)."""
+    base: str | None = None
+    index = False
+    displacement = 0
+    for term in re.findall(r"[+-]?[^+-]+", address.replace(" ", "")):
+        sign = -1 if term.startswith("-") else 1
+        term = term.lstrip("+-")
+        if "*" in term:
+            index = True
+        elif term[:1].isdigit():
+            displacement += sign * int(term, 0)
+        else:
+            base = term
+    if base == "rip":
+        return 3 + 4
+    if base is None:
+        return 3 + 1 + 4
+    sib = 1 if index or base in _SIB_BASES else 0
+    if displacement == 0 and base not in _DISPLACED_BASES:
+        return 3 + sib
+    return 3 + sib + (1 if -128 <= displacement <= 127 else 4)
+
+
+def copy_call(code: Sequence[Instruction], size: int) -> int:
+    """The bytes of the call that would replace a copy of `size` bytes whose own instructions are
+    `code` (x86-64; module doc, "The rule"): the copy's own bytes when it already is a call of
+    one body out of line (`calls_a_body`, one target, made once or on each of several paths, with
+    nothing beside it but `beside_a_call`); else a
+    `call rel32` and the forming of the operand it would hand, the address of the copy's first
+    memory operand (`address_bytes`), or a register move where it reads none. A copy none of whose
+    instructions is read is no call (0)."""
+    if not code:
+        return 0
+    calls = [insn for insn in code if calls_a_body(insn)]
+    if (len({split_text(insn.text)[1] for insn in calls}) == 1
+            and all(calls_a_body(insn) or beside_a_call(insn) for insn in code)):
+        return size
+    for insn in code:
+        mnemonic, operands = split_text(insn.text)
+        found = _ADDRESS.search(operands) if mnemonic not in _FRAME_CODE else None
+        if found is not None:
+            return CALL_REL32 + address_bytes(found.group(1))
+    return CALL_REL32 + MOVE_REGISTER
+
+
+def code_in(code: Sequence[Instruction], starts: Sequence[int],
+            ranges: Iterable[tuple[int, int]]) -> list[Instruction]:
+    """The instructions of `code` (in address order, `starts` their addresses) that begin in one
+    of `ranges`."""
+    out: list[Instruction] = []
+    for start, end in ranges:
+        at = bisect.bisect_left(starts, start)
+        while at < len(code) and code[at].at < end:
+            out.append(code[at])
+            at += 1
+    return out
+
+
+def read_code(lib: pathlib.Path) -> list[Instruction]:
+    """`lib`'s instructions in address order, as objdump lists them; CodeUnread when it cannot."""
+    try:
+        proc = subprocess.run(["objdump", "-d", "-w", "-M", "intel", str(lib)],
+                              capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        raise CodeUnread(f"objdump could not be run: {e}") from e
+    if proc.returncode != 0:
+        raise CodeUnread(f"objdump -d failed ({proc.returncode}): {proc.stderr.strip()[-300:]}")
+    code = listed_code(proc.stdout)
+    if not code:
+        raise CodeUnread(f"objdump listed no instruction of {lib}")
+    return code
+
+
+def call_reader(lib: pathlib.Path) -> Callable[[Sequence[tuple[int, int]], int], int] | None:
+    """The reader of the call that would replace a copy in `lib` from the copy's address ranges
+    and bytes (`copy_call` over its own instructions); None for a library of a machine whose code
+    the gate does not read."""
     with lib.open("rb") as f:
         machine = elf_machine(f.read(20))
-    return CALL_SEQUENCE.get(machine, 0) if machine is not None else 0
+    if machine != EM_X86_64:
+        return None
+    code = read_code(lib)
+    starts = [insn.at for insn in code]
+    return lambda ranges, size: copy_call(code_in(code, starts, ranges), size)
 
 
-def call_sized(family: Family, call: int) -> bool:
-    """Whether the family's copies hold no more bytes than the calls that would replace them."""
-    return family.bytes <= family.copies * call
+def call_sized(family: Family) -> bool:
+    """Whether the family's copies hold no more bytes than the calls that would replace them, each
+    read at its copy (`copy_call`)."""
+    return family.bytes <= family.call
 
 
-def over(family: Family, threshold: Mapping[str, int], call: int) -> bool:
+def over(family: Family, threshold: Mapping[str, int]) -> bool:
     return (family.copies >= threshold["copies"] and family.bytes >= threshold["bytes"]
-            and not call_sized(family, call))
+            and not call_sized(family))
 
 
 def row_line(name: str, row: Mapping[str, int]) -> str:
@@ -434,17 +604,17 @@ def row_line(name: str, row: Mapping[str, int]) -> str:
 
 
 def grade(case_id: str, families: Mapping[str, Family], rows: Mapping[str, object] | None,
-          table: Mapping[str, object], call: int
+          table: Mapping[str, object]
           ) -> tuple[list[str], list[str], dict[str, dict[str, int]]]:
     """The findings, the notes and the rows this reading sets (each family over the threshold,
     most bytes first) of one case against its rows (module doc, "The rule"); `table` has passed
-    `table_findings`, and `call` is the library's call (`call_bytes`)."""
+    `table_findings`."""
     threshold = table["threshold"]
     hot = table["hot"]
     waits = table["waits"]
     read = {f.name: {"copies": f.copies, "bytes": f.bytes}
             for f in sorted(families.values(), key=lambda f: (-f.bytes, f.name))
-            if over(f, threshold, call)}
+            if over(f, threshold)}
     if rows is None:
         return ([f"{case_id}: its rows in {TABLE.relative_to(ROOT)} are null (unfilled): "
                  f"{MEASURE} {case_id} prints the rows to commit"], [], read)
@@ -493,9 +663,9 @@ def hot_unread(hot: Iterable[str], families: Mapping[str, Family]) -> list[str]:
 
 
 def family_lines(families: Mapping[str, Family], threshold: Mapping[str, int],
-                 hot: Mapping[str, str], call: int) -> list[str]:
+                 hot: Mapping[str, str]) -> list[str]:
     """The families over the threshold, most bytes first, as a table."""
-    shown = sorted((f for f in families.values() if over(f, threshold, call)),
+    shown = sorted((f for f in families.values() if over(f, threshold)),
                    key=lambda f: (-f.bytes, f.name))
     lines = [f"    {f.copies:5d} copies {f.bytes:7d} B  largest {f.largest:5d} B  in "
              f"{f.bodies:3d} bodies  {f.name}{'  (hot)' if f.name in hot else ''}"
@@ -551,10 +721,11 @@ def frames_of(data: bytes, case_id: str, digest: str) -> list[ledger.Frame]:
 
 
 def read_case(case: cost.Case, env: Mapping[str, str], prefixes: build_normalization.Prefixes
-              ) -> tuple[dict[str, Family], int, list[str], int]:
+              ) -> tuple[dict[str, Family], int, list[str], bool]:
     """The families of one case's build, read from the frames the size ledger wrote when it read
-    the same build (`frames_of`), the inlined calls no entry names, the notes of the names'
-    demangling (a note means the names stand mangled) and the library's call (`call_bytes`)."""
+    the same build (`frames_of`), each with the calls that would replace its copies read from
+    the library's code (`call_reader`), the inlined calls no entry names, the notes of the names'
+    demangling (a note means the names stand mangled) and whether the library's calls were read."""
     lib = cost.case_build(case, env, prefixes=prefixes).lib
     record = ledger.frames_path(case.id)
     if not record.is_file():
@@ -565,16 +736,17 @@ def read_case(case: cost.Case, env: Mapping[str, str], prefixes: build_normaliza
              if frame.depth > 0 and frame.function is not None}
     demangled, notes = ledger.demangle_names(texts)
     reader = ledger.RustSources(ledger.rust_roots(prefixes), ledger.ROOT)
+    call_of = call_reader(lib)
     families, unnamed = read_families(frames, demangled,
-                                      lambda path: source_module(reader, path))
-    return families, unnamed, notes, call_bytes(lib)
+                                      lambda path: source_module(reader, path), call_of)
+    return families, unnamed, notes, call_of is not None
 
 
 def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, table: dict,
              env: Mapping[str, str], prefixes: build_normalization.Prefixes) -> int:
     try:
-        families, unnamed, demangling, call = read_case(case, env, prefixes)
-    except (*ledger.READ_ERRORS, FramesUnread, ValueError) as e:
+        families, unnamed, demangling, calls_read = read_case(case, env, prefixes)
+    except (*ledger.READ_ERRORS, FramesUnread, CodeUnread, ValueError) as e:
         print(f"  inline-copies FAIL: {case.id}: its frames could not be read: {e}",
               file=sys.stderr)
         return 1
@@ -587,17 +759,19 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
     print(f"  inline-copies: {case.id}: {len(families)} inlined functions outside the language "
           f"runtime, {sum(f.copies for f in families.values())} copies; the families at or over "
           f"{threshold['copies']} copies and {threshold['bytes']} B:")
-    for line in family_lines(families, threshold, table["hot"], call):
+    for line in family_lines(families, threshold, table["hot"]):
         print(line)
-    sized = sorted(f.name for f in families.values()
-                   if over(f, threshold, 0) and call_sized(f, call))
+    sized = sorted(f"{f.name} ({f.bytes} B, calls {f.call} B)" for f in families.values()
+                   if f.copies >= threshold["copies"] and f.bytes >= threshold["bytes"]
+                   and call_sized(f))
     if sized:
         print(f"  inline-copies: {case.id}: note: at or over the threshold with copies no larger "
-              f"than the {call} B call that would replace each, so outlining takes nothing "
-              f"back: {', '.join(sized)}")
-    if not call:
-        print(f"  inline-copies: {case.id}: note: no call is stated for its machine "
-              f"(`CALL_SEQUENCE`): no family is read as no larger than its calls")
+              f"than the calls that would replace them, each read at its copy, so outlining "
+              f"takes nothing back: {', '.join(sized)}")
+    if not calls_read:
+        print(f"  inline-copies: {case.id}: note: the library is no x86-64 build, whose code the "
+              f"gate reads: no copy's call is read, and no family is read as no larger than its "
+              f"calls")
     if unnamed:
         print(f"  inline-copies: {case.id}: note: {unnamed} inlined call(s) whose function no "
               f"entry names, or whose name is its DW_AT_name and no row names its file, counted "
@@ -606,7 +780,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
     if unread:
         print(f"  inline-copies: {case.id}: note: the hot names no copy of this case is read "
               f"under: {', '.join(unread)}")
-    findings, notes, read = grade(case.id, families, rows, table, call)
+    findings, notes, read = grade(case.id, families, rows, table)
     if mode == "measure" or findings:
         print(f"  inline-copies: {case.id}: the rows this run reads for {json.dumps(case.id)} in "
               f"{TABLE.relative_to(ROOT)} (`cases`):")
@@ -902,8 +1076,8 @@ def cmd_selftest() -> int:
                                            "R_core": "core::ptr::read::<u8>"}, unplaced)
     expect("a closure written in the copy's own function is its bytes, a runtime function is no "
            "family and its inlined code its caller's, a copy nested in a copy of its own family "
-           "counts its bytes once, and a call no entry names is counted apart",
-           read == {"wz_x::f": Family("wz_x::f", 3, 0x40 + 0x10, 0x40, 1)} and unnamed == 1
+           "takes its bytes out of the outer one, and a call no entry names is counted apart",
+           read == {"wz_x::f": Family("wz_x::f", 3, 0x40 + 0x10, 0x38, 1)} and unnamed == 1
            and placed == [])
 
     expect("a function named by its DW_AT_name alone is its name without rustc's generic "
@@ -929,21 +1103,20 @@ def cmd_selftest() -> int:
     real_frames, real_modules = _real_slice()
     read, unnamed = read_families(real_frames, {}, lambda path: real_modules.get(path, path))
     expect("a slice of pico-client-coop-nostd: every instantiation of one function is one family, "
-           "the trait's as_str and the inherent one it inlines are one family counted once, a "
-           "closure handed to live_on_link is its writer's in another file, and no function of "
-           "the language runtime is a family",
+           "each byte is the innermost copy's (the trait's as_str and the inherent one it inlines "
+           "are one copy, a lookup's bytes inside a get are the lookup's), a closure handed to "
+           "live_on_link is its writer's in another file, and no function of the language runtime "
+           "is a family",
            {name: (f.copies, f.bytes, f.largest, f.bodies) for name, f in read.items()}
-           == {"wz_session_core::slot_map::get": (2, 82 + 85, 85, 2),
-               "wz_session_core::slot_map::rows_at": (1, 12, 12, 1),
+           == {"wz_session_core::slot_map::get": (2, 100, 57, 2),
                "wz_session_core::slot_map::place": (1, 7, 7, 1),
-               "wz_session_core::bounded::deref": (3, 20 + 12 + 28, 28, 2),
-               "wz_session_core::bounded::as_slice": (2, 24, 12, 1),
+               "wz_session_core::bounded::deref": (2, 36, 28, 2),
                "wz_session_core::bounded::rows": (2, 24, 12, 1),
-               "wz_session_core::key_arena::as_str": (2, 31, 31, 1),
+               "wz_session_core::key_arena::as_str": (1, 20, 20, 1),
                "wz_session_core::key_arena::text": (1, 11, 11, 1),
-               "wz_capi_coop::engine::direct::live_on_link": (1, 0x13 + 5, 0x13 + 5, 1),
+               "wz_capi_coop::engine::direct::live_on_link": (1, 0x13, 0x13, 1),
                "wz_capi_coop::engine::direct::parts": (1, 5, 5, 1),
-               "wz_capi_coop::engine::let_go_of_keyexpr": (1, 0x38, 0x38, 1),
+               "wz_capi_coop::engine::let_go_of_keyexpr": (1, 0x38 - 7 - 15, 0x38 - 7 - 15, 1),
                "wz_capi_coop::region::deref_mut": (1, 7, 7, 1),
                "wz_session_core::session_tables::undeclare_keyexpr": (1, 15, 15, 1)}
            and unnamed == 0)
@@ -956,7 +1129,6 @@ def cmd_selftest() -> int:
            == "wz_capi_coop::engine::direct"
            and source_module(reader, "/wz/p/src/api/api.c") == "p/src/api/api.c")
 
-    x86 = CALL_SEQUENCE[EM_X86_64]
     threshold = {"copies": 4, "bytes": 600}
     table = {"threshold": threshold, "hot": {"wz_x::Hot::get": "the put reads it"},
              "waits": {"wz_x::Made::kind": "the generator's item 9"}}
@@ -970,7 +1142,7 @@ def cmd_selftest() -> int:
             "wz_x::Hot::get": {"copies": 8, "bytes": 1100},
             "wz_x::Shrunk::two": {"copies": 5, "bytes": 700},
             "wz_x::Gone::away": {"copies": 4, "bytes": 800}}
-    findings, notes, measured = grade("c", families, rows, table, x86)
+    findings, notes, measured = grade("c", families, rows, table)
     expect("a new family at or over the threshold fails with the remedy, a family over its row "
            "fails, a hot one with the reason its row is raised by, and one under the threshold "
            "in copies is held by nothing",
@@ -988,10 +1160,10 @@ def cmd_selftest() -> int:
            notes == ['wz_x::Shrunk::two: under its row (5 copies, 700 B): commit the tighter row '
                      '"wz_x::Shrunk::two": {"copies": 4, "bytes": 650}',
                      "wz_x::Gone::away: no inline copy read: its row can go"])
-    hot_new, _, _ = grade("c", {"wz_x::Hot::get": families["wz_x::Hot::get"]}, {}, table, x86)
-    unfilled, _, _ = grade("c", families, None, table, x86)
+    hot_new, _, _ = grade("c", {"wz_x::Hot::get": families["wz_x::Hot::get"]}, {}, table)
+    unfilled, _, _ = grade("c", families, None, table)
     held, held_notes, _ = grade("c", {"wz_x::Kept::find": families["wz_x::Kept::find"]},
-                                {"wz_x::Kept::find": {"copies": 6, "bytes": 700}}, table, x86)
+                                {"wz_x::Kept::find": {"copies": 6, "bytes": 700}}, table)
     expect("a hot family still needs its row, an unfilled case fails with the command that "
            "prints its rows, and a family at its row passes",
            hot_new == ["c: wz_x::Hot::get: 8 inline copies, 1200 B outside its own body, named "
@@ -999,22 +1171,23 @@ def cmd_selftest() -> int:
                        '{"copies": 8, "bytes": 1200}']
            and len(unfilled) == 1 and unfilled[0].endswith(f"{MEASURE} c prints the rows to commit")
            and held == [] and held_notes == [])
-    store = Family("wz_x::runtime_cell::store", 84, 660, 12, 30)
-    grown = Family("wz_x::runtime_cell::store", 84, 673, 12, 30)
-    sized, sized_notes, sized_read = grade("c", {store.name: store}, {}, table, x86)
-    unsized, _, _ = grade("c", {store.name: store}, {}, table, 0)
-    outgrown, _, _ = grade("c", {grown.name: grown}, {}, table, x86)
+    store = Family("wz_x::runtime_cell::store", 84, 660, 12, 30, 672)
+    grown = Family("wz_x::runtime_cell::store", 84, 673, 12, 30, 672)
+    unread_calls = Family("wz_x::runtime_cell::store", 84, 660, 12, 30)
+    sized, sized_notes, sized_read = grade("c", {store.name: store}, {}, table)
+    unsized, _, _ = grade("c", {unread_calls.name: unread_calls}, {}, table)
+    outgrown, _, _ = grade("c", {grown.name: grown}, {}, table)
     _, gone_notes, _ = grade("c", {store.name: store},
-                             {store.name: {"copies": 84, "bytes": 660}}, table, x86)
+                             {store.name: {"copies": 84, "bytes": 660}}, table)
     expect("copies no larger than the calls that would replace them are no cost, whatever their "
-           "count; one byte a copy more, or a machine with no stated call, and they are",
+           "count; one byte more than the calls, or calls not read, and they are",
            sized == [] and sized_notes == [] and sized_read == {}
            and len(unsized) == 1 and "with no row: " + REMEDY in unsized[0]
            and len(outgrown) == 1 and "673 B outside its own body" in outgrown[0]
            and gone_notes == ["wz_x::runtime_cell::store: 84 copies, 660 B, under the threshold: "
                               "its row can go"]
-           and call_sized(store, 8) and not call_sized(grown, 8) and not call_sized(store, 0)
-           and family_lines({store.name: store}, threshold, {}, x86) == [])
+           and call_sized(store) and not call_sized(grown) and not call_sized(unread_calls)
+           and family_lines({store.name: store}, threshold, {}) == [])
     head = bytearray(64)
     head[:6] = b"\x7fELF\x02\x01"
     struct.pack_into("<H", head, 18, EM_X86_64)
@@ -1024,11 +1197,144 @@ def cmd_selftest() -> int:
     expect("an ELF header's machine is read in the byte order it states, and a file that is no "
            "ELF names none",
            elf_machine(bytes(head)) == EM_X86_64 and elf_machine(bytes(big)) == EM_ARM
-           and elf_machine(b"MZ" + bytes(62)) is None and elf_machine(bytes(head[:10])) is None
-           and CALL_SEQUENCE[EM_X86_64] == 8)
+           and elf_machine(b"MZ" + bytes(62)) is None and elf_machine(bytes(head[:10])) is None)
+    listing = "\n".join((
+        "Disassembly of section .text:",
+        "   4d21e:\t48 8d 3d 3b af 05 00 \tlea    rdi,[rip+0x5af3b]        # a8160 <ROWS_LOCK>",
+        "   4d225:\te8 f6 63 fc ff \tcall   13620 <RawLock4lock>",
+        "   302cd:\t48 89 df \tmov    rdi,rbx",
+        "   302d0:\t48 83 c4 08 \tadd    rsp,0x8",
+        "   302d4:\t5b \tpop    rbx",
+        "   302d5:\t41 5e \tpop    r14",
+        "   302d7:\te9 64 33 fe ff \tjmp    13640 <RawLock6unlock>",
+        "   303ab:\t48 89 df \tmov    rdi,rbx",
+        "   303ae:\t49 89 d6 \tmov    r14,rdx",
+        "   303b1:\te8 6a 32 fe ff \tcall   13620 <RawLock4lock>",
+        "   46040:\t41 57 \tpush   r15",
+        "   46042:\t41 56 \tpush   r14",
+        "   46044:\t41 54 \tpush   r12",
+        "   46046:\t53 \tpush   rbx",
+        "   46047:\t48 83 ec 28 \tsub    rsp,0x28",
+        "   4604b:\t48 8d 3d 0e 21 06 00 \tlea    rdi,[rip+0x6210e]        # a8160 <ROWS_LOCK>",
+        "   46052:\te8 c9 d5 fc ff \tcall   13620 <RawLock4lock>",
+        "   4d48c:\t41 0f b6 8f f0 06 00 00 \tmovzx  ecx,BYTE PTR [r15+0x6f0]",
+        "   4d494:\t84 c9 \ttest   cl,cl",
+        "   93c4a:\t4d 85 ff \ttest   r15,r15",
+        "   93c4d:\t0f 84 87 00 00 00 \tje     93cda <write_form_in+0xda>",
+        "   93cda:\t4d 85 f6 \ttest   r14,r14",
+        "   93cdd:\t74 0c \tje     93ceb <write_form_in+0xeb>",
+        "   93cdf:\t49 83 fe 01 \tcmp    r14,0x1",
+        "   93ce3:\t75 12 \tjne    93cf7 <write_form_in+0xf7>",
+        "   93ce5:\t31 c0 \txor    eax,eax",
+        "   93ce7:\t31 f6 \txor    esi,esi",
+        "   93ce9:\teb 45 \tjmp    93d30 <write_form_in+0x130>",
+        "   93cf7:\t4c 89 f1 \tmov    rcx,r14",
+        "   93cfa:\t48 83 e1 fe \tand    rcx,0xfffffffffffffffe",
+        "   93cfe:\t49 8d 54 24 18 \tlea    rdx,[r12+0x18]",
+        "   93d03:\t31 c0 \txor    eax,eax",
+        "   93d05:\t48 c7 c7 ff ff ff ff \tmov    rdi,0xffffffffffffffff",
+        "   93d0c:\t31 f6 \txor    esi,esi",
+        "   93d0e:\t48 03 72 f0 \tadd    rsi,QWORD PTR [rdx-0x10]",
+        "   93d12:\t48 0f 42 f7 \tcmovb  rsi,rdi",
+        "   93d16:\t48 03 32 \tadd    rsi,QWORD PTR [rdx]",
+        "   93d19:\t48 0f 42 f7 \tcmovb  rsi,rdi",
+        "   93d1d:\t48 83 c0 02 \tadd    rax,0x2",
+        "   93d21:\t48 83 c2 20 \tadd    rdx,0x20",
+        "   93d25:\t48 39 c1 \tcmp    rcx,rax",
+        "   93d28:\t75 e4 \tjne    93d0e <write_form_in+0x10e>",
+        "   93d2a:\t41 f6 c6 01 \ttest   r14b,0x1",
+        "   93d2e:\t74 14 \tje     93d44 <write_form_in+0x144>",
+        "   93d30:\t48 c1 e0 04 \tshl    rax,0x4",
+        "   93d34:\t49 03 74 04 08 \tadd    rsi,QWORD PTR [r12+rax*1+0x8]",
+        "   93d39:\t48 c7 c0 ff ff ff ff \tmov    rax,0xffffffffffffffff",
+        "   93d40:\t48 0f 42 f0 \tcmovb  rsi,rax",
+    ))
+    code = listed_code(listing)
+    starts = [insn.at for insn in code]
+
+    def called(*ranges: tuple[int, int]) -> int:
+        size = sum(end - start for start, end in ranges)
+        return copy_call(code_in(code, starts, ranges), size)
+
+    take, release = (0x4D21E, 0x4D22A), (0x302CD, 0x302DC)
+    kept, headed = (0x303AB, 0x303B6), (0x46040, 0x46057)
+    access = (0x4D48C, 0x4D496)
+    run = ((0x93C4A, 0x93C53), (0x93CDA, 0x93CEB), (0x93CF7, 0x93D44))
+    expect("objdump's listing reads as each instruction's address, length and text, its comment "
+           "taken off",
+           len(code) == 48 and code[0] == Instruction(0x302CD, 3, "mov    rdi,rbx")
+           and Instruction(0x4D21E, 7, "lea    rdi,[rip+0x5af3b]") in code
+           and Instruction(0x4D225, 5, "call   13620 <RawLock4lock>") in code)
+    expect("a copy that already is one call of one body out of line is that call, whatever the "
+           "register moves and the frame code beside it (listings of pico-api-coop-nostd's "
+           "copies of the lock's take and release)",
+           called(take) == 12 and called(release) == 15 and called(kept) == 11
+           and called(headed) == 23)
+    expect("a copy that is one access would be a call handing the address it reads, which this "
+           "site forms in 7 B, so a copy of 10 B is no larger than its call",
+           called(access) == 5 + 7)
+    expect("a copy that is a body of its own would be a call handing its first operand, so a "
+           "copy of 103 B is a cost however its operands are formed",
+           called(*run) == 5 + 5 and sum(end - start for start, end in run) == 103)
+    expect("a copy that calls one body on each of two paths, reloading values and jumping back "
+           "into its function, is those calls",
+           copy_call([Instruction(0, 3, "mov    rdi,r14"), Instruction(3, 1, "pop    rbx"),
+                      Instruction(4, 5, "jmp    13640 <unlock>"),
+                      Instruction(9, 3, "mov    rdi,r14"),
+                      Instruction(12, 5, "call   13640 <unlock>"),
+                      Instruction(17, 5, "mov    r15,QWORD PTR [rsp+0x10]"),
+                      Instruction(22, 4, "movaps xmm0,XMMWORD PTR [rsp+0x30]"),
+                      Instruction(26, 2, "xor    esi,esi"),
+                      Instruction(28, 5, "jmp    1773e <user+0x4e>")], 33) == 33)
+    expect("a copy of calls of two bodies, of a call and work beside it, of a call and a store "
+           "that is no spill, or of a jump that is no tail call, is no call; a copy of no "
+           "instruction read is no call",
+           copy_call([Instruction(0, 5, "call   10 <f>"), Instruction(5, 5, "call   20 <g>")], 10)
+           == 5 + 3
+           and copy_call([Instruction(0, 4, "mov    QWORD PTR [rbx+0x8],rax"),
+                          Instruction(4, 5, "call   10 <f>")], 12) == 5 + 4
+           and copy_call([Instruction(0, 2, "xor    eax,ecx"),
+                          Instruction(2, 5, "call   10 <f>")], 7) == 5 + 3
+           and copy_call([Instruction(0, 3, "cmp    rdi,rsi"),
+                          Instruction(3, 5, "jmp    20 <g>")], 8) == 5 + 3
+           and copy_call([Instruction(0, 5, "jmp    20 <g+0x8>")], 5) == 5 + 3
+           and copy_call([], 9) == 0)
+    expect("a lea forms an address in REX.W, its opcode, ModRM, a SIB byte where one is needed "
+           "and the shortest displacement",
+           address_bytes("rip+0x5af3b") == 7 and address_bytes("r15+0x6f0") == 7
+           and address_bytes("rsp+0x8") == 5 and address_bytes("rbx") == 3
+           and address_bytes("rbp") == 4 and address_bytes("rdx-0x10") == 4
+           and address_bytes("r12+rax*1+0x8") == 5 and address_bytes("rax*8+0x10") == 8)
+    host_rs = "/wz/crates/wz-host-sync/src/lib.rs"
+    place_rs = "/wz/crates/wz-host-sync/src/in_place.rs"
+    cell_rs = "/wz/crates/wz-session-core/src/runtime_cell.rs"
+    run_rs = "/sce/backends/rust/forge-runtime/src/table/layout.rs"
+    modules = {lib_rs: "wz_x", host_rs: "wz_host_sync", place_rs: "wz_host_sync::in_place",
+               cell_rs: "wz_session_core::runtime_cell", run_rs: "sce_forge_runtime::table::layout"}
+    forwarded = [ledger.Frame(0x4D200, 0x4D500, 0, None, None, "user", 300, home=lib_rs, line=1),
+                 ledger.Frame(*take, 1, lib_rs, None, "lock<T>", 301, 5, place_rs, 110),
+                 ledger.Frame(*take, 2, place_rs, None, "lock", 302, 112, host_rs, 503),
+                 ledger.Frame(*access, 1, lib_rs, None, "load", 303, 9, cell_rs, 140),
+                 ledger.Frame(0x93C00, 0x93E00, 0, None, None, "writer", 304, home=lib_rs,
+                              line=20)]
+    forwarded += [ledger.Frame(*part, 1, lib_rs, None, "len", 305, 30, run_rs, 570)
+                  for part in run]
+    read, unnamed = read_families(forwarded, {}, modules.__getitem__,
+                                  lambda ranges, size: copy_call(code_in(code, starts, ranges),
+                                                                 size))
+    expect("a function inlined with another over the same bytes is one copy, the innermost's, and "
+           "each family carries the calls that would replace its copies",
+           read == {"wz_host_sync::lock": Family("wz_host_sync::lock", 1, 12, 12, 1, 12),
+                    "wz_session_core::runtime_cell::load":
+                        Family("wz_session_core::runtime_cell::load", 1, 10, 10, 1, 12),
+                    "sce_forge_runtime::table::layout::len":
+                        Family("sce_forge_runtime::table::layout::len", 1, 103, 103, 1, 10)}
+           and unnamed == 0
+           and [f.name for f in read.values() if call_sized(f)]
+           == ["wz_host_sync::lock", "wz_session_core::runtime_cell::load"])
     made = Family("wz_x::Made::kind", 9, 856, 95, 2)
     waiting, _, _ = grade("c", {made.name: made},
-                          {made.name: {"copies": 9, "bytes": 838}}, table, x86)
+                          {made.name: {"copies": 9, "bytes": 838}}, table)
     expect("a waiting family over its row still fails, naming the item it waits on",
            waiting == ["c: wz_x::Made::kind: 9 inline copies, 856 B outside its own body, over its "
                        "row (9 copies, 838 B): it is outlined where it is written, and waits on "
