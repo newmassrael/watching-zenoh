@@ -16153,9 +16153,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Each place of the session's face table whose kind is a group's, with the group its place
-    /// names: its place, the place its group's tables name, and whether the place holds no face
-    /// record with its row's life `Idle`. Compiled where its readers are, the tests of members
-    /// stepped by their read tasks (`tests::group`).
+    /// names: its place, the place its group's tables name, whether the place holds no face
+    /// record, and the phase of its row's life. Compiled where its readers are, the tests of
+    /// members stepped by their read tasks (`tests::group`).
     #[cfg(all(
         test,
         feature = "std",
@@ -16163,17 +16163,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "app-transport",
         feature = "threads"
     ))]
-    pub(crate) fn group_face_rows(&self) -> Vec<(usize, usize, bool)> {
+    pub(crate) fn group_face_rows(
+        &self,
+    ) -> Vec<(usize, usize, bool, wz_session_core::link_life::LinkPhase)> {
         self.live().map_or_else(Vec::new, |core| {
             let faces = &core.0.faces;
             (0..faces.places())
                 .filter(|at| faces.kind(*at) == Some(FaceKind::Group))
                 .filter_map(|at| {
                     let group = group_at(faces, &core.0.engine.groups, at)?;
-                    let idle = faces.get(at)?.row.life.phase()
-                        == wz_session_core::link_life::LinkPhase::Idle;
-                    let rests = faces.face(at).is_none() && idle;
-                    Some((at, group.at(), rests))
+                    let life = faces.get(at)?.row.life.phase();
+                    Some((at, group.at(), faces.face(at).is_none(), life))
                 })
                 .collect()
         })
