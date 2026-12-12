@@ -348,7 +348,7 @@ fn refused(engine: &SimEngine) -> (Option<u64>, Option<u64>) {
 /// start that is refused rather than left unread (`reliable_start_waits` of the drive), which
 /// loses a message and counts the refusal; and, where the session has one reader that keeps its
 /// buffer of waits across reads, by a reader that waits again on a buffer gathered while a face
-/// waited for the pool's buffer (`KeptWaits::steady`), which names no entry of that face and
+/// waited for the pool's buffer (`KeptWaits::settle`), which names no entry of that face and
 /// never finds the rest of its message.
 #[test]
 fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {

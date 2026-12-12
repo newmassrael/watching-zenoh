@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kept wait of the receive turn owns the faces it turned and marks a face whole where its step ends, so a received message walks its rows once without a second judgement at the loop end.
+'''
+changes = '''
+- refactor(capi-coop): Carry a kept pass's proofs on the set it waits on.
+- refactor(capi-coop): Judge the set a pass ends with where it lies.
+- refactor(capi-coop): Hold a pass's gathered wait before judging it.
+- refactor(capi-coop): Step the owned faces where the turned flag lies.
+- Revert "refactor(capi-coop): Step the owned faces where the turned flag lies".
+- refactor(capi-coop): Mark a face turned whole where the steps read it.
+- docs(design): Cite the kept set's lines after the steps' flag moved them.
+'''
+verification = '''
+- size vs e306507458 nostd +0, pdef -259, api -35; pc5 receive net at fe967ef6df 3,877.4 against main 3,948.3 and zenoh-pico 4,043.5 (the api repay writes the turned mark at each step, same meaning); kept tests 13 in leaders and one-lock forms; clippy three forms; static gates 16
+'''
+carry = '''
+- Candidates 2 and 3 of the receive lane; heap_peak frame-pointer unwinding next.
+'''
