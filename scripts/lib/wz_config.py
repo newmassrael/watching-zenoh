@@ -7887,10 +7887,13 @@ def policy_value_rust(pol: dict) -> list[str]:
     out.append("    )")
     out += rust_domain_keeping(pol, index, carrier)
     out[-1] += ";"
-    unstated = "Self::unstated()" if builds_at_own(pol) else f"Self::{camel(upstream)}"
-    out += ["    const DEFAULT: Self = match Self::stated() {",
-            f"        {stated_arm}",
-            f"        None => {unstated},",
+    out.append("    const DEFAULT: Self = match Self::stated() {")
+    if builds_at_own(pol):
+        # `stated` reads an unstated policy as upstream's: a build that serves one original alone
+        # is built at that original's own value instead (`unstated`).
+        out.append("        Some(_) if !Self::STATED => Self::unstated(),")
+    out += [f"        {stated_arm}",
+            f"        None => Self::{camel(upstream)},",
             "    };"]
     out += [f"    const SCOPE: Scope = Scope::{camel(pol['scope'])};",
             f"    const BINDING: Binding = Binding::{camel(pol['binding'])};",
@@ -12896,7 +12899,9 @@ Close early.
            "const SERVED_ALONE: Option<Original> = match (\n"
            '    cfg!(feature = "original-zenoh-pico"),\n' in brust_own
            and "    (true, false, false) => Some(Original::ZenohPico),\n" in brust_own
-           and "        None => Self::unstated(),\n" in brust_own
+           and "    const DEFAULT: Self = match Self::stated() {\n"
+               "        Some(_) if !Self::STATED => Self::unstated(),\n"
+               "        Some(value) => value,\n" in brust_own
            and "        let own = match original {\n"
                "            Original::ZenohPico => Self::Off,\n"
                "            _ => Self::OsDefault,\n        };\n"
