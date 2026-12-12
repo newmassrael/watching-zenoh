@@ -446,7 +446,7 @@ type KeyStore = KeySpace;
 type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
-use replay::{Delta, Legs, Replay, Replays, SendTo, TurnEnd};
+use replay::{Delta, Legs, Replay, Replays, ReplaysUnderWay, SendTo, TurnEnd};
 // The session's declarations under the aggregates of its plan's `aggregation/*`.
 #[cfg(feature = "open-plan")]
 mod aggregation;
@@ -8038,6 +8038,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// lists.
     #[cfg(feature = "lookup-walk")]
     lookup: Option<crate::look_up::Lookup>,
+    /// How many faces have a replay under way: what tells the session's dues that no face waits on
+    /// a replay's turn, with no walk of the faces.
+    replays_under_way: ReplaysUnderWay,
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
@@ -13962,7 +13965,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_sets::set_face_link(&mut place.row, unnamed);
         }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.discard();
+            face.up.replay.discard(&mut self.engine.replays_under_way);
             face.up.facts = None;
             #[cfg(feature = "access-downsampling")]
             {
@@ -15233,6 +15236,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
+            addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
             addr_of_mut!((*at).engine.transport_stood).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
@@ -15426,6 +15430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             scout_answer: _,
                         #[cfg(feature = "lookup-walk")]
                             lookup: _,
+                        replays_under_way: _,
                     },
                 faces: _,
                 app: _,

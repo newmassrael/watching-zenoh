@@ -1220,14 +1220,14 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
 }
 
-/// The next turn of a paced replay, read off the faces the tables mark owed, is the turn a read of
-/// every face finds while the replay waits between its turns, and none once it is done. CONTROL:
-/// the read of every face finds the turn the replay waits on. Turned red by a replay begun at a
-/// place the tables do not mark (`forget_told` in `Replays::started_replay`), or by a read that
-/// passes over a marked face (`Replays::paced_turn_ms`).
+/// The next turn of a paced replay, read by the session's dues, is the turn a read of every face
+/// finds while the replay waits between its turns, and none once it is done, when the count of
+/// replays under way reads none. CONTROL: the read of every face finds the turn the replay waits
+/// on. Turned red by a replay begun with no count of it (`Replay::start`), or by a count a
+/// finished replay leaves standing (`Replay::finish`).
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
-fn a_paced_replays_next_turn_is_read_off_the_faces_marked_owed() {
+fn a_paced_replays_next_turn_is_read_while_a_replay_is_under_way() {
     // A build that reaches no pace replays in one lap, and no turn waits on a time.
     if !ReplayPacing::REACHABLE {
         return;
@@ -1251,6 +1251,7 @@ fn a_paced_replays_next_turn_is_read_off_the_faces_marked_owed() {
         (None, None),
         "a finished replay waits on no turn"
     );
+    assert!(engine.no_replay_under_way(), "the count read none");
 }
 
 /// Each of a session's faces read for changes owed in one walk, and place by place, with every face
