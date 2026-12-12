@@ -420,7 +420,7 @@ impl PosixUdpSocket {
         } else {
             libc::MSG_DONTWAIT
         };
-        super::Rooms::<GROUP_RX_SLOTS>::new().take(self, buf, width, flags, &mut |at, got| {
+        super::Rooms::<GROUP_RX_SLOTS>::new().take(self, buf, width, flags, |at, got| {
             each(at, Arrival::untold(got.len, got.from, got.cut));
         })
     }

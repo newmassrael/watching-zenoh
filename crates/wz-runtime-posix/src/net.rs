@@ -930,38 +930,82 @@ impl PosixUdpSocket {
     /// is the buffer's length, told cut by the `MSG_TRUNC` the kernel sets in the header's flags,
     /// in the same call. A datagram whose source the kernel names in a family other than the
     /// socket's two is an error too: there is no end to judge it by. A burst of one room
-    /// ([`Self::receive_into`]).
+    /// ([`Rooms::take`]), which the room count of one folds to a single call of the host.
     // Out of line: both receives call it, and a copy inlined in each is larger than the call.
     #[inline(never)]
     fn receive(&self, buf: &mut [u8], flags: c_int) -> Result<Option<Received>, PosixNetError> {
         let width = buf.len();
         let mut got = None;
-        Rooms::<1>::new().take(self, buf, width, flags, &mut |_, one| got = Some(one))?;
+        Rooms::<1>::new().take(self, buf, width, flags, |_, one| got = Some(one))?;
         Ok(got)
     }
+}
 
-    /// Up to as many datagrams as `headers` and `rooms` hold, in one call of the host with
-    /// `flags` (`recvmmsg` on Linux and Android, `recvmsg` of the first room elsewhere): the
-    /// `i`th into the `i`th of the slots of `width` bytes `buf` is cut into, and told to `each`
-    /// with `i` as [`Self::receive`] tells one, in the order taken. How many were taken: 0 when
-    /// the call answered "nothing yet" or was interrupted. With `MSG_WAITFORONE` the first waits
-    /// and the rest are taken only where queued already. A width of 0 is one room of no bytes,
-    /// which takes a datagram as cut whole.
-    // Out of line, and of no type of the caller's: the one body every receive of the crate's
-    // sockets reads by, a unicast receive's room and a group's burst alike.
-    #[inline(never)]
-    fn receive_into(
-        &self,
+/// The header of one datagram of a receive ([`Rooms::take`]): the host's own where it takes
+/// several datagrams in one call (`recvmmsg`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+type Header = libc::mmsghdr;
+
+/// The header of one datagram of a receive ([`Rooms::take`]), in the shape of Linux's
+/// `mmsghdr` on a host whose receive takes one datagram a call (`recvmsg`): the message's
+/// header and the length the call took into it.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct Header {
+    msg_hdr: libc::msghdr,
+    msg_len: libc::c_uint,
+}
+
+/// What a datagram of a receive is read with beside its header, which names both: the slot of
+/// the caller's buffer it is read into and the room its source is written to.
+struct Room {
+    iov: libc::iovec,
+    src: RawAddr,
+}
+
+/// The headers and rooms of a receive of up to `N` datagrams at once ([`Rooms::take`]), on
+/// the stack of its caller.
+struct Rooms<const N: usize> {
+    headers: [Header; N],
+    rooms: [Room; N],
+}
+
+impl<const N: usize> Rooms<N> {
+    /// Rooms that name nothing yet; the receive writes what each names.
+    #[inline(always)]
+    fn new() -> Self {
+        // SAFETY: an all-zero value of each field is a valid one: no name, no buffer, no
+        // message, a length of 0.
+        unsafe { core::mem::zeroed() }
+    }
+
+    /// Up to `N` datagrams of `socket` in one call of the host with `flags` (`recvmmsg` on
+    /// Linux and Android, `recvmsg` of the first room elsewhere): the `i`th into the `i`th of
+    /// the slots of `width` bytes `buf` is cut into, and told to `each` with `i` as
+    /// [`PosixUdpSocket::receive`] tells one, in the order taken. How many were taken: 0 when the
+    /// call answered "nothing yet" or was interrupted. With `MSG_WAITFORONE` the first waits and
+    /// the rest are taken only where queued already. A width of 0 is one room of no bytes, which
+    /// takes a datagram as cut whole.
+    // The one body every receive of the crate's sockets reads by, a unicast receive's single room
+    // and a group's burst alike, made for the room count of its caller: one room folds the loops
+    // away to the single call of the host a receive of one datagram is.
+    #[inline(always)]
+    fn take(
+        &mut self,
+        socket: &PosixUdpSocket,
         buf: &mut [u8],
         width: usize,
-        headers: &mut [Header],
-        rooms: &mut [Room],
         flags: c_int,
-        each: &mut dyn FnMut(usize, Received),
+        mut each: impl FnMut(usize, Received),
     ) -> Result<usize, PosixNetError> {
         let fit = buf.len().checked_div(width).unwrap_or(1);
         let mut slots = 0usize;
-        for (at, (header, room)) in headers.iter_mut().zip(rooms.iter_mut()).enumerate() {
+        for (at, (header, room)) in self
+            .headers
+            .iter_mut()
+            .zip(self.rooms.iter_mut())
+            .enumerate()
+        {
             if at >= fit {
                 break;
             }
@@ -986,8 +1030,8 @@ impl PosixUdpSocket {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let got = unsafe {
             libc::recvmmsg(
-                self.fd,
-                headers.as_mut_ptr(),
+                socket.fd,
+                self.headers.as_mut_ptr(),
                 slots as libc::c_uint,
                 flags as _,
                 core::ptr::null_mut(),
@@ -995,11 +1039,11 @@ impl PosixUdpSocket {
         };
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let got = {
-            let Some(first) = headers.first_mut() else {
+            let Some(first) = self.headers.first_mut() else {
                 return Ok(0);
             };
             // SAFETY: as above, for the first header alone.
-            let len = unsafe { libc::recvmsg(self.fd, &mut first.msg_hdr, flags) };
+            let len = unsafe { libc::recvmsg(socket.fd, &mut first.msg_hdr, flags) };
             if len >= 0 {
                 first.msg_len = len as libc::c_uint;
             }
@@ -1012,7 +1056,13 @@ impl PosixUdpSocket {
             };
         }
         let got = (got as usize).min(slots);
-        for (at, (header, room)) in headers.iter().zip(rooms.iter_mut()).enumerate().take(got) {
+        for (at, (header, room)) in self
+            .headers
+            .iter()
+            .zip(self.rooms.iter_mut())
+            .enumerate()
+            .take(got)
+        {
             let len = header.msg_len as usize;
             let msg = &header.msg_hdr;
             *room.src.size_mut() = msg.msg_namelen;
@@ -1030,59 +1080,6 @@ impl PosixUdpSocket {
             );
         }
         Ok(got)
-    }
-}
-
-/// The header of one datagram of a receive ([`PosixUdpSocket::receive_into`]): the host's own
-/// where it takes several datagrams in one call (`recvmmsg`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-type Header = libc::mmsghdr;
-
-/// The header of one datagram of a receive ([`PosixUdpSocket::receive_into`]), in the shape of
-/// Linux's `mmsghdr` on a host whose receive takes one datagram a call (`recvmsg`): the
-/// message's header and the length the call took into it.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-#[repr(C)]
-struct Header {
-    msg_hdr: libc::msghdr,
-    msg_len: libc::c_uint,
-}
-
-/// What a datagram of a receive is read with beside its header, which names both: the slot of
-/// the caller's buffer it is read into and the room its source is written to.
-struct Room {
-    iov: libc::iovec,
-    src: RawAddr,
-}
-
-/// The headers and rooms of a receive of up to `N` datagrams at once
-/// ([`PosixUdpSocket::receive_into`]), on the stack of its caller.
-struct Rooms<const N: usize> {
-    headers: [Header; N],
-    rooms: [Room; N],
-}
-
-impl<const N: usize> Rooms<N> {
-    /// Rooms that name nothing yet; the receive writes what each names.
-    #[inline(always)]
-    fn new() -> Self {
-        // SAFETY: an all-zero value of each field is a valid one: no name, no buffer, no
-        // message, a length of 0.
-        unsafe { core::mem::zeroed() }
-    }
-
-    /// Up to `N` datagrams of `socket` into the slots of `width` bytes `buf` is cut into, with
-    /// `flags`, each told to `each` with its slot ([`PosixUdpSocket::receive_into`]).
-    #[inline(always)]
-    fn take(
-        &mut self,
-        socket: &PosixUdpSocket,
-        buf: &mut [u8],
-        width: usize,
-        flags: c_int,
-        each: &mut dyn FnMut(usize, Received),
-    ) -> Result<usize, PosixNetError> {
-        socket.receive_into(buf, width, &mut self.headers, &mut self.rooms, flags, each)
     }
 }
 
