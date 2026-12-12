@@ -1,0 +1,15 @@
+summary = '''
+A peer or a router that lost the link of an endpoint it dialled dials it again every second, as a
+client does and as zext/transport.h promises a dialled session; at the revision before, a peer or
+a router dialled a lost endpoint no more. The session policy peer-no-redial (off by default,
+zext_config_set_policy or the zext policies of a config document) keeps that former behaviour,
+zenoh-pico's peer, whose lease task only drops a peer it lost.
+'''
+change = "meaning"
+reason = '''
+The public header states that a dialled session dials again on its reconnect schedule, and
+zenoh's peer and router re-dial a lost session's endpoints; a program that relies on the header
+lost every peer link for good after one fault. The pico behaviour stays available by
+configuration rather than by role.
+'''
+approved_by = "the owner's delegate, 2026-12-12"
