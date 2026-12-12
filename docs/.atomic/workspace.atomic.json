@@ -15081,6 +15081,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (fixed), by ownership rather than by watching providers: a segment a reader maps, data or metadata, is held by the buffers that point into it (PtrInSegment, OwnedMetadataDescriptor), and the reader's table finds it by a Weak, keeping by itself only the last ones used, sixteen by default (crates/wz-zenoh-shm/src/segment_cache.rs, used by ShmClientStorage and the metadata subscription). Whether another process's provider lives is not observable without a liveness protocol the wire does not carry; whether a buffer of the segment is held is, and a gone provider sends no new descriptor, so its segment goes with its last buffer once reads of others push it out of the recent set. The closing test the register named holds on a storage that keeps none (ShmClientStorageBuilder::build_retaining(0)): shm_reader::tests::a_reader_maps_a_segment_while_a_buffer_of_it_is_held (the buffer reads after its provider went; no mapping once it drops; the default storage keeps the last one used as the control), the_segments_kept_past_their_buffers_are_bounded, and segment_cache's own three tests."
     },
+    "debt-static-delivery-plans": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: builds without a key space (the Static storage policy, no-alloc profiles) deliver a received message by walking the declarations instead of a plan compiled per declared key id, because a plan table there would inline its rows into the session tables (about 1 MB at the alias limit). Closes when the MCU receive cell is measured against zenoh-pico: if it loses, a Static plan design (keys by the naming table's row index) lands; if it wins, this row closes with the measurement."
+    },
     "debt-swappable-link-batching-forwarding": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -15101,6 +15106,11 @@
       "source": "open-debt register",
       "reason": "OPEN, NOT READ ON A REAL CAPTURE: wz-capture's per-direction send_bursts (fields revision 87, row_facts 27, tcp_facts.rs Burst and Flight) counts the new data segments and bytes of each round trip of a burst that begins after an idle of at least IDLE_RESTART_NS (200 ms) or at a seen SYN, a flight ending when the peer acknowledges the flight's first segment. It is held only by unit tests that drive the state with synthetic segments (a 300 ms idle then 10, 20 and 1 segments; a capture that joined the connection; the bounds) and by the every_word fixture; no capture of a real restart after an idle has been read through it, so the flight boundary under delayed ACKs, TSO segments and SACK recovery, and the 200 ms floor against a real RTO, are unmeasured. What closes it: read a capture holding a TCP connection that idles past its RTO and sends again (one from captures/validation, or one recorded for it), check each listed burst's flights against the segments and ACKs read by hand from the same packets, and record the result; a mismatch is fixed in tcp_facts.rs with a test built from that capture. A consumer reading send_bursts on real captures and reporting what it saw also closes it."
     },
+    "debt-tls-psa-rng-process-global": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: the mbedtls PSA RNG behind TLS links is process-global, an exception to the rule that a session draws every random value from its one entropy source (the hash-table seeds, zids and keys now do). The deterministic simulator uses no TLS, so no current verdict depends on it. Closes when TLS draws through the session's entropy source, or the exception is stated as a contract with a test that pins it."
+    },
     "debt-tx-expiry-loses-answered-samples": {
       "status": "active",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): with tx-expiry-keeps-session on, a stall past the blocking deadline (scenario S2 of docs/link-policy-effects.md) still loses Block samples that were answered Z_OK on the release pico library: 0-2 a run with the policy alone (R2) and 2-7 a run with tx-no-progress-deadline beside it (R3), client and peer, while the policy states that an expired message is refused and the session kept. A caller is told a sample was sent that never arrives. Paid when, in S2 under R2 and R3, every Block put answered Z_OK is a delivered sample over three runs in both modes, held by a test of the engine that reproduces the expiry with the samples queued behind it. Re-read 2026-12-07 on main 4c466326f4: an expired Block put is refused and every put answered Z_OK is delivered, held by tests of the cooperative engine (its tx_expiry tests, 5112d4942f, merged by 4091d97729) and of the core's faces (fb54fc5120). Left: S2 under R2 and R3, client and peer, three runs each, measured on the release library; docs/link-policy-effects.md still shows the 2026-12-01 losses."
@@ -15109,6 +15119,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed): decision taken: a wz router forwards what the preset's router forwards. One rule, network_message::routing_drops_at behind as_routed: on a network envelope and a declaration an extension the message does not declare is dropped, a repeated declared one is held once as its last entry, and a zenoh body keeps its undeclared entries as upstream's ext_unknown does. wz's own Push hop limit counts as declared (wz_declared). Every router path takes it: forward_frame and both multicast ingress routes of router_forward.rs, which the wz-capi-core router node runs too. Tests in network_message repeated_extension_tests (4 new) and router_forward a_forwarded_push_carries_only_the_extensions_a_push_declares."
+    },
+    "debt-upstream-shm-examples-below-talc-claim": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: upstream's z_ping_shm and z_alloc_shm examples make SHM segments of 8 and 42 bytes; a Linux segment is exactly the size asked and the Talc allocator keeps 1 KiB of bins in it, so the control panics in both arms and those Z8 example rows judge nothing (docs/z8-examples-expected.tsv, 5013f18875). Closes when a segment below the allocator's claim is sized to hold the claim (or refused with a stated error) and both rows judge again."
     },
     "debt-vtsan-soft-step-hides-reds": {
       "status": "active",
