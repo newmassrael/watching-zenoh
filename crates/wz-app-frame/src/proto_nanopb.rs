@@ -415,7 +415,7 @@ fn aggregate_entries(text: &str) -> Option<Vec<(&str, Value<'_>)>> {
         if i == key_at {
             return None;
         }
-        let key = &text[key_at..i];
+        let key = text.get(key_at..i)?;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -432,7 +432,7 @@ fn aggregate_entries(text: &str) -> Option<Vec<(&str, Value<'_>)>> {
             }
             i += 1;
         }
-        let word = &text[value_at..i];
+        let word = text.get(value_at..i)?;
         if word.is_empty() {
             return None;
         }

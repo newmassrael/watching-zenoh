@@ -15,10 +15,10 @@ use alloc::vec::Vec;
 use wz_session_core::json5::{self, Json5Value};
 
 use crate::e2e_frame::Values;
-use crate::e2e_profile::Profile;
+use crate::e2e_profile::{key_names, Profile};
 use crate::e2e_receiver::{Keying, Receiver, Status, Verdict};
 use crate::e2e_stream_sender::{SenderOptions, StreamSender};
-use crate::message_catalog::{Catalog, HandleError, RefusalKind, StreamRow, SHAPES};
+use crate::message_catalog::{Catalog, HandleError, RefusalKind, Shape, StreamRow};
 use crate::message_catalog_table::{
     DocumentRow, KeyFieldRow, KeyValue as KeyValueRow, Limits, MessageRow, NodeRow, ProtectionRow,
     SenderRow, SupervisionRow, Table,
@@ -702,16 +702,17 @@ fn strings(value: &Json5Value) -> Vec<&str> {
 fn the_schema_states_the_readers_members_and_refusals() {
     let schema = json5::parse(SCHEMA).expect("the schema is JSON");
     let defs = member(&schema, "$defs");
-    for (def, members, required) in SHAPES {
-        let shape = member(defs, def);
+    for shape in Shape::ALL {
+        let def = shape.name();
+        let stated = member(defs, def);
         assert_eq!(
-            keys(member(shape, "properties")),
-            members,
+            keys(member(stated, "properties")),
+            key_names(shape.members()).collect::<Vec<_>>(),
             "the members of `{def}`"
         );
         assert_eq!(
-            strings(member(shape, "required")),
-            required,
+            strings(member(stated, "required")),
+            key_names(shape.required()).collect::<Vec<_>>(),
             "the required members of `{def}`"
         );
     }

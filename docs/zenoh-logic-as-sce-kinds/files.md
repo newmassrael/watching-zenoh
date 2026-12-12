@@ -643,6 +643,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-cdylib-runtime/src/lib.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
+| `crates/wz-codecs/src/packed_names.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |
 | `crates/wz-codecs/src/whatami.rs` | S9 | |
 | `crates/wz-command-seal/src/cbor.rs` | S6 | |

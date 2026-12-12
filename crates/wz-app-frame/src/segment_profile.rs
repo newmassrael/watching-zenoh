@@ -27,8 +27,7 @@ use crate::e2e_crc::Digest;
 /// there are none: a damaged piece of a known stream is a fact worth reporting,
 /// so where marks exist the CRC is a verdict on the piece, not a condition.
 pub fn recognise<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Piece<'p>> {
-    let header_bytes = profile.header_bytes();
-    let header = payload.get(..header_bytes)?;
+    let (header, chunk) = payload.split_at_checked(profile.header_bytes())?;
     let fields = profile.fields();
     let mut values = Vec::with_capacity(fields.len());
     for field in fields {
@@ -38,9 +37,8 @@ pub fn recognise<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Piec
         }
         values.push(value);
     }
-    let chunk = &payload[header_bytes..];
     let crc = profile.crc().map(|spec| CrcReading {
-        stated: values[spec.field],
+        stated: values.get(spec.field).copied().unwrap_or_default(),
         computed: crc_over(profile, spec, header, chunk),
     });
     let fixed = fields.iter().any(|f| f.equals.is_some());
@@ -59,8 +57,9 @@ pub fn crc_over(profile: &SegmentProfile, spec: &CrcSpec, header: &[u8], chunk: 
     for cover in &spec.cover {
         match cover {
             Cover::Field(i) => {
-                let f = &fields[*i];
-                digest.update(&header[f.offset..f.offset + f.bytes]);
+                if let Some(field) = fields.get(*i) {
+                    digest.update(field.bytes_in(header));
+                }
             }
             Cover::Chunk => digest.update(chunk),
         }
@@ -71,8 +70,11 @@ pub fn crc_over(profile: &SegmentProfile, spec: &CrcSpec, header: &[u8], chunk: 
 /// Where `piece` sits in its whole under `profile`: `(total, offset)`, or
 /// why it cannot sit anywhere.
 pub fn place(profile: &SegmentProfile, piece: &Piece<'_>) -> Result<(u64, u64), Misplaced> {
-    let total = piece.values[profile.total()];
-    let offset = scaled(profile, piece.values[profile.offset()]);
+    // A piece of another profile has no value where this one has a role: it reads as 0, a total
+    // that is refused.
+    let value = |index: usize| piece.values.get(index).copied().unwrap_or_default();
+    let total = value(profile.total());
+    let offset = scaled(profile, value(profile.offset()));
     if total == 0 {
         return Err(Misplaced::EmptyTotal);
     }
@@ -121,8 +123,7 @@ pub struct Roles<'p> {
 /// for a capture to show: a node that joins a piece into a message it hands on
 /// has no use for one it cannot trust.
 pub fn roles<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Roles<'p>> {
-    let header_bytes = profile.header_bytes();
-    let header = payload.get(..header_bytes)?;
+    let (header, chunk) = payload.split_at_checked(profile.header_bytes())?;
     let fields = profile.fields();
     if fields
         .iter()
@@ -130,17 +131,18 @@ pub fn roles<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Roles<'p
     {
         return None;
     }
-    let chunk = &payload[header_bytes..];
+    // Every role names a field of the profile's.
+    let read = |index: usize| fields.get(index).map_or(0, |field| field.read(header));
     if let Some(spec) = profile.crc() {
-        if fields[spec.field].read(header) != crc_over(profile, spec, header, chunk) {
+        if read(spec.field) != crc_over(profile, spec, header, chunk) {
             return None;
         }
     }
     Some(Roles {
-        transfer: fields[profile.transfer()].read(header),
-        total: fields[profile.total()].read(header),
-        offset: fields[profile.offset()].read(header),
-        last: profile.last().map(|i| fields[i].read(header) != 0),
+        transfer: read(profile.transfer()),
+        total: read(profile.total()),
+        offset: read(profile.offset()),
+        last: profile.last().map(|i| read(i) != 0),
         chunk,
     })
 }
@@ -217,7 +219,8 @@ mod tests {
     use alloc::string::String;
 
     use super::{
-        place, recognise, roles, Cover, Field, Misplaced, OffsetUnit, Order, Roles, SegmentProfile,
+        place, recognise, roles, Cover, Field, Misplaced, OffsetUnit, Order, Piece, Roles,
+        SegmentProfile,
     };
     use crate::e2e_profile::DocError;
 
@@ -496,8 +499,8 @@ mod tests {
         }
     }
 
-    /// Turned red by an index placed as a byte offset, or an index whose
-    /// scaling overflows placed anywhere.
+    /// Turned red by an index placed as a byte offset, an index whose
+    /// scaling overflows placed anywhere, or a piece with no total placed.
     #[test]
     fn an_offset_in_segments_is_placed_at_the_index_times_the_segment_size() {
         let indexed =
@@ -522,6 +525,14 @@ mod tests {
         huge[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
         let piece = recognise(&wide, &huge).expect("a piece");
         assert_eq!(place(&wide, &piece), Err(Misplaced::PastTotal));
+
+        // A piece with no value where the profile has its total: one of another profile's.
+        let bare = Piece {
+            values: alloc::vec![1],
+            chunk: b"x",
+            crc: None,
+        };
+        assert_eq!(place(&plain, &bare), Err(Misplaced::EmptyTotal));
     }
 
     /// Turned red by a reader that takes a short payload, a mark that differs

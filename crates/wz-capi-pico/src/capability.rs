@@ -11,14 +11,21 @@
 
 use crate::version_info::zext_capability_t;
 
-/// Each capability's id, as `zext/revision.h` declares it, its name in the catalog
-/// (`deploy/wz-config.toml`), which is this crate's feature of it, and whether this build has
-/// it. An id is never reused or renumbered; a new capability takes the next number, and a retired
-/// one (`RETIRED`) leaves its gap. The rows are generated (`capabilities_generated.rs`, from the
-/// register `docs/abi/capi-pico/register.toml`).
+/// Each capability's id, as `zext/revision.h` declares it, and whether this build has it, which is
+/// whether it has the crate's feature of the capability's name in the catalog
+/// (`deploy/wz-config.toml`). An id is never reused or renumbered; a new capability takes the next
+/// number, and a retired one (`RETIRED`) leaves its gap. The rows are generated
+/// (`capabilities_generated.rs`, from the register `docs/abi/capi-pico/register.toml`).
+///
+/// The names are the tests' alone (`NAMED`): a row of the library's table that held its name would
+/// hold the name's address, which the loader of a shared library relocates in every process.
 macro_rules! capabilities {
     ($($id:literal $name:tt)*) => {
-        const CAPABILITIES: &[(zext_capability_t, &str, bool)] =
+        const CAPABILITIES: &[(zext_capability_t, bool)] = &[$(($id, cfg!(feature = $name)),)*];
+
+        /// Each row of [`CAPABILITIES`] with its name.
+        #[cfg(test)]
+        const NAMED: &[(zext_capability_t, &str, bool)] =
             &[$(($id, $name, cfg!(feature = $name)),)*];
     };
 }
@@ -38,9 +45,7 @@ include!("capabilities_generated.rs");
 /// among them, answers false. In a build with `capability-query`.
 #[no_mangle]
 pub extern "C" fn zext_capability_present(cap: zext_capability_t) -> bool {
-    CAPABILITIES
-        .iter()
-        .any(|&(id, _, built)| id == cap && built)
+    CAPABILITIES.iter().any(|&(id, built)| id == cap && built)
 }
 
 #[cfg(test)]
@@ -56,7 +61,7 @@ mod tests {
         let declared = header_capabilities();
         for &(id, name) in RETIRED {
             assert!(
-                CAPABILITIES.iter().all(|&(row, _, _)| row != id),
+                CAPABILITIES.iter().all(|&(row, _)| row != id),
                 "{name}: no row of the table"
             );
             assert!(
@@ -75,7 +80,7 @@ mod tests {
     /// an id of the header the table lacks, or a table row whose id the header gives another name.
     #[test]
     fn the_table_is_the_headers_ids() {
-        let mut table: Vec<(String, zext_capability_t)> = CAPABILITIES
+        let mut table: Vec<(String, zext_capability_t)> = NAMED
             .iter()
             .map(|&(id, name, _)| (name.to_uppercase().replace('-', "_"), id))
             .collect();
@@ -90,16 +95,24 @@ mod tests {
     /// not know, or by a row whose answer is not its feature's.
     #[test]
     fn each_id_answers_its_feature() {
-        for &(id, name, built) in CAPABILITIES {
+        assert_eq!(
+            NAMED
+                .iter()
+                .map(|&(id, _, built)| (id, built))
+                .collect::<Vec<_>>(),
+            CAPABILITIES,
+            "the library's table is the named one's ids and answers"
+        );
+        for &(id, name, built) in NAMED {
             assert_eq!(zext_capability_present(id), built, "{name}");
         }
-        let own = CAPABILITIES
+        let own = NAMED
             .iter()
             .find(|&&(_, name, _)| name == "capability-query")
             .expect("the door's own capability has an id");
         assert!(zext_capability_present(own.0));
         assert!(!zext_capability_present(0));
-        let past = CAPABILITIES.iter().map(|&(id, _, _)| id).max().unwrap_or(0) + 1;
+        let past = CAPABILITIES.iter().map(|&(id, _)| id).max().unwrap_or(0) + 1;
         assert!(!zext_capability_present(past));
         assert!(!zext_capability_present(zext_capability_t::MAX));
     }
