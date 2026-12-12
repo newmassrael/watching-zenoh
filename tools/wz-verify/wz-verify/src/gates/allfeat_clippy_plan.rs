@@ -15,8 +15,10 @@
 //! Every member of the `crates` workspace is clippied (Layer C1bf) in each of its largest
 //! configurations: one build with every feature on, or, for a crate that refuses some combination
 //! of its features by `compile_error!`, each set its manifest declares under
-//! `[package.metadata.wz-docs]`, read through `doc_feature_sets`. Every configuration is clippied
-//! with every target unless its set declares `clippy-targets`. The configurations are partitioned
+//! `[package.metadata.wz-docs]`, read through `doc_feature_sets`; and, where it declares a feature,
+//! in its default configuration with every target, one member to a command, so no other member's
+//! features are unified into what its own tests build. Every configuration is clippied with every
+//! target unless its set declares `clippy-targets`. The configurations are partitioned
 //! into shards by their measured cost (`scripts/lib/allfeat_clippy_costs.txt`); `plan` prints a
 //! shard's commands, and `--check` refuses a manifest whose sets leave a feature out, a selector it
 //! does not know, or a cost row with no configuration.
@@ -61,6 +63,14 @@ The sets are `doc_feature_sets.py`'s, read through its `cargo_arguments`, so the
 lanes and this one hold one statement of what a crate can hold at once, and a crate that grows a
 refusal declares it in one place. A manifest whose sets leave a feature in none of them is
 refused there and fails this plan, by name.
+
+THE DEFAULT CONFIGURATION. Each member that declares a feature is also clippied as it builds when
+no one names a feature (`default`, every target), alone. A test or an example is compiled with its
+crate's default features, and a dev-dependency with its own: a crate's tests that import a module
+of a dependency behind a feature their default build does not turn on compile in every largest
+configuration and in a build of the whole workspace, where another member turns that feature on,
+and fail for whoever builds the crate alone. A member that declares no feature builds the same
+with every feature on, and is planned once. A set may not be named `default`.
 
 THE TARGETS. Every configuration is clippied with every target (`--all-targets`), unless its set
 declares `clippy-targets`, a list of cargo target selectors, in the same manifest table. That is
@@ -160,17 +170,35 @@ fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Stop> {
     Ok(packages)
 }
 
-/// `[(crate, label, cargo arguments)]` for the packages, in the fixed order.
+/// The label of a member's default configuration: the features it builds with when no one
+/// names any, with every target.
+pub const DEFAULT_LABEL: &str = "default";
+
+/// `[(crate, label, cargo arguments)]` for the packages, in the fixed order: each largest
+/// configuration of a package, then its default one where it declares a feature (a package
+/// that declares none builds the same with every feature on).
 pub fn configurations(packages: &[J]) -> Result<Vec<Configuration>, PlanError> {
     let mut listed = Vec::new();
     for package in packages {
         let name = package.get("name").and_then(J::as_str).unwrap_or_default();
         let arguments = clippy_arguments(package).map_err(|error| format!("{name}: {error}"))?;
+        if arguments.iter().any(|(label, _)| label == DEFAULT_LABEL) {
+            return Err(format!(
+                "{name}: a feature set is named `{DEFAULT_LABEL}`, the label of the member's default configuration"
+            ));
+        }
         listed.extend(
             arguments
                 .into_iter()
                 .map(|(label, args)| (name.to_string(), label, args)),
         );
+        if matches!(package.get("features"), Some(J::Dict(features)) if !features.is_empty()) {
+            listed.push((
+                name.to_string(),
+                DEFAULT_LABEL.to_string(),
+                vec![ALL_TARGETS.to_string()],
+            ));
+        }
     }
     Ok(listed)
 }
@@ -386,17 +414,56 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
         labels(&listed)
             == [
                 ("plain", "all"),
+                ("plain", DEFAULT_LABEL),
                 ("split", "ap-only"),
-                ("split", "mcu-only")
+                ("split", "mcu-only"),
+                ("split", DEFAULT_LABEL)
             ],
-        "the population is not one configuration per set: {listed:?}"
+        "the population is not one configuration per set and the default one: {listed:?}"
     );
+    ensure!(
+        listed[1].2 == [ALL_TARGETS],
+        "the default configuration is not every target with the default features: {listed:?}"
+    );
+    let featureless =
+        configurations(&[dict(vec![("name", s("bare")), ("features", dict(vec![]))])])?;
+    ensure!(
+        labels(&featureless) == [("bare", "all")],
+        "a package that declares no feature is planned twice in one build: {featureless:?}"
+    );
+    let named_default = dict(vec![
+        ("name", s("clash")),
+        (
+            "features",
+            dict(vec![("ap", list(&[])), ("mcu", list(&[]))]),
+        ),
+        (
+            "metadata",
+            dict(vec![(
+                METADATA_KEY,
+                dict(vec![(
+                    "feature-sets",
+                    J::List(vec![
+                        dict(vec![("name", s(DEFAULT_LABEL)), ("except", list(&["mcu"]))]),
+                        dict(vec![("name", s("mcu-only")), ("except", list(&["ap"]))]),
+                    ]),
+                )]),
+            )]),
+        ),
+    ]);
+    match configurations(&[named_default]) {
+        Err(error) => ensure!(
+            error.contains("clash") && error.contains(DEFAULT_LABEL),
+            "{error}"
+        ),
+        Ok(_) => return Err("a set named as the default configuration was planned".to_string()),
+    }
     ensure!(
         listed[0].2 == [ALL_TARGETS, ALL_FEATURES],
         "a crate with no sets is not every feature: {listed:?}"
     );
     ensure!(
-        listed[1].2 == [ALL_TARGETS, NO_DEFAULT_FEATURES, "--features=ap"],
+        listed[2].2 == [ALL_TARGETS, NO_DEFAULT_FEATURES, "--features=ap"],
         "a set's arguments are not its features: {listed:?}"
     );
 
@@ -408,7 +475,7 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
     let heap = strings(&[ALL_TARGETS, NO_DEFAULT_FEATURES, "--features=heap"]);
     let slot = strings(&["--lib", NO_DEFAULT_FEATURES, "--features=slot"]);
     ensure!(
-        shapes == [("heap", heap.as_slice()), ("slot", slot.as_slice())],
+        shapes[..2] == [("heap", heap.as_slice()), ("slot", slot.as_slice())],
         "only the narrowed set is narrowed: {lib_only:?}"
     );
     let two = configurations(&[narrowed(list(&["--lib", "--bins"]))])?;
@@ -467,7 +534,14 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
     }
 
     ensure!(
-        weights(&listed, &costs)? == [UNMEASURED_SECONDS, 300, UNMEASURED_SECONDS],
+        weights(&listed, &costs)?
+            == [
+                UNMEASURED_SECONDS,
+                UNMEASURED_SECONDS,
+                300,
+                UNMEASURED_SECONDS,
+                UNMEASURED_SECONDS
+            ],
         "the weights are not the table's"
     );
     let gone: Costs = vec![(("gone".to_string(), "all".to_string()), 5)];

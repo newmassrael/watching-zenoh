@@ -4784,6 +4784,70 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5510": {
+      "decision_summary": "Hold the two-group tests to a build that holds two groups, and judge one group's refusal of a second in every other build.",
+      "changes_bullets": [
+        "docs(logic-census): Place the one-group test file as a test.",
+        "test(capi-coop): Gate the turns two groups alone call by their cfg.",
+        "test(capi-coop): Hold two groups' tests to a build that holds two."
+      ],
+      "verification_bullets": [
+        "origin/main red first: three two_groups tests in the one-thread and send-lock forms; now clippy wz-capi-coop in those forms and the group form rc0, one_group 2/2 and two_groups 3/3"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5511": {
+      "decision_summary": "Build each hidden form's code where its readers are built, so no form hides a red behind another's cfg.",
+      "changes_bullets": [
+        "chore(ci): weigh C1bf's configurations by one whole run's seconds.",
+        "fix(capi-coop): build told_owes only where a reader of it is built.",
+        "feat(verify): clippy each member alone in its default configuration."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; clippy wz-capi-coop and wz-capi-pico rc0 after main merged; allfeat_clippy_plan and test_sets --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5512": {
+      "decision_summary": "Keep a held put only for a face it is owed on, so a put no face owes is told held.",
+      "changes_bullets": [
+        "fix(capi-coop): Keep a held put only for a face it is owed on."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; clippy wz-capi-coop one-lock and group forms rc0; the boundary test of places 0, 1 and 2 passes; the pico red seen on main first"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5513": {
+      "decision_summary": "Read a workspace carried without its wz laid out by this tree's own paths, as the fixture's layout lays them out before cargo reads them.",
+      "changes_bullets": [
+        "fix(lane-graph): Read a workspace carried without wz laid out."
+      ],
+      "verification_bullets": [
+        "origin/main red: lane_graph --check FAIL on examples/pinned-library since 522c109771; now --check rc0 (26 workspaces), --selftest 170 cases, pinning_layout --selftest rc0; the lock reads equal to cargo metadata --locked with wz laid out"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
