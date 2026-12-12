@@ -1778,7 +1778,8 @@ mod tests {
             );
             assert_eq!(seen, 1, "a Hello of {count} locators is delivered");
             table.clear();
-            drop(table);
+            // The bytes the Hello arrived in are written over: the clone reads none of them.
+            bytes.fill(0xA5);
             // SAFETY: the clone is a live owned hello, dropped once.
             unsafe { assert_the_clone_holds(&mut cloned, lent) };
         }
