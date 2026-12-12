@@ -1551,7 +1551,18 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| declare_advanced_subscriber(zs, subscriber, keyexpr, callback, options, None, false))
+    guarded(|| {
+        declare_advanced_subscriber(
+            zs,
+            subscriber,
+            keyexpr,
+            callback,
+            options,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            false,
+        )
+    })
 }
 
 /// The body of every door that declares an owned advanced subscriber: pico's, and the one whose
@@ -1572,13 +1583,22 @@ pub(crate) unsafe fn declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
     storage: Option<crate::history_storage::HistoryStorage>,
-    link_history: bool,
+    #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> ZResult {
     if subscriber.is_null() || callback.is_null() {
         return Z_ERR_NULL;
     }
     *subscriber = ze_owned_advanced_subscriber_t::null_value();
-    match declare_subscriber_state(zs, keyexpr, callback, options, false, storage, link_history) {
+    match declare_subscriber_state(
+        zs,
+        keyexpr,
+        callback,
+        options,
+        false,
+        storage,
+        #[cfg(feature = "link-history-gate")]
+        link_history,
+    ) {
         Ok(state) => {
             (*subscriber).handle = state.cast::<c_void>();
             Z_OK
@@ -1614,7 +1634,6 @@ pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t
 /// # Safety
 /// As the doors': `zs` and `keyexpr` null or live loans, `callback` a valid moved closure,
 /// `options` null or valid; `storage`'s bytes are the library's until their release.
-/// `link_history` is `false` in a build without `link-history-gate`, whose doors refuse it.
 unsafe fn declare_subscriber_state(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -1622,7 +1641,7 @@ unsafe fn declare_subscriber_state(
     options: *mut ze_advanced_subscriber_options_t,
     background: bool,
     storage: Option<crate::history_storage::HistoryStorage>,
-    link_history: bool,
+    #[cfg(feature = "link-history-gate")] link_history: bool,
 ) -> Result<*mut AdvSubState, ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
     let closure = take_sample_closure(callback);
@@ -1735,8 +1754,6 @@ unsafe fn declare_subscriber_state(
     } else {
         opts
     };
-    #[cfg(not(feature = "link-history-gate"))]
-    let _ = link_history;
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
     let place = unsafe { &mut *core::ptr::addr_of_mut!((*state).subscriber) };
@@ -2570,7 +2587,16 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        match declare_subscriber_state(zs, keyexpr, callback, options, true, None, false) {
+        match declare_subscriber_state(
+            zs,
+            keyexpr,
+            callback,
+            options,
+            true,
+            None,
+            #[cfg(feature = "link-history-gate")]
+            false,
+        ) {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends. Its owner
