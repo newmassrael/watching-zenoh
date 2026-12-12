@@ -2448,7 +2448,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["object-pool"]
-help = "The object pools laid over memory the program hands over in place of one heap allocation (zext_object_pool_place, a wz-own door)."
+help = "The library's context and the object pools after it, laid over memory the program hands over in place of a block the library reserves (zext_object_pool_place, a wz-own door)."
 
 [[capability]]
 id = "memory-provider"

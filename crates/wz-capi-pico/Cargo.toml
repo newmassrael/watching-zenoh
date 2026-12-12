@@ -798,8 +798,8 @@ entropy-source = ["unstable-api"]
 # surface makes no allocation for them either. The sessions they count are rows of its table of engines,
 # which the doors keep (`wz-capi-coop`'s `engine-rows`).
 object-pool = ["unstable-api", "wz-capi-coop?/engine-rows"]
-# `object-pool-region`: the same pools over memory the program hands over
-# (`zext_object_pool_place`), for a program that states where its memory lies.
+# `object-pool-region`: the library's context and the same pools after it, over memory the
+# program hands over (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool"]
 # `memory-provider`: a program's own memory for an area of the library (`zext_memory_provide`):
 # the process pools', and the TLS library's arena's where the build has one. wz's own, off as the
