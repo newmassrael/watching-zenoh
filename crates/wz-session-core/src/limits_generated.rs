@@ -4605,7 +4605,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 53] = [
+pub static CAPACITY_LIMITS: [&str; 54] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4651,6 +4651,7 @@ pub static CAPACITY_LIMITS: [&str; 53] = [
     "LINK_COMMON_NAME_BYTES",
     "MAX_FACE_LINKS",
     "MAX_PEER_NODES",
+    "LINK_CLOSE_LINGER_US",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
     "LOG_RECORDS_HELD",

@@ -1258,9 +1258,13 @@ mod tests {
         /// and reads the peer to its end within its linger before it lets go of the socket, so
         /// the peer reads every frame and then the end of the stream. The peer starts reading
         /// well past the keep-alive interval the close is told, where a close that let go of the
-        /// socket then left the stack's bytes to a connection the peer's send resets. CONTROL:
-        /// the stack held bytes for the peer when the close began. Turned red by a close that lets
-        /// go of its peer at the keep-alive interval once all is written
+        /// socket then left the stack's bytes to a connection the peer's send resets. Its two
+        /// PRECONDITIONS fail it as a premise that does not hold, never pass it: the build's linger
+        /// (`LINK_CLOSE_LINGER_US`) outlasts the peer's delay, and the stack held bytes for the
+        /// peer when the close began. No step races another: the peer ends its stream only after
+        /// it read this end's, and this end's close ends only at the peer's end. Turned red by a
+        /// close that lets go of its peer at the keep-alive interval once all is written, or tells
+        /// the loss as anything but its peer's end
         /// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
         #[cfg(all(feature = "alloc", target_os = "linux"))]
         #[test]
@@ -1278,6 +1282,11 @@ mod tests {
 
             const FRAMES: usize = 100;
             const PEER_DELAY: Duration = Duration::from_millis(600);
+            let linger = Duration::from_micros(wz_session_core::caps::LINK_CLOSE_LINGER_US as u64);
+            assert!(
+                linger >= 4 * PEER_DELAY,
+                "PRECONDITION: the build's linger ({linger:?}) outlasts the peer's delay with room"
+            );
             let (near, mut far) = pair();
             // A peer whose stack holds little, so most of what is sent waits in this end's.
             set_buffer(far.as_raw_fd(), libc::SO_RCVBUF, 4096);
@@ -1307,7 +1316,10 @@ mod tests {
             // SAFETY: `queued` is a live, writable `c_int`, which the request writes.
             let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut queued as *mut c_int) };
             assert_eq!(rc, 0, "the stack reports what it holds");
-            assert!(queued > 0, "CONTROL: the stack holds bytes the peer has not read");
+            assert!(
+                queued > 0,
+                "PRECONDITION: the stack holds bytes the peer has not read ({queued})"
+            );
 
             let total = FRAMES * (2 + frame.len());
             let started = Instant::now();

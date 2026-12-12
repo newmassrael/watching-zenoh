@@ -6425,6 +6425,37 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: the datagram-fragment-pacing policy is wz's own."
 
 [[limit]]
+id = "LINK_CLOSE_LINGER_US"
+kconfig = "WZ_LIMIT_LINK_CLOSE_LINGER_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 10000000
+# A time, and no table: it sizes nothing. It is a `capacity` as only a capacity is fixed at the
+# build, and a link's close reads the build's value alone, as upstream's TCP link lingers a constant
+# of its build; no session or document has asked for another.
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is timing: a peer sees the link's end later or sooner.
+wire = "timing"
+help = '''
+How long, in microseconds, a stream link's close waits for its peer once its
+own sending half has ended behind the last byte: for the peer to have every
+byte and to end its own stream. A connection let go of while its peer still
+reads what the stack holds for it is reset by the peer's next send, and the
+stack throws away what it had not delivered. The close never waits less than
+one keep-alive interval there, and 0 keeps that interval alone. A close that
+lets go before its peer's end tells it as the link's loss. Upstream's TCP
+link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's TCP link lingers a constant of its build at its close, 10 seconds."
+cite = ["`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`"]
+
+[[limit]]
 id = "QUERY_PARAMETERS_MAX_BYTES"
 kconfig = "WZ_LIMIT_QUERY_PARAMETERS_MAX_BYTES"
 kind = "bound"

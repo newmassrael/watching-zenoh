@@ -1687,6 +1687,10 @@ fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
 /// How long a service turn waits for room to write, in microseconds.
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
+/// How long a link's close waits for its peer's end once its sending half has ended, in
+/// microseconds (`StreamFlow::close_linger_us`).
+const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+
 /// The most reads of what its peer still sends one turn of a link's close makes
 /// (`StreamFlow::read_to_peer_end`): 4 KiB of the scratch's reads.
 const CLOSE_READS_PER_TURN: usize = 256;
@@ -1915,10 +1919,6 @@ mod tx_half {
         /// established, and none before, when no queue of the session's stands to drain. Told
         /// once, before any close reads it, so no order is asked of it.
         close_wait_us: C::Word,
-        /// How long the link's close waits for its peer's end once the stream's sending half has
-        /// ended, in microseconds (`TxPipeline::close_linger_us`): told with
-        /// [`Self::close_wait_us`], and as it is.
-        close_linger_us: C::Word,
         /// Whether the link's close has begun: its framing told, so its own closing unit is
         /// written once. Read and written under a hold.
         closing: C,
@@ -1963,7 +1963,6 @@ mod tx_half {
                 held: AtomicBool::new(false),
                 region: tx,
                 close_wait_us: WordCell::new(0),
-                close_linger_us: WordCell::new(0),
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
@@ -1981,19 +1980,6 @@ mod tx_half {
         /// How long the link's close waits for the stream to take what the ring holds.
         pub(super) fn close_wait_us(&self) -> u64 {
             self.close_wait_us
-                .load(core::sync::atomic::Ordering::Relaxed)
-        }
-
-        /// Keep `linger_us` as the close's wait for its peer's end ([`Self::close_linger_us`]).
-        pub(super) fn set_close_linger_us(&self, linger_us: u64) {
-            self.close_linger_us
-                .store(linger_us, core::sync::atomic::Ordering::Relaxed);
-        }
-
-        /// How long the link's close waits for its peer's end once the stream's sending half has
-        /// ended.
-        pub(super) fn close_linger_us(&self) -> u64 {
-            self.close_linger_us
                 .load(core::sync::atomic::Ordering::Relaxed)
         }
 
@@ -3531,7 +3517,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // wait again, so a peer that still reads is not cut off, as upstream bounds each batch's write
     // of its drain and not the drain (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `keep_alive_tracker.timeout(),`). A stream written whole ends its sending half at once, and
-    // from then the close waits for its linger (`TxPipeline::close_linger_us`) or what is left of
+    // from then the close waits for its linger (`Self::close_linger_us`) or what is left of
     // its wait, whichever is longer, as upstream's TCP link lingers at its close: it owes until the
     // stream says its peer has it all (`StreamSocket::delivered`), so a stream whose protocol the
     // link runs itself is not let go of, and closed, with its last bytes unsent. Delivered, it
@@ -3540,7 +3526,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // the peer's only while the connection stands, and one let go of is reset by the peer's next
     // send and throws them away. A stream whose close resets nothing
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that lets
-    // go before its peer's end says so in the library's log.
+    // go before its peer's end tells it as the link's loss (`LostCause::CloseExpired`), which a
+    // face's departure carries, and in the library's log.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
@@ -3563,7 +3550,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.shutdown();
         }
         if shuts || (untimed && tx.shut()) {
-            due_us = due_us.max(now_us.saturating_add(self.tx.close_linger_us()));
+            due_us = due_us.max(now_us.saturating_add(self.close_linger_us()));
         }
         let owes = !wrote.done || !self.socket.delivered();
         let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
@@ -3583,6 +3570,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 "a link's close let go before its peer ended its stream: what the peer had not \
                  read may be lost"
             );
+            self.end(LostCause::CloseExpired);
         }
         if tx.begin_shutdown() {
             self.socket.shutdown();
@@ -3591,6 +3579,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
         CloseTurn::Ended
+    }
+
+    // How long the close waits for its peer's end once the stream's sending half has ended: the
+    // build's linger for a link a session shaped, as upstream's TCP link lingers a constant of its
+    // build; a link shaped by no session waits for nothing.
+    fn close_linger_us(&self) -> u64 {
+        if self.tx.close_wait_us() == 0 {
+            0
+        } else {
+            CLOSE_LINGER_US
+        }
     }
 
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
@@ -3705,7 +3704,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.set_send_low_water(frame);
         }
         self.tx.set_close_wait_us(shape.pipeline.close_wait_us);
-        self.tx.set_close_linger_us(shape.pipeline.close_linger_us);
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.tx.hold().region().shape(&shape, frame);
     }
@@ -6912,6 +6910,7 @@ mod tests {
             LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
+            LostCause::CloseExpired,
             LostCause::Stated(wz_session_core::link::LinkCause::new(
                 wz_session_core::link::LinkCauseKind::Refused,
                 -3,
@@ -8764,13 +8763,13 @@ mod tests {
         }
 
         /// How long an established session's link waits for its peer once all is written: the
-        /// linger it is told (`TxPipeline::close_linger_us`), past the keep-alive interval.
+        /// build's linger (`LINK_CLOSE_LINGER_US`), past the keep-alive interval.
         #[cfg(feature = "codec-close")]
         fn close_linger_us(actions: &SessionHandle<Stopped, Heap, Shared>) -> u64 {
-            let linger_us = wz_session_core::link::DEFAULT_CLOSE_LINGER_US;
+            let linger_us = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
             assert!(
                 linger_us > close_wait_us(actions),
-                "CONTROL: the linger outlasts the keep-alive interval"
+                "PRECONDITION: the build's linger outlasts the keep-alive interval"
             );
             linger_us
         }
@@ -8889,8 +8888,8 @@ mod tests {
         /// takes nothing leaves the close owing, due one wait after its first turn, until a turn
         /// at that due ends the stream's sending half; the end that follows (`end_link`) tells
         /// the peer nothing again and waits for nothing. Turned red by a turn that waits, by a due
-        /// moved by a turn the stream took nothing in, or by an end that closes an ended link again
-        /// (`StreamFlow::close_blocking`).
+        /// moved by a turn the stream took nothing in, by an end that closes an ended link again
+        /// (`StreamFlow::close_blocking`), or by a close that gave up told as its peer's end.
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_turned_to_its_end_is_not_closed_again() {
@@ -8909,6 +8908,11 @@ mod tests {
             assert!(
                 pipe(&link).shut.get(),
                 "the stream's sending half ended at the due"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::CloseExpired),
+                "a close that gave up is told as one"
             );
             assert_eq!(link.close_turn(due_us + 1), CloseTurn::Ended);
             pipe(&link).takes.set(None);
@@ -8976,8 +8980,9 @@ mod tests {
         }
 
         /// A close whose peer never says it has every byte gives up at its linger from the turn
-        /// that ended its sending half, which it ended once. Turned red by a close that waits for
-        /// the delivery past its linger, or gives up at the keep-alive interval before it
+        /// that ended its sending half, which it ended once, and tells the link's loss as a close
+        /// that gave up. Turned red by a close that waits for the delivery past its linger, gives
+        /// up at the keep-alive interval before it, or tells its loss as its peer's end
         /// (`StreamFlow::close_turn`).
         #[cfg(feature = "codec-close")]
         #[test]
@@ -8992,7 +8997,12 @@ mod tests {
             let due_us = 5 + close_linger_us(&actions);
             assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us });
             assert_eq!(link.close_turn(due_us - 1), CloseTurn::Owes { due_us });
+            assert_eq!(link.lost(), None, "CONTROL: the link stands while it owes");
             assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::CloseExpired)
+            );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
                 1,
@@ -9055,9 +9065,10 @@ mod tests {
 
         /// A close whose peer never ends its stream, sending on meanwhile, lets go of the link at
         /// its linger from the turn that ended its sending half: what the peer sends does not give
-        /// the close its wait again, and no peer holds it longer. Turned red by a close that ends
-        /// before its linger with its peer not ended, or by one that waits past it for the peer's
-        /// end (`StreamFlow::close_turn`).
+        /// the close its wait again, and no peer holds it longer; the link's loss is told as a close
+        /// that gave up. Turned red by a close that ends before its linger with its peer not ended,
+        /// by one that waits past it for the peer's end, or by one that tells its loss as the
+        /// peer's end (`StreamFlow::close_turn`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_whose_peer_never_ends_lets_go_at_its_linger() {
@@ -9086,7 +9097,7 @@ mod tests {
             assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::CloseExpired)
             );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
@@ -9100,8 +9111,8 @@ mod tests {
         /// linger: the link stands while its stack may still hold bytes for that peer, and the
         /// peer's end, not the interval, lets it go. The CONTROL is the turn at the interval,
         /// which still reads. Turned red by a close that lets go of its peer at the keep-alive
-        /// interval once all is written, as one shaped with no linger does, or by a link not told
-        /// its linger (`StreamFlow::close_turn`, `StreamFlow::shape_tx_queue`).
+        /// interval once all is written, as one with no linger does, or by a session's link whose
+        /// close does not linger (`StreamFlow::close_turn`, `StreamFlow::close_linger_us`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_reads_a_slow_peer_to_its_end_past_the_keep_alive_interval() {
@@ -9148,9 +9159,10 @@ mod tests {
 
         /// A link ended from outside the session machine whose peer never ends its stream waits
         /// for the peer's input a tick of its service at a time, for its linger and no longer,
-        /// and waits for no room once all is written. Turned red by a blocking close that lets go
-        /// of the link once all is written, at the keep-alive interval, or that waits for the peer
-        /// past its linger (`StreamFlow::close_blocking`).
+        /// and waits for no room once all is written, and tells the link's loss as a close that gave
+        /// up. Turned red by a blocking close that lets go of the link once all is written, at the
+        /// keep-alive interval, that waits for the peer past its linger, or that tells its loss as
+        /// the peer's end (`StreamFlow::close_blocking`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn an_ended_link_waits_for_its_peers_end_for_its_linger() {
@@ -9172,7 +9184,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::CloseExpired)
             );
         }
 

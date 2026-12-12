@@ -759,14 +759,6 @@ pub struct TxPipeline {
     /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
-    /// How long the link's close waits, once its stream's sending half has ended behind the last
-    /// byte, for its peer to have every byte and to end its own stream, in microseconds; a link
-    /// waits no less than [`Self::close_wait_us`] there. A connection let go of while its peer
-    /// still reads what the stack holds for it is reset by the peer's next send, a keep-alive
-    /// among them, and the stack throws away what it had not delivered, so the close reads the
-    /// peer to its end for this long. Upstream's TCP link lingers this long at its close
-    /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
-    pub close_linger_us: u64,
 }
 
 impl TxPipeline {
@@ -775,7 +767,6 @@ impl TxPipeline {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
-        close_linger_us: DEFAULT_CLOSE_LINGER_US,
     };
 }
 
@@ -784,11 +775,6 @@ impl TxPipeline {
 /// shaped by no session waits for its stack at its close ([`TxPipeline::close_wait_us`]).
 pub const DEFAULT_KEEP_ALIVE_US: u64 =
     10_000_000 / crate::session_init_params::KEEP_ALIVE_PER_LEASE as u64;
-
-/// Upstream's TCP linger, in microseconds: how long a link's close waits for its peer once its
-/// sending half has ended ([`TxPipeline::close_linger_us`])
-/// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
-pub const DEFAULT_CLOSE_LINGER_US: u64 = 10_000_000;
 
 impl Default for TxPipeline {
     fn default() -> Self {
@@ -3618,6 +3604,13 @@ pub enum LostCause {
     /// that reopens the session also redoes the declaration sync the lost
     /// frames may have carried.
     ReliableGap,
+    /// THIS side's close let go of the link at its due with its peer not yet holding every byte
+    /// or not yet at the end of its stream: what the stack still held for the peer may be thrown
+    /// away when the peer sends again. The close bounds each wait, one keep-alive interval for a
+    /// stream that takes nothing and the build's linger for the peer's end
+    /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
+    /// from one its peer ended.
+    CloseExpired,
     /// The stack that carries the link said why it went: a transport the program supplies, which
     /// names the kind and its own number (`zext_transport_failed`).
     Stated(LinkCause),
@@ -3626,17 +3619,18 @@ pub enum LostCause {
 impl LostCause {
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
-    /// teardown of this side's own (a certificate's deadline, a frame the session refused) as
-    /// `Other`, there being no number of a stack for it.
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a close
+    /// that gave up on its peer) as `Other`, there being no number of a stack for it.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
             Self::Timeout => LinkCause::new(LinkCauseKind::Timeout, 0),
             Self::OsError(0) => LinkCause::new(LinkCauseKind::Other, 0),
             Self::OsError(code) => LinkCause::of_os_error(code),
-            Self::CertificateExpired | Self::UnknownPriority | Self::ReliableGap => {
-                LinkCause::new(LinkCauseKind::Other, 0)
-            }
+            Self::CertificateExpired
+            | Self::UnknownPriority
+            | Self::ReliableGap
+            | Self::CloseExpired => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
         }
     }
@@ -3821,6 +3815,7 @@ mod tests {
             LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
+            LostCause::CloseExpired,
         ] {
             assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
         }
