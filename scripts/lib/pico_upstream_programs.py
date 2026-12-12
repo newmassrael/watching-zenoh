@@ -208,7 +208,8 @@ end in the sanitizer's report and whose read inside it must not, or the run is r
 (`--zenohd`): a Windows host provides nothing itself.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
-then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
+then PASS, FAIL with the reason, or NOT-MEASURED with the reason), and after each scenario's turn
+a line of the seconds it took, which names no library (`Runner.took`), appended to GITHUB_STEP_SUMMARY
 when that is set, with the tail of each process's output (or of the compiler's, for a program that
 did not build) under a line that is not PASS. Exit 0 every
 scenario passed on the library or is NOT-CARRIED and at least one passed, so a run that played
@@ -4807,12 +4808,24 @@ class Runner:
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
         opened: list[Paired] = []
         for sc in self.by_need(scenarios):
+            began = time.monotonic()
             verdict = self.scenario(sc, opened)
+            self.took(sc, "its turn", began)
             if verdict is not None:
                 tally[verdict] += 1
         for i, paired in enumerate(opened):
+            began = time.monotonic()
             tally[self.pairs(paired, len(opened) - i)] += 1
+            self.took(paired.sc, "its further pairs", began)
         return tally
+
+    def took(self, sc: Scenario | ScriptCase, what: str, began: float) -> None:
+        """The line of how many seconds a part of a scenario's plays took (`what`, begun at the
+        monotonic `began`), its builds and every play of both libraries in it: a run's log says where
+        its time went, by which a caller splits the scenarios across runs. Not a verdict line, whose
+        shape (`line`) names a library."""
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {what} took "
+            f"{time.monotonic() - began:.1f} s")
 
     def timed(self, sc: Scenario, plays: int, bound_s: float) -> bool:
         """`plays` plays of the scenario held to `bound_s` in the place of its own bound, the control's
@@ -6344,6 +6357,32 @@ def selftest() -> int:
     expect("the wrapper hands the runner a router and a prefix only where its environment names them",
            "--zenohd" not in wrapper.replace('${WZ_ZENOHD_BIN:+--zenohd', "")
            and "--mbedtls" not in wrapper.replace('${WZ_MBEDTLS_PREFIX:+--mbedtls', ""), wrapper)
+
+    took_runner = Runner(Linux(), Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                         pathlib.Path("zenohd"), pathlib.Path("."), True)
+    took_ids = ("c11/z_pub", "tests/z_api_bytes_test")
+
+    def turn(sc: Scenario | ScriptCase, opened: list[Paired] | None = None) -> str | None:
+        if sc.id == took_ids[0] and opened is not None:
+            opened.append(Paired(sc, ""))
+            return None
+        return "PASS"
+
+    took_runner.scenario = turn  # type: ignore[method-assign]
+    took_runner.pairs = lambda paired, share: "PASS"  # type: ignore[method-assign]
+    took_out = io.StringIO()
+    with contextlib.redirect_stdout(took_out):
+        took_tally = took_runner.tally([SCENARIO_BY_ID[i] for i in took_ids])
+    took_lines = took_out.getvalue().splitlines()
+    expect("each scenario's turn, and the further pairs of one judged on pairs, say the seconds they took on a line "
+           "of their own that names no library, and the tally is the verdicts'",
+           took_tally["PASS"] == 2
+           and all(sum(1 for line in took_lines
+                       if re.fullmatch(rf"pico-upstream on linux \S*: {re.escape(i)}: its turn took \d+\.\d s", line)) == 1
+                   for i in took_ids)
+           and sum(1 for line in took_lines if line.endswith(" s")
+                   and f": {took_ids[0]}: its further pairs took " in line) == 1
+           and not any(f": {took_ids[1]}: its further pairs" in line for line in took_lines), took_lines)
 
     def runner_of(reference_tls: bool) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
