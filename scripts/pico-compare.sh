@@ -2798,7 +2798,7 @@ opprofile() {
     bench_keep_last opprofile "$run"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
-    last="$root/target/pico-compare/opcount-last/$(hostname)"
+    last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
         mkdir -p "$last"
