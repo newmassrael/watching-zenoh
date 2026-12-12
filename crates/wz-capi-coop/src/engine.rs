@@ -2267,6 +2267,8 @@ pub(crate) fn plan_session(
     link_settings
         .admit_under(|endpoint| outer_layer_of(config, endpoint))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+    #[cfg(feature = "link-settings")]
+    admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
     #[cfg(feature = "routing-namespace")]
     if config.namespace.is_some() && !config.groups.is_empty() {
         return Err(OpenError::GroupNamespace);
@@ -14106,6 +14108,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &link_settings,
             crate::arena::links_open_streams::<L>(),
         )?;
+        // A lane's area is as long as its path's statement names, which no build bounds: made
+        // here, after every refusal that costs nothing, where the open may still refuse the
+        // heap's answer.
+        #[cfg(feature = "link-dispatch")]
+        let dispatch_lanes = path_tasks::DispatchLanes::of(&link_settings, resolve_limits(&config))
+            .ok_or(OpenError::HeapRefused)?;
         #[cfg(feature = "key-wire-forms")]
         let key_forms = planned.key_forms;
         #[cfg(any(
@@ -14115,13 +14123,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "transport-shm"
         ))]
         let offer = session_offer(&config);
-        #[cfg(feature = "link-settings")]
-        admit_path_tasks(&link_settings, &policy).map_err(OpenError::PathTasks)?;
-        // A lane's area is as long as its path's statement names, which no build bounds: made
-        // here, where the open may still refuse the heap's answer.
-        #[cfg(feature = "link-dispatch")]
-        let dispatch_lanes = path_tasks::DispatchLanes::of(&link_settings, resolve_limits(&config))
-            .ok_or(OpenError::HeapRefused)?;
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]
