@@ -5427,6 +5427,9 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 /// (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`).
 /// Either way the engine
 /// bound and dialled nothing, and reserved no place for the handle, which its arena holds.
+// Out of line, the open's every refusal read in one body: the open hands it where it lies, and
+// keeps none of its fields in its own frame.
+#[inline(never)]
 pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
@@ -5499,9 +5502,7 @@ const HANDSHAKE_CODES: [ZResult; 3] = [
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator. Out of line, and handed the refusal where it lies: the open reads none of its fields
-/// in its own frame.
-#[inline(never)]
+/// locator.
 fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
