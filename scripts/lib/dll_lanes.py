@@ -48,8 +48,8 @@ planner's context, the analyses, the grounds, and where the planner's analyses c
 A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
 worker), as many at once as the run was given workers (`jobs.py`, as for every pool of the workspace: the
 least of its CPUs, its cgroup's quota, bx's grant and the workers its memory holds, unless
-`WZ_JOBS` asks; the count and what bound it are said on stderr). `WZ_PLAN_STORE` names the planner's store in place of the
-clone's (`plan_store.py`), so a clone that has never planned can read another's.
+`WZ_JOBS` asks; the count and what bound it are said on stderr). The planner's store is the machine's user cache
+(`plan_store.py`), so a clone that has never planned reads another's; `WZ_PLAN_STORE` names another.
 
 ## The derivation (`--lanes`, no network)
 
@@ -249,9 +249,7 @@ CALL_WORK_S = 3600.0
 ANSWERED, UNJUDGED, USAGE, BUSY = 0, 1, 2, 5
 #: The directory under the user's cache that keeps derivations (`derivation`).
 CACHE = "wz-dll-lanes"
-#: The variable that names the planner's store (`plan_store.ENV`).
-PLAN_STORE_ENV = "WZ_PLAN_STORE"
-#: The store, in the clone's plan store, of each unit's digest by its commit's own reader
+#: The store, in the planner's store (`plan_store.py`), of each unit's digest by its commit's own reader
 #: (`own_digests`): one record a unit, named by the reader (the commit's `scripts` tree), the commit,
 #: the unit and what this machine reports, so a reader runs once for what it was asked.
 OWN_DIGESTS_STORE = "dll-lanes/own-digests"
@@ -338,13 +336,6 @@ def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = Non
         raise Refusal(f"tar could not unpack {commit}: {untar.stderr.decode('utf-8', 'replace').strip()}")
 
 
-def plan_store_dir(root: Path) -> str:
-    """The clone's plan store (`plan_store.py`), which the derivation's readers keep their analyses
-    in: they are keyed by content, so every checkout and every commit's copy reads them back."""
-    common = Path(git(root, "rev-parse", "--git-common-dir"))
-    return str((common if common.is_absolute() else root / common).resolve() / "wz-plan-store")
-
-
 def running_lib() -> Path:
     """The directory of the running reader: this file's."""
     return Path(__file__).resolve().parent
@@ -407,9 +398,7 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
         overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
-        # A store named by the caller (`plan_store.ENV`) is the one it means.
-        store = os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
-        env = {**apart(os.environ), PLAN_STORE_ENV: store, DECL_UNJUDGED_ENV: "1"}
+        env = {**apart(os.environ), DECL_UNJUDGED_ENV: "1"}
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
@@ -852,7 +841,7 @@ def child(args: list[str], cwd: Path, root: Path) -> str:
     """What this program run with `args` on the checkout `root` prints: a process of its own, so
     what it holds reading a commit's lanes is let go when it ends. Its stderr is said again; one that
     ends otherwise than well is a Refusal."""
-    env = {**apart(os.environ), PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
+    env = apart(os.environ)
     status, stdout, stderr = run_whole([sys.executable, "-I", str(Path(__file__).resolve()), *args, "--root", str(root),
                                         "--parent", str(os.getpid())], cwd, env)
     sys.stderr.write(stderr)
@@ -898,13 +887,18 @@ def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
     `scripts`, unpacked) over this clone's objects: the function that keyed the receipts a run at
     that commit wrote, which a later reader's `lane_digest` need not compute alike. Each is a
     digest, or {"error": why} for a unit that reader cannot digest. Its analyses and digests are
-    kept in the clone's plan store, by that reader's version. A reader that cannot run is a Refusal."""
+    kept in this reader's plan store, by that reader's version. A reader that cannot run is a Refusal."""
     if not ids:
         return {}
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-digest-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree, paths=("scripts",))
-        env = {**apart(os.environ), PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import plan_store  # noqa: E402
+
+        # Named: a reader of a commit before the store moved to the user cache would keep its
+        # records under the copy, which ends with this call, and make each again on the next.
+        env = {**apart(os.environ), plan_store.ENV: str(plan_store.base(checkout=root))}
         status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_DIGESTS, str(root.resolve()), commit, *ids],
                                            tree, env)
     if status != 0:
@@ -1849,6 +1843,25 @@ def check(root: Path) -> int:
 
 
 def selftest() -> int:
+    """`_selftest` over a planner's store of its own: the default one is the machine's
+    (`plan_store.py`), and a selftest reading back what another run kept passes on records it did
+    not make."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import plan_store  # noqa: E402
+
+    held = os.environ.get(plan_store.ENV)
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-store-") as own:
+        os.environ[plan_store.ENV] = own
+        try:
+            return _selftest()
+        finally:
+            if held is None:
+                os.environ.pop(plan_store.ENV, None)
+            else:
+                os.environ[plan_store.ENV] = held
+
+
+def _selftest() -> int:
     global overlay
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import collections

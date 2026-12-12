@@ -1260,20 +1260,6 @@ def culprits_of(statuses: list[dict]) -> list[dict]:
 
 
 
-def read_from(root: Path) -> None:
-    """Points the stores of this process at the clone read (`plan_store.ENV`), unless the caller
-    named them: the code may run from a copy outside any clone (`--root`), and every sibling
-    module keeps its records in the store of the clone whose trees it reads."""
-    import os
-
-    import plan_store
-
-    if not os.environ.get(plan_store.ENV):
-        common = plan_store.common_dir(root)
-        if common is not None:
-            os.environ[plan_store.ENV] = str(common / plan_store.SHARED)
-
-
 def origin_repo(root: Path) -> str:
     done = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True)
     m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?/?$", done.stdout.strip())
@@ -1657,27 +1643,6 @@ def selftest() -> int:
     expect("a fingerprint's record is written once, whatever else a later reading makes",
            len(before) == 2 and len(after) == 3 and all(after[p] == b for p, b in before.items()),
            (sorted(map(str, before)), sorted(map(str, after))))
-    import os
-
-    import plan_store
-
-    held = os.environ.pop(plan_store.ENV, None)
-    try:
-        with tempfile.TemporaryDirectory() as clone:
-            (Path(clone) / ".git").mkdir()
-            read_from(Path(clone))
-            given = os.environ.get(plan_store.ENV)
-            os.environ[plan_store.ENV] = "/named/by/caller"
-            read_from(Path(clone))
-            named = os.environ.get(plan_store.ENV)
-    finally:
-        os.environ.pop(plan_store.ENV, None)
-        if held is not None:
-            os.environ[plan_store.ENV] = held
-    # Red if code run from a copy keeps its records beside the copy, not in the clone it reads, or
-    # moves a store its caller named.
-    expect("the stores are the clone's read (--root), unless the caller named them",
-           given == str(Path(clone) / ".git" / plan_store.SHARED) and named == "/named/by/caller", (given, named))
     # Red if a run whose plan was not made is taken for the whole range: it judged the job it ran
     # whole and skipped every lane step, and the next run that holds the commit judged those.
     expect("past a run whose plan was not made, the next one on that side is read too",
@@ -1797,7 +1762,6 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     root = args.root.resolve()
-    read_from(root)
     if args.check:
         return check(root)
     try:

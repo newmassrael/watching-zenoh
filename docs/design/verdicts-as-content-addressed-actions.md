@@ -237,6 +237,16 @@ lanes of one commit, the same in another order) and is red on any name with two 
 any file of the shared store that is neither a record nor a lock. An older commit's own reader
 (stage 0.2, `dll_lanes.own_digests`) still writes its own layout under its own version.
 
+**Moved out of the git directory.** A judging run on another machine wrote 25,514 records into its
+slot's git directory, and bx, which carries a git directory's files back on condition (bx RFC 0029
+4.3), refused them all where they met the tree's own, so the run ended 2 though its verdict was
+made. A record is a cache entry, and a cache is no effect of a run (RFC 0029 4.1: a directory
+with a `CACHEDIR.TAG`, and the user cache), so the records are now the machine's: under the user
+cache (`$XDG_CACHE_HOME`, else `~/.cache`, `watching-zenoh/plan-store`), tagged, shared by
+every checkout of the machine and, through `[view] shared` in `bx.toml` (bx RFC 0035), by every
+run of the repository there. Products (`target/`) were the other place a cache is not carried;
+they are one checkout's, and would start each worktree, and each slot, with no record.
+
 ## 5. The mapping onto bx action keys
 
 ### 5.1 The observation O(u, C): a check unit of `[checks.ci]`, kept by its read record

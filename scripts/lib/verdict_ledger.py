@@ -1226,7 +1226,6 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
         ) -> tuple[list[dict], Reading, str, Declared]:
     import plan_store
 
-    commit_verdict.read_from(root)
     since = (today - dt.timedelta(days=days)).isoformat()
     show = commit_verdict.git_show(root)
     fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch, plan_store.store(commit_verdict.API_STORE, checkout=root))
