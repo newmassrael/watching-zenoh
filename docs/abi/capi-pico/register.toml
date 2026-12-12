@@ -1191,6 +1191,18 @@ with the time base and a transfer endpoint. A transfer endpoint's binding reads 
 session's facts through these alone.
 '''
 
+[[revision]]
+revision = 73
+major = 1
+records = ["entity-settings"]
+summary = '''
+A standing subscriber's or queryable's settings (the entity-settings capability):
+zext_subscriber_get_settings and zext_queryable_get_settings write its allowed origin and, of a
+queryable, its completeness; zext_subscriber_set_settings and zext_queryable_set_settings change
+the members stated in place, the entity keeping its id, and tell its peers the change under it.
+Off, as in the zenoh-pico preset, the doors are not in the library.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2349,3 +2361,8 @@ since = 69
 id = 137
 name = "entropy-source"
 since = 70
+
+[[capability]]
+id = 138
+name = "entity-settings"
+since = 73

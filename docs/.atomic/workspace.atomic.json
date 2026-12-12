@@ -5144,6 +5144,28 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5530": {
+      "decision_summary": "Let a program read and change a subscriber's and a queryable's settings after it declared them.",
+      "changes_bullets": [
+        "test(capi-coop): Read entity changes in the simulated world.",
+        "docs(design): Record the entity settings doors as built.",
+        "fix(capi-coop): Name what the router hosts a changed entity by.",
+        "refactor(session-core): Publish the entity change as its own module.",
+        "feat(capi-pico): Read and change a standing entity's settings.",
+        "test(session-core): Run each entity change test in a leg of its own.",
+        "feat(capi-coop): Change a standing subscriber's or queryable's facts.",
+        "feat(session-core): Change a standing entity's origin and completeness."
+      ],
+      "verification_bullets": [
+        "named tests of items 26/27 pass, entity_change in the simulated world ran=2; clippy per crate; both switches default off; size 0/0/0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
