@@ -3,9 +3,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 """R<landing> (no register item) -- zenoh-pico's own programs on the release DLL, made on a Windows
-machine bx places the run on (bx.toml `[commands.pico-upstream-windows]`).
+machine bx places the run on (bx.toml `[commands.pico-upstream-windows]` and
+`[commands.pico-upstream-windows-measure]`).
 
     pico_upstream_windows_run.py --run OUT
+    pico_upstream_windows_run.py --run-measure OUT
     pico_upstream_windows_run.py --selftest
 
 `--run` makes in OUT what the Platform workflow's `package-windows` and `pico-upstream-windows` jobs
@@ -20,8 +22,14 @@ and zenoh-pico's programs on it through the stock zenohd of the pin (`pico_upstr
 The width and the programs come from the caller's environment, since a declared command takes no
 arguments: `WZ_PICO_ARCH` (`x64`, the default, or `x86`) and `WZ_PICO_PROGRAMS`, the arguments of
 `pico_upstream_programs.py` after the package and the router, split as a shell splits words
-(`--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900`); the run names the package and
-the router itself, so those two are refused there.
+(`--only tests/c11/z_sub`); the run names the package and the router itself, so those two are
+refused there.
+
+`--run` judges the library: its verdict is the programs' verdicts, and it takes no `--measure` or
+`--measure-bound`, since a time read beside another run on a shared machine is no measurement.
+`--run-measure` is the same run of a measurement (`--only` and `--measure` required:
+`--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900`), which bx places on a
+measurement machine alone (`only_on = ["measure"]`).
 
 The router is the stock Windows release of zenoh at the version `scripts/build-zenohd.sh` pins, which
 bx installs as `[platform.windows.tools.zenohd]` (`ZENOHD_PLACE`, held to that table by the
@@ -48,6 +56,8 @@ PROFILE = "host-peer-ext-admin"
 ARCHES = ("x64", "x86")
 #: The arguments the run gives `pico_upstream_programs.py` itself.
 OWN_ARGUMENTS = ("--package", "--zenohd", "--host-library")
+#: The arguments that make the run a measurement (`--run-measure`).
+MEASURE_ARGUMENTS = ("--measure", "--measure-bound")
 REQUIREMENTS = ("scripts/requirements-cmake-windows.txt", "scripts/requirements-kconfig.txt")
 #: The licence the package ships, as the package action gives it (the packages are the core's own).
 LICENSING = ("--license-file", "LICENSE", "--license-file", "LICENSE-COMMERCIAL.md", "--notice-name", "watching-zenoh",
@@ -81,12 +91,21 @@ def arch_of(env: dict) -> str:
     return arch
 
 
-def program_arguments(env: dict) -> list[str]:
-    """The caller's arguments of the programs (`WZ_PICO_PROGRAMS`); one the run gives itself is refused."""
+def program_arguments(env: dict, measure: bool) -> list[str]:
+    """The caller's arguments of the programs (`WZ_PICO_PROGRAMS`): one the run gives itself is refused,
+    a measurement's in a run that judges the library, and a measurement that names no scenario or no
+    repetitions."""
     words = shlex.split(env.get("WZ_PICO_PROGRAMS", ""))
-    own = sorted({w.split("=", 1)[0] for w in words} & set(OWN_ARGUMENTS))
+    named = {w.split("=", 1)[0] for w in words}
+    own = sorted(named & set(OWN_ARGUMENTS))
     if own:
         raise Refusal(f"WZ_PICO_PROGRAMS names {', '.join(own)}, which the run gives itself")
+    timed = sorted(named & set(MEASURE_ARGUMENTS))
+    if timed and not measure:
+        raise Refusal(f"WZ_PICO_PROGRAMS names {', '.join(timed)}: a measurement is "
+                      "pico-upstream-windows-measure's, on a measurement machine alone")
+    if measure and not {"--only", "--measure"} <= named:
+        raise Refusal("a measurement names its scenarios (--only) and its repetitions (--measure)")
     return words
 
 
@@ -107,9 +126,9 @@ def call(argv: list, env: dict) -> int:
     return subprocess.run([str(a) for a in argv], cwd=ROOT, env=env).returncode
 
 
-def run(out: pathlib.Path) -> int:
+def run(out: pathlib.Path, measure: bool) -> int:
     arch = arch_of(os.environ)
-    programs = program_arguments(os.environ)
+    programs = program_arguments(os.environ, measure)
     if sys.platform != "win32":
         raise Refusal("the run makes a Windows package and runs its DLL: a Windows host makes it")
     zenohd = zenohd_path(zenohd_version((ROOT / "scripts" / "build-zenohd.sh").read_text(encoding="utf-8")),
@@ -185,16 +204,33 @@ def selftest() -> int:
         expect("another width is refused", False)
     except Refusal:
         expect("another width is refused", True)
+    timed = {"WZ_PICO_PROGRAMS": "--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900"}
     expect("the caller's arguments are split as a shell splits them",
-           program_arguments({"WZ_PICO_PROGRAMS": "--only tests/z_perf_tx --no-control --measure 3 --measure-bound 900"})
+           program_arguments(timed, True)
            == ["--only", "tests/z_perf_tx", "--no-control", "--measure", "3", "--measure-bound", "900"]
-           and program_arguments({}) == [])
+           and program_arguments({}, False) == []
+           and program_arguments({"WZ_PICO_PROGRAMS": "--only tests/c11/z_sub"}, False) == ["--only", "tests/c11/z_sub"])
     for word in ("--zenohd x.exe", "--package=p.zip", "--host-library p"):
+        for measure in (False, True):
+            try:
+                program_arguments({"WZ_PICO_PROGRAMS": f"--only x --measure 1 {word}"}, measure)
+                expect(f"an argument the run gives itself is refused ({word})", False)
+            except Refusal as err:
+                expect(f"an argument the run gives itself is refused ({word})", "gives itself" in str(err), err)
+    # Red when a run that judges the library takes a measurement's arguments.
+    for words in ("--only tests/z_perf_tx --measure 3", "--measure-bound=900"):
         try:
-            program_arguments({"WZ_PICO_PROGRAMS": word})
-            expect(f"an argument the run gives itself is refused ({word})", False)
+            program_arguments({"WZ_PICO_PROGRAMS": words}, False)
+            expect(f"a run that judges the library refuses a measurement ({words})", False)
+        except Refusal as err:
+            expect(f"a run that judges the library refuses a measurement ({words})",
+                   "pico-upstream-windows-measure" in str(err), err)
+    for words in ("", "--measure 3", "--only tests/z_perf_tx"):
+        try:
+            program_arguments({"WZ_PICO_PROGRAMS": words}, True)
+            expect(f"a measurement with no scenario or no repetitions is refused ({words!r})", False)
         except Refusal:
-            expect(f"an argument the run gives itself is refused ({word})", True)
+            expect(f"a measurement with no scenario or no repetitions is refused ({words!r})", True)
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
         (d / "wz-pico-1.0-windows-x64-nostd-single.zip").write_bytes(b"")
@@ -220,12 +256,14 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="zenoh-pico's programs on the release DLL on a Windows host (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--run", type=pathlib.Path, metavar="OUT")
+    mode.add_argument("--run-measure", type=pathlib.Path, metavar="OUT")
     mode.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
     try:
-        return run(args.run.absolute())
+        measure = args.run_measure is not None
+        return run((args.run_measure if measure else args.run).absolute(), measure)
     except (Refusal, OSError) as err:
         print(f"  pico-upstream-windows REFUSED: {err}", file=sys.stderr)
         return 2

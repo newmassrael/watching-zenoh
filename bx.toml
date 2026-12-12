@@ -491,16 +491,26 @@ pass = ["WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
 # Windows machine bx places it on: `bx --command pico-upstream-windows`, with `WZ_PICO_ARCH` and
-# `WZ_PICO_PROGRAMS` (one scenario, a measurement: `--only tests/z_perf_tx --no-control --measure 3
-# --measure-bound 900`). It holds its machine alone because the router listens on zenoh's fixed port and
-# scouts on its multicast group, which another run on the machine would share; that is not a measurement
-# machine's admission, so it says no `only_on`, and a figure it reads is the figure of the machine bx
-# chose. The package, the router's and the programs' reports come back.
+# `WZ_PICO_PROGRAMS` (scenarios: `--only tests/c11/z_sub`). Its verdict is the programs' verdicts, and
+# it refuses `--measure`: a time is read by `pico-upstream-windows-measure` alone, which goes to a
+# measurement machine and nowhere else, as every measurement here does (`only_on`), and is refused
+# while the fleet has no Windows measurement machine. Each holds its machine alone because the router
+# listens on zenoh's fixed port and scouts on its multicast group, which another run on the machine
+# would share. The package, the router's and the programs' reports come back.
 [commands.pico-upstream-windows]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
 artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
 alone = true
+network = "allow"
+keep = false
+
+[commands.pico-upstream-windows-measure]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-measure build/pico-upstream-windows-measure"
+artifacts = ["build/pico-upstream-windows-measure/package", "build/pico-upstream-windows-measure/report"]
+alone = true
+only_on = ["measure"]
 network = "allow"
 keep = false
 
