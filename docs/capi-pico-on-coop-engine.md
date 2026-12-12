@@ -1094,8 +1094,9 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     198 sessions in the 4 MiB (4,040,772 B at the last), and the next handshake dropped. That
     count was not reachable before this measurement: an established session holds four of the
     keys PSA Crypto keeps in a store of 32 by default, so a listener held 7 sessions and dropped
-    the eighth handshake with 4 MiB unused. The host build now sizes the store to the arena
-    (`WZ_TLS_HOST`, set by `host-lock`; the kit image sizes it by Kconfig and is untouched), and
+    the eighth handshake with 4 MiB unused. The store now takes its slots from the arena as keys
+    are made (`MBEDTLS_PSA_KEY_STORE_DYNAMIC` in `wz_tls_crypto_config.h`; the kit image
+    configures its store by Kconfig and is untouched), and
     `tests/tls_sessions.rs` holds 24 connections with both ends in one process (it holds 2 of 24
     without the setting).
   - The clock, read: the examples' certificates are valid from March 2023 to March 2123, so no
@@ -1152,10 +1153,9 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     accept budget (`PICO_ACCEPT_TIMEOUT_MS`, 1000 ms) passes; the pair runs in 1.0 s. With the
     telling switched off the first fails for want of the event, and with the stalled word made
     another the second fails (`left: 2, right: 0`), both measured. `NO_ROOM` is held by the
-    channel's tests (`arena_exhaustion`, `key_store_exhaustion`), not by an ABI one: the
-    provider's arena is 4 MiB, and 198 held sessions of an RSA chain fill it before the 255 the
-    key store holds, so an ABI test would need a couple of hundred client connections held at
-    once, for a mapping those tests already hold below the provider.
+    channel's tests (`arena_exhaustion`), not by an ABI one: the provider's arena is 4 MiB, and
+    198 held sessions of an RSA chain fill it, so an ABI test would need a couple of hundred
+    client connections held at once, for a mapping those tests already hold below the provider.
   - The Zephyr kit images. The first cut of this step did not reach them; this one does: an image
     compiles `csrc/wz_tls.c` and `src/stream.rs` itself. The C side gained code only under
     `rsa`, which the image never sets, so its object is what it was; the Rust side gained two

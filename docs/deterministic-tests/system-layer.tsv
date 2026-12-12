@@ -799,7 +799,6 @@ crates/wz-tls-mbedtls/tests/chain_trust.rs	pending	clock,socket,thread	census 20
 crates/wz-tls-mbedtls/tests/common/mod.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/dial_started.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/engine_tls.rs	pending	clock,socket,random	census 2026-11-28: reached before the crate joined the gate
-crates/wz-tls-mbedtls/tests/key_store_exhaustion.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/rsa_key_forms.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/rustls_peer.rs	pending	socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/stream_policy.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate

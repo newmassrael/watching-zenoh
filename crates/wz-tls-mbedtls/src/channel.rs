@@ -130,33 +130,23 @@ pub fn arena_peak_reset() {
     unsafe { ffi::wz_tls_arena_peak_reset() }
 }
 
-/// The size of PSA's key store, the bound on sessions held at once that is not the arena: an
-/// established session holds four keys of it.
+/// PSA's key store as the linked library counts it: an established session holds four keys of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyStoreSlots {
-    /// The keys the configuration the channel's C side was compiled with lets PSA hold at once.
-    pub declared: usize,
-    /// The slots of the store the linked library has, counted by the library itself.
-    pub built: usize,
+pub struct KeyStore {
+    /// The slots the store holds now, empty or not: those of a fixed store, or of every slice a
+    /// store that grows took from the arena.
+    pub slots: usize,
+    /// The keys in them.
+    pub keys: usize,
 }
 
-/// The key store's size from both sides, or `None` when the store grows on demand and has no
-/// fixed size. The library and the channel's C side are compiled apart (`build.rs` hands each the
-/// same configuration), so the two counts differ exactly when that configuration did not reach
-/// one of them.
-pub fn key_store_slots() -> Option<KeyStoreSlots> {
-    let (mut declared, mut built) = (0, 0);
+/// The key store as the library walks it now ([`KeyStore`]).
+pub fn key_store() -> KeyStore {
+    let (mut slots, mut keys) = (0, 0);
     // SAFETY: both out-pointers are live.
-    let rc = unsafe { ffi::wz_tls_key_store_slots(&mut declared, &mut built) };
-    (rc == 0).then_some(KeyStoreSlots { declared, built })
+    unsafe { ffi::wz_tls_key_store(&mut slots, &mut keys) };
+    KeyStore { slots, keys }
 }
-
-/// The keys PSA holds at once in the host build: the count `config/wz_tls_crypto_config.h`
-/// declares under `WZ_TLS_HOST`, which `build.rs` defines for `host-lock`. A macro does not cross
-/// into Rust, so the number is stated twice and the crate's tests hold both to the library's own
-/// store ([`key_store_slots`]).
-#[cfg(all(feature = "vendored", feature = "host-lock"))]
-pub const HOST_KEY_SLOTS: usize = 1024;
 
 /// A device's identity: a P-256 key generated in the PSA key store (it never leaves it), a
 /// certificate self-signed over the key, and the zid the key names.
