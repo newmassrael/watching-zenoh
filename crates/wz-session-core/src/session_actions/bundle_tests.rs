@@ -12506,6 +12506,22 @@ mod key_table_negotiation {
             );
         }
     }
+
+    /// A reopen forgets the table the last peer agreed: the next peer has announced nothing yet,
+    /// so a put names its key whole until that peer's handshake agrees the table again. The
+    /// CONTROL is the agreement before the reopen. Turned red by a `reset_for_reopen` that keeps
+    /// `key_table_agreed`, which names a table id to a peer whose table is unknown.
+    #[cfg(feature = "session-reconnect")]
+    #[test]
+    fn a_reopen_forgets_the_table_its_last_peer_agreed() {
+        let (actions, _engine, _link) = awaiting_init_ack();
+        actions.admit_peer_key_table(OWN_DIGEST);
+        assert!(actions.key_table_agreed(), "CONTROL: the peer agreed");
+        actions.reset_for_reopen();
+        assert!(!actions.key_table_agreed());
+        let whole = NamedKey::literal("built/rig").expect("a key");
+        assert_eq!(actions.named_by_key_table(whole), whole);
+    }
 }
 
 /// A link-state list sent from its encoded bytes (`SessionLinkActions::send_linkstate_list`),

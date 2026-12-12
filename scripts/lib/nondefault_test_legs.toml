@@ -6175,13 +6175,25 @@
 "wz-session-core:*:991a4e99 transport-stats" = ""
 
 # The key ids the build is made with (`static-key-ids`), with a dictionary handed beside it
-# (`shared-key-ids`) and the Put's head (`codec-push`): the whole crate, so every test runs over
-# the fixture's table, which is the build's in the crate's tests (`static_key_ids/fixture.json`):
-# the table's lookups, and where the session reads a received id, mints its own, and names a key.
-"wz-session-core:*:a5bd1e0c" = "wz-session-core|hook||"
-"wz-session-core:*:a5bd1e0c codec-push" = ""
-"wz-session-core:*:a5bd1e0c shared-key-ids" = ""
-"wz-session-core:*:a5bd1e0c static-key-ids" = ""
+# (`shared-key-ids`), the Put's head (`codec-push`) and a dialled and accepted unicast session
+# that reopens: the whole crate, so every test runs over the fixture's table, which is the build's
+# in the crate's tests (`static_key_ids/fixture.json`), each Init announcing it: the table's
+# lookups, its negotiation, and where the session reads a received id, mints, and names a key.
+"wz-session-core:*:a67730a7" = "wz-session-core|hook||"
+"wz-session-core:*:a67730a7 codec-close" = ""
+"wz-session-core:*:a67730a7 codec-frame" = ""
+"wz-session-core:*:a67730a7 codec-init-body" = ""
+"wz-session-core:*:a67730a7 codec-keep-alive" = ""
+"wz-session-core:*:a67730a7 codec-open-body" = ""
+"wz-session-core:*:a67730a7 codec-push" = ""
+"wz-session-core:*:a67730a7 pubsub-put" = ""
+"wz-session-core:*:a67730a7 session-reconnect" = ""
+"wz-session-core:*:a67730a7 session-unicast" = ""
+"wz-session-core:*:a67730a7 session-unicast-accept" = ""
+"wz-session-core:*:a67730a7 session-unicast-open" = ""
+"wz-session-core:*:a67730a7 shared-key-ids" = ""
+"wz-session-core:*:a67730a7 static-key-ids" = ""
+"wz-session-core:*:a67730a7 transport-keepalive" = ""
 
 # S9d: the receive path of the slot profile lends the control records (a
 # Declare, an Interest, a ResponseFinal) where their frame lies, and every
