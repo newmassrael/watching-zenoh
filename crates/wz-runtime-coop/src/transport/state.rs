@@ -1012,16 +1012,16 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, the Close its peer sent (`peer_closed`, as its session recorded it), its task's
-    /// end, or its deadline (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
+    /// for it, else `loss`, how its session's one record of the end reads
+    /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
     /// in the session's next pass of its tasks; the face holds no link after.
     pub fn end_handshake(
         &mut self,
         faces: &mut FaceRowsOf<T>,
         at: usize,
-        peer_closed: bool,
+        loss: wz_session_core::transport_refusal::HandshakeLoss,
     ) -> Refusal {
-        Refusal::from(self.links.end_handshake(faces, at, peer_closed))
+        Refusal::from(self.links.end_handshake(faces, at, loss))
     }
 
     /// The session of the link `opened` as face `face`, in `role`, dialled to or taken on

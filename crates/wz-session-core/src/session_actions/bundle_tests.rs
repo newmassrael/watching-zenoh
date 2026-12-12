@@ -8866,19 +8866,25 @@ mod unicast_transport {
     }
 
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
-    /// as the peer's ending the link, the mark apart from it, and a cause told before the Close
-    /// keeps its place. Turned red by a Close that is not marked (the mark `step_session` writes
-    /// for `PeerClose`), a cause that reads the mark into itself, or a Close told over an
-    /// earlier cause.
+    /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
+    /// before the Close keeps its place, a handshake's end then read as its link lost; with none
+    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
+    /// told over an earlier cause, or a told cause read as no end.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
     #[test]
     fn a_peers_close_is_kept_as_why_its_link_ended() {
         use crate::link::{LinkCause, LinkCauseKind};
+        use crate::transport_refusal::HandshakeLoss;
 
         for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions);
-            assert!(!actions.peer_closed(), "CONTROL: none told");
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::Unanswered,
+                "CONTROL: none told"
+            );
             let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
             let mut reader = crate::drive::DatagramReader::new();
             let _ = crate::drive::dispatch_datagram(
@@ -8889,7 +8895,11 @@ mod unicast_transport {
                 0,
                 &mut |_: IterationEvent<'_, '_>| {},
             );
-            assert!(actions.peer_closed(), "{reason}");
+            assert_eq!(
+                actions.handshake_loss(),
+                HandshakeLoss::ClosedByPeer,
+                "{reason}"
+            );
             assert_eq!(
                 actions.end_cause(),
                 LinkCause::new(LinkCauseKind::ClosedByPeer, 0)
@@ -8908,7 +8918,11 @@ mod unicast_transport {
             0,
             &mut |_: IterationEvent<'_, '_>| {},
         );
-        assert!(!actions.peer_closed(), "the first cause is kept");
+        assert_eq!(
+            actions.handshake_loss(),
+            HandshakeLoss::LinkLost,
+            "the first cause is kept"
+        );
         assert_eq!(
             actions.end_cause(),
             LinkCause::new(LinkCauseKind::Timeout, 0)

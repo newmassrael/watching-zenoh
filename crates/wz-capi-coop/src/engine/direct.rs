@@ -6355,14 +6355,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Refusal::GroupLinkDidNotOpen;
         }
-        // Whether the peer closed the handshake is read off the session's one record of why its
-        // link ended, which the session keeps and the face's view of the link does not.
-        let peer_closed =
-            records_of(self.slot).is_some_and(|records| records.actions.peer_closed());
+        // How the handshake ended is read off the session's one record of why its link ended,
+        // which the session keeps and the face's view of the link does not; a link no session was
+        // written for was told no end.
+        let loss = records_of(self.slot).map_or(
+            wz_session_core::transport_refusal::HandshakeLoss::Unanswered,
+            |records| records.actions.handshake_loss(),
+        );
         let why = state
             .engine
             .transport
-            .end_handshake(&mut state.faces, at, peer_closed);
+            .end_handshake(&mut state.faces, at, loss);
         self.face.drop_recorded_link(
             state,
             self.slot,

@@ -3639,7 +3639,7 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
 /// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
 /// which it closes the link for; and whether it is the peer's Close, which the session's record
-/// marks apart from a link its peer let go of (`SessionLinkActions::peer_closed`). A loss of the
+/// marks apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself is told with its cause where it is read ([`dispatch_link_lost`]).
 fn end_cause_of(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,

@@ -139,11 +139,12 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum HandshakeLoss {
-    /// Its link was lost before the far end answered.
+    /// Its link ended before the far end answered, on a cause its session was told.
     LinkLost = 0,
     /// The far end closed the link with its Close: a node that refuses the link.
     ClosedByPeer = 1,
-    /// It was given up at its deadline, the far end having held the link and not answered.
+    /// It was given up at its deadline, nothing having ended it: the far end held the link and
+    /// did not answer.
     Unanswered = 2,
 }
 

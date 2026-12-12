@@ -10678,8 +10678,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::note_end_cause`], with the end marked as the Close its peer sent where
-    /// `peer_close` ([`Self::peer_closed`]): the one record of why the link ended, which the
-    /// cause and the mark are both read from.
+    /// `peer_close`: the one record of why the link ended, which the cause and how a handshake
+    /// ended ([`Self::handshake_loss`]) are both read from.
     pub(crate) fn note_end(&self, cause: crate::link::LinkCause, peer_close: bool) {
         let mark = if peer_close { PEER_CLOSE_MARK } else { 0 };
         let _ = self.end_cause.compare_exchange(
@@ -10697,10 +10697,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
-    /// Whether the session's link ended on its peer's Close (`Self::note_end`), not on a loss or
-    /// anything else.
-    pub fn peer_closed(&self) -> bool {
-        self.end_cause.load(Ordering::Acquire) & PEER_CLOSE_MARK != 0
+    /// How the handshake of the session's link ended that this end did not close, read off the
+    /// one record of why its link ended (`Self::note_end`): the peer's Close where the end is
+    /// marked so, its link lost where another cause was told, and unanswered where none was, as
+    /// nothing ended it before the deadline it was given up at.
+    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+        use crate::transport_refusal::HandshakeLoss;
+        let word = self.end_cause.load(Ordering::Acquire);
+        if word & PEER_CLOSE_MARK != 0 {
+            HandshakeLoss::ClosedByPeer
+        } else if word != 0 {
+            HandshakeLoss::LinkLost
+        } else {
+            HandshakeLoss::Unanswered
+        }
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the

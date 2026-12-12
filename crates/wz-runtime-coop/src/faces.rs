@@ -4435,16 +4435,16 @@ impl<
     }
 
     /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// Close this end staged for it, else the Close its peer sent, else its task's end, else its
-    /// deadline. Whether the peer closed it, `peer_closed`, is the session's to say
-    /// (`SessionLinkActions::peer_closed`): a face's view of its link holds no record of it. The
-    /// link's task is told to end once it is read, and the face holds no link after, all through
-    /// one look-up of its place. A face that holds no link ended with it.
+    /// Close this end staged for it, else `loss`, how its session's one record of the end reads
+    /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
+    /// its task's end included. The link's task is told to end once it is read, and the face holds
+    /// no link after, all through one look-up of its place. A face that holds no link ended with
+    /// it.
     pub fn end_handshake<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        peer_closed: bool,
+        loss: HandshakeLoss,
     ) -> HandshakeEnd {
         self.regenerated();
         self.moved();
@@ -4453,12 +4453,9 @@ impl<
         };
         let end = match place.face.link().wire() {
             Some(wire) => {
-                let end = match wire.close_reason() {
-                    Some(reason) => HandshakeEnd::Closed(reason),
-                    None if peer_closed => HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer),
-                    None if wire.finished() => HandshakeEnd::Ended(HandshakeLoss::LinkLost),
-                    None => HandshakeEnd::Ended(HandshakeLoss::Unanswered),
-                };
+                let end = wire
+                    .close_reason()
+                    .map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed);
                 wire.abort();
                 end
             }
@@ -5091,8 +5088,8 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn end_handshake(&mut self, at: usize, peer_closed: bool) -> HandshakeEnd {
-            self.links.end_handshake(&mut self.table, at, peer_closed)
+        fn end_handshake(&mut self, at: usize, loss: HandshakeLoss) -> HandshakeEnd {
+            self.links.end_handshake(&mut self.table, at, loss)
         }
 
         #[cfg(feature = "session-unicast-accept")]
@@ -11076,10 +11073,11 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close this end staged, else the Close its peer sent as its
-    /// session told it, else the end of its task, else the deadline it is given up at, and leaves
-    /// its face holding no link. Turned red by a peer's Close read as a link lost or over the
-    /// Close this end staged, a task's end read as a deadline, or a link left in its face.
+    /// A handshake that ended names the Close this end staged over how its session's record says
+    /// it ended, else how that record says it, its task's end read as nothing of it, and leaves
+    /// its face holding no link. Turned red by a record's loss read over the Close this end
+    /// staged, a loss read as another, a task's end read as a loss of its own, or a link left in
+    /// its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -11092,39 +11090,31 @@ mod tests {
         };
         let mut faces = supervisor(opening(closed), 1);
         assert_eq!(
-            faces.end_handshake(0, true),
+            faces.end_handshake(0, HandshakeLoss::ClosedByPeer),
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
-        faces.put_link(0, opening(session(false, None)));
+        for loss in [
+            HandshakeLoss::LinkLost,
+            HandshakeLoss::ClosedByPeer,
+            HandshakeLoss::Unanswered,
+        ] {
+            faces.put_link(0, opening(session(false, None)));
+            assert_eq!(faces.end_handshake(0, loss), HandshakeEnd::Ended(loss));
+            faces.put_link(0, ended(session(false, None)));
+            assert_eq!(
+                faces.end_handshake(0, loss),
+                HandshakeEnd::Ended(loss),
+                "a task that ended says nothing of how"
+            );
+        }
         assert_eq!(
-            faces.end_handshake(0, true),
-            HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer)
-        );
-        faces.put_link(0, ended(session(false, None)));
-        assert_eq!(
-            faces.end_handshake(0, true),
-            HandshakeEnd::Ended(HandshakeLoss::ClosedByPeer),
-            "a peer's Close is no link lost, its task ended"
-        );
-        faces.put_link(0, opening(session(false, None)));
-        assert_eq!(
-            faces.end_handshake(0, false),
-            HandshakeEnd::Ended(HandshakeLoss::Unanswered)
-        );
-        assert_eq!(
-            faces.end_handshake(0, false),
+            faces.end_handshake(0, HandshakeLoss::Unanswered),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "the face holds no link once its handshake ended"
         );
-        faces.put_link(0, ended(session(false, None)));
         assert_eq!(
-            faces.end_handshake(0, false),
-            HandshakeEnd::Ended(HandshakeLoss::LinkLost),
-            "a task that ended"
-        );
-        assert_eq!(
-            faces.end_handshake(9, false),
+            faces.end_handshake(9, HandshakeLoss::Unanswered),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "past the table"
         );
