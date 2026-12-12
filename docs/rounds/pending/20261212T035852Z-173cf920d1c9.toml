@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Classify handshake-sieve as a capability and answer a key the build lacks before the session.
+'''
+changes = '''
+- fix(archive-arm): classify handshake-sieve as a capability.
+- fix(open-plan): answer a key out of the build before the session.
+'''
+verification = '''
+- size-verdict nostd +0, pdef +0, api +0; wz-open-plan 3/3 in two forms; wz-capi-c config_disposition_tests 9/9; zenoh_c_archive_arm selftest 45/45 and --check rc0
+'''
+carry = '''
+- none
+'''
