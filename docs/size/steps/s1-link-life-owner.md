@@ -399,13 +399,17 @@ removed, before measurement.
 | step | the structure | deletes | part | estimate |
 |---|---|---|---|---:|
 | S1R-2, S1R-3 | 8.4 | 8.4 | dial, turn | 150 to 550 |
-| S1R-4 | one walk of the faces per turn: each held place is reached once, its life looked at and its read pumped in the one pass, as zenoh-pico's read task loops over its peers, and the place lent down rather than reached again by number | `LinkTurn::open_links`, `turn_rows`, `session_turn`, `walk`, `end_pass`, `face_pass`; the re-reaches `FacePlaces::place`, `place_mut`, `face`, `face_mut`, `LinkSupervisor::of`, `moved` in the look's path | turn | 1,500 to 3,000 |
-| S1R-5 | one wait: the wait set and its bound read off the one due word (S1-4) and the faces' sockets, as zenoh-pico's wait iterator walks its peers' sockets | `LinkSupervisor::idle_wait` and its `seen`, `wait`, `put_back`, `put_wait`, `reserved`; the engine's `link_wait`, `pump_wait`, `end_wait`, `Timing::idle_wait`, `dues` | turn | 800 to 1,500 |
-| S1R-6 | a port is a place of the face table whose life listens: its pace the life's `RetryPace`, a connection it takes its input, so a port's again and a dial's again are one body | `PortRow`, `keep_listener`, `accept_at`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`, `listen_again_at`; the engine's `open_ports`, `listen_retrying`, `listen_again`, `listen_again_pace`, `port_refused_at`; `TransportState::listen_row` | accept | 1,000 to 2,000 |
-| S1R-7 | the faces dialled beside the dial role's are rows of the one walk, as zenoh-pico's pending peers are one list its add-peers task walks; the endpoints' texts read once into the walk's rows | `faces_added::dial_added`, `dial_besides`, `besides_pending`, `note_besides_up`, `besides_short`, `besides_due`; `open_source::write_into`, `write_text` | dial | 600 to 1,200 |
+| S1R-4 | one look at a face's life, the open's and the read's, each reaching the face's place once after the life's look; the walk turns a row with no call of its own (8.10) | the open's copy of the look, `Session::after_look`, `LinkSupervisor::dial_answered_between_steps`, `Session::face_pass`, `FacePass` | turn | 300 to 800 |
+| S1R-5 | one wait: its bound the rows' dues alone, a face's next look read once as its row's due, as zenoh-pico's wait iterator walks its peers' sockets; a pass on the kept set the walk's (8.10) | the wait's reading of each face's life (`idle_wait`'s clock closure and `wake_at`), `Timing::idle_wait_after`, `Session::kept_turn` | turn | 300 to 900 |
+| S1R-6 | one owner of a port's life, the supervisor: a refusal judged into its next try or its letting go by one body, its pace the life's `RetryPace` kept in the port's row, its next try one word the session's due reads (8.12) | `SessionState::port_refused_at`, `LinkSupervisor::port_pace`, `LinkSupervisor::listen_again_at`, `LinkSupervisor::ports_again_us`, `LinkSupervisor::again_us` | accept | 300 to 700 |
+| S1R-7 | one body of a face dialled beside the dial role's, whether it is named by the program or by the endpoints, and the start of the faces dialled beside told by the look, as zenoh-pico's pending peers are one list its add-peers task walks (8.14) | `AddedFaces::dial_added`, `dial_named` (into `dial_face`), `besides_due` (into the look), the trait's `dial_besides` | dial | 50 to 200 |
 | S1R-8 | the session's end is the life's `Close` to each face, carried by the session's look as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
-| S1R-9 | the dues of a link (lease, keep-alive, the life's deadlines) one word per row, read by the life | `TransportTimers::check_link_deadlines`, `fire_due`, `next_due_ms`, `earlier`; `session_drive::due_ms`, `wake_budget_ms`, `wait_ms` | machine | 300 to 600 |
-| sum | | | | 4,750 to 9,650 |
+| S1R-9 | the dues of a link (lease, keep-alive, the handshake's deadline) written by one body, the timers' step, into the link's due word, which every driver reads and nothing else (8.13) | `TransportTimers::next_due_ms`, `read_link_due`, `UnicastTransport::due_ms`, `LinkSession::wake_budget_ms` | machine | 300 to 600 |
+| sum | | | | 2,350 to 5,550 |
+
+Read in code (8.10), S1R-4 and S1R-5 take back less than this table first said: the steps sum to
+3,050 to 6,850 B of 8.5's 9,816 B of structure. What they leave is named by a step once a reading
+finds its copy, not estimated ahead of one.
 
 S1R-8 keeps one path as it is: a face's row is given back through the registry's `let_go_set`,
 `FaceRow::give_back` and `forget_peer`, which reset the peer's key aliases and the receive
@@ -413,6 +417,291 @@ routes held beside them. The receive lane's tests of a sample after `lose_face`,
 and `faces_ended` (no row reached through the face's old route) are S1R-8's regression check.
 
 S1R-4 and S1R-5 meet the read turn's lane (`docs/size/steps/b1-read-turn.md`) and the group
-lane's turn (lane `group1-1212`, which keeps `row_turn`'s kind branch): each
-is written after S1R-2 and S1R-3 land and the group lane says where its rows end. The rest are clear
-of both.
+lane's turn (lane `group1-1212`, which keeps `row_turn`'s kind branch): 8.10 says what each
+changes in code and 8.11 what a kind's arm of the turn is handed. The rest are clear of both.
+
+### 8.10 S1R-4 and S1R-5 read in code
+
+Read at `14b3bfbf15` (S1R-2 and S1R-3 on `d18e3baac2`), each body's bytes in the three judged
+images (`scripts/size-verdict.sh`'s receipts of `8fa2d7438b`'s tree, the same code), nostd /
+pdef / api; `-` where the body is inlined into its caller:
+
+| body | nostd | pdef | api | what it holds of the turn |
+|---|---:|---:|---:|---|
+| `Session::open_links` | 645 | 8,140 | 6,980 | the open: the key gates, the ports, the groups' first steps, a look of its own at the dial role's face, the read until the face opened, the endpoints besides |
+| `Session::look` | 1,211 | 2,413 | 2,564 | a read's look at a face's life, under the session's lock |
+| `Session::after_look` | 64 | 79 | 83 | the life's next look armed; out of line for its two callers, the open's look and the read's |
+| `Session::row_turn` | 931 | 795 | 795 | a row's turn: look, step, look again; a group's row by `group_row_turn`, inlined |
+| `Session::face_pass` | 9 | 191 | 169 | a row passed over or turned, with the slot kept across the wait or one taken |
+| `Session::pump` | 315 | 4,828 | 4,874 | the read's passes: `pump_wait`, `turn_rows` and `kept_turn` inlined |
+| `Session::link_wait` | 1,465 | 3,117 | 3,101 | the wait gathered under the lock: `Timing::idle_wait`, `idle_wait_after` and `LinkSupervisor::idle_wait` inlined |
+| `Session::end_pass`, `end_wait` | - | 510, 171 | 510, 171 | the end of a pass's wait: told, the session's entry served, the buffer put back |
+| `Session::session_turn` | - | 4,795 | 6,415 | the session's own entry: its bookkeeping, then the accepts, the endpoints besides, the gossip, the router, the jobs |
+
+What of 8.9's S1R-4 and S1R-5 rows the code bears out, and what it does not:
+
+- `turn_rows`, `end_pass` and `session_turn` are each written once and reached from the read's
+  pass; none is a copy of another. `session_turn` is large for the work it carries (the accepts,
+  the endpoints besides), which S1R-6 and S1R-7 shrink at their bodies. S1R-4 deletes none of
+  them, and its estimate is restated below.
+- The open holds a second look at the dial role's face beside the read's: its own `DirectIo`,
+  its own call of `SessionState::look`, of `dial_answered_between_steps` and of `after_look`,
+  its own reading of a life settled with no link and its own arming of a placing owed. That is
+  the copy S1R-4 removes.
+- The read's look reaches the face's place by number five times after the life's look (the dial
+  answered between two steps, the replay owed and the link brought up, the facts of a face at
+  rest, the life settled, and, with the router, the link up). S1R-4 reaches it once.
+- The wait reckons each face's next look twice: the look arms the row's due at the wake the life
+  answers (`after_look`, `arm_life`), and the wait reads it again off every face's life
+  (`LinkSupervisor::idle_wait`'s `life.wake_at`, over the clock closure `Timing::idle_wait_after`
+  hands it). S1R-5 reads it once, as the row's due.
+
+#### S1R-4: the open's look is the read's look, and the look reaches its place once
+
+1. `Session::look(face, slot, wait, turn)` takes what it looks for as `LookOf`:
+   `LookOf::Read(Option<&IdleWait>)`, a read's look telling what its wait found, as now, or
+   `LookOf::Open`, the open's, whose input is `LinkInput::Open` and not read off the face
+   (`look_input` is not asked). Every other line of the look is the open's as it is the read's:
+   the placing owed taken before the lock, the life told, `after_look`'s arming, the facts of a
+   face at rest, `carry_look` once the lock is let go of, `dial_opened` stored where the dial
+   role's face opened or, with `listen`, settled with no link.
+2. `open_links` keeps its two takes of the lock up to `rest_or_require`, lets the lock go, and
+   looks at the dial role's face with `LookOf::Open` and a `LinkTurn::unset()` of its own,
+   holding the read slot it holds now. A look that ended the session (`turn.ended`) and a read
+   of the loop after it that found it ended set one flag, and the open reads why once after the
+   loop: why the session ended (`ended_by`) as the open's refusal (`dial_refusal`),
+   `OpenError::NoEndpoint` where none was kept.
+3. Deleted: the open's `DirectIo`, its `placing` and `lost_joined` locals, its calls of
+   `dial_answered_between_steps` and `after_look`, its settled reading and its `arm_life`; the
+   loop's own mapping of `ended_by`; `after_look` as a body of its own (one caller left, inlined).
+4. The look reads the face's place once after the life's look: one
+   `LinkSupervisor::place_mut(&mut core.faces, at)` gives `Looked { between, replays,
+   brought_up, rests, settled, up }` (`rests` the place's half of the facts of a face at rest:
+   its life idle or closed, no link made and held, no dial under way; `settled` with `listen`;
+   `up` with `router`), read before `read_matching` takes the whole state.
+   `dial_answered_between_steps` loses its last caller and is deleted with `face_dial`'s use by
+   it; `Session::link_up` stays for `route_face`.
+5. `face_pass` is folded into `turn_rows`, its one caller, and `FacePass` with it: the row passed
+   over (free, a group's without `group`, a face at rest) and the slot chosen (kept across the
+   wait for the dial role's face, else `seat_slot`) are the walk's lines. `row_turn` keeps its
+   signature and its other callers (the leaders' walk, `step_lent`).
+
+What changes in behaviour, each the read's look's already: an open whose look ended the session
+marks the session closed (`end_with_links`) before it returns the refusal, as a read whose look
+ended it does; in the form without `listen` and `group` the open's look serves the session's
+bookkeeping where the ledger owes it, as that form's every look does; the open's look carries its
+turn (`carry_look`: the gets it ended, `tell_faces`) where the open's own carried nothing.
+
+Tests that hold it, run by name: wz-capi-coop `one_face`, `redial_wait`, `dial_in_flight`,
+`node_dial`, `ended_session`, `listen` and `faces`; `direct_receive`'s tests of the read's
+first look after the open. New: an open whose every endpoint is refused at its look returns the last
+refusal and leaves the session closed (red where the open maps no `turn.ended` and returns `Ok`).
+
+Estimate: 300 to 800 B in each image (the open's copy of the look about 150 to 350, the look's
+four reaches 100 to 300, `face_pass`'s call where it is a body 20 to 60). The 1,500 to 3,000 B
+of 8.9 counted the pass's own bodies, which hold no copy (above).
+
+Measured at `6f784c65fd` against `40ec2df858` (`scripts/size-verdict.sh`): nostd -48 B, pdef
+-340 B, api -235 B. By body, pdef: `open_links` -317, `face_pass` -191 (its body gone, `pump`
++61 where the walk holds its lines), `after_look` -79 and `settled_without_link` -40 (inlined
+into their one caller), `Session::look` +206 (what the open's look and the one reach add to it).
+The look's growth is what keeps the step below its estimate in the images with `listen`.
+
+#### S1R-5: a face's next look is read once, as its row's due
+
+1. `LinkSupervisor::idle_wait` stops reading each face's life: its `now_us` parameter, the
+   `read_now` closure and `dial_left_us`'s reading of `life.wake_at` go. Every face's next look is
+   the row's life entry, armed by the look that answered it (`after_look` → `arm_life`; a face
+   dialled beside the dial role's is armed at once by `hold_dialled`), and so in the rows' dues
+   the engine bounds the wait by (`pass_wait_due`, `timers_due_us`). A wait with no entry to wait
+   on already sleeps its bound where it has time left, so the bound the row's due set is slept to
+   with nothing added. A stack's own timer (`quic`'s `step_due_ms`) stays the wait's to read
+   (`stack_left_us`).
+2. `Timing::idle_wait_after` folds into `Timing::idle_wait`, its one caller; its `clock_now`
+   parameter and clock closure go with the reading they served. `EngineState::idle_wait` reads the
+   clock only for the bound of a due, as now.
+3. S1R-5b: `kept_turn` folded into `turn_rows`, kept because it measures smaller: a pass the
+   kept set served steps the set's faces (`KeptWaits::owns`) in `turn_rows` ahead of the walk,
+   which it skips, and both end by one tail (`settle_pass`, the steady reading, `goes_on`,
+   `end_pass`). A face the set no longer finds as the pass left it turns the next pass whole, as
+   now (`turned_whole`). With one caller left, `end_pass` is inlined into `pump`.
+
+Tests (S1R-5a, and the kept set's for S1R-5b): wz-runtime-coop `faces`' wait tests, the two that handed the wait a clock to
+read a dial's next look rewritten to hand it the bound the row gives
+(`a_reads_sleep_ends_at_its_bound_to_the_microsecond`,
+`a_read_sleeps_its_bound_whatever_its_faces_lives_and_does_not_wait_on_held_input`, and the
+first half of `a_wake_beside_the_links_joins_their_wait_and_ends_a_sleep`); wz-capi-coop
+`redial_wait`, `dial_in_flight`, `one_face`, `step`, `direct_receive` and `listen_host`. New:
+`a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that` (`threads`):
+a read after a refused redial waits no longer than the redial wait (red where the look that met
+the refusal arms no next look in the row, the wait then the config's 100 ms).
+
+Estimate: 300 to 900 B in each image (the lives' reading in the wait 150 to 300, the fold of
+`idle_wait_after` 20 to 60, `kept_turn`'s copy of the quiet step and of the pass's tail, pdef and
+api only, 150 to 500).
+
+Measured, S1R-5a at `f19e2fbd49` against S1R-4's `7a011ec046`, both on `40ec2df858`
+(`scripts/size-verdict.sh`): `Session::link_wait` -399 B nostd, -348 B pdef, -448 B api, no
+other body moved. S1R-5b at `0c68c9e083` against `f19e2fbd49`: nostd 0, pdef -374
+(`end_pass` -510 inlined, `pump` +136), api -513 (`end_pass` -510, `pump` -3). The tip
+against `40ec2df858` is nostd -447, pdef -1,062, api -1,196.
+
+### 8.11 The row's one turn: what a kind's arm is handed
+
+The boundary agreed with the group lane (`docs/size/steps/group-face-kind.md` 8): S1R-4 keeps
+`row_turn`'s kind branch at its head as it is, one call of `group_row_turn` for a group's row,
+since three other callers keep `group_row_turn` (`first_group_steps`, the read team's owner
+pass `own_pass` and the leaders' pass `lead`); GK2 replaces the branch with the group's arm once
+GK3 and GK2 have taken those callers, under this contract, which is the face's arm's today:
+
+1. The caller (`turn_rows`) holds the row's read slot (the one kept across the wait, or
+   `seat_slot`) and hands the row its `RowWalk` (the wait found and not told, the reading of the
+   last row turned, the time the wait made no wait for, the bound of a burst), the pass's
+   `QuietPass` where it read the clock with nothing held, and the turn `LinkTurn` a look writes.
+2. The turn is: a first look (a face's unless the pass is quiet and its life not due; a group's
+   always), nothing more where it ended the session (`turn.ended`), the step of the row's pump (a
+   face's `walk`, a group's `group_step`), and a second look where the step left the life due or
+   its session ended. One `FaceStep` answers it; `None` once the session closed.
+3. Every look takes its holds in one order: the read slot (held by the caller), the row's send
+   place where the last look left a change of the row's send half owed, then the session's lock. A
+   look that finds such a change owed under the lock does not let the lock go to take the place: it
+   owes it (`places_first`) and arms the row's life at once, so the turn's second look, or the next
+   pass's first, takes the place first (`Session::owe_placing`, `hold_for_placing`). The group's
+   look lets the lock go and takes it again today (`took_row` in `group_look`); GK2 moves it onto
+   this order.
+4. What the step came to is the second look's to read: a face's step leaves its link's end in the
+   slot (`end_cause_of`, `closed_whole_of`), which the look reads (`end_closed_facts`); a group's
+   step answers whether its session ended, which the look takes as its `after` and closes the link
+   under the send place.
+5. A look that answers `None` found the session closed (a face's: `live()` gave none; a group's:
+   after `leave_group_row`), and the walk ends the pass with `SessionClosed`.
+
+Where both lanes write one body (`Session::look`, `Session::row_turn`, `open_links`, whose group
+block GK3 changes), the lane that lands second merges onto the first.
+
+### 8.12 S1R-6 read in code: a port stays a row of its own
+
+Read at `7f665a0f70`. The bodies of a port's life in the images that listen (pdef / api; nostd
+listens on nothing): `TransportState::listen_row` 2,153 / 1,626 (the endpoint parsed, the stack
+asked to listen: the one body that opens a port, at the open and after it),
+`SessionState::port_refused_at` 461 / 452, `LinkSupervisor::ports_again_us` 311 / 300,
+`SessionState::listen_again_pace` 249 / 249 (shared with a group's retry); `keep_listener`,
+`accept_at`, `port_pace`, `listen_again_at` and `port_due_again` are inlined into their callers.
+
+8.9's first reading of S1R-6, a port as a place of the face table whose life listens, is not
+taken: a place of the face table holds what a face's link reads and writes through (its read
+half, its pump's place, its buffers, laid out per place by the open's plan), which a port uses
+none of, so each port would cost the RAM of a face, and every pass's walk would turn it. A port
+keeps its row (`PortRow`, its bytes `ListenRows::ROW_BYTES`); what is copied is the life around
+it, the pace and the next try, which the engine and the supervisor each hold half of.
+
+The owner of each part, after the step:
+
+- `wz-session-core`: nothing changes. `RetryPace` is the one pace, a dial's backoff and a port's
+  next try both read `next_wait_us`.
+- `wz-runtime-coop`, `LinkSupervisor` (`faces.rs`): the port's whole life. One body,
+  `port_refused(row, next) -> bool`, takes a refusal of the network: `next` reads the pace the
+  port's row keeps (`None` for its first refusal) into the next try, the port kept to be listened
+  on again then (`true`), or its row made free once the pace is over (`false`). The ports' next try is one word (`ports_again_at`), written by each change of a
+  port's row, which the session's due and `port_due_again` read with no scan of the rows.
+- `wz-capi-coop`, the engine (`engine.rs`): the pace's rule, `OpenPersistence::listen_next`
+  (what was `listen_again_pace`, the one body a port's and a group's retry read, now the
+  persistence's own so the supervisor's body can read it under the engine's borrow), and the
+  session judged without a port let go of (`judge_ports`, `rest_or_end`, `goes_on_without`),
+  nothing of the port's state. `port_refused` hands the supervisor a refusal of the network and
+  judges where the port was let go of; `listen_behind` and `listen_again` call the same body.
+- `wz-runtime-coop`, `transport/state.rs`: nothing changes; `listen_row` stays the one body
+  that opens a port.
+
+Deleted: `SessionState::port_refused_at`, `LinkSupervisor::port_pace`,
+`LinkSupervisor::listen_again_at` (both into `port_refused`), `LinkSupervisor::ports_again_us`
+and `again_us` (into the word). No change in behaviour: each refusal is paced, let go of and
+judged as now.
+
+Tests: wz-capi-coop `app_listen` and `dial_set` (a port refused at the open and after it,
+listened on again at its pace, let go of once the pace is over), and wz-runtime-coop `faces`'
+port tests, those that set a port's pace through `listen_again_at` rewritten through
+`port_refused`. New: `a_ports_next_try_is_written_by_every_change_of_its_row`, the word read
+after a first refusal, a port listened on again, a later refusal (its pace read back), the port
+let go of, and (`listen-in-background`) a port kept apart and the rows cleared with the links;
+seen red at `4589eb8b94`, where only the letting go wrote the word.
+
+Estimate: 300 to 700 B in pdef and api (`port_refused_at` and `ports_again_us` gone, less the one
+body that takes their place), nostd 0.
+
+### 8.13 S1R-9 read in code: one writer of a link's due
+
+Read at `f0e0707a7e`. A link's due had two writers: the timers' step
+(`TransportTimers::fire_due`), which judges the deadlines and holds the next in the link's due
+word, and the drivers' reader (`TransportTimers::next_due_ms`), which, in a handshake or on a
+word left to be read anew, read the lease's and the keep-alive's stamps again
+(`read_link_due`) and held what it read. Each driver of a link called that reader through a
+body of its own: the cooperative pump's `LinkSession::due_ms` and `wake_budget_ms`, the
+thread's `UnicastTransport::due_ms`, the async task's `FacePump::wait_ms`.
+
+The owner of each part, after the step:
+
+- `wz-session-core`, `TransportTimers::fire_due`: the one writer. It reads the deadlines and
+  holds the first instant the next is to be judged; in a handshake that is the earlier of the
+  link's dues and the handshake's deadline, which a state seen for the first time arms there.
+- `wz-session-core`, `transport_timers::due_ms`: the one reader, the word and the application
+  layer's wake, writing nothing. A word to be read anew (re-armed by a receipt, a write or a
+  duty changed) is due at once, which the next step reads; a word whose read is under way
+  (`DUE_READING`) is the step's that holds it, not a waiter's: `due_word::wait_value` reads it
+  as no due, so a wait over it neither ends at once nor spins.
+- The drivers (`wz-runtime-coop` `session_drive`, `wz-runtime-tokio` `face_pump`): the wait,
+  read from `due_ms`, and nothing of the deadlines.
+
+Deleted: `TransportTimers::next_due_ms` and `read_link_due` (the second writer),
+`UnicastTransport::due_ms` and `LinkSession::wake_budget_ms` (copies of the reader). No new
+field: the word is the one the step already held, so RAM is unchanged. One change in behaviour:
+a link whose due was re-armed is due at once and served by one step more, which reads it, where
+the reader read it in place.
+
+Tests: wz-session-core `due_word`'s
+`a_wait_over_a_due_being_read_ends_at_once_at_most_once` (a wait over a word being read, read
+ten times, ends at once at most once), and `session_actions`' `link_stamps` tests
+`a_step_in_a_handshake_holds_its_bound_in_the_links_word` (a step in a handshake holds its
+deadline) and `a_rearmed_due_is_read_by_the_next_step_and_by_no_reader` (the reader writes
+nothing, the next step does); all three seen red at `6085d75314`. The drivers' tests of the
+wait (`session_drive::wake_budget_tests`, the engine's `step`, `lease` and `keep_alive`
+tests) read the due after a step.
+
+Estimate: 300 to 600 B in each image (`next_due_ms` and its copies gone; the reader one load).
+
+### 8.14 S1R-7 read in code: one dial beside, started by the look
+
+Read at `3d409f8963`. A face dialled beside the dial role's had two bodies, each a copy of the
+same walk (the faces counted, a place found, the read's row made, the dial begun, the face
+placed, its dial put, its life opened): `AddedFaces::dial_added` for an endpoint of the
+session's own (`DialSet::Every`) and `AddedFaces::dial_named` for one named apart (the
+program's `attach_face`, the gossip). Each was compiled once per pair of closures its callers
+handed it. When the endpoints besides the dial role's were owed their faces was read by
+`besides_due`, which looked at the dial role's life through the face table at every serve of
+the session's entry and at every reading of the session's quiet due.
+
+After the step:
+
+- `AddedFaces::dial_face(Beside, ..)`: the one body. `Beside::Row` is an endpoint of the
+  session's own, its life walking the session's endpoints from its row while what is left of the
+  dial role's retry lasts, a dial refused at once its first try where the retry lasts;
+  `Beside::Named` is one named apart, dialled once, a dial refused at once refusing the face.
+  `Session::dial_face` is its one caller, so the body is compiled once.
+- `Besides::Due`: written by the look at the dial role's face, the one place its life moves
+  (`Besides::look_at`): owed now while that face is up or held, owed once again where it fell
+  back before they were dialled. The session's entry and its quiet due compare the variant;
+  `besides_dialled` turns it into `Dialled` and hands `Session::dial_besides` the row the dial
+  role's face settled on and the retry left, read off its life once.
+
+Deleted: `AddedFaces::dial_added`, `dial_named`, `besides_due` and the trait's
+`dial_besides` (its walk is `Session::dial_besides`'s). One change in behaviour: a face named
+apart whose place is not made after its dial was begun is refused, where it was counted as
+dialled. No RAM: `Due` holds nothing. A name dialled apart is borrowed until the face's dial
+copies it, so `Beside` is two words and a tag, not a locator's length.
+
+Tests: wz-capi-coop `faces_added`'s
+`the_look_owes_the_besides_their_faces_while_the_dial_role_is_settled` (the look's transitions,
+the refused cases of a session whose endpoints were dialled or are alternatives), and the
+existing `dial_set`, `one_face`, `node_dial`, `dial_in_flight`, `face_rejoin`,
+`multilink_join`, `router_role` and gossip tests of both kinds of dial. No red: the step moves no
+behaviour a test can reach but the place not made, which no test can make.

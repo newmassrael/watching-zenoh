@@ -929,7 +929,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// not a face's look. With no client, the read turns no face at all. The listener is read on the
 /// test's thread, the client handed to the world. CONTROL: the read's walk reached the dial role's
 /// row. Turned red by a read that turns a face at rest (`FaceMarks::rests` in
-/// `Session::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
+/// `Session::turn_rows`, or a dial role that dials nothing not noted at rest by the open). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {
@@ -1134,6 +1134,160 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
         sim.turns_until("both clients to hear it", || heard_each() == [1, 2]);
         sim.turns_to_rest();
         assert_eq!(heard_each(), [1, 2], "each face was sent it once");
+    });
+}
+
+/// A listener opened under `held-publish-drop = every-face`, with room for two faces, handed to
+/// the world.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
+fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
+    use wz_session_core::policy::HeldPublishDrop;
+
+    let (engine, endpoint) = world_listener_under(
+        sim,
+        SESSION_HOST,
+        |config| config.max_faces = 2,
+        |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_held_publish_drop(HeldPublishDrop::EveryFace)
+                .expect("the build's domain holds both values");
+            policy
+        },
+    );
+    (sim.hand(engine), endpoint)
+}
+
+/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
+/// finds one face's send place held by another sender is dropped on every face, as zenoh-pico's
+/// put that finds its one transmit lock held reaches none of its peers, and its caller is told:
+/// each face is judged before any is sent (`Session::held_anywhere`). With the place free a
+/// blocking put reaches each face once. The place is held by the test's own thread, as a send
+/// holds it, the put made inside that hold barred from a wait on a face (`NoFaceWait`). Turned
+/// red by the other face sent the put before the held one dropped it, or a drop answered as sent.
+/// Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
+#[test]
+fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = every_face_listener(&sim);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/whole/**"),
+            counting(&second, "demo/whole/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        let publish = |congestion| {
+            listener.publish_on_wire_all(
+                "demo/whole/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(congestion),
+            )
+        };
+        let dropped = listener
+            .holding_the_send_place_of(1, || publish(CongestionControl::Drop))
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            dropped,
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "dropped on every face, and told"
+        );
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 0], "no face was sent it");
+        assert!(
+            publish(CongestionControl::Block).is_ok(),
+            "a blocking put is sent"
+        );
+        sim.turns_until("both clients to hear it", || heard_each() == [1, 1]);
+    });
+}
+
+/// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that
+/// found every face free when it judged them is sent to both, and a face whose send place another
+/// sender takes after that judgement, before the put is sent there, is waited for and not dropped:
+/// no face is sent the put while another drops it. Another thread takes the place where the
+/// judgement ends (`Takes::judged_whole`) and holds it until the put's walk of the faces reached
+/// that face (`Takes::place_tries`), so the send meets it held. CONTROL: that thread held the
+/// place. Turned red by a send after the judgement that tries a
+/// face's place and drops the put on the held one (`Session::legs_unheld`). Run under each seed
+/// of `SEEDS`, every session handed to the world.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
+#[test]
+fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
+    use std::sync::mpsc::channel;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = every_face_listener(&sim);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/whole/**"),
+            counting(&second, "demo/whole/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        let session: &IpEngine = &listener;
+        let (take, takes) = channel::<()>();
+        let (held, holds) = channel::<()>();
+        *session
+            .takes
+            .judged_whole
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+            let _ = take.send(());
+            let _ = holds.recv();
+        }));
+        let (answer, holder) = std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                takes.recv().ok()?;
+                // Read while the put waits at its judgement's end for the place to be held, so the
+                // walk after it moves the count first at the held face, the first it walks.
+                let tried = session.takes.place_tries.load(Ordering::SeqCst);
+                session.holding_the_send_place_of(1, || {
+                    let _ = held.send(());
+                    while session.takes.place_tries.load(Ordering::SeqCst) == tried {
+                        std::thread::yield_now();
+                    }
+                })
+            });
+            let answer = session.publish_on_wire_all(
+                "demo/whole/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            );
+            // A judgement that never ran lets the holder go, untaken.
+            drop(
+                session
+                    .takes
+                    .judged_whole
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take(),
+            );
+            (answer, holder.join().expect("the holder"))
+        });
+        assert!(
+            holder.is_some(),
+            "CONTROL: another thread held a face's place as the put was sent"
+        );
+        assert!(answer.is_ok(), "sent to every face: {answer:?}");
+        sim.turns_until("both clients to hear the put", || heard_each() == [1, 1]);
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [1, 1], "each face was sent it once");
     });
 }
 
@@ -2633,8 +2787,10 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
 /// earlier one's going leaves its row due never, and the read, once the bound that row left has
-/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, and the
-/// read waits no later than it. Turned red by a link let go of with its row's entries armed
+/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// step after each face's coming up read its link's due (a due re-armed is due at once, read by
+/// the next step), and the read waits no later than it. Turned red by a link let go of with its
+/// row's entries armed
 /// (`DirectFace::drop_pump` without its clear), which holds the read's wait at the due of the
 /// face that went. Run under each seed of `SEEDS`, every session handed to the world.
 #[test]
@@ -2648,7 +2804,9 @@ fn the_earliest_due_moves_when_a_row_goes() {
         sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
         sim.advance_ms(GAP_MS);
         let second = world_client(&sim, &endpoint, 5, 0xc2);
-        sim.turns_until("CONTROL: the second face", || listener.faces_up() == 2);
+        sim.turns_until("CONTROL: the second face, its due read by its step", || {
+            listener.faces_up() == 2 && listener.row_dues()[2] > sim.clock().now_us()
+        });
         let dues = listener.row_dues();
         let (first_due, second_due) = (dues[1], dues[2]);
         assert!(

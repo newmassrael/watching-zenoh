@@ -72,3 +72,56 @@ fn a_dial_slower_than_the_redial_wait_is_still_followed_by_the_wait() {
         );
     });
 }
+
+/// A read while a lost link waits to be dialled again waits no longer than the time left to that
+/// dial: the face's next look, armed in its row by the look that met the refusal, is the wait's
+/// bound, and the wait reads no face's life of its own. CONTROL: a read while the link is up
+/// waits for the config's 100 ms, and the session is dialled once in the read. Turned red by a
+/// face whose next look its row does not hold, whose read then waits the config's whole bound
+/// past the time to dial again.
+// The wait a read makes is recorded where the session's wake stands beside its links.
+#[cfg(feature = "threads")]
+#[test]
+fn a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that() {
+    const WAIT_MS: u64 = 40;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(
+            CoopConfig {
+                redial_ms: Some(WAIT_MS),
+                ..sim.config()
+            },
+            &dials,
+        );
+        sim.rest(&engine);
+        let _settling = sim.take_waits();
+        let _ = SessionDrive::read(&*engine, false);
+        let up = sim.take_waits();
+        assert_eq!(
+            up.iter().max(),
+            Some(&100_000),
+            "CONTROL: a read of the link that is up waits up to 100 ms: {up:?}"
+        );
+
+        dials.plan(DialPlan::HeldThenRefused(0));
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the lost link to be dialled again", || {
+            dials.count() >= 1
+        });
+        let _dialled = sim.take_waits();
+        let _ = SessionDrive::read(&*engine, false);
+        let waits = sim.take_waits();
+        assert_eq!(
+            dials.count(),
+            1,
+            "CONTROL: one dial, the clock standing still"
+        );
+        assert!(
+            !waits.is_empty() && waits.iter().all(|&us| us <= WAIT_MS * 1_000),
+            "a read waits no longer than the time left to the next dial: {waits:?}"
+        );
+    });
+}

@@ -197,6 +197,17 @@ impl OwesMark {
         self.0.load(Ordering::Acquire)
     }
 
+    /// The word of a mark that says a refused Request's Final is kept, and nothing else.
+    #[cfg(test)]
+    pub(super) const KEPT_FINAL: usize = FINAL;
+
+    /// Put `word` in the mark, answering the word it held: a test stands a face in what a mark
+    /// says, and back.
+    #[cfg(test)]
+    pub(super) fn replace(&self, word: usize) -> usize {
+        self.0.swap(word, Ordering::AcqRel)
+    }
+
     /// Mark a Final kept, by the holder of the face's send place as it puts one there: the mark
     /// before.
     fn set_final(&self) -> usize {

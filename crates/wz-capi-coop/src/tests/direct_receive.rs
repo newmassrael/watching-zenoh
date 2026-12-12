@@ -1862,9 +1862,8 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// reaching its own face alone: the session open on the dial role's face, and joined to no group,
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
-/// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
-/// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `Session::faces_reached`).
+/// skips the dial role's row (`PumpRows::iter`), or a leg that reaches no face (where each face's
+/// leg is sent apart, a take that finds no face up, `Session::faces_reached`).
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {
@@ -1887,10 +1886,14 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// A publish whose take came before its face's link was lost is handed no leg on the link dialled
 /// again, though a take after that link came up found the face up: the new link's replay tells its
 /// peer what the session holds, and a publish decided before the link was placed is not one of
-/// it. The CONTROL is the take after the link came up, whose walk hands the face its leg. Turned
-/// red by a walk that reads a face as up for any take at or before the last that found it up, a
-/// take made before its link was placed among them (`DirectFace::up_from_take`).
-#[cfg(wz_face_places)]
+/// it, nor is its key named on that link. The new link's peer is another node, which subscribes to
+/// nothing. Where each face's leg is sent apart, and where every face shares the session's send
+/// lock and a put's passes after its take walk the faces it read. The CONTROL is the take after
+/// the link came up, whose walk hands the face its leg. Turned red by a walk that reads a face as
+/// up for any take at or before the last that found it up, a take made before its link was
+/// placed among them (`DirectFace::up_from_take`), or by a pass that sends the faces of its take
+/// by their places alone (`Session::legs_after_take`).
+#[cfg(any(wz_face_places, wz_send_lock))]
 #[test]
 fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_it() {
     use wz_session_core::link_life::LinkPhase;
@@ -1910,7 +1913,8 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
         sim.reads_until(&engine, "the face's link to be lost", || {
             engine.dial_phase() != Some(LinkPhase::Up)
         });
-        let _router = sim.stand_in(CatchAll::None);
+        // Another node at the same address, which subscribes to nothing.
+        let _router = sim.stand_in_as(STAND_IN_AT, 0xd1, CatchAll::None);
         sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
             engine.dial_phase() == Some(LinkPhase::Up)
         });
@@ -2005,6 +2009,30 @@ fn a_read_turns_every_face_once() {
         let before = reached();
         let _ = SessionDrive::read(&*engine, false);
         assert_eq!(reached() - before, faces, "one turn of each face");
+    });
+}
+
+/// The walk reads what a face owes off the face it steps as a look by the face's place reads it,
+/// with nothing owed and with the face's marks set as owing, and a place past the table's rows,
+/// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
+/// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
+/// than the look by its place (`Session::owes_of`, `DirectFace::owes_told`), or one that misses
+/// the Finals the queries' rows keep.
+#[cfg(any(feature = "queryable", not(wz_told_at_once)))]
+#[test]
+fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let (asked, agreed, past_owes) = engine.face_reads_agree();
+        assert!(asked >= 4, "CONTROL: each read was asked (seed {seed:#x})");
+        assert_eq!(agreed, asked, "every read agreed (seed {seed:#x})");
+        assert!(
+            !past_owes,
+            "a place past the rows owes nothing (seed {seed:#x})"
+        );
     });
 }
 
@@ -2130,7 +2158,7 @@ fn kept_turns(takes: &crate::engine::Takes) -> usize {
 /// found the face ready: none here, where nothing arrives. Turned red by a read that takes the
 /// slot before its wait and again for its turn (two takes a read), as a read did while another
 /// could read beside it, or by a read on the kept set that reaches a face nothing made ready
-/// (`Session::kept_turn`).
+/// (`Session::turn_rows`).
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {
@@ -2168,7 +2196,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// and is made once: once the rest is written, the reads wait on their kept set for input alone,
 /// so a session at rest after a full stream sleeps. The CONTROLs are the write owed across the
 /// reads that gather such a wait, and the waits on the kept set after it. Turned red by a set kept
-/// with an entry that asks for room (`KeptWaits::steady`), whose every wait the stream's room ends
+/// with an entry that asks for room (`KeptWaits::settle`), whose every wait the stream's room ends
 /// at once.
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[test]

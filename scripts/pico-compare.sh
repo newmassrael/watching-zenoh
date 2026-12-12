@@ -170,7 +170,9 @@
 #                                             ends; with PICO_CMP_HEAP_SITES=1 the shim writes where each block
 #                                             came from too, and the heap each role held as it ended is printed by
 #                                             site (perf_matrix.py heap-sites), and with PICO_CMP_HEAP_WHOLE=<bytes>
-#                                             each block of that size by every frame. Left under
+#                                             each block of that size by every frame; a run with sites builds the
+#                                             arms with frame pointers in target/pico-compare/perf-sites/, the
+#                                             chain the shim names a block's callers by. Left under
 #                                             target/pico-compare/perf-runs/heap-<time>/ (run/); the exit is
 #                                             perf_matrix.py run's, or heap-sites' where the run's was 0
 #   scripts/pico-compare.sh batch [sizes] [count]
@@ -3406,12 +3408,22 @@ perf_matrix_wz_arm() {
         || perf_fail "arm $arm was not built (perf_matrix.py wz-arm said why above)"
 }
 
+# perf_frame_pointers: 1 while the arms and their probes are built with frame pointers in every frame (perf_build), the
+# build of a run that names the heap's blocks by site (perf_heap_count), apart from the ones timed and sized.
+perf_frame_pointers=0
+
 # perf_probe_build <dir> <arm> <library name> [compiler words...]: the probe against arm <arm>, which finds its library
 # beside itself (`$ORIGIN/../lib-<arm>`), so a build made in one place runs where bx lays it (a product, bx RFC 0105).
+# With perf_frame_pointers=1 its frames keep their frame pointers too, so the chain reaches the library's first frame.
 perf_probe_build() {
     local dir="$1" arm="$2" name="$3"
+    local -a kept=()
     shift 3
-    cc -std=gnu11 -O2 "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX -I"$dir/include-$arm" "$@" \
+    if [ "$perf_frame_pointers" = 1 ]; then
+        kept=(-fno-omit-frame-pointer)
+    fi
+    cc -std=gnu11 -O2 ${kept[@]+"${kept[@]}"} "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX \
+        -I"$dir/include-$arm" "$@" \
         -o "$dir/bin/perf_probe_$arm" -L"$dir/lib-$arm" "-l$name" "-Wl,-rpath,\$ORIGIN/../lib-$arm" -lpthread \
         2>"$dir/build-probe-$arm.log" \
         || perf_fail "perf_probe against arm $arm did not build (see $dir/build-probe-$arm.log)"
@@ -3429,9 +3441,15 @@ perf_wz_probes() {
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
-# record's refused; then the line that names the engine and the standard library arm W was built with.
+# record's refused; then the line that names the engine and the standard library arm W was built with. With
+# perf_frame_pointers=1 every arm and probe keeps its frame pointers (reference and wz-arm --frame-pointers), which
+# reference.json says.
 perf_build() {
     local dir="$1"
+    local -a kept=()
+    if [ "$perf_frame_pointers" = 1 ]; then
+        kept=(--frame-pointers)
+    fi
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
         rm -rf "${dir:?}/bin" "$dir/tree-digest"
         mkdir -p "$dir/bin"
@@ -3440,14 +3458,16 @@ perf_build() {
         resolve_wz_engine
         resolve_wz_stdlib
         python3 -I "$root/scripts/host-bench/perf_matrix.py" reference --out "$dir" --engine "$wz_engine" \
-            --stdlib "$wz_stdlib" >"$dir/build-reference.log" 2>&1 \
+            --stdlib "$wz_stdlib" ${kept[@]+"${kept[@]}"} >"$dir/build-reference.log" 2>&1 \
             || perf_fail "the zenoh-pico reference did not build (see $dir/build-reference.log)"
         cat "$dir/build-reference.log"
         perf_layout
         echo "$perf_layout" >"$dir/run-text-mode"
-        perf_matrix_wz_arm "$dir" W "" ${perf_first_link:+"$perf_first_link"}
-        perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" ${perf_first_link:+"$perf_first_link"}
-        perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" ${perf_first_link:+"$perf_first_link"}
+        perf_matrix_wz_arm "$dir" W "" ${perf_first_link:+"$perf_first_link"} ${kept[@]+"${kept[@]}"}
+        perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" ${perf_first_link:+"$perf_first_link"} \
+            ${kept[@]+"${kept[@]}"}
+        perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" ${perf_first_link:+"$perf_first_link"} \
+            ${kept[@]+"${kept[@]}"}
         perf_probe_build "$dir" P zenohpico
         perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
@@ -3921,20 +3941,29 @@ perf_text_faults() {
 # PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS, as `perf` narrows them. With
 # PICO_CMP_HEAP_SITES=1 the shim writes where each block came from (run --heap-sites), and the heap each role held as
 # it ended is then printed by the function that obtained it (perf_matrix.py heap-sites); PICO_CMP_HEAP_WHOLE=<bytes>
-# names each block of that size by every frame as well (heap-sites --whole).
+# names each block of that size by every frame as well (heap-sites --whole). The shim names a block's callers by the
+# chain of frame pointers (heap_peak.c), so a run with sites builds the arms and their probes with them, as perf
+# builds them otherwise and not laid out, in a directory of their own (perf-sites), apart from the ones timed and
+# sized, and the shim with them too.
 perf_heap_count() {
     local sizes="${1:-8,64,1024}" dir="$out/perf" counted rc=0 sites_rc=0
     local -a sites_args=() whole_args=()
     if [ "${PICO_CMP_HEAP_SITES:-0}" = 1 ]; then
         sites_args=(--heap-sites)
+        dir="$out/perf-sites"
+        perf_frame_pointers=1
     fi
     if [ -n "${PICO_CMP_HEAP_WHOLE:-}" ]; then
         whole_args=(--whole "$PICO_CMP_HEAP_WHOLE")
     fi
-    bench_build_locked perf_build_laid "$dir"
+    if [ "$perf_frame_pointers" = 1 ]; then
+        bench_build_locked perf_build "$dir"
+    else
+        bench_build_locked perf_build_laid "$dir"
+    fi
     counted="$out/perf-runs/heap-$(date -u +%Y%m%dT%H%M%S)-$$"
     mkdir -p "$counted"
-    cc -O2 -shared -fPIC -o "$counted/heap_peak.so" "$root/scripts/host-bench/heap_peak.c" \
+    cc -O2 -fno-omit-frame-pointer -shared -fPIC -o "$counted/heap_peak.so" "$root/scripts/host-bench/heap_peak.c" \
         2>"$counted/build-heap-shim.log" \
         || perf_fail "the heap shim did not build (see $counted/build-heap-shim.log)"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$counted/run" --reps 1 \

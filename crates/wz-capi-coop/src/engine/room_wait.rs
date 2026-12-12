@@ -212,38 +212,18 @@ impl GroupsSent {
 
     /// What the put answers its caller where its groups are all it reaches: a drop told on one
     /// group (`FanoutError::HeldConduit`) is answered as sent where another group took the put,
-    /// as a put on faces is (`SendWait::answer`).
+    /// as a put on faces is (`SendWait::answer`). A build whose send lock sends the groups beside
+    /// the links reads them through the put's wait (`SendWait::beside`) and calls this only from
+    /// an admission's retry (`Session::retry_on_links`).
+    #[cfg(any(
+        not(wz_send_lock),
+        not(feature = "multicast-beside-unicast"),
+        all(feature = "admission-retry", feature = "listen")
+    ))]
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
         match self.outcome {
             Err(FanoutError::HeldConduit) if self.took => Ok(0),
             outcome => outcome,
-        }
-    }
-}
-
-/// How a put's passes go where the session is let go of between them (`Session::fan_out_unheld`):
-/// the wait they spend, and, where the first was made before the take that goes on with it
-/// (`Session::send_prepared`), what it came to and the faces it found no room on, which the
-/// take's passes go on from (`Session::until_room`); `None` where the take makes it.
-#[cfg(not(any(wz_face_places, wz_dial_alone)))]
-pub(super) struct Passes {
-    pub(super) wait: SendWait,
-    pub(super) first: Option<(Result<usize, FanoutError>, DroppedOn)>,
-    /// The name the first pass made before the take sent under (`Session::chain_sender`), which
-    /// the take's passes send under too: a link keeps a chain that pass cut for that name alone
-    /// and refuses every other sender behind it, so passes of another name would find no room
-    /// there until their wait is spent. `None` where the take makes the first pass and names it.
-    pub(super) sender: Option<u64>,
-}
-
-#[cfg(not(any(wz_face_places, wz_dial_alone)))]
-impl Passes {
-    /// The passes of a put the take makes the first of, which may be dropped when `droppable`.
-    pub(super) const fn fresh(droppable: bool) -> Self {
-        Self {
-            wait: SendWait::of(droppable),
-            first: None,
-            sender: None,
         }
     }
 }
@@ -329,9 +309,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
     ///
-    /// `first`, where the send's first pass was made before this wait (`Self::send_prepared`): what
-    /// it came to and the faces it found no room on, which the send goes on from in place of a
-    /// first pass of its own.
+    /// `first`, where the send's first pass was made before this wait (a get's request in the
+    /// one-lock form, `Self::own_after_take`): what it came to and the faces it found no room on,
+    /// which the send goes on from in place of a first pass of its own.
     #[cfg(not(wz_one_link))]
     pub(super) fn until_room<O>(
         &self,
@@ -894,7 +874,12 @@ mod tests {
     /// drop.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-beside-unicast", wz_send_lock)
+        any(feature = "multicast-beside-unicast", wz_send_lock),
+        any(
+            not(wz_send_lock),
+            not(feature = "multicast-beside-unicast"),
+            all(feature = "admission-retry", feature = "listen")
+        )
     ))]
     #[test]
     fn a_drop_told_on_a_group_is_answered_sent_once_another_group_took_the_put() {

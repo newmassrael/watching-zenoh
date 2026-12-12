@@ -155,6 +155,18 @@ class Estimate(NamedTuple):
     factor: dict[str, float]
 
 
+def set_rows(path: Path, set_name: str) -> str:
+    """The rows of bx's timings file `path` that name a unit of set `set_name` (a superset of the
+    rows `estimate` reads), read a row at a time; "" where there is no file. The file holds a row
+    for every command bx ran on the machine and only grows: read whole as one string, 58 MB of it
+    held 513 MB (2026-12-12), of which the rows of set `ci` were 79 KB."""
+    if not path.is_file():
+        return ""
+    marker = f"\tcheck {set_name}/".encode()
+    with path.open("rb") as rows:
+        return "".join(row.decode("utf-8", "replace") for row in rows if marker in row)
+
+
 def estimate(text: str, set_name: str, names: list[str]) -> Estimate:
     prefix = f"check {set_name}/"
     # bx's file holds a row for every command it ran, and a unit the model lacks is read from the
@@ -322,6 +334,31 @@ def selftest() -> int:
     expect("a declaration the rules do not give is marked, one they give is not",
            lines[0].endswith("DIFFERS") and lines[0].split()[0] == "A"
            and not lines[1].endswith("DIFFERS") and lines[-1].startswith("unit_times: 2 lane(s); 1 declare"), lines)
+    # Red if the timings file is read whole: one string of it holds several times the file, which
+    # only grows; or if a row of the set is lost, or another kept, reading it a row at a time.
+    import tempfile  # noqa: PLC0415 -- the selftest's own scratch file
+    import tracemalloc  # noqa: PLC0415 -- what reading the file holds
+
+    with tempfile.TemporaryDirectory(prefix="unit-times-selftest-") as tmp:
+        path = Path(tmp) / "timings.tsv"
+        other = row(3.0, "cargo test -p wz -- 한글 이름", "fast") + row(4.0, "check gates/A", "slow")
+        with path.open("w", encoding="utf-8") as out:
+            out.write(t)
+            for _ in range(40000):
+                out.write(other)
+            out.write(t.rstrip("\n"))
+        size = path.stat().st_size
+        tracemalloc.start()
+        try:
+            rows = set_rows(path, "ci")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        expect("the rows of the set are read a row at a time, every one of them and no other",
+               rows == t + t.rstrip("\n") and peak < size // 8
+               and estimate(rows, "ci", ["A", "B", "X"]) == estimate(path.read_text(encoding="utf-8"), "ci", ["A", "B", "X"]),
+               (len(rows), peak, size))
+        expect("no file is no rows", set_rows(Path(tmp) / "none.tsv", "ci") == "" and set_rows(Path(tmp), "ci") == "")
     print(f"unit_times selftest: OK ({cases} cases)")
     return 0
 
@@ -346,7 +383,7 @@ def main(argv: list[str]) -> int:
         ap.print_help()
         return 2
     path = args.timings or timings_path(dict(os.environ))
-    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    text = set_rows(path, args.set if args.cmd == "plan" else "ci")
     if args.cmd == "plan":
         names = [i for i in args.ids.split(",") if i]
         budget = PRESUBMIT_UNIT_SECS if args.tier == "presubmit" else None

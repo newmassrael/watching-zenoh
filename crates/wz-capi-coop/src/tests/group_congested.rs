@@ -76,6 +76,14 @@ impl AppPort for FillingPort {
 /// socket refuses as `holds` says (`multicast-send-hold`). `None` where the build has no hold,
 /// whose policy admits off alone; a build with the hold that refuses on fails here.
 fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
+    open_filling_with(holds, |_| {})
+}
+
+/// [`open_filling`], its config changed by `change` before the open.
+fn open_filling_with(
+    holds: bool,
+    change: impl FnOnce(&mut CoopConfig),
+) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     let selected =
         policy.select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds));
@@ -88,7 +96,7 @@ fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<Ap
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(FillingPort(Arc::clone(&stack))),
     ));
-    let config = CoopConfig {
+    let mut config = CoopConfig {
         tx_queue: TxQueueConf {
             wait_before_drop_us: DROP_WAIT.as_micros() as u64,
             wait_before_close_us: CLOSE_WAIT.as_micros() as u64,
@@ -97,6 +105,7 @@ fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<Ap
         },
         ..member_config(1, GROUP)
     };
+    change(&mut config);
     let engine = Engine::open_with_policy(
         app_links(SessionTransport::new(
             Arc::clone(&transport),
@@ -253,12 +262,13 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
     SessionDrive::close(&*member);
 }
 
-/// The replies a group's dispatch answers with are sent at once, with no wait, since they are
-/// answered inside the wait a sender of the group waits with: on a full socket each is dropped
-/// and charged to the transport's drops, as the tokio engine's group charges every message it
-/// drops, but the first, whose frame the driver holds where the build has the hold and the
-/// policy turns it on. No read runs, so the held frame does not leave. Turned red by a reply that
-/// waits for the socket, one dropped uncounted or counted twice, or a hold the policy did not ask.
+/// The replies written to a group under its row's send place are offered at once, with no wait
+/// for the socket, which a sender of the group may wait on with that place held: on a full socket
+/// each is dropped and charged to the transport's drops, as the tokio engine's group charges every
+/// message it drops, but the first, whose frame the driver holds where the build has the hold and
+/// the policy turns it on. No read runs, so the held frame does not leave. Turned red by a reply
+/// that waits for the socket, one dropped uncounted or counted twice, or a hold the policy did not
+/// ask.
 #[cfg(feature = "transport-stats")]
 #[test]
 fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
@@ -420,6 +430,46 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
         stack.sent.load(Ordering::SeqCst),
         before + 2,
         "the held frame, then the put's own"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// Under the policy on, a declaration the group is told, whose frame the full socket refused,
+/// marks the group's row due at once, in either form of the engine's calls, so the read offers the
+/// frame again on the group's tick and not at the next beacon a minute away. CONTROL: the socket
+/// takes nothing while it is full. Turned red by a tell that leaves its group's row due as it was
+/// (`GroupTx::left`).
+#[cfg(feature = "multicast-send-hold")]
+#[test]
+fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
+    let (member, stack, _transport) = open_filling_with(true, |config| {
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+    })
+    .expect("the build carries the hold");
+    let row_due = || member.group_row_due_us().expect("the group's row");
+    let at_the_beacon = row_due();
+    stack.full.store(true, Ordering::SeqCst);
+    let sent = stack.sent.load(Ordering::SeqCst);
+    let declared = member.declare_entity_on_wire(
+        "demo/group/told",
+        WireKey::literal(),
+        None,
+        wz_capi_port::EntityOrder::subscriber(
+            Locality::Any,
+            wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
+        ),
+    );
+    assert!(declared.is_ok(), "the subscriber is declared: {declared:?}");
+    assert_eq!(
+        stack.sent.load(Ordering::SeqCst),
+        sent,
+        "CONTROL: the socket takes nothing while it is full"
+    );
+    let marked = row_due();
+    assert!(
+        marked.saturating_add(30_000_000) < at_the_beacon,
+        "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
     );
     SessionDrive::close(&*member);
 }
