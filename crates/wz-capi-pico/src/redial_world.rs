@@ -116,6 +116,64 @@ fn a_peer_whose_dialled_stream_is_lost_dials_it_again() {
     }
 }
 
+/// A session, a peer or a client, driven by the library or by the application, whose dialled
+/// stream is lost to each fault dials it again in the turn it was lost, with the world's time
+/// where the loss left it, and once that dial is refused dials again exactly the reopen period
+/// later, round after round: zenoh-pico's reopen task, spawned at the loss and woken that period
+/// after each failed open, the period read from the constant the sessions are built with. The
+/// CONTROL is the one dial before the loss. Turned red by a loss that waits before it dials, and
+/// by a round that waits another period than `PICO_REOPEN_MS` or grows its wait.
+#[test]
+fn a_lost_stream_is_dialled_in_the_turn_of_the_loss_and_each_reopen_period_after() {
+    let reopen_ms = crate::session::PICO_REOPEN_MS.get();
+    for fault in FAULTS {
+        for driven in [true, false] {
+            for peer in [true, false] {
+                let world = World::new();
+                let listening = world.listening();
+                if peer {
+                    world.peer_next_open();
+                }
+                let dialling = if driven {
+                    world.driven()
+                } else {
+                    world.dialling()
+                };
+                world.turns_until("the link to come up", || {
+                    faces_up(&dialling) == 1 && faces_up(&listening) == 1
+                });
+                assert_eq!(world.dials(), 1, "CONTROL: {fault:?}, driven {driven}");
+                world.refuse_dials();
+                world.fault(&dialling, fault);
+                for _ in 0..3 {
+                    let _ = put(&dialling);
+                }
+                // A send that fails is told at a later pass than the fault, so the loss is
+                // timed where the session holds no link any more.
+                world.turns_until("the loss", || faces_up(&dialling) == 0);
+                let lost_at = world.now_ms();
+                world.turns_until("the first dial after the loss", || world.dials() == 2);
+                assert_eq!(
+                    world.now_ms(),
+                    lost_at,
+                    "{fault:?}, driven {driven}, peer {peer}: dialled again in the turn of the loss"
+                );
+                for round in 3..=5 {
+                    let refused_at = world.now_ms();
+                    world.turns_until("the next round of dials", || world.dials() == round);
+                    assert_eq!(
+                        world.now_ms() - refused_at,
+                        reopen_ms,
+                        "{fault:?}, driven {driven}, peer {peer}: dial {round} one reopen period \
+                         after the last was refused"
+                    );
+                }
+                world.end([dialling, listening]);
+            }
+        }
+    }
+}
+
 /// The listening session, driven by the library or by the application, loses the stream it
 /// accepted to each fault; the session that dialled it, a client or a peer, dials again, and the
 /// listener takes that dial and its face comes up again. The CONTROL is the one dial before the

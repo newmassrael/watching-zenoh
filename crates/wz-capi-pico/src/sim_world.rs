@@ -139,6 +139,9 @@ struct State {
     peer_next: bool,
     /// The opens of a dial the program was asked for, as a program counts its connect attempts.
     dials: usize,
+    /// Whether the program refuses every dial it is asked to open from now on, as a stack whose
+    /// connect the network refuses at once does (`World::refuse_dials`).
+    refuse_dials: bool,
     /// The transports whose next send the program answers as one that would block, the link
     /// failing before it is writable again (`Fault::SendFails`).
     send_fails: Vec<usize>,
@@ -573,6 +576,18 @@ impl World {
         self.state().dials
     }
 
+    /// Have the program refuse every dial it is asked to open from now on, each counted
+    /// ([`Self::dials`]) and answered closed at once, while the listening session goes on.
+    pub(crate) fn refuse_dials(&self) {
+        self.state().refuse_dials = true;
+    }
+
+    /// The world's time, in whole milliseconds, which only a rest that waits or
+    /// [`Self::advance_ms`] moves.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.time.load(Ordering::SeqCst) / 1_000_000
+    }
+
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
     /// end of the one stream of its transport, a dial's or the stream its listener accepted.
     pub(crate) fn fault(&self, node: &Node, fault: Fault) {
@@ -783,7 +798,7 @@ impl World {
     fn dial(&self, dial: End) -> zext_link_result_t {
         let (listener, accepted) = {
             let mut state = self.state();
-            let Some(listener) = state.listener else {
+            let Some(listener) = state.listener.filter(|_| !state.refuse_dials) else {
                 return ZEXT_LINK_CLOSED;
             };
             state.accepted += 1;

@@ -272,7 +272,7 @@ fn pico_redial_ms(policy: &SessionPolicy) -> Option<core::num::NonZeroU64> {
 
 /// The period of pico's client reopen task, in milliseconds, which a session of this ABI waits
 /// between rounds of dials after a loss.
-const PICO_REOPEN_MS: core::num::NonZeroU64 = core::num::NonZeroU64::new(1000).unwrap();
+pub(crate) const PICO_REOPEN_MS: core::num::NonZeroU64 = core::num::NonZeroU64::new(1000).unwrap();
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
