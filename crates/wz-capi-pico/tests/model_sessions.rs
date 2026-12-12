@@ -1045,20 +1045,47 @@ mod models {
     const PING: &CStr = c"rtt/ping";
     const PONG: &CStr = c"rtt/pong";
 
-    /// The round trips a scenario makes once the first came back. Each ping is told apart by its
-    /// length, which the answer keeps: an answer to an earlier ping never ends a later one's wait.
+    /// The round trips a scenario makes once the first came back, and once a paused one was given
+    /// up. Each ping is told apart by its length, which the answer keeps: an answer to an earlier
+    /// ping never ends a later one's wait.
     const ROUND_TRIPS: usize = 4;
 
     /// The length of the first ping, the one the calibration puts until it comes back.
     const FIRST_PING: usize = 8;
 
-    /// The answering session's side of a round trip: its publisher on [`PONG`], its session, and
+    /// The length of the ping a paused scenario pauses on ([`Pause`]): the first after the
+    /// calibration.
+    const PAUSED_PING: usize = FIRST_PING + 1;
+
+    /// How long of the model's time the pinging thread waits for an answer before it gives the
+    /// round trip up, as a probe's ping gives one up at its timeout.
+    const ROUND_TRIP_MS: u64 = 1_000;
+
+    /// How long of the model's time a pause holds its thread: past a round trip's timeout, and
+    /// past the keep-alive and the timed waits of either session, so each fires while it lasts.
+    const PAUSE_MS: u64 = 3 * ROUND_TRIP_MS / 2;
+
+    /// Where one round trip's thread is held off its core, as a host that runs one thread at a
+    /// time holds a thread for longer than the round trip's timeout.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Pause {
+        /// No thread paused.
+        Never,
+        /// The answering session's read task, in its callback, inside its batch window where it
+        /// opens one, before the answer is put.
+        Answer,
+        /// The pinging thread, inside its batch window where it opens one, before the ping is put.
+        Ping,
+    }
+
+    /// The answering session's side of a round trip: its publisher on [`PONG`], its session,
     /// whether each answer is made inside a batch window, as a program that batches its puts makes
-    /// it.
+    /// it, and the pause it makes in [`PAUSED_PING`]'s answer.
     struct Answerer {
         session: *const z_owned_session_t,
         publisher: z_owned_publisher_t,
         batched: bool,
+        pause: Pause,
     }
 
     /// The answering session's callback: the ping's payload put back on [`PONG`] at once, from
@@ -1069,12 +1096,16 @@ mod models {
         unsafe {
             let answerer = &*context.cast::<Answerer>();
             let session = z_session_loan(&*answerer.session);
+            let len = z_bytes_len(z_sample_payload(sample));
             let mut payload = std::mem::zeroed();
             if z_bytes_clone(&mut payload, z_sample_payload(sample)) != Z_OK {
                 return;
             }
             if answerer.batched {
                 let _ = zp_batch_start(session);
+            }
+            if answerer.pause == Pause::Answer && len == PAUSED_PING {
+                wz_host_sync::sleep_ms(PAUSE_MS);
             }
             let _ = z_publisher_put(
                 z_publisher_loan(&answerer.publisher),
@@ -1153,7 +1184,8 @@ mod models {
     }
 
     /// Put a ping of `len` bytes through `publisher`, inside a batch window of `session` where
-    /// `batched`, as a program that batches its puts opens and closes one around each.
+    /// `batched`, as a program that batches its puts opens and closes one around each, the thread
+    /// held for [`PAUSE_MS`] before the put where `pause`.
     ///
     /// # Safety
     /// `session` is an open session of the test's and `publisher` one of its publishers.
@@ -1162,6 +1194,7 @@ mod models {
         publisher: &z_owned_publisher_t,
         len: usize,
         batched: bool,
+        pause: bool,
     ) {
         let text = std::ffi::CString::new("p".repeat(len)).expect("no NUL in the ping");
         // SAFETY: the caller's; the payload is the test's own.
@@ -1170,6 +1203,9 @@ mod models {
             assert_eq!(z_bytes_copy_from_str(&mut bytes, text.as_ptr()), Z_OK);
             if batched {
                 assert_eq!(zp_batch_start(z_session_loan(session)), Z_OK);
+            }
+            if pause {
+                wz_host_sync::sleep_ms(PAUSE_MS);
             }
             assert_eq!(
                 z_publisher_put(
@@ -1185,14 +1221,34 @@ mod models {
         }
     }
 
+    /// Whether `last` reads `len` within [`ROUND_TRIP_MS`] of the model's clock, read every
+    /// [`STEP_MS`] of it: a round trip's wait as a probe's ping makes it, its clock moving
+    /// while it waits.
+    fn answered(last: &AtomicUsize, len: usize) -> bool {
+        let mut waited = 0;
+        while last.load(Ordering::SeqCst) != len {
+            if waited >= ROUND_TRIP_MS {
+                return false;
+            }
+            wz_host_sync::sleep_ms(STEP_MS);
+            waited += STEP_MS;
+        }
+        true
+    }
+
     /// Round trips between a listening session that answers each ping from its subscriber's
-    /// callback and a dialling session whose program's thread puts each ping and spins until its
-    /// answer comes, both inside a batch window around each put where `batched`: each round trip
-    /// comes back with the model's clock where it stood. The spin yields, so the clock moves on to
-    /// the earliest deadline only where every other thread sleeps: a ping or an answer that a
-    /// thread left for a timer of its own to send, or for a wait to end, shows as the time the
-    /// round trip took.
-    fn round_trips(batched: bool) {
+    /// callback and a dialling session whose program's thread puts each ping and waits for its
+    /// answer, both inside a batch window around each put where `batched`.
+    ///
+    /// With no pause, each round trip comes back with the model's clock where it stood: the
+    /// pinging thread spins, so the clock moves on to the earliest deadline only where every other
+    /// thread sleeps, and a ping or an answer left for a timer of its own to send, or for a wait to
+    /// end, shows as the time the round trip took.
+    ///
+    /// With a pause, the round trip of [`PAUSED_PING`] has a thread held past its timeout, and is
+    /// given up; every round trip after it comes back within its timeout, so a round trip given
+    /// up leaves neither session unable to carry the next.
+    fn round_trips(batched: bool, pause: Pause) {
         let streams = Streams::new();
         // SAFETY: every object is the test's own, alive while it is used; the contexts are leaked,
         // and the answerer's session outlives the subscriber that reads it.
@@ -1202,6 +1258,7 @@ mod models {
                 session: &listener,
                 publisher: publisher_on(&listener, PONG),
                 batched,
+                pause,
             }));
             let mut pinged = subscriber_on(
                 &listener,
@@ -1220,31 +1277,46 @@ mod models {
             let mut pings = publisher_on(&dialler, PING);
             assert!(
                 until(|| {
-                    ping(&dialler, &pings, FIRST_PING, batched);
+                    ping(&dialler, &pings, FIRST_PING, batched, false);
                     last.load(Ordering::SeqCst) == FIRST_PING
                 }),
                 "CONTROL: no ping came back, so no round trip is measured"
             );
+            if pause != Pause::Never {
+                ping(&dialler, &pings, PAUSED_PING, batched, pause == Pause::Ping);
+                // The paused round trip's own answer may come in its wait or after it; what it
+                // must not do is take a later round trip with it.
+                let _ = answered(last, PAUSED_PING);
+            }
             for at in 1..=ROUND_TRIPS {
-                let len = FIRST_PING + at;
+                let len = PAUSED_PING + at;
                 let began = model::now_ns();
-                ping(&dialler, &pings, len, batched);
-                while last.load(Ordering::SeqCst) != len
-                    && model::now_ns() - began < WAIT_MS * 1_000_000
-                {
-                    wz_host_sync::spin_loop();
+                ping(&dialler, &pings, len, batched, false);
+                if pause == Pause::Never {
+                    while last.load(Ordering::SeqCst) != len
+                        && model::now_ns() - began < WAIT_MS * 1_000_000
+                    {
+                        wz_host_sync::spin_loop();
+                    }
+                    let took = model::now_ns() - began;
+                    assert_eq!(
+                        last.load(Ordering::SeqCst),
+                        len,
+                        "round trip {at} (batching {batched}) never came back"
+                    );
+                    assert_eq!(
+                        took, 0,
+                        "round trip {at} (batching {batched}) took {took} ns of the model's \
+                         clock: its ping or its answer waited for a timer or a wait's end to be sent"
+                    );
+                } else {
+                    assert!(
+                        answered(last, len),
+                        "round trip {at} (batching {batched}) after the one given up did not come \
+                         back within {ROUND_TRIP_MS} ms: the last answer heard was {} bytes long",
+                        last.load(Ordering::SeqCst)
+                    );
                 }
-                let took = model::now_ns() - began;
-                assert_eq!(
-                    last.load(Ordering::SeqCst),
-                    len,
-                    "round trip {at} (batching {batched}) never came back"
-                );
-                assert_eq!(
-                    took, 0,
-                    "round trip {at} (batching {batched}) took {took} ns of the model's clock: its \
-                     ping or its answer waited for a timer or a wait's end to be sent"
-                );
             }
             let _ = z_undeclare_publisher(z_publisher_move(&mut pings));
             let _ = z_undeclare_subscriber(z_subscriber_move(&mut answers));
@@ -1258,7 +1330,7 @@ mod models {
     /// the model's clock where it stood, in every schedule searched.
     #[test]
     fn a_round_trip_comes_back_without_the_clock() {
-        model::check_with(LONG, || round_trips(false));
+        model::check_with(LONG, || round_trips(false, Pause::Never));
     }
 
     /// A round trip whose ping and answer are each put inside a batch window, opened and closed
@@ -1267,7 +1339,33 @@ mod models {
     /// thread is left to send it at a timer.
     #[test]
     fn a_batched_round_trip_comes_back_without_the_clock() {
-        model::check_with(LONG, || round_trips(true));
+        model::check_with(LONG, || round_trips(true, Pause::Never));
+    }
+
+    /// A round trip whose answering read task is held past the round trip's timeout before it
+    /// answers is given up, and the round trips after it come back within theirs.
+    #[test]
+    fn round_trips_after_an_answer_held_past_its_timeout_come_back() {
+        model::check_with(SAMPLED, || round_trips(false, Pause::Answer));
+    }
+
+    /// As above, the answer held inside the answering session's batch window.
+    #[test]
+    fn batched_round_trips_after_an_answer_held_past_its_timeout_come_back() {
+        model::check_with(SAMPLED, || round_trips(true, Pause::Answer));
+    }
+
+    /// A round trip whose pinging thread is held past the round trip's timeout before it puts
+    /// the ping is given up, and the round trips after it come back within theirs.
+    #[test]
+    fn round_trips_after_a_ping_held_past_its_timeout_come_back() {
+        model::check_with(SAMPLED, || round_trips(false, Pause::Ping));
+    }
+
+    /// As above, the ping held inside the pinging session's batch window.
+    #[test]
+    fn batched_round_trips_after_a_ping_held_past_its_timeout_come_back() {
+        model::check_with(SAMPLED, || round_trips(true, Pause::Ping));
     }
 
     /// A close with nothing to send returns without the model's clock moving: a drain that ended
