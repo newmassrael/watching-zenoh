@@ -4367,7 +4367,7 @@ impl<P: Storage> SubscriberPeer<P> {
         &mut self,
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
-        own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         plans: &mut impl PlanDoor,
     ) {
         let change = self.declared_alias(keys, body, own);

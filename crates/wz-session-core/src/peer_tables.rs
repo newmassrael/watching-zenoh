@@ -1300,7 +1300,7 @@ mod tests {
             tables.subscribers.absorb_declare(
                 &tables.keys,
                 &body,
-                None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 plans,
             );
         }
@@ -1586,7 +1586,8 @@ mod tests {
                     tables.subscribers.absorb_declare(
                         &tables.keys,
                         &declare.body,
-                        None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                        None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                        &mut crate::session_tables::NoPlans,
                     );
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
