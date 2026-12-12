@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Place the table's rows file in the logic census.
+'''
+changes = '''
+- docs(app-transport): Place the table's rows file in the logic census.
+- feat(app-transport): Lay a session's link rows in its arena.
+'''
+verification = '''
+- size verdict nostd/pdef/api -8/-16/0; item checks by its agent (check, clippy, named tests); static gates
+'''
+carry = '''
+- none
+'''
