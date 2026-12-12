@@ -1547,6 +1547,63 @@ mod tests {
             "handed over again, the tables say only the end of the initial declarations"
         );
     }
+
+    /// A token the peer declared by its key (id `0`), which the tables hold under an id of their
+    /// own, is handed over by its key, as the peer said it: the id the tables gave it is theirs and
+    /// is not said. A token declared under an id of the peer's is handed over by that id.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_token_the_peer_declared_by_its_key_is_handed_over_by_its_key() {
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_token(fx::decl_token(0, 0, Some("lab/sourced"))),
+            fx::declare_envelope_decl_token(fx::decl_token(3, 0, Some("lab/tok"))),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let mut tables: PeerTables = PeerTables::default();
+        hear(&mut tables, &declared);
+        let held: std::vec::Vec<u64> = tables.tokens().iter().map(|(id, _)| id).collect();
+        assert!(
+            held.contains(&3) && held.iter().any(|id| *id > 3),
+            "CONTROL: the token by its key is held under an id of the tables' own: {held:?}"
+        );
+        let mut said: std::vec::Vec<(u64, std::string::String)> = tables
+            .hand_declarations_over(DeclareQosExt::Stamped)
+            .iter()
+            .filter_map(|declare| match &declare.body {
+                DeclareOwnedVariant::CodecZenohDeclToken(token) => {
+                    let key = crate::wireexpr_resolve::resolve_wireexpr_in(
+                        &token.keyexpr.body,
+                        (&none).into(),
+                    )?;
+                    Some((token.id, key))
+                }
+                _ => None,
+            })
+            .collect();
+        said.sort();
+        assert_eq!(
+            said,
+            std::vec![
+                (0, std::string::String::from("lab/sourced")),
+                (3, std::string::String::from("lab/tok")),
+            ],
+            "each token is said by the id the peer declared it under"
+        );
+    }
 }
 
 #[cfg(test)]

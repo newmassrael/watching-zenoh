@@ -206,6 +206,47 @@ fn a_subscriber_declared_before_the_router_is_made_hears_what_it_routes() {
     });
 }
 
+/// A write filter C asked the hub about before the hub's router is made opens on the subscriber
+/// the hub declares after: the router that holds C's face holds the FUTURE half of C's Interest,
+/// as the session kept it, and answers it. CONTROL: before the router is made the filter stays
+/// shut, no subscriber being on the key. Turned red by a router made over a face whose peer's
+/// Interests the session keeps (`PeerTables::hand_over`, `Session::hold_in_router`).
+#[test]
+fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let filter = c
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("C declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            c.write_filter_active(filter),
+            "CONTROL: no subscriber is on the key, so C's filter stays shut"
+        );
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        sim.turns_to_rest();
+        hearing(&hub, KEY);
+        sim.turns_until("the hub's subscriber to open C's filter", || {
+            !c.write_filter_active(filter)
+        });
+    });
+}
+
 /// A bare put the hub's take prepared before its router is made is sent as prepared no more once
 /// the router speaks for the session: the make of the router forgets it as its hold lets go, and a
 /// plain put is left to the general way, which the router routes by its own tables
