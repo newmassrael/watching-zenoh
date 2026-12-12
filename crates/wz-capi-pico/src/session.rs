@@ -787,35 +787,45 @@ pub(crate) struct PicoSessionHandle {
 }
 
 impl PicoSessionHandle {
-    /// The handle of the session `drive` runs, whose pico-side state is `ext`. A door that
-    /// declares on it borrows the drive's engine and the role from here
-    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once.
-    pub(crate) fn new(drive: HeldDrive, ext: crate::session_ext::PicoSessionExt) -> Self {
-        Self {
-            drive,
-            ext,
+    /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
+    /// field by field so no part of it is a value on the open's stack: its pico-side state made
+    /// there first from `ext` (`PicoSessionExt::make_in`), and only then the drive moved in. A
+    /// door that declares on it borrows the drive's engine and the role from here
+    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. A state
+    /// refused closes the session's drive and leaves nothing written.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    unsafe fn make_in(
+        at: core::ptr::NonNull<Self>,
+        drive: HeldDrive,
+        ext: crate::session_ext::ExtParts<'_>,
+        #[cfg(feature = "session-memory")] memory: crate::session_memory::MemoryBasis,
+        #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
+    ) -> Result<(), crate::session_ext::ExtRefused> {
+        let at = at.as_ptr();
+        // SAFETY: the caller's: the state is made at its field's pointer, refused with nothing
+        // written; then each other field is written once through a pointer to it.
+        unsafe {
+            if let Err(refused) = crate::session_ext::PicoSessionExt::make_in(
+                core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).ext)),
+                ext,
+                #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+                drive.engine_hold(),
+            ) {
+                drive.close();
+                return Err(refused);
+            }
+            core::ptr::addr_of_mut!((*at).drive).write(drive);
             #[cfg(feature = "session-memory")]
-            memory: crate::session_memory::MemoryBasis::default(),
+            core::ptr::addr_of_mut!((*at).memory).write(memory);
             #[cfg(feature = "multi-thread")]
-            drive_thread: None,
+            core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
-            start_task_at_start: core::sync::atomic::AtomicBool::new(false),
+            core::ptr::addr_of_mut!((*at).start_task_at_start)
+                .write(core::sync::atomic::AtomicBool::new(false));
         }
-    }
-
-    /// The handle of a session the application drives on `drive_thread`, or the library when
-    /// `None`.
-    #[cfg(feature = "multi-thread")]
-    fn with_drive_thread(mut self, drive_thread: Option<crate::drive_mode::DriveThread>) -> Self {
-        self.drive_thread = drive_thread;
-        self
-    }
-
-    /// The handle, its memory reported from `memory`.
-    #[cfg(feature = "session-memory")]
-    fn with_memory(mut self, memory: crate::session_memory::MemoryBasis) -> Self {
-        self.memory = memory;
-        self
+        Ok(())
     }
 
     /// Whether the session has been closed. A declaration or a get made after it is refused with
@@ -5248,50 +5258,45 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
     let zid = drive.zid();
-    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
-    let ext = crate::session_ext::PicoSessionExt::new(
-        dial_whatami,
-        &zid,
-        policy,
-        limits,
-        drive.engine_hold(),
-    );
-    #[cfg(not(any(feature = "connectivity", feature = "publisher-settings")))]
-    let ext = crate::session_ext::PicoSessionExt::new(dial_whatami, &zid, policy, limits);
-    // A heap with no room for the session's own state is pico's out of memory, the engine's
-    // session closed first.
-    let Some(ext) = ext else {
-        drive.close();
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    // The handle is made where it lies, in the place the session lent, and what stays beside it
+    // from the engine the handle holds: neither is ever a value in this frame.
+    // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
+    // once, to this handle alone, and it stands while the session's places do, so while the engine
+    // the tail beside it holds does; the handle and the tail are made there, and stay.
+    let filled = unsafe {
+        SessionPlace::fill_in(
+            place,
+            |at| {
+                PicoSessionHandle::make_in(
+                    at,
+                    drive,
+                    crate::session_ext::ExtParts {
+                        mode: dial_whatami,
+                        zid: &zid,
+                        policy,
+                        limits: &limits,
+                        #[cfg(feature = "entity-link-table")]
+                        entity_links: request.entity_links,
+                        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                        e2e: request.e2e,
+                        #[cfg(feature = "admin-space")]
+                        transport_endpoint,
+                    },
+                    #[cfg(feature = "session-memory")]
+                    memory,
+                    #[cfg(feature = "multi-thread")]
+                    drive_thread,
+                )
+            },
+            |handle, tail| SessionTail::write_at(tail, engine_held(handle).clone()),
+        )
     };
-    #[cfg(feature = "entity-link-table")]
-    let ext = ext.with_entity_links(request.entity_links);
-    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-    let ext = ext.with_e2e(request.e2e);
-    // The engine would not tell the connectivity plane its faces.
-    #[cfg(feature = "connectivity")]
-    if let Some(refused) = ext.face_watch_refused() {
-        drop(ext);
-        drive.close();
-        return Err(crate::refusal::refusal_code(
-            refused,
-            crate::refusal::Door::Session,
-        ));
-    }
-    #[cfg(feature = "admin-space")]
-    let ext = ext.with_transport_endpoint(transport_endpoint);
-    let handle = PicoSessionHandle::new(drive, ext);
-    #[cfg(feature = "multi-thread")]
-    let handle = handle.with_drive_thread(drive_thread);
-    #[cfg(feature = "session-memory")]
-    let handle = handle.with_memory(memory);
-    let arena = engine_held(&handle).clone();
+    // A heap with no room for the session's own state is pico's out of memory, and an engine
+    // that would not tell the connectivity plane its faces is refused at the session's door: the
+    // engine's session closed first either way.
+    let place = filled.map_err(crate::session_ext::ExtRefused::code)?;
     *zs = z_owned_session_t {
-        // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span
-        // starts, once, to this handle alone, and it stands while the session's places do, so
-        // while the engine the tail beside it holds does; the tail is made there, and stays.
-        _val: SessionPlace::fill(place, handle, |tail| SessionTail::write_at(tail, arena))
-            as *mut c_void,
+        _val: place as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
     Ok(opening)
