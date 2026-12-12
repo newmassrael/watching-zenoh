@@ -13301,6 +13301,21 @@
       "carry_forward_bullets": [
         "C1ef single-feature builds and C1cn unclaimed tests next."
       ]
+    },
+    "Round 5470": {
+      "decision_summary": "Weigh a non-default build by its leg name and fail a run planned on guesses after it runs.",
+      "changes_bullets": [
+        "fix(lanes): weigh a non-default build by its leg's name, fail a guess."
+      ],
+      "verification_bullets": [
+        "no crates touched; nondefault_legs selftest with seven mutations red and --check OK; lane_digest --check OK 209 lanes; bash -n run-ci.sh rc0; runci_plan --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next sharded C1bnl run writes the weights it lacks; step 2(d) next."
+      ]
     }
   },
   "inventory_entries": {
