@@ -1578,7 +1578,44 @@ def _unterminated_parse() -> str:
             "while on Linux it passed (Nightly run 48298372495)")
 
 
+# The lines the perf pair's end is decided by, at the pin, and their text: the sender puts each length
+# as fast as its loop turns and its one end packet as the last length's loop ends, then closes its
+# session; the receiver ends on that packet alone, its main thread spinning until it comes; the group
+# socket both read is opened with no receive buffer of its own. The selftest holds each line to the
+# vendored tree.
+PERF_END_SITES = {
+    "flood": ("tests/z_perf_tx.c", 33, "z_publisher_put(z_loan(*pub), z_move(payload), NULL);"),
+    "end": ("tests/z_perf_tx.c", 102, "z_publisher_put(z_loan(pub), z_move(payload), NULL);"),
+    "close": ("tests/z_perf_tx.c", 106, "z_drop(z_move(s));"),
+    "ends_on": ("tests/z_perf_rx.c", 53, "if (data_len == 1) {"),
+    "spin": ("tests/z_perf_rx.c", 110, "while (!test_end) {"),
+    "socket": ("src/link/transport/udp/udp_multicast_posix.c", 169,
+               "sock->_fd = socket(rep._iptcp->ai_family, rep._iptcp->ai_socktype, rep._iptcp->ai_protocol);"),
+}
+
+
+def _perf_end_site(name: str) -> str:
+    path, line, _ = PERF_END_SITES[name]
+    return f"`vendor/zenoh-pico/{path}:{line}`"
+
+
+def _perf_end() -> str:
+    flood, end, close, ends_on, spin, sock = (_perf_end_site(n) for n in
+                                              ("flood", "end", "close", "ends_on", "spin", "socket"))
+    return (f"zenoh-pico's sender puts each length as fast as its loop turns ({flood}), nothing on the loopback "
+            f"pacing it, and its one end packet the moment the last length's loop ends ({end}), droppable as "
+            f"every put of the pair is, then closes its session ({close}); the receiver ends on that packet "
+            f"alone ({ends_on}), its main thread spinning a core until it comes ({spin}), and reads the group "
+            f"on a socket that keeps the host's default receive buffer ({sock}, no SO_RCVBUF after it), where "
+            "Linux drops a datagram that finds the buffer full. A receiver still behind the last length's "
+            "flood loses the end packet and never ends: with zenoh-pico on both sides in the peer arm, each in "
+            "a namespace sandbox, the receiver ended 1 of 4 control plays of a Linux run of 2026-12-12, every "
+            "one counting each length from 65536 down to 8 and the other three hearing no end packet")
+
+
 HOST_CANNOT_CARRY = {
+    ("linux", "tests/z_perf_tx"): _perf_end(),
+    ("linux", "tests/z_perf_rx"): _perf_end(),
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "tests/z_multi_queryable_test"): _unterminated_parse(),
@@ -5587,8 +5624,18 @@ def selftest() -> int:
     expect("the perf pair plays its peer arm in both orders, on every host, with no router, in a network of its own",
            len(perf) == 2 and all(not sc.router and sc.router_port is None and sc.own_network == PERF_GROUP
                                   and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
-                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf)
-           and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
+                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf), perf)
+    # Red if the perf pair is declared on a host other than Linux, or for a reason other than the end
+    # packet its own text puts droppable and waits on.
+    perf_rows = {key: why for key, why in HOST_CANNOT_CARRY.items() if key[1].startswith("tests/z_perf_")}
+    expect("the perf pair is declared not carried on Linux alone, for the end packet its own text waits on",
+           perf_rows == {("linux", "tests/z_perf_tx"): _perf_end(), ("linux", "tests/z_perf_rx"): _perf_end()}
+           and all(_perf_end_site(name) in why for name in PERF_END_SITES for why in perf_rows.values()),
+           sorted(perf_rows))
+    if (PICO / "CMakeLists.txt").is_file():
+        shifted = {name: (path, line, text) for name, (path, line, text) in PERF_END_SITES.items()
+                   if (PICO / path).read_text(encoding="utf-8").splitlines()[line - 1].strip() != text}
+        expect("each line the perf pair's end is cited by reads its text in the vendored tree", not shifted, shifted)
     expect("the perf pair's client arm is the arm not judged, with its reason",
            set(ARMS_NOT_JUDGED) == {("tests/z_perf_tx", "client"), ("tests/z_perf_rx", "client")})
     pinned = zenohd_pin((ROOT / ZENOHD_SCRIPT).read_text(encoding="utf-8"))
