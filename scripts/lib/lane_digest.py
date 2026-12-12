@@ -6022,8 +6022,19 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int,
         per = max([_RETIRE_MB] + [tool_memory.pss_mb(p) for p in pids])
         return tool_memory.room_for(more + len(pids), per) - len(pids)
 
-    out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
-                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=take)
+    def measured(i: int) -> tuple[object, int, int, int]:
+        value = work(i)
+        me = os.getpid()
+        return value, me, tool_memory.pss_mb(me), tool_memory.peak_mb(me)
+
+    def kept(got: tuple[object, int, int, int]) -> object:
+        value, pid, held, peak = got
+        was = WORKER_MB.get(pid, (0, 0))
+        WORKER_MB[pid] = (max(was[0], held), max(was[1], peak))
+        return None if value is None else take(value)
+
+    out, started = wz_jobs.forked(measured, start, stop, jobs, room=room,
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=kept)
     POOLS.append(started)
     return out
 
@@ -6036,6 +6047,10 @@ SLOWEST: list[tuple[float, str]] = []
 POOLS: list[int] = []
 #: Each `_make_all`'s analyses and wall seconds, in order.
 MAKES: list[tuple[int, float]] = []
+#: What each worker of `_forked` held, by its pid, in MB: the most of its own after an item
+#: (`tool_memory.pss_mb`) and its resident peak (`tool_memory.peak_mb`), so a run's peak is read
+#: by worker, beside how many ran at once (`POOLS`).
+WORKER_MB: dict[int, tuple[int, int]] = {}
 SPENT = dict.fromkeys(("listing", "scanning", "analysing", "narrowing", "recording"), 0.0)
 
 
@@ -6419,7 +6434,16 @@ def report() -> str:
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
                f"narrowing {COUNTS['narrowed']} part(s) {SPENT['narrowing']:.1f}, "
                f"analysing {SPENT['analysing']:.1f} "
-               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)})" if MADE_BY else ""))
+               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else ""))
+
+
+def _memory() -> str:
+    """What this process and its workers held, in MB (`WORKER_MB`): a run's peak is these at once."""
+    me = os.getpid()
+    held = sorted(WORKER_MB.values(), reverse=True)
+    return (f"MB held by this process {tool_memory.pss_mb(me)} (peak {tool_memory.peak_mb(me)} resident), "
+            f"by {len(held)} worker(s) at most {max((h for h, _ in held), default=0)} after an item "
+            f"(peak {max((p for _, p in held), default=0)} resident)")
 
 
 
@@ -11342,6 +11366,15 @@ def selftest() -> int:
         expect("a worker past its size ends after its analysis and a fresh fork takes the next",
                sorted(retired) == [0, 1, 2, 3, 4] and len({v for v, _, _ in retired.values()}) == 5
                and len(retired_pools) == 1 and retired_pools[0] >= 5, (retired, retired_pools))
+        # Red if a worker's memory is not read by worker: a run's peak is then read whole, and one
+        # with more workers at once cannot be told from one whose workers each grew.
+        retired_pids = {v for v, _, _ in retired.values()}
+        expect("each worker's memory is kept by its pid and said by worker",
+               retired_pids <= set(WORKER_MB)
+               and (not os.path.exists("/proc/self/status")
+                    or all(WORKER_MB[p][1] > 0 and WORKER_MB[p][1] >= WORKER_MB[p][0] for p in retired_pids))
+               and f"by {len(WORKER_MB)} worker(s) at most" in _memory(),
+               ({p: WORKER_MB.get(p) for p in retired_pids}, _memory()))
         # Red if the workers' number were not asked of the room the tool's budget leaves, or a room
         # for one worker made the analyses in this process.
         expect("a tool whose budget has room for one worker makes its analyses in one, the same ones",
