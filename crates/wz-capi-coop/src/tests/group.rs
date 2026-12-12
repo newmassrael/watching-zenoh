@@ -1087,6 +1087,123 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
+/// Every write of the groups' tables a put kept for the groups reads makes it stale: the hold that
+/// wrote forgets it as it lets go, and the next bare put is not sent as kept but takes the session.
+/// One row a kind of write, each made as a program and a member make it, each member stepped by
+/// its read task. Turned red by a kind whose write moves none of the counts a plan stands on
+/// (`PlanInputs`: a member's declarations, a member joined, the session's own subscribers), or by
+/// a let-go of such a hold that leaves the put kept (`Declarations::publish_verdicts_at`).
+#[cfg(all(wz_face_places, feature = "std"))]
+#[test]
+fn every_write_a_put_kept_for_the_groups_stands_on_makes_it_stale() {
+    use wz_capi_port::FilteredPut;
+
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    let subscriber = |member: &Engine, key: &str| {
+        member
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let filter = first
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/x",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let _wanted = subscriber(&second, "demo/group/**");
+    eventually("the announcement to open the first's filter", || {
+        !first.write_filter_active(filter)
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        first.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    let prepared = || first.takes.prepared.load(Ordering::SeqCst);
+    let bare_put = || {
+        assert_eq!(
+            first.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+    };
+
+    let other = std::cell::Cell::new(None);
+    let third = std::cell::RefCell::new(None);
+    let writes: &[(&str, &dyn Fn())] = &[
+        ("the other member declared a subscriber", &|| {
+            other.set(Some(subscriber(&second, "other/group/**")));
+        }),
+        ("the other member undeclared it", &|| {
+            second.undeclare_entity(other.take().expect("declared by the row before"));
+        }),
+        ("a subscriber of the session declared", &|| {
+            let _ = subscriber(&first, "other/own/**");
+        }),
+        ("a third member joined", &|| {
+            let member =
+                open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+            SessionDrive::start_read_task(&*member).expect("the third's read task starts");
+            *third.borrow_mut() = Some(member);
+        }),
+    ];
+    for &(what, write) in writes {
+        for _ in 0..3 {
+            bare_put();
+        }
+        assert!(
+            first.prepared_stands(filter),
+            "CONTROL: {what}: a put is kept before the write"
+        );
+        let ready = prepared();
+        bare_put();
+        assert_eq!(
+            prepared() - ready,
+            1,
+            "CONTROL: {what}: a put before the write is sent as kept"
+        );
+        write();
+        eventually(
+            &format!("{what}: the hold that wrote to forget the put"),
+            || !first.prepared_stands(filter),
+        );
+        let ready = prepared();
+        bare_put();
+        assert_eq!(
+            prepared(),
+            ready,
+            "{what}: the put after the write takes the session"
+        );
+    }
+    if let Some(member) = third.into_inner() {
+        SessionDrive::close(&*member);
+    }
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
