@@ -196,6 +196,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let class = super::registry::peer_class(&held.0.faces, face);
         let link = super::registry::peer_link(&held.0.faces, face);
+        // A Push of a path whose dispatch task runs goes into the path's lane, its callbacks run
+        // there. Neither the Pushes after it handed apart from the session's hold nor a kept run
+        // reads past the lane: every Push of the path comes here, so none overtakes one waiting.
+        #[cfg(feature = "link-dispatch")]
+        let dispatched = self.paths.dispatch_of_row(face.at());
+        #[cfg(feature = "link-dispatch")]
+        if let Some(task) = dispatched {
+            let came = super::path_tasks::Came::new(class, link);
+            if self.dispatch_sample(task, &sample, came) {
+                return;
+            }
+        }
+        #[cfg(all(feature = "link-dispatch", wz_pushes_apart))]
+        let apart = match apart {
+            Some(apart) if dispatched.is_some() => {
+                apart.forget();
+                None
+            }
+            apart => apart,
+        };
+        #[cfg(all(feature = "link-dispatch", wz_push_runs))]
+        let repeats = repeats.filter(|_| dispatched.is_none());
         #[cfg(wz_pushes_apart)]
         if let Some(apart) = apart {
             apart.face = Some(FaceKept {

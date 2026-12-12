@@ -447,11 +447,12 @@ zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
  * from the session's read. Sized as zext_link_settings_t is, and zero is every
  * member's default: no task of the path's own. receive: the path's links are
  * read by a task named as the path is and by no other reader of the session;
- * lease_apart: their keep-alives are sent and their peers' leases judged by a
- * task <path>/lease apart from the reads; dispatch_bytes: what they deliver
- * waits at most this many bytes for a task <path>/dispatch that runs the
- * callbacks, the path's links not read past it; 0 runs them where the links
- * are read. */
+ * lease_apart: their keep-alives are sent by a task <path>/lease apart from
+ * whatever reads them, their peers' leases judged by the read; dispatch_bytes: what they deliver
+ * is copied into a lane of this many bytes for a task <path>/dispatch that
+ * runs the callbacks in order, the path's links not read once the bytes
+ * waiting reach it and nothing lost, a sample larger than the lane handed
+ * alone; it asks receive too; 0 runs them where the links are read. */
 typedef struct zext_path_tasks_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -477,15 +478,22 @@ typedef struct zext_path_tasks_t {
  * longer than 32 bytes, not UTF-8, holds a '/' or is "read" (the session's
  * own read task), a count of 0, an endpoint that is empty, not UTF-8, named
  * twice or bundled by another path, a struct_size under either struct, a
- * reserved byte set, and every refusal zext_config_set_link_settings answers
- * for settings; ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_UNSUPPORTED for
- * any task asked, which no engine of this library runs yet;
+ * reserved byte set, a dispatch_bytes without receive, and every refusal
+ * zext_config_set_link_settings answers for settings; ZEXT_ERR_POLICY_OFF as
+ * it answers; ZEXT_ERR_UNSUPPORTED for a dispatch task in a build without
+ * link-dispatch, and a receive or a lease task in a build without link-tasks;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the path. A
  * refused call leaves the config as it was, the earlier path of the name
  * included. z_open then refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a path
  * that bundles an endpoint the config neither dials nor listens on, and
  * judges each endpoint's statement, read inside its path's, as it judges one
- * stated alone. Requires: link-settings. Experimental. */
+ * stated alone; it refuses a receive task with ZEXT_ERR_UNSUPPORTED on a
+ * host whose threads own no links and with ZEXT_ERR_CONFIG_INVALID_VALUE on
+ * a session whose concurrent-reads policy is off, and past 8 paths that ask
+ * a task with ZEXT_ERR_CONFIG_INVALID_VALUE, as it refuses a dispatch task
+ * with its receive task; it refuses with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY a
+ * dispatch task whose lane the heap has no room for. Requires: link-settings.
+ * Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_path(z_loaned_config_t *config, const char *name,
                      const char *const *endpoints, size_t count,

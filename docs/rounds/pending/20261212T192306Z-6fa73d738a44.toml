@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Run a link's tasks, lease and dispatch wait from the link's own configuration rows, keep the stated open source in the simulated world, and let a merge through the test-sets check with its debt named.
+'''
+changes = '''
+- fix(links): Gate the dispatch wait where the receive task runs.
+- test(lanes): Run the copied lane's tests where it keeps a link's peer.
+- test(links): Keep the stated open source in the simulated world.
+- build(census): Run the 42 census jobs the merged legs derive.
+- fix(hooks): Let a merge through the test-sets check with its debt named.
+- feat(links): Run a path's callbacks on a dispatch task of its own.
+- feat(links): Send a path's keep-alives on a lease task of its own.
+- feat(links): Read a path's links on a receive task of its own.
+'''
+verification = '''
+- coop clippy FCD/FCF and link-dispatch alone, pico link-dispatch and link-tasks; tests path_task/path_lease/admission 9, session-core link_settings 12, pico link_settings 11; static gates 18; agent size-verdict tasks -8/-16/0, lease -8/-16/-16, dispatch -8/0/0; land preflight gate 1g passes
+'''
+carry = '''
+- none
+'''
