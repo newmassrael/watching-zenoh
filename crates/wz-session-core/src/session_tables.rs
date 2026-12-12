@@ -4014,10 +4014,10 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// gate as it is replaced ([`Self::publish_rows_to`]): no one until the session names where.
     published: F::Published<Subscriber<F, P>>,
     /// Moves after every row of the one table of entities written or undeclared: what a key's
-    /// delivery plan was compiled under ([`Self::read_plan`]). It stops at `u32::MAX`, where no
-    /// plan is current any more and each message's rows are compiled for it alone
-    /// ([`plans::current`]): the plans lie in the rows of the peers' aliases, which no walk of
-    /// these tables reaches to mark them, so the count never comes round to a value a plan holds.
+    /// delivery plan was compiled under ([`Self::read_plan`]). At `u32::MAX` no plan is current
+    /// (`plans::current`) until the holder of the faces forgets every face's plans and counts
+    /// from 1 again ([`Self::turn_plans`]): the plans lie in the rows of the peers' aliases, which
+    /// these tables do not reach.
     plan_epoch: u32,
     /// Whether a peer's subscriber Interest is answered without a row of it kept (the session's
     /// `interest-future` policy off, [`Self::keep_interests`]): `false`, keeping them, for tables
@@ -4990,6 +4990,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`Self::pin`]). The key gate is not asked: a message is put to it as it is delivered.
     pub fn read_plan(&self, key: &str, plan: &KeyPlan) -> Planned {
         plan.read(self.plan_epoch, || self.compiled(key))
+    }
+
+    /// Whether the count of moves the delivery plans are read under stands at its last value, where
+    /// no plan is current: the holder of the faces turns it ([`Self::turn_plans`]) before it reads
+    /// a plan again. Once in `u32::MAX` moves.
+    #[inline]
+    pub fn plans_turn_due(&self) -> bool {
+        self.plan_epoch == u32::MAX
+    }
+
+    /// Count the moves the delivery plans are read under from 1 again, once `forget` has forgotten
+    /// the plan in every alias's row of every face (`crate::peer_tables::PeerTables::forget_plans`),
+    /// so no plan compiled before is read as compiled under a count the turn hands out again. A
+    /// count short of its last value is not turned, and `forget` is not called.
+    #[cold]
+    #[inline(never)]
+    pub fn turn_plans(&mut self, forget: impl FnOnce()) {
+        if self.plans_turn_due() {
+            forget();
+            self.plan_epoch = 1;
+        }
     }
 
     /// Set the count of moves the delivery plans are read under to `epoch`, as that many moves

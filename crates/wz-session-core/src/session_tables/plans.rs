@@ -15,6 +15,8 @@
 //! own. A declaration and an undeclaration write no plan: each moves the tables' count of moves,
 //! and a plan compiled under another count is compiled again as it is next read, so a move costs
 //! one compile for each key read after it. A key no alias names is compiled for its message alone.
+//! The count comes to its end once in `u32::MAX` moves: the holder of the faces then forgets the
+//! plan of every alias of every face and the count starts again (`SessionTables::turn_plans`).
 
 use core::cell::Cell;
 
@@ -56,6 +58,13 @@ impl KeyPlan {
         }
         Planned::new(self.rows.get(), epoch)
     }
+
+    /// Forget what the plan names: it is compiled again at its next read. Its count is set to `0`,
+    /// which the tables' count is never again once a row was written, and which their turn
+    /// (`SessionTables::turn_plans`) does not hand out.
+    pub fn forget(&self) {
+        self.at.set(0);
+    }
 }
 
 /// What a delivery read off a key's plan: the rows it named and the count of moves it was read
@@ -75,9 +84,9 @@ impl Planned {
 }
 
 /// Whether rows compiled under the count of moves `at` are current under the count `epoch`: the
-/// same count, short of the last one. The count stops at `u32::MAX` rather than wrap, so a count
-/// a plan holds never comes round again, and no plan is current there: each message's rows are
-/// compiled for it.
+/// same count, short of the last one. At `u32::MAX` no plan is current, each message's rows
+/// compiled for it, until the holder of the faces forgets every plan and the count starts again at
+/// 1 (`SessionTables::turn_plans`).
 pub(super) const fn current(at: u32, epoch: u32) -> bool {
     at == epoch && epoch != u32::MAX
 }
@@ -134,5 +143,17 @@ mod tests {
         assert_eq!(plan.read(u32::MAX, compile).rows, one);
         assert_eq!(compiles.get(), 3, "the last count compiles each read");
         assert!(!current(u32::MAX, u32::MAX));
+        // Forgotten, it is compiled at its next read under any count a turn hands out.
+        assert_eq!(plan.read(1, compile).rows, one);
+        let before = compiles.get();
+        assert_eq!(plan.read(1, compile).rows, one);
+        assert_eq!(compiles.get(), before, "current under its count");
+        plan.forget();
+        assert_eq!(plan.read(1, compile).rows, one);
+        assert_eq!(
+            compiles.get(),
+            before + 1,
+            "a plan forgotten is compiled again"
+        );
     }
 }

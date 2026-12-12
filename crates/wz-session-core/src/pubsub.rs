@@ -4107,6 +4107,18 @@ impl<P: Storage> SubscriberPeer<P> {
             .and_then(crate::id_map::AliasRow::plan)
     }
 
+    /// Forget the delivery plan in the row of every alias the peer declared
+    /// ([`crate::session_tables::KeyPlan::forget`]): what the session's tables ask of each face as
+    /// their count of moves starts again (`SessionTables::turn_plans`).
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn forget_plans(&self, keys: &P::Keys) {
+        for (_, row) in self.naming.aliases_ref(keys).into_entries() {
+            if let Some(plan) = row.plan() {
+                plan.forget();
+            }
+        }
+    }
+
     /// How many keyexpr aliases the peer has declared and not retracted.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn alias_count(&self, keys: &P::Keys) -> usize {

@@ -364,6 +364,17 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
+#[cfg(feature = "storage-profile")]
+impl<P: Storage> PeerTables<P> {
+    /// Forget the delivery plan of every key this face's peer declared, each compiled again at its
+    /// next read: what the holder of the faces does for each face as the session's tables count
+    /// their moves from the start again
+    /// ([`crate::session_tables::SessionTables::turn_plans`]).
+    pub fn forget_plans(&self) {
+        self.subscribers.forget_plans(&self.keys);
+    }
+}
+
 impl<P: Storage> PeerTables<P> {
     /// The link this face came in on, as its peer's sides were told it
     /// (`Self::set_face_link`): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,

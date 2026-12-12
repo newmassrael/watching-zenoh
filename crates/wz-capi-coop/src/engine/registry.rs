@@ -2387,6 +2387,15 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         plan: &mut Option<wz_session_core::session_tables::Planned>,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
+        // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
+        // count starts again, before any plan is read under it.
+        if self.state.app.tables.plans_turn_due() {
+            let faces = &self.state.faces;
+            self.state
+                .app
+                .tables
+                .turn_plans(|| faces.each(&mut |_, face| face.peer.forget_plans()));
+        }
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,

@@ -85,9 +85,11 @@ compiled again as it is next read, so a move costs one compile for each key read
 message where nothing moved compiles nothing. A walk let go between its pins compiles again at the
 pin after a move, from the row it stopped at. The key gate is asked of each message, once, at its
 first pin, and whether a row named hears the message (its locality and the links it is limited to)
-is read off the row as it is taken: one plan answers a message from any face. The count stops at its
-last value rather than wrap, as the plans lie in the aliases' rows, which no walk of the tables
-reaches to mark them: from there on no plan is current and each message's rows are compiled for it.
+is read off the row as it is taken: one plan answers a message from any face. Once in `u32::MAX`
+moves the count comes to its last value, where no plan is current; before it reads a plan again,
+the holder of the faces walks every face's aliases once, forgetting each plan
+(`PeerTables::forget_plans`), and the count starts again at 1 (`SessionTables::turn_plans`), so
+no plan compiled before the turn is read under a count the turn hands out again.
 
 A plan lies where a message names a key by an alias, and nowhere else: its memory is spent on the
 keys that are named that way, and it comes and goes with its alias. A key two peers declare has a

@@ -1272,50 +1272,67 @@ fn two_peers_planning_one_key_compile_it_each_once_and_again_once_after_a_move()
     );
 }
 
-/// The count of moves a plan is read under stops at its last value rather than come round to one
-/// a plan holds: from there on no plan is current, and each message's rows are compiled for it at
-/// each read, so a row declared at the last count is reached. A plan never read before a row was written reaches
-/// no row. Turned red by a count that wraps (a plan compiled a whole turn of the moves ago read as
-/// current), or one read as current at the last value (`plans::current`).
+/// At the last value of the count of moves no plan is current, each message's rows compiled for
+/// it, until the holder of the faces turns the count: every plan forgotten, the count from 1 again.
+/// A plan compiled under count 1 before the turn and not read since is compiled again after it, not
+/// read as current, and from then on each plan is compiled once at its first read and kept. The
+/// CONTROL is a turn asked short of the last value, which forgets nothing. Turned red by a turn that
+/// leaves the plans as they stood (the old plan's rows read under the count handed out again), or a
+/// plan read as current at the last value (`plans::current`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
-fn at_the_last_count_of_moves_each_message_is_compiled_for_alone() {
+fn a_turn_of_the_count_of_moves_forgets_every_plan_and_plans_are_kept_again() {
     let mut tables = of_build::<Calls>();
-    let plan = KeyPlan::default();
-    assert!(
-        delivered_planned(&mut tables, "a/b", Some(&plan)).is_empty(),
-        "no row was written"
-    );
     subscribe(&mut tables, "a/b", Locality::Any, 1);
-    // CONTROL: read again under the same count, the plan is current.
+    tables.plan_moves_at(1);
+    let (old, live) = (KeyPlan::default(), KeyPlan::default());
     assert_eq!(
-        delivered_planned(&mut tables, "a/b", Some(&plan)),
+        delivered_planned(&mut tables, "a/b", Some(&old)),
         std::vec![1]
     );
-    let start = compiles();
-    assert_eq!(
-        delivered_planned(&mut tables, "a/b", Some(&plan)),
-        std::vec![1]
-    );
-    assert_eq!(compiles() - start, 0, "CONTROL: current under its count");
+    assert!(!tables.plans_turn_due());
+    tables.turn_plans(|| panic!("CONTROL: no turn short of the last value"));
     tables.plan_moves_at(u32::MAX - 1);
     subscribe(&mut tables, "a/b", Locality::Any, 2);
-    subscribe(&mut tables, "a/b", Locality::Any, 3);
+    assert!(tables.plans_turn_due(), "the count is at its last value");
     let start = compiles();
     for _ in 0..2 {
         assert_eq!(
-            delivered_planned(&mut tables, "a/b", Some(&plan)),
-            std::vec![1, 2, 3],
-            "the rows declared at and past the last count are reached"
+            delivered_planned(&mut tables, "a/b", Some(&live)),
+            std::vec![1, 2]
         );
     }
-    // Each message compiles as its plan is read and again as it is delivered: at the last count no
-    // rows read before are current, those just read among them.
+    // Each message compiles as its plan is read and again as it is delivered: at the last value
+    // no rows read before are current, those just read among them.
     assert_eq!(
         compiles() - start,
         4,
-        "each read at the last count compiles"
+        "no plan is current at the last value"
     );
+    tables.turn_plans(|| {
+        old.forget();
+        live.forget();
+    });
+    assert!(!tables.plans_turn_due(), "the count starts again");
+    for (plan, what) in [
+        (&old, "the plan of count 1 before the turn"),
+        (&live, "the other"),
+    ] {
+        let start = compiles();
+        assert_eq!(
+            delivered_planned(&mut tables, "a/b", Some(plan)),
+            std::vec![1, 2],
+            "{what}"
+        );
+        assert_eq!(compiles() - start, 1, "{what}: compiled again once");
+        let start = compiles();
+        assert_eq!(
+            delivered_planned(&mut tables, "a/b", Some(plan)),
+            std::vec![1, 2],
+            "{what}"
+        );
+        assert_eq!(compiles() - start, 0, "{what}: kept again");
+    }
 }
 
 /// A key named by its text alone reaches its subscriber at each message, past any number of other
