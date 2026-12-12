@@ -1795,12 +1795,13 @@ mod tests {
         words.iter().map(|w| (*w).to_owned()).collect()
     }
 
-    /// The flag asks the cooperative run of a single-session command line, its absence the tokio
-    /// one, and beside another run-mode it is refused by that mode's name. Turned red by a mode
-    /// left out of [`OTHER_RUN_MODES`], which would run that mode on the tokio engine while the
-    /// operator asked the cooperative one.
+    /// The flag asks the cooperative engine of a single-session command line and of a mesh one
+    /// (`--peer`, `--client-node`), its absence the tokio one, and beside a router run-mode it is
+    /// refused by that mode's name. Turned red by a router mode left out of [`OTHER_RUN_MODES`],
+    /// which would run it on the tokio engine while the operator asked the cooperative one, or by
+    /// a mesh mode left in it, which refuses a run the cooperative engine carries.
     #[test]
-    fn the_flag_asks_the_cooperative_single_session_run_alone() {
+    fn the_flag_asks_the_cooperative_engine_of_the_single_run_and_the_mesh() {
         assert_eq!(
             coop_engine_flag(&words(&["--connect", "tcp/127.0.0.1:7447"])),
             Ok(false)
@@ -1823,6 +1824,13 @@ mod tests {
             Ok(true),
             "the storage host runs on the cooperative engine"
         );
+        for mesh in ["--peer", "--client-node"] {
+            assert_eq!(
+                coop_engine_flag(&words(&["--coop-engine", mesh, "127.0.0.1:7447"])),
+                Ok(true),
+                "{mesh} runs on the cooperative engine"
+            );
+        }
         assert_eq!(
             coop_engine_flag(&words(&["--peer", "127.0.0.1:7447"])),
             Ok(false),
