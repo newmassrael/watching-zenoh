@@ -156,8 +156,8 @@ impl SendWait {
     /// they came to: a drop on a face behind another sender that the queue profile tells
     /// (`FanoutError::HeldConduit`), or a group whose link was lost (`FanoutError::LinkLost`),
     /// is answered as sent where another face's link took the message, and told only where none
-    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A caller told of a drop sends again, which would hand the faces that
-    /// took the message a second copy.
+    /// did, as zenoh-pico's put fails only where it wrote the message to no peer. A caller told of
+    /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
         match outcome {
@@ -234,8 +234,8 @@ impl GroupsSent {
 
     /// What the put answers its caller where its groups are all it reaches: a drop told on one
     /// group (`FanoutError::HeldConduit`), or one group's lost link (`FanoutError::LinkLost`),
-    /// is answered as sent where another group took the put,
-    /// as a put on faces is (`SendWait::answer`). A build whose send lock sends the groups beside
+    /// is answered as sent where another group took the put, as a put on faces is
+    /// (`SendWait::answer`). A build whose send lock sends the groups beside
     /// the links reads them through the put's wait (`SendWait::beside`) and calls this only from
     /// an admission's retry (`Session::retry_on_links`).
     #[cfg(any(

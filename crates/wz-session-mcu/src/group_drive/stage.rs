@@ -304,6 +304,8 @@ impl<T: GroupTransport> GroupLink<T> {
     /// while it was open (its carrier is down), so nothing sent on it leaves from then, let go of
     /// or not. One never opened has lost nothing. A transport its holder is writing through at
     /// this moment is read as not lost; the write that holds it answers for itself.
+    // Out of line: each answer of a put on a group reads it.
+    #[inline(never)]
     pub fn lost(&self) -> bool {
         let cell = self.cell();
         if !cell.carried.get() {
@@ -327,6 +329,8 @@ impl<T: GroupTransport> GroupLink<T> {
 }
 
 impl<T: GroupTransport> GroupTransport for GroupLink<T> {
+    // Out of line: each holder that opens a group's link inlined the transport's open.
+    #[inline(never)]
     fn open(&mut self) -> bool {
         let opened = self.cell().transport.borrow_mut().open();
         self.cell().open.set(opened);

@@ -2534,11 +2534,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); one not seated yet lost nothing.
     pub(super) fn publish(&self, put: GroupPut<'_>) -> Result<usize, FanoutError> {
-        if self.link_lost() {
-            return Err(FanoutError::LinkLost);
-        }
         if !self.is_live() {
-            return Ok(0);
+            return self.sent_unless_lost(0);
         }
         // A put the egress rules of a governed group refuse is not written, and answers as one
         // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
