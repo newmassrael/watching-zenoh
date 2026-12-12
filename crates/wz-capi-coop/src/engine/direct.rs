@@ -6895,14 +6895,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// What the open's look at the dial role's face leaves its reads (`Session::open_links`):
-/// whether the look ended the session already, and whether the open is short of an endpoint it
-/// was told to reach, which a refusal of the session is read as (`dial_refusal`).
-struct OpenLooked {
-    ended: bool,
-    partial: bool,
-}
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -6985,30 +6977,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         // The open is the session's reader for its handshake's turns, before anything reads it.
-        // It stands up in one place, whatever its look came to, so the open carries one stand-up.
+        // It stands up in one place, whatever the open came to, so the open carries one stand-up;
+        // where reads lead and follow each other, it stands up before it reads.
         let seat = self.seat.sit_when_free(self);
-        let looked = self.open_look(until);
-        // Where reads lead and follow each other, the open's reads lead passes of their own.
-        #[cfg(wz_leaders)]
-        drop(seat);
         #[cfg(not(wz_leaders))]
-        let mut seat = seat;
-        match looked {
-            Ok(Some(looked)) => self.open_reads(
-                looked,
-                #[cfg(not(wz_leaders))]
-                &mut seat,
-            ),
-            Ok(None) => Ok(()),
-            Err(why) => Err(why),
+        {
+            let mut seat = seat;
+            self.open_links_seated(until, &mut seat)
         }
+        #[cfg(wz_leaders)]
+        self.open_links_seated(until, seat)
     }
 
-    /// The open's look at the dial role's face, made in the reader's seat: its ports bound, its
-    /// groups joined and the face looked at once. `None` where the open is over with it: a dial
-    /// role that dials nothing, or an open that returns once its dial began.
+    /// The body of [`Self::open_links`], made in the reader's seat: `own`, what the seat holds,
+    /// or, where reads lead and follow each other, the seat itself, which it stands up from before
+    /// its reads.
     #[inline(always)]
-    fn open_look(&self, until: OpenUntil) -> Result<Option<OpenLooked>, OpenError> {
+    fn open_links_seated(
+        &self,
+        until: OpenUntil,
+        #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
+        #[cfg(wz_leaders)] seat: super::seat::Seated<'_, ReaderOwn, Self>,
+    ) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
@@ -7063,7 +7053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // here, as the open's end settles it once a dialled link came up: a count the open
                 // left moved would bound the first read's wait at nothing (`Self::link_wait`).
                 core.settle_ledger();
-                return Ok(None);
+                return Ok(());
             }
             // An open that no endpoint answers ends once its retry is over, unless its face rests
             // (`LinkPlan::rest_or_require`).
@@ -7073,26 +7063,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session it ends is ended as a read's look ends it, a placing it owes is made by the
         // read's next look, and the open is over where it settled the face (`Self::look`).
         let mut turn = LinkTurn::unset();
-        let ended = self.look(face, slot, LookOf::Open, &mut turn).is_none() || turn.ended;
+        let mut ended = self.look(face, slot, LookOf::Open, &mut turn).is_none() || turn.ended;
         if !ended && until == OpenUntil::DialBegun {
-            return Ok(None);
+            return Ok(());
         }
-        Ok(Some(OpenLooked { ended, partial }))
-    }
-
-    /// The reads of the open after its look (`looked`), until the dial role's face came to what
-    /// it waits for, or with why the session ended.
-    #[inline(always)]
-    fn open_reads(
-        &self,
-        looked: OpenLooked,
-        #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
-    ) -> Result<(), OpenError> {
-        let OpenLooked { mut ended, partial } = looked;
+        drop(held);
         // The handshake is read by a program's reads (`Self::open_read`), so a port the open bound
         // takes a connection meanwhile, as upstream zenoh's runtime accepts on its listeners while
         // its open dials. The open returns once the dial role's face came to what it waits for
         // (`Self::look`'s `opened`), or with why the session ended.
+        #[cfg(wz_leaders)]
+        drop(seat);
         while !ended && !self.dial_opened.load(Ordering::Acquire) {
             ended = self
                 .open_read(
