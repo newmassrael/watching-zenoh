@@ -531,6 +531,7 @@ impl SessionTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_link_table::TestSpan;
     use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -613,18 +614,14 @@ mod tests {
     /// over storage that went back.
     #[test]
     fn a_session_opens_in_the_rows_it_lent_and_its_lease_gives_them_back() {
-        let (calls, transport) = transport();
         let queue = Quota::at_most(64);
+        let (storage, queues) = TestSpan::lend(1, 0, queue);
+        let (calls, transport) = transport();
         let mut session = SessionTransport {
             transport: Arc::new(transport),
             queue,
             rows: None,
         };
-        let mut storage = alloc::vec![0u8; LentQueues::row_bytes(queue)];
-        let base = core::ptr::NonNull::new(storage.as_mut_ptr()).expect("a vector's buffer");
-        // SAFETY: one row, zero, reached through the table alone while `storage` lives, which
-        // outlives the lease.
-        let queues = unsafe { LentQueues::over(base, 1, queue) };
         let lease = session.lend_rows(queues).expect("one row lent");
         assert!(session.rows.is_some());
         let link = session
@@ -644,7 +641,11 @@ mod tests {
             .transport
             .with(|table| table.received(link, b"abc", None))
             .is_ok());
-        assert_eq!(&storage[..3], b"abc", "the bytes lie in the lent row");
+        assert_eq!(
+            storage.queues().get(..3),
+            Some(&b"abc"[..]),
+            "the bytes lie in the lent row"
+        );
         drop(lease);
         assert_eq!(
             session
@@ -664,25 +665,19 @@ mod tests {
     /// went back.
     #[test]
     fn a_session_that_closes_takes_back_its_rows_alone_from_a_shared_transport() {
+        let queue = Quota::at_most(64);
+        let (mut first_storage, first_queues) = TestSpan::lend(1, 0, queue);
+        let (second_storage, second_queues) = TestSpan::lend(1, 0, queue);
         let (_calls, transport) = transport();
         let transport = Arc::new(transport);
-        let queue = Quota::at_most(64);
         let session = || SessionTransport {
             transport: Arc::clone(&transport),
             queue,
             rows: None,
         };
         let (mut first, mut second, heap) = (session(), session(), session());
-        let mut first_storage = alloc::vec![0u8; LentQueues::row_bytes(queue)];
-        let mut second_storage = alloc::vec![0u8; LentQueues::row_bytes(queue)];
-        let lend = |storage: &mut alloc::vec::Vec<u8>| {
-            let base = core::ptr::NonNull::new(storage.as_mut_ptr()).expect("a vector's buffer");
-            // SAFETY: one row, zero, reached through the table alone while the storage lives,
-            // which outlives its lease.
-            unsafe { LentQueues::over(base, 1, queue) }
-        };
-        let first_lease = first.lend_rows(lend(&mut first_storage)).expect("lent");
-        let second_lease = second.lend_rows(lend(&mut second_storage)).expect("lent");
+        let first_lease = first.lend_rows(first_queues).expect("lent");
+        let second_lease = second.lend_rows(second_queues).expect("lent");
         assert_ne!(
             first.rows, second.rows,
             "each session lends under its own name"
@@ -705,8 +700,8 @@ mod tests {
             .with(|table| table.received(kept, b"abc", None))
             .is_ok());
         assert_eq!(
-            &second_storage[..3],
-            b"abc",
+            second_storage.queues().get(..3),
+            Some(&b"abc"[..]),
             "the other session's row stays"
         );
         assert_eq!(
@@ -721,8 +716,8 @@ mod tests {
             .with(|table| table.received(later, b"def", None))
             .is_ok());
         assert!(
-            first_storage.iter().all(|byte| *byte == 0xa5),
-            "nothing writes into the storage that went back"
+            first_storage.all(0xa5),
+            "nothing writes into the storage that went back, its rows included"
         );
         drop(second_lease);
         assert_eq!(
@@ -744,7 +739,7 @@ mod tests {
             rows: None,
         };
         // SAFETY: no row: nothing is reached through the pointer.
-        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, queue) };
+        let none = unsafe { LentQueues::over(core::ptr::NonNull::dangling(), 0, 0, queue) };
         assert!(session.lend_rows(none).is_none());
         assert_eq!(session.rows, None);
         assert!(session

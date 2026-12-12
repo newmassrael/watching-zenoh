@@ -607,6 +607,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         self.read(|actions| actions.link_keys())
     }
 
+    // As the link's handshake left it, which is done before the router holds its face; a face
+    // whose link went reads no table.
+    fn key_table_reading(&self) -> wz_session_core::driver_loop::KeyTableReading {
+        self.read(|actions| actions.key_table_reading())
+            .unwrap_or_default()
+    }
+
     #[cfg(wz_router_transport_shm)]
     fn is_shm(&self) -> bool {
         self.read(|actions| actions.is_shm()).unwrap_or(false)
@@ -1043,7 +1050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         shm: InShm<'_>,
-        opts: &PublishOptions,
+        opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
     ) -> Result<(), FanoutError> {
         let Some(router) = self.router() else {

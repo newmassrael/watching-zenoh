@@ -133,7 +133,7 @@ fn port_event(event: DeclEvent<'_>) -> DeclWatchEvent<'_> {
 }
 
 /// The loss of `count` events, which names no declaration and no peer.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "c-library-form")))]
 fn lost(count: u64) -> DeclEvent<'static> {
     DeclEvent {
         kind: DeclEventKind::Lost,
@@ -441,7 +441,11 @@ impl PlaneObservers {
     }
 
     /// Whether no kind has its pair installed.
-    #[cfg(all(test, not(any(feature = "query", feature = "queryable"))))]
+    #[cfg(all(
+        test,
+        not(feature = "c-library-form"),
+        not(any(feature = "query", feature = "queryable"))
+    ))]
     fn is_empty(&self) -> bool {
         self.subscribers.is_none() && self.queryables.is_none() && self.tokens.is_none()
     }
@@ -819,7 +823,16 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
 
     /// Watches made in a block of the test's that is never given back, so a handle of them, or a
     /// reference to a cell of theirs, lasts as long as the test.
-    #[cfg(test)]
+    // Its readers are the tests below and the registry's tests of a session that keeps watches
+    // beside a registry whose faces lie in spans, or with `std`, `liveliness` and `listen`.
+    #[cfg(all(
+        test,
+        any(
+            not(feature = "c-library-form"),
+            wz_face_spans,
+            all(feature = "std", feature = "liveliness", feature = "listen")
+        )
+    ))]
     pub(super) fn leaked(watches: usize, longest_key: Quota) -> &'static Self {
         let place = alloc::boxed::Box::leak(alloc::boxed::Box::new(
             core::mem::MaybeUninit::<Self>::uninit(),
@@ -966,7 +979,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                 let peer = named(|| {
                     face.up
                         .facts
-                        .as_ref()
+                        .get()
                         .filter(|_| up)
                         .and_then(|facts| facts.peer)
                 });
@@ -1273,7 +1286,11 @@ fn uninstall<
     }
 }
 
-#[cfg(test)]
+// The tests keep the application's tables in the heap profile's storage (`SlotObserverOf::new`),
+// whose tables the C library's form refuses to build (`wz-session-core/heap-tables-refused`); the
+// watches are generic over the tables' policy, and `src/tests/decl_watch.rs` reaches them through
+// the engine's own tables.
+#[cfg(all(test, not(feature = "c-library-form")))]
 mod tests {
     use super::*;
     use alloc::sync::Arc;

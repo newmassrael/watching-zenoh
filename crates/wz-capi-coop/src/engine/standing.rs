@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a face's link said of its peer, held while the link is up, and whether the session the
+//! facts were read off still stands; with the count of the faces whose facts stand.
+//!
+//! A face's facts move three ways alone: its link comes up (`HeldFacts::bring_up`), a step of the
+//! link sees its session end (`HeldFacts::end`), and the link is lost (`HeldFacts::lose`). Each
+//! takes the session's count of the faces whose facts stand (`FacesStanding`), and nothing
+//! outside this module writes the facts or the mark of their end, so no move leaves the count
+//! behind and a read of how many faces stand walks no face.
+
+use super::UpFacts;
+
+/// How many of the session's faces hold facts whose session stands: what a step's report counts
+/// as the faces up, kept by each move of a face's facts (`HeldFacts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FacesStanding(u16);
+
+impl FacesStanding {
+    /// The count of a session none of whose faces holds facts.
+    pub(super) const NONE: Self = Self(0);
+
+    /// How many faces' facts stand.
+    pub(super) fn count(&self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// Count the move of a face's facts that stood where `was`, and stand where `is`.
+    fn moved(&mut self, was: bool, is: bool) {
+        // A count out of step with the faces is found by the read that holds it to them.
+        self.0 = self
+            .0
+            .wrapping_add(u16::from(is))
+            .wrapping_sub(u16::from(was));
+    }
+}
+
+/// The facts a face's link said of its peer as it came up, kept until the link is lost, so the
+/// loss is told by them, and read as standing while the link's session does.
+pub(super) struct HeldFacts {
+    facts: Option<UpFacts>,
+    /// Whether a step of the link was seen to end its session: the face no longer stands.
+    ended: bool,
+}
+
+impl HeldFacts {
+    /// The facts of a face whose link has not come up.
+    // A function and not a constant: a constant of this size is copied from the image's read-only
+    // data wherever it is written, where this writes the two fields alone.
+    pub(super) fn none() -> Self {
+        Self {
+            facts: None,
+            ended: false,
+        }
+    }
+
+    /// The facts, while the link is up, whether or not its session stands.
+    pub(super) fn get(&self) -> Option<&UpFacts> {
+        self.facts.as_ref()
+    }
+
+    /// The facts to write what a read of the link adds to them, while the link is up. Whether
+    /// they stand is not among them.
+    #[cfg(any(feature = "connectivity", feature = "link-accessors"))]
+    pub(super) fn get_mut(&mut self) -> Option<&mut UpFacts> {
+        self.facts.as_mut()
+    }
+
+    /// The facts, while the session they were read off stands.
+    pub(super) fn standing(&self) -> Option<&UpFacts> {
+        self.facts.as_ref().filter(|_| !self.ended)
+    }
+
+    /// Keep `facts`, what the face's link said of its peer as it came up, standing.
+    pub(super) fn bring_up(&mut self, facts: UpFacts, standing: &mut FacesStanding) {
+        let was = self.standing().is_some();
+        self.facts = Some(facts);
+        self.ended = false;
+        standing.moved(was, true);
+    }
+
+    /// Mark the facts held as read off a session that ended: the face no longer stands, and its
+    /// facts stay until its link's loss is told by them. Nothing for a face that holds none.
+    pub(super) fn end(&mut self, standing: &mut FacesStanding) {
+        let was = self.standing().is_some();
+        self.ended = self.facts.is_some();
+        standing.moved(was, false);
+    }
+
+    /// Let go of the facts with the link they were said over.
+    pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
+        let was = self.standing().is_some();
+        self.facts = None;
+        self.ended = false;
+        standing.moved(was, false);
+    }
+}

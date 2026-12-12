@@ -290,12 +290,12 @@ pub(super) fn transfer<
     replay.next = next;
     let told = next != from;
     match walked {
-        Walked::Whole => replay.finish(),
+        Walked::Whole => replay.finish(&mut core.engine.replays_under_way),
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.discard(),
+        Walked::SendsEnded => replay.discard(&mut core.engine.replays_under_way),
         Walked::Refused => {
-            let end = replay.refused(told, now_ms, pacing);
+            let end = replay.refused(told, now_ms, pacing, &mut core.engine.replays_under_way);
             if end == TurnEnd::EndsLink {
                 core.engine.transport.links.abort_link(&core.faces, at);
             }

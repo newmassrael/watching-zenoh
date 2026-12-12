@@ -19,7 +19,7 @@ use super::*;
 /// A take of the session that has read and written nothing of it yet: made only by a take of its
 /// own ([`Self::to_publish`], and [`Self::live`] where a put is decided apart from its legs), and
 /// read only by the decision ([`Session::decide_put`]).
-pub(super) struct Fresh<
+pub(in crate::engine) struct Fresh<
     'a,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -32,14 +32,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// [`Session::live`], for a put decided before anything else reads it.
     #[cfg(not(wz_one_link))]
     #[inline(always)]
-    pub(super) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
+    pub(in crate::engine) fn live(session: &'a Session<L, C, Abi>) -> Option<Self> {
         session.live().map(Self)
     }
 
     /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
     /// made one where it is taken, so the answer is the one that function builds.
     #[inline(always)]
-    pub(super) fn to_publish(
+    pub(in crate::engine) fn to_publish(
         session: &'a Session<L, C, Abi>,
         droppable: bool,
         leg: Option<usize>,
@@ -52,7 +52,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// take is the decision's until it returns, so nothing of the session is read or written
     /// under the take before the put is decided, and a take is decided once.
     #[inline(always)]
-    pub(super) fn decide<R>(
+    pub(in crate::engine) fn decide<R>(
         self,
         decide: impl FnOnce(FreshState<'_, L, C, Abi>) -> R,
     ) -> (LiveCore<'a, L, C, Abi>, R) {
@@ -64,7 +64,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 /// The session's state as a [`Fresh`] take holds it, lent to the decision alone
 /// ([`Fresh::decide`]): one word, passed as the state itself is, and made of nothing but a fresh
 /// take.
-pub(super) struct FreshState<
+pub(in crate::engine) struct FreshState<
     'f,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -93,7 +93,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // carry it whole; elsewhere the leg that sends a put and the take of its own
     // (`Self::decide_alone`) would carry it twice.
     #[inline(never)]
-    pub(super) fn decide_put<'p>(
+    pub(in crate::engine) fn decide_put<'p>(
         fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,

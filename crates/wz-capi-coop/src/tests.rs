@@ -6646,6 +6646,9 @@ mod ended_session;
 // The keep-alives of a session sent beside its read.
 #[cfg(feature = "lease-beside-read")]
 mod lease_turn;
+// The keep-alives of a path's links sent by its lease task.
+#[cfg(feature = "link-tasks")]
+mod path_lease;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
@@ -6978,6 +6981,9 @@ mod owed_placement;
 // What a hold's let-go writes, counted through the engine's test seam.
 #[cfg(feature = "std")]
 mod let_go;
+// A put's key named by the id of the build's key table, where the link agreed the table.
+#[cfg(feature = "static-key-ids")]
+mod key_table;
 mod plain_put;
 // The Pushes of one publisher a link's read hands as a run.
 mod program_clock;

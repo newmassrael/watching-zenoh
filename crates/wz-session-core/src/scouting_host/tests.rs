@@ -88,6 +88,28 @@ fn a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other() {
     assert_eq!(iface("udp/224.0.0.224:7446?rel"), Err(NoValue("rel")));
 }
 
+/// A refused locator is told by its cause in one word and the part of the locator it names, so a
+/// log names the key to fix with no text form of the refusal. Turned red by a cause that loses the
+/// key it names, or two refusals told in one word.
+#[test]
+fn a_refused_scouting_locator_is_told_by_its_cause_and_the_key_it_names() {
+    let cause = |locator| parse_multicast_locator(locator).map_err(|refused| refused.cause());
+    assert_eq!(cause("tcp/127.0.0.1:7447"), Err(("not_a_group", "")));
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface="),
+        Err(("no_interface", ""))
+    );
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface"),
+        Err(("no_value", "iface"))
+    );
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface=lo;ttl=1"),
+        Err(("unread_key", "ttl"))
+    );
+    assert!(cause(MULTICAST_LOCATOR_DEFAULT).is_ok());
+}
+
 fn hello(zid: u8) -> ScoutedHello {
     ScoutedHello {
         version: 0x09,
@@ -194,25 +216,16 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// A table laid in place over memory that held other bytes is an empty one, as `new` makes it:
-/// no Hello held or refused, zenoh-pico's rules, and a Hello staged and committed is its first.
-/// Turned red by a table laid in place that keeps any of the bytes it was laid over.
+/// A table laid over bytes that held others is an empty one: no Hello held or refused,
+/// zenoh-pico's rules, and a Hello staged and committed is its first. Turned red by a table that
+/// reads the bytes it was laid over as Hellos it holds.
 #[test]
-fn a_table_laid_in_place_is_an_empty_one() {
+fn a_table_laid_over_used_bytes_is_an_empty_one() {
     use self::hello_table::HelloTable;
     use self::window::HelloRecord;
 
-    let mut place = alloc::boxed::Box::new(core::mem::MaybeUninit::<HelloTable>::uninit());
-    // SAFETY: the box holds the bytes of one table, aligned for it; the fill stands for what the
-    // host's memory held before, and `empty_in` writes the table over it.
-    let table = unsafe {
-        place
-            .as_mut_ptr()
-            .cast::<u8>()
-            .write_bytes(0xA5, core::mem::size_of::<HelloTable>());
-        HelloTable::empty_in(core::ptr::NonNull::from(&mut *place).cast());
-        place.assume_init_mut()
-    };
+    let mut bytes = alloc::vec![0xA5; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!((table.len(), table.refused()), (0, 0));
     assert!(table.is_empty() && table.first().is_none());
     assert_eq!(table.chains(), ScoutingExtRule::Refuse);
@@ -239,7 +252,8 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
     let plain = hello_with_ext(0x05);
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.chains(),
         ScoutingExtRule::Refuse,
@@ -279,7 +293,8 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
     use crate::ext_admit::ChainRules;
 
     let reserved = hello_with_ext(0x6F);
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.chain_rules(),
         ChainRules::Pico,

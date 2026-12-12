@@ -23,27 +23,32 @@ use core::ffi::c_int;
 use core::net::SocketAddr;
 
 use wz_capi_port::ScoutAsk;
-use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket};
+use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket, ReadDatagram};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 
-use crate::scout_port::{AskSockets, LookupSockets};
+use crate::scout_port::{AskSockets, LookupSockets, Taker};
 
 /// Read the datagrams `socket` holds into `buffer`, handing each to `on_datagram` while it answers
-/// `true`. A read that fails marks the socket `lost`.
+/// `true`, one longer than the buffer as the head of it the buffer took, told cut. A read that
+/// fails marks the socket `lost`.
 fn drain_socket<U: DatagramSocket>(
     socket: &U,
     lost: &mut bool,
     buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(&[u8]) -> bool,
+    mut on_datagram: impl FnMut(ReadDatagram<'_>) -> bool,
 ) {
     loop {
         match socket.try_recv(buffer) {
-            // A datagram longer than the buffer was read, and none of it is handed on.
-            Ok(Some(got)) if got.cut => {}
             Ok(Some(got)) => {
-                if !on_datagram(buffer.get(..got.len).unwrap_or_default()) {
+                let bytes = buffer.get(..got.len).unwrap_or_default();
+                let read = if got.cut {
+                    ReadDatagram::Cut(bytes)
+                } else {
+                    ReadDatagram::Whole(bytes)
+                };
+                if !on_datagram(read) {
                     break;
                 }
             }
@@ -81,8 +86,10 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
         self.socket.send_to(self.group, scout).is_ok()
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
-        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram);
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
+        drain_socket(&self.socket, &mut self.lost, buffer, |read| {
+            taker.take(read)
+        });
     }
 
     fn gone(&self) -> bool {
@@ -95,22 +102,20 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
     }
 }
 
-/// Scout `group` for `budget_ms` over a socket of `U`, reading each datagram into `buffer`
-/// (zenoh-pico reads a scout into one of its multicast batch size), record each peer that answered
-/// in `table`, both the caller's, where it keeps the scout's state, and lend each to `on_hello` as
-/// the table holds it, in the order upstream delivers them (after the window, last responder
-/// first). The number delivered; a socket that cannot be opened is a window nobody answers, `0`.
+/// Scout `group` for `budget_ms` over a socket of `U`, reading each datagram into the bytes of
+/// `table`, the caller's, where it keeps the scout's state, after the peers recorded, record each
+/// peer that answered there, and lend each to `on_hello` as the table holds it, in the order
+/// upstream delivers them (after the window, last responder first). The number delivered; a socket that cannot be opened is a window nobody answers, `0`.
 ///
 /// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
 /// the ABI's to refuse before it scouts.
 pub fn run_scout<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    table: &mut HelloTable,
-    buffer: &mut [u8],
+    table: &mut HelloTable<'_>,
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    scout_window::<U, C>(clock, ask, table, buffer);
+    scout_window::<U, C>(clock, ask, table);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -122,15 +127,14 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 }
 
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`, the socket held
+/// clears and reads each datagram into, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`, the socket held
 /// on this call's frame and read by the one stepped scout (`crate::scout_port`). A socket that
 /// cannot be bound is a window nobody answers. The window opens its own socket by the host's calls,
 /// so `U` is a socket of a host whose network is no value (`()`).
 pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    table: &mut HelloTable,
-    buffer: &mut [u8],
+    table: &mut HelloTable<'_>,
 ) {
     table.clear();
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
@@ -143,7 +147,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
-    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, table, buffer);
+    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, table);
 }
 
 #[cfg(test)]
@@ -198,22 +202,26 @@ mod tests {
         }
     }
 
-    /// A datagram longer than the buffer, which the socket tells cut, is read and handed to
-    /// nobody, and the socket is not lost for it: the whole one behind it is handed on. Turned red
-    /// by a drain that hands on the head of a cut datagram, or stops at it.
+    /// A datagram longer than the buffer, which the socket tells cut, is handed on as the head of
+    /// it the buffer took, told cut, and the socket is not lost for it: the whole one behind it is
+    /// handed on whole. Turned red by a drain that hands a cut datagram on as whole, drops it, or
+    /// stops at it.
     #[test]
-    fn a_cut_datagram_is_read_and_handed_to_nobody() {
+    fn a_cut_datagram_is_handed_on_told_cut() {
         let socket = Queued::default();
         socket.0.borrow_mut().push_back(b"longer".to_vec());
         socket.0.borrow_mut().push_back(b"ok".to_vec());
         let mut lost = false;
         let mut buffer = [0u8; 4];
         let mut seen = Vec::new();
-        drain_socket(&socket, &mut lost, &mut buffer, &mut |datagram| {
-            seen.push(datagram.to_vec());
+        drain_socket(&socket, &mut lost, &mut buffer, |read| {
+            seen.push(match read {
+                ReadDatagram::Whole(bytes) => (false, bytes.to_vec()),
+                ReadDatagram::Cut(head) => (true, head.to_vec()),
+            });
             true
         });
-        assert_eq!(seen, [b"ok".to_vec()]);
+        assert_eq!(seen, [(true, b"long".to_vec()), (false, b"ok".to_vec())]);
         assert!(!lost, "a cut datagram is no failed read");
     }
 
@@ -227,7 +235,7 @@ mod tests {
         socket.0.borrow_mut().push_back(b"two".to_vec());
         let mut lost = false;
         let mut buffer = [0u8; 4];
-        drain_socket(&socket, &mut lost, &mut buffer, &mut |_| false);
+        drain_socket(&socket, &mut lost, &mut buffer, |_: ReadDatagram<'_>| false);
         assert_eq!(&buffer[..3], b"one");
         assert_eq!(socket.0.borrow().len(), 1, "the one behind it stays");
     }

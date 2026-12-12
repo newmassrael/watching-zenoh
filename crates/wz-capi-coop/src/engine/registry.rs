@@ -50,7 +50,6 @@ use super::decl_watch::WatchObserver;
 use wz_session_core::bounded::TableLender;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::{Arena, LendRefused};
-use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
 use wz_capi_port::EngineCallbacks;
@@ -486,7 +485,7 @@ type FaceAsks = SnapshotAsks;
 type FaceAsks = NoRequesters;
 
 /// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
-/// hands it out (`pinned`).
+/// hands it out (`push::receive`).
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
 /// What [`ControlParts::lend_token`] read a peer's Declare as, under the session's lock, for the read
@@ -1487,7 +1486,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         #[cfg(wz_group_senders)] sender: Option<
             wz_session_core::multicast_peer_lost::MulticastPeerId,
         >,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         if let Some(response_final) = record.response_final() {
             self.end_get_leg(
@@ -1603,7 +1602,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     pub(super) fn lend_token(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> TokenLent {
@@ -1992,18 +1991,6 @@ impl DispatchCounts {
     }
 }
 
-/// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
-/// past the row a face composes keys in, refused where it lay.
-pub(super) fn in_place_fallbacks(
-    faces: &dyn FaceSets,
-) -> wz_session_core::pubsub::InPlaceFallbacks {
-    let mut sum = wz_session_core::pubsub::InPlaceFallbacks::default();
-    faces.each(&mut |_, face| {
-        sum = core::mem::take(&mut sum).plus(face.peer.subscribers().in_place_fallbacks());
-    });
-    sum
-}
-
 /// The set of face `face` in `faces`, looked up to be handed out, which the tests count
 /// (`counts`). It marks no write of the face's peer tables (`MatchingRead::written`): a caller
 /// that moves what the write filters read of them marks it where it does (`ControlParts`).
@@ -2130,6 +2117,16 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         }
     }
 
+    /// Have the tables of face `face` take `event`, its link's report of how the build's key
+    /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
+    /// nothing.
+    #[cfg(feature = "static-key-ids")]
+    pub(super) fn follow_link(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.follow_link(event);
+        }
+    }
+
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
     /// watches are told what the face's last records declared and nothing else is done.
@@ -2208,7 +2205,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         sink: &S,
         keeps: bool,
     ) -> Option<super::replay::OwedAnswer> {
@@ -2257,7 +2254,11 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
     /// table no longer holds keeps nothing.
     #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keep_client_interest(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
+    pub(super) fn keep_client_interest(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
         let Some(interest) = record.interest() else {
             return;
         };
@@ -2370,7 +2371,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         #[cfg(wz_group_senders)] sender: Option<
             wz_session_core::multicast_peer_lost::MulticastPeerId,
         >,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         self.control().take_lent_answer(
             face,
@@ -2396,7 +2397,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'a, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
@@ -2429,7 +2430,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn pin_request<'s, 'r: 's, 'f: 'r>(
         &'s mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'r, 'f>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'r, 'f>,
         room: &'s mut wz_session_core::wireexpr_resolve::KeyexprBuf,
         finals: &mut impl RequestFinals,
     ) -> Result<
@@ -2485,7 +2486,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn request_key<'k, 'f: 'k>(
         &'k mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, 'f>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
         room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
     ) -> Option<&'k str> {
         let request = record.request()?;
@@ -2539,7 +2540,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn project_push(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::sample::Sample> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -2561,7 +2562,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn lend_reply<'s, 'a: 's, 'f>(
         &'s mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'a, 'f>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
     ) -> wz_session_core::reply::LentResponse<'s, 'f> {
         let Some(response) = record.response_read() else {
@@ -2598,7 +2599,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn project_reply(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::reply::InboundReply> {
         let response = record.response()?;
         let set = face_set(
@@ -2802,7 +2803,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn member_ask(
         &mut self,
         face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         answer: impl FnOnce(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
     ) {
         let Some(interest) = record.interest().filter(|interest| interest.c()) else {

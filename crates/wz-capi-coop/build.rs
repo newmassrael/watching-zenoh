@@ -275,7 +275,7 @@ fn main() {
         }
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
-    // (`src/engine/repeats.rs`), where a read task beside the program's calls reads a host's faces.
+    // (`src/engine/push/repeats.rs`), where a read task beside the program's calls reads a host's faces.
     // A read team hands a Push with nothing of the session held instead, and a build whose faces
     // join a second link keeps none, its peer naming keys over a link another read reads.
     if threads && face_places && !face_joins && !set("CARGO_FEATURE_READ_TEAM") {
@@ -356,7 +356,7 @@ fn main() {
             println!("cargo:rustc-cfg=wz_owners");
         }
         // A read team's threads hand a link's Pushes with nothing of the session held, over the
-        // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces
+        // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
         // side by side on every message, where a lock taken for each Push makes a convoy. A
         // program's read beside one read task meets the session's lock seldom, and its build
         // keeps the one hand of a Push under the lock and no second copy of the lend.
