@@ -425,8 +425,16 @@ pub const MAX_SCOUT_HELLOS: usize = generated::MAX_SCOUT_HELLOS;
 pub const SCOUT_HELLO_LOCATORS: usize = generated::SCOUT_HELLO_LOCATORS;
 
 /// The bytes one scouting window of the pico C ABI reads its datagrams into and records the Hellos
-/// it takes in, each where it was read: the storage `z_scout` takes on its caller's stack.
+/// it takes in, each where it was read: with the marks of where each ends, the storage `z_scout`
+/// takes on its caller's stack.
 pub const SCOUT_RECORD_BYTES: usize = generated::SCOUT_RECORD_BYTES;
+
+// A table keeps its count of Hellos and where each ends in 16 bits, so a build that states more
+// fails here rather than recording in fewer than it stated; Kconfig's range refuses the same.
+const _: () = assert!(
+    MAX_SCOUT_HELLOS <= 0xFFFF && SCOUT_RECORD_BYTES <= 0xFFFF,
+    "a scouting table counts its Hellos and the bytes they take in 16 bits"
+);
 
 /// How deep the JSON5 document a config of the pico C ABI is handed may nest, the outermost object
 /// being 1. A deeper document is refused at its door.

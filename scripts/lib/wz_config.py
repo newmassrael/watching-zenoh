@@ -2405,7 +2405,23 @@ def validate_limit_default_from(data: dict) -> list[str]:
         if lim.get("default") != other.get("default"):
             out.append(f"{where}: its default {lim.get('default')!r} is not {other.get('default')!r}, "
                        f"the default of `{source}` it is taken from")
+        # Kconfig clamps a default outside a symbol's range into it, so a value of the other's
+        # that this one does not hold would be cut to fit without a word.
+        (least, most), (source_least, source_most) = limit_domain(lim), limit_domain(other)
+        if not least <= source_least <= source_most <= most:
+            out.append(f"{where}: its default is taken from `{source}`, whose values "
+                       f"{source_least}..={source_most} are not all within its own {least}..={most}")
     return out
+
+
+def limit_domain(lim: dict) -> tuple[int, int]:
+    """The values a build may state of a limit, as its Kconfig symbol's range holds them: a
+    parameter's `range`, a bound's zero to its `most`, or to the most of any limit."""
+    rng = lim.get("range")
+    if lim.get("kind") == "parameter" and isinstance(rng, list) and len(rng) == 2:
+        return rng[0], rng[1]
+    most = lim.get("most")
+    return 0, most if isinstance(most, int) and not isinstance(most, bool) else LIMIT_RANGE_MOST
 
 
 def validate_limit_openings(data: dict) -> list[str]:
@@ -11154,7 +11170,8 @@ def cmd_selftest() -> int:
            'pub(super) const RECORD: usize = limit(option_env!("WZ_LIMIT_RECORD"), BATCH_B);'
            in emit_rust_limits({"limits": followed}))
     expect("a default taken from a declared limit read in every build, at its default, is held",
-           validate_limit_default_from({"limit": followed}) == [])
+           validate_limit_default_from({"limit": followed}) == []
+           and validate_limit_default_from({"limit": [batch_b, {**record, "most": 100}]}) == [])
     for words, lims in (("taken from itself", [batch_b, {**record, "default_from": "RECORD"}]),
                         ("no declared limit", [batch_b, {**record, "default_from": "NO_SUCH"}]),
                         ("is not 10", [batch_b, {**record, "default": 11}]),
@@ -11162,7 +11179,8 @@ def cmd_selftest() -> int:
                                                 {**record, "default_from": "TWICE"}]),
                         ("gives it another", [batch_b, {**record, "derived": queue["derived"]}]),
                         ("gives no value", [{**batch_b, "read_by": "scout"}, record]),
-                        ("another crate", [{**batch_b, "crate": "wz-quic"}, record])):
+                        ("another crate", [{**batch_b, "crate": "wz-quic"}, record]),
+                        ("not all within its own 0..=50", [batch_b, {**record, "most": 50}])):
         expect(f"a default taken from another limit is refused where it is {words}",
                any(words in p for p in validate_limit_default_from({"limit": lims})))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,

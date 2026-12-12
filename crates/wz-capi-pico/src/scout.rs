@@ -119,21 +119,23 @@ mod window {
 
     use crate::config::ConfigState;
 
-    /// Where a window's table lies in the storage a scout is lent for its call: the bytes it reads
-    /// each datagram into and keeps the Hellos it takes in, the build's `SCOUT_RECORD_BYTES`.
+    /// Where a window's table lies in the storage a scout is lent for its call: its marks, and the
+    /// bytes it reads each datagram into and keeps the Hellos it takes in, the build's
+    /// `SCOUT_RECORD_BYTES`.
     /// Nothing of them outlives the call: the library keeps no table of its own, so no image
     /// carries a scout's memory past a scout, and two scouts, on two threads or one asked from
     /// another's callback, run over two storages and wait for nothing.
     pub(crate) mod storage {
         use crate::lent::Lent;
         use wz_session_core::caps;
+        use wz_session_core::scouting_host::hello_table::MARKS_BYTES;
 
         /// The alignment the storage is held to, as a placed channel's is: the door's contract, so
         /// a later layout of the window may place aligned parts in it.
         pub(crate) const ALIGN: usize = 16;
 
-        /// The bytes a window takes.
-        pub(crate) const BYTES: usize = caps::SCOUT_RECORD_BYTES;
+        /// The bytes a window takes: its table's marks and the bytes it records in.
+        pub(crate) const BYTES: usize = MARKS_BYTES.saturating_add(caps::SCOUT_RECORD_BYTES);
 
         /// The [`BYTES`] of `storage` a table is laid over, zeroed there and nowhere else. `None`
         /// for storage that does not hold them.
@@ -964,7 +966,8 @@ struct WindowFrame([core::mem::MaybeUninit<u8>; window::storage::BYTES]);
 const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::ALIGN);
 
 /// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
-/// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES`. `Z_OK`;
+/// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES` and the table's
+/// marks. `Z_OK`;
 /// `Z_ERR_NULL` for a null `out` or `config`; the open's code for a config whose policies or
 /// limits the build refuses, resolved as `z_open` resolves them, as the scout refuses it. `out`
 /// is 0 on each error. The config is read, not consumed.
@@ -1124,7 +1127,9 @@ unsafe fn scout_for(
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    let mut table = HelloTable::over(bytes);
+    let Some(mut table) = HelloTable::over(bytes) else {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
     window::host_window(&clock, ask, leaving, &mut table);
     // SAFETY: the caller's.
     unsafe { deliver(&table, closure) };
@@ -1160,7 +1165,8 @@ mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
     use wz_session_core::ext_admit::ScoutingExtRule;
-    use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
+    use wz_session_core::scouting_host::hello_table::{HelloTable, MARKS_BYTES};
+    use wz_session_core::scouting_host::window::HelloRecord;
 
     /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
     /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
@@ -1639,13 +1645,13 @@ mod tests {
     /// Room for the Hellos a test records: three, each of at most one locator past what a delivery
     /// lends, a Hello's head 20 bytes and each locator of [`locators`] at most 20 with its length.
     fn table_bytes() -> Vec<u8> {
-        vec![0; 3 * (20 + 20 * (caps::SCOUT_HELLO_LOCATORS + 1))]
+        vec![0; MARKS_BYTES + 3 * (20 + 20 * (caps::SCOUT_HELLO_LOCATORS + 1))]
     }
 
     /// A table over `bytes` that recorded one Hello of `count` locators from a peer whose id is
     /// all `7`s, as the cooperative engine's window records it.
     fn recorded(bytes: &mut [u8], count: usize) -> HelloTable<'_> {
-        let mut table = HelloTable::over(bytes);
+        let mut table = HelloTable::over(bytes).expect("the bytes hold the marks");
         record(&mut table, 7, count);
         assert_eq!(table.len(), 1, "the test's own Hello is recorded");
         table
@@ -1683,7 +1689,7 @@ mod tests {
         let count = caps::MAX_SCOUT_HELLOS.min(3);
         let most = caps::SCOUT_HELLO_LOCATORS.min(2);
         let mut bytes = table_bytes();
-        let mut table = HelloTable::over(&mut bytes);
+        let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
         let mut expected = Vec::new();
         for k in 0..count {
             let id = u8::try_from(k + 1).expect("a few Hellos");
@@ -1922,7 +1928,7 @@ mod tests {
     }
 
     /// `zext_scout_storage_size` answers the bytes a window takes, the build's
-    /// `SCOUT_RECORD_BYTES`, and `Z_ERR_NULL` with 0 in `out` for no config or a null one, and
+    /// `SCOUT_RECORD_BYTES` and its table's marks, and `Z_ERR_NULL` with 0 in `out` for no config or a null one, and
     /// for no `out`. Turned red by an answer that is not the window's bytes, or an error that
     /// leaves `out` as it was.
     #[cfg(feature = "scout-storage")]
@@ -1934,7 +1940,7 @@ mod tests {
         // SAFETY: the loaned config and `out` are live locals.
         let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
         assert_eq!(answered, crate::result::Z_OK);
-        assert_eq!(out, caps::SCOUT_RECORD_BYTES);
+        assert_eq!(out, MARKS_BYTES + caps::SCOUT_RECORD_BYTES);
         // SAFETY: as above; a null `out` is refused before anything is read.
         let answered = unsafe { zext_scout_storage_size(&config, core::ptr::null_mut()) };
         assert_eq!(answered, crate::result::Z_ERR_NULL);
@@ -1952,13 +1958,14 @@ mod tests {
     }
 
     /// `z_scout`'s frame is the window's bytes and no more: the table it reads each datagram into,
-    /// with no read buffer or Hello's row beside it. Turned red by a frame sized by anything but
-    /// `SCOUT_RECORD_BYTES`.
+    /// its marks at its head, with no read buffer or Hello's row beside it. Turned red by a frame
+    /// sized by anything but `SCOUT_RECORD_BYTES` and the marks.
     #[test]
     fn the_frame_of_z_scout_is_the_record_bytes() {
         assert_eq!(
             core::mem::size_of::<WindowFrame>(),
-            caps::SCOUT_RECORD_BYTES.div_ceil(window::storage::ALIGN) * window::storage::ALIGN
+            (MARKS_BYTES + caps::SCOUT_RECORD_BYTES).div_ceil(window::storage::ALIGN)
+                * window::storage::ALIGN
         );
     }
 

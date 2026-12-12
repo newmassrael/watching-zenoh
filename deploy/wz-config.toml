@@ -4929,6 +4929,8 @@ id = "MAX_SCOUT_HELLOS"
 kconfig = "WZ_LIMIT_MAX_SCOUT_HELLOS"
 kind = "bound"
 driven = "remote"
+# A table counts its Hellos in 16 bits.
+most = 65535
 default = 16
 storage = "capacity"
 scope = "runtime"
@@ -4978,6 +4980,8 @@ driven = "remote"
 # as many bytes as zenoh-pico would.
 default = 2048
 default_from = "PICO_MULTICAST_BATCH_BYTES"
+# A table keeps where each of its Hellos ends in 16 bits.
+most = 65535
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -4986,10 +4990,11 @@ wire = "none"
 help = '''
 The bytes one scouting window of the pico C ABI reads its datagrams into and
 records the Hellos it takes in, each kept where it was read, after the ones
-before it: the storage z_scout takes on its caller's stack, and what
-zext_scout_storage_size answers. A datagram longer than the bytes left is read
-cut short; a Hello cut so, or past MAX_SCOUT_HELLOS, is not recorded and the
-window counts it.
+before it. With the marks of where each ends, two bytes for each of
+MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
+caller's stack, and what zext_scout_storage_size answers. A datagram longer
+than the bytes left is read cut short; a Hello cut so, or past
+MAX_SCOUT_HELLOS, is not recorded and the window counts it.
 '''
 
 [limit.upstream]

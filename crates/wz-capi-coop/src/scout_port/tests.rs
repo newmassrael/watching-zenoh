@@ -146,7 +146,7 @@ fn scout(budget_ms: u64) -> usize {
         loopback: MulticastLoopback::OsDefault,
     };
     let mut bytes = [0u8; 1024];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     scout_once::<Held>(&Clock, &ask, &sockets, &mut table);
     table.len() + table.refused()
 }

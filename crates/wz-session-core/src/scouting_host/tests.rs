@@ -203,7 +203,7 @@ fn a_table_laid_over_used_bytes_is_an_empty_one() {
     use self::window::HelloRecord;
 
     let mut bytes = alloc::vec![0xA5; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!((table.len(), table.refused()), (0, 0));
     assert!(table.is_empty() && table.first().is_none());
     assert_eq!(table.chains(), ScoutingExtRule::Refuse);
@@ -231,7 +231,7 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
     let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.chains(),
         ScoutingExtRule::Refuse,
@@ -272,7 +272,7 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
 
     let reserved = hello_with_ext(0x6F);
     let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.chain_rules(),
         ChainRules::Pico,

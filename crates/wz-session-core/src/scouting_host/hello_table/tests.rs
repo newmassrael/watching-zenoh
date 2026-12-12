@@ -30,7 +30,7 @@ fn take(table: &mut HelloTable, bytes: &[u8]) -> bool {
 #[test]
 fn a_hello_is_kept_whole_and_read_back() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     let wire = hello_wire(
         1,
         &[0x42, 0x01],
@@ -61,7 +61,7 @@ fn a_reader_lends_as_many_locators_as_its_views_and_counts_the_rest() {
         .collect();
     let refs: Vec<&str> = advertised.iter().map(String::as_str).collect();
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(take(&mut table, &hello_wire(0, &[0x11], &refs)));
     let hello = table.first().expect("recorded whole");
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
@@ -91,7 +91,7 @@ fn a_locator_longer_than_the_limit_is_skipped_never_cut() {
     let exact = "e".repeat(caps::MAX_LOCATOR_LEN);
     let long = "l".repeat(caps::MAX_LOCATOR_LEN + 1);
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(take(&mut table, &hello_wire(0, &[0x11], &[&long, &exact])));
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = table
@@ -107,7 +107,7 @@ fn a_locator_longer_than_the_limit_is_skipped_never_cut() {
 #[test]
 fn a_hello_past_the_count_is_refused_and_counted() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     for zid in 1..=caps::MAX_SCOUT_HELLOS {
         let zid = u8::try_from(zid).expect("a few Hellos");
         assert!(take(
@@ -151,14 +151,14 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
     let large = |zid: u8| hello_wire(0, &[zid], &refs);
     let size = large(1).len();
     assert!(size > row, "CONTROL: a Hello larger than a row");
-    let arena = TEST_TABLE_BYTES;
+    let arena = TEST_TABLE_BYTES - MARKS_BYTES;
     let fit = arena / size;
     assert!(
         fit < caps::MAX_SCOUT_HELLOS,
         "CONTROL: the bytes bind before the count"
     );
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     // Zids from 1: the all-zero zid names no node and is not taken.
     for zid in 1..=fit + 1 {
         assert!(take(
@@ -181,7 +181,7 @@ fn a_hello_past_the_bytes_is_refused_and_counted() {
 #[test]
 fn a_hello_the_window_does_not_take_stages_nothing() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(!table.stage(&[wz_codecs::wire_const::S_MID_HELLO, 0x09], false));
     assert!(!table.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), false));
     let locatorless = hello_wire(0, &[0x33], &[]);
@@ -201,7 +201,7 @@ fn a_hellos_chain_is_read_by_the_tables_rule() {
     wire[0] |= 0x80;
     wire.push(0x15);
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(!table.stage(&wire, false), "zenoh-pico's until asked");
     table.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
     assert!(table.stage(&wire, false), "read past once asked");
@@ -213,7 +213,7 @@ fn a_hellos_chain_is_read_by_the_tables_rule() {
 #[test]
 fn a_cleared_table_holds_nothing() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(take(
         &mut table,
         &hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"])
@@ -224,9 +224,54 @@ fn a_cleared_table_holds_nothing() {
     assert!(table.is_empty() && table.refused() == 0 && table.first().is_none());
     assert_eq!(
         table.reading().1.len(),
-        TEST_TABLE_BYTES,
-        "the room is the whole table"
+        TEST_TABLE_BYTES - MARKS_BYTES,
+        "the room is all the bytes after the marks"
     );
+}
+
+/// A table's marks lie in the head of the bytes it is lent: bytes too short for them hold no table,
+/// and bytes that hold the marks alone hold a table with no room, which counts the Hello it is
+/// handed. Turned red by a table that lays its marks anywhere but the head, or takes fewer bytes
+/// for them than `MARKS_BYTES`.
+#[test]
+fn a_tables_marks_take_the_head_of_its_bytes() {
+    let mut short = alloc::vec![0; MARKS_BYTES - 1];
+    assert!(HelloTable::over(&mut short).is_none());
+    let mut marks_alone = alloc::vec![0; MARKS_BYTES];
+    let mut table = HelloTable::over(&mut marks_alone).expect("the bytes hold the marks");
+    assert!(table.reading().1.is_empty(), "no room after the marks");
+    assert!(take(
+        &mut table,
+        &hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"])
+    ));
+    assert_eq!((table.len(), table.refused()), (0, 1));
+}
+
+/// A table records its Hellos in at most `MOST_RECORD_BYTES` after its marks, where it keeps each
+/// end in 16 bits, and leaves the bytes past them alone. Turned red by a room that reaches past
+/// them, where an end would no longer fit its mark.
+#[test]
+fn a_table_records_in_no_more_than_its_most_bytes() {
+    let mut bytes = alloc::vec![0; MARKS_BYTES + MOST_RECORD_BYTES + 100];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
+    assert_eq!(table.reading().1.len(), MOST_RECORD_BYTES);
+}
+
+/// The count of Hellos refused is no 16-bit mark: nothing bounds how many a window is handed. And
+/// a cleared table keeps how its host asked it to read a Hello's chain. Turned red by a count that
+/// wraps or stops at 16 bits, or a clear that drops the table's rules.
+#[test]
+fn a_tables_refusals_are_counted_past_16_bits_and_its_rules_outlive_a_clear() {
+    let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
+    table.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
+    for _ in 0..=0x1_0000 {
+        table.commit();
+    }
+    assert_eq!(table.refused(), 0x1_0001);
+    table.clear();
+    assert_eq!(table.refused(), 0);
+    assert_eq!(table.chains(), ScoutingExtRule::ReadPast);
 }
 
 /// Hellos of different lengths are handed over last first, each read from its own bytes, and a
@@ -235,7 +280,7 @@ fn a_cleared_table_holds_nothing() {
 #[test]
 fn hellos_of_different_lengths_are_delivered_last_first_each_whole() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.deliver_in_upstream_order(|_| panic!("a new table holds none")),
         0
@@ -313,14 +358,14 @@ fn read_in_place(table: &mut HelloTable<'_>, window: &mut ScoutWindow, wire: &[u
 #[test]
 fn a_hello_read_in_place_is_kept_where_it_was_read() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     let mut window = survey();
     let first = hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"]);
     let second = hello_wire(0, &[0x22], &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]);
     assert!(read_in_place(&mut table, &mut window, &first));
     assert_eq!(
         table.reading().1.len(),
-        TEST_TABLE_BYTES - first.len(),
+        TEST_TABLE_BYTES - MARKS_BYTES - first.len(),
         "the next room follows the first"
     );
     assert!(read_in_place(&mut table, &mut window, &second));
@@ -335,7 +380,7 @@ fn a_hello_read_in_place_is_kept_where_it_was_read() {
 #[test]
 fn a_hello_read_in_place_past_the_count_is_counted_and_not_kept() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     for zid in 1..=caps::MAX_SCOUT_HELLOS {
         let zid = u8::try_from(zid).expect("a few Hellos");
         assert!(take(
@@ -358,8 +403,8 @@ fn a_hello_read_in_place_past_the_count_is_counted_and_not_kept() {
 #[test]
 fn a_datagram_cut_short_is_counted_only_when_it_names_a_hello() {
     let first = hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"]);
-    let mut bytes = alloc::vec![0; first.len() + 4];
-    let mut table = HelloTable::over(&mut bytes);
+    let mut bytes = alloc::vec![0; MARKS_BYTES + first.len() + 4];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     let mut window = survey();
     assert!(read_in_place(&mut table, &mut window, &first));
     let longer = hello_wire(0, &[0x22], &["tcp/10.0.0.2:7447"]);
