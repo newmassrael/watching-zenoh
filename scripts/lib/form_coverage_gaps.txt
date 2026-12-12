@@ -4,8 +4,6 @@
 # no reader names; "unnamed <lane> <subcommand> <package>" for a call whose features are computed. The gate fails on a gap this list does not hold and on a row that is no
 # gap any more, so the list only shrinks: pay a row by a leg (scripts/lib/nondefault_test_legs.toml)
 # or a lane's cargo call that compiles the arm, and take the row out in the same commit.
-crates/wz api-compat-c on
-crates/wz api-compat-pico on
 crates/wz-ap-demo query-consolidation off
 crates/wz-ap-demo switchboard off
 crates/wz-app-frame alloc off
@@ -79,16 +77,4 @@ spawner scripts/lib/verdict_leg_mutation.py
 spawner scripts/lib/wz_package.py
 spawner scripts/lib/z8_upstream_suite.py
 spawner scripts/lib/zenoh_stats_golden.py
-unnamed C0 test wz-capture
-unnamed C1cap test wz-capture
-unnamed C1ch build wz-capi-c
-unnamed C1cn check wz
-unnamed E build wz-capi-pico-lib
-unnamed E10 build wz-capi-pico-lib
-unnamed E5 build wz-capi-pico-lib
-unnamed G build wz-session-core
-unnamed M build wz-capi-pico-lib
-unnamed S build wz-capi-pico-lib
-unnamed Z build wz-capi-pico-lib
-unnamed job:platform.yml:capi-coop build wz-capi-pico
 xtask forge off
