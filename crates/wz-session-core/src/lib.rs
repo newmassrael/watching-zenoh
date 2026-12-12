@@ -3175,6 +3175,11 @@ mod multicast_peer_rows;
 // growth links nothing of it.
 pub mod table_growth;
 
+// The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
+// source and not the process's. Only an allocator holds a hashed table.
+#[cfg(feature = "alloc")]
+pub mod table_hasher;
+
 // Open-debt item 913 — each multicast member's declarations kept apart for the session's
 // observer: the walk of a group's records scopes their ids by member, and the observer walks what
 // a member that left declared by the member's tag (`MemberRows`).

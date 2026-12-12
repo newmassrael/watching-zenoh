@@ -3103,7 +3103,11 @@ impl Sim {
     /// network whose path to that end is slower than the others: its reader finds neither bytes
     /// nor the end of the stream for the rest of the test, so what the peer sends over its other
     /// links reaches the session first. Writes from the end are carried as before.
-    #[cfg(all(wz_face_joins, feature = "connectivity"))]
+    #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
         let held = net

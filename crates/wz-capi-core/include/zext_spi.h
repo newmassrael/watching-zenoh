@@ -66,7 +66,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 8
+#define ZEXT_INTERFACE_MINOR 9
 
 /* ================================================ types */
 
@@ -93,7 +93,15 @@ typedef struct zext_interface_version_t {
  * outbound_key_canon is written by struct_size: a struct of the 32 or 20
  * bytes that end at replay_depth_max is answered without it, its struct_size
  * then those bytes, and a caller whose struct_size comes back short of it, a
- * library of an earlier minor version included, reads the gate as off. */
+ * library of an earlier minor version included, reads the gate as off.
+ * targeted_publication says whether a put the session makes may be addressed
+ * to one node (targeted-publication on), and link_peer_carried whether its
+ * engine carries the node at the far end of the link each sample came over
+ * (zext_sample_get_link_peer answers it); both added in minor version 9 in
+ * bytes minor version 8 left zero, so a library of an earlier minor version
+ * answers them off, and written in a build with a transfer endpoint, the
+ * function that reads them, off in one without. Since revision
+ * @abi-revision(transfer-binding-interface-reads). */
 typedef struct zext_session_facts_t {
     size_t struct_size;
     bool closed;
@@ -105,7 +113,9 @@ typedef struct zext_session_facts_t {
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
     bool outbound_key_canon;
-    uint8_t reserved_tail[7]; /* zero */
+    bool targeted_publication;
+    bool link_peer_carried;
+    uint8_t reserved_tail[5]; /* zero */
 } zext_session_facts_t;
 
 /* What the library says of the process's runtime: the rows its limits lend
@@ -245,6 +255,22 @@ zext_interface_time_base_now_ms32(const zext_loaned_time_base_t *time_base,
                                   uint32_t *out);
 #endif
 
+/* The time base's reading now as whole milliseconds in 64 bits, the form a
+ * function that keeps its times as one count from the time base's origin
+ * reads, derived by the core from the program's nanoseconds as the 32-bit
+ * reading is. In a build with a transfer endpoint, whose binding to a session
+ * keeps its times so. Added in minor version 9, since revision
+ * @abi-revision(transfer-binding-interface-reads).
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL out, a NULL time base or a dropped one, with
+ * nothing written. */
+#if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1 && \
+    defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_time_base_now_ms64(const zext_loaned_time_base_t *time_base,
+                                  uint64_t *out);
+#endif
+
 /* ================================================ function types
  *
  * The type of each function above, for a library that looks the function up in
@@ -268,6 +294,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_hold_t)(
     const zext_loaned_time_base_t *time_base, zext_owned_time_base_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms32_t)(
     const zext_loaned_time_base_t *time_base, uint32_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms64_t)(
+    const zext_loaned_time_base_t *time_base, uint64_t *out);
 typedef uint16_t (ZEXT_CALL *zext_pfn_interface_major_1_t)(void);
 typedef z_result_t (ZEXT_CALL *zext_pfn_additional_interface_t)(
     zext_interface_version_t *out);

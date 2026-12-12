@@ -131,11 +131,13 @@ newest first, and the one picked holds the fewest reds and units not judged, cou
 that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
 commit that holds none moves to the newest candidate that holds none. A commit that cannot be
 derived has no verdict: as the pinned commit, any candidate a receipt judges holds fewer; as a
-candidate, it is passed and the reading goes on (`pick` says what is never picked). A unit whose
-newest receipt is a pass of an older receipt schema (`gate_ledger.tests_unread`) is in `"rejudge"`,
-counted neither as judged nor as a red, and `--judge` runs it again as it runs a unit not judged:
-while the pinned commit holds one the answer is `"pick": null`, `"held": true` and why, since its
-count and a candidate's would be of two readers; a candidate that holds one is passed.
+candidate, it is passed and the reading goes on (`pick` says what is never picked). Every commit
+is counted by this reader's judgement of its receipts (`gate_ledger.judged`), the pinned commit's
+and the candidates' alike. A unit whose newest receipt is a pass this reader cannot read the tests
+of (its run kept no log, or a log that does not show them) is in `"rejudge"`, counted neither as
+judged nor as a red, and `--judge` runs it again as it runs a unit not judged: while the pinned
+commit holds one the answer is `"pick": null`, `"held": true` and why, since its count would hold
+a red the code never measured; a candidate that holds one is passed.
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
@@ -163,9 +165,13 @@ what main's tip moved.
 
 bx sends a checkout, so `--tree` names a worktree of this clone that is the judging's own: a detached
 HEAD and no changes (`ready_tree`), moved to each commit judged. The receipts are the clone's
-(`<git common directory>/wz-receipts`): run it in a worktree of the clone whose receipts count. One
-judging of a clone runs at a time: a second waits for the first and then finds its receipts, or with
-`--no-wait` ends at once. It ends with the process that started it, and its bx job a while after
+(`<git common directory>/wz-receipts`): run it in a worktree of the clone whose receipts count.
+Judgings of a clone run side by side: reading takes no lock, and a receipt is a record named by its
+bytes and published once (`gate_ledger.publish`), so two judgings that run one unit keep two
+observations of it. What a judging holds alone is its worktree while it moves it and runs bx there
+(`tree_held`): a second judging in that worktree waits, saying every minute which judging holds it
+(pid, mode, commit, since), and ends after `WZ_DLL_JUDGE_WAIT_S` seconds (three hours), or at once
+with `--no-wait`. It ends with the process that started it, and its bx job a while after
 nobody waits for it (`--orphan cancel`). Each call asks bx for a passing unit's output too
 (`--show-passing`): a pass whose output shows no block of the tests its layer ran is no verdict
 (`gate_ledger.record`), and `test_sets.py --pend-kept` pends the rows the kept logs hold.
@@ -173,7 +179,7 @@ nobody waits for it (`--orphan cancel`). Each call asks bx for a passing unit's 
 Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged, or the
 commit cannot be derived (`--plan`: one is to run); 2 a usage error, a derivation that fails other than
 by the commit's declaration (`underivable` is an answer), or a commit whose units cannot be read (the
-reason on stderr, and no line); 5 another judging runs (`--no-wait`).
+reason on stderr, and no line); 5 another judging holds the worktree past the wait (`--no-wait`: at once).
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -206,16 +212,22 @@ WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
 SELF = "scripts/lib/dll_lanes.py"
 #: The mode of a receipt `--judge` keeps (`gate_ledger.record`).
 JUDGE_MODE = "dll-judge"
-#: The receipts' store in the clone's common directory (`gate_ledger.STORE_DIR`), and the file there
-#: whose lock one judging of the clone holds.
-RECEIPTS_DIR, JUDGE_LOCK = "wz-receipts", "dll-judge.lock"
+#: The lock, in a worktree's own git directory, that one judging moving that worktree holds
+#: (`tree_held`); it names its holder.
+TREE_LOCK = "dll-judge.lock"
+#: How long a judging waits for its worktree while another judging holds it, in seconds
+#: (`WAIT_ENV` moves it, `--no-wait` makes it none); how often it says meanwhile which judging
+#: holds it, and how often it asks again.
+TREE_WAIT_S, TREE_SAY_S, TREE_POLL_S = 3 * 3600, 60, 2.0
+WAIT_ENV = "WZ_DLL_JUDGE_WAIT_S"
 #: Why a unit is not judged when no receipt at its digest is kept.
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
-#: Why a unit is judged again: its newest receipt is a pass of a receipt schema before the
-#: reader's (`gate_ledger.tests_unread`), so it is counted neither as judged nor as a red.
-REJUDGE = "judged under an older receipt schema; to be judged again"
+#: Why a unit is judged again: its newest receipt is a pass whose tests this reader cannot read
+#: from what its run kept (`gate_ledger.judged`, `unread`), so it is counted neither as judged
+#: nor as a red.
+REJUDGE = "passed, but its tests cannot be read from what its run kept; to be judged again"
 #: A unit bx ran and did not measure this often at one digest is not run again for this long: what
 #: does not measure it (no machine that can) is seldom gone by the next judging.
 UNMEASURED_RUNS, UNMEASURED_WAIT_S = 2, 6 * 3600
@@ -245,7 +257,7 @@ class Refusal(Exception):
 
 
 class Busy(Exception):
-    """Another judging of the clone runs, and this one was not to wait."""
+    """Another judging holds the worktree this one judges in, past what this one was to wait."""
 
 
 # -- the outer process: of the modules beside this file it imports the projection's (`_projector`), --
@@ -740,11 +752,11 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     base = line_of(pinned)
     tell(pinned, "pinned")
     if base.get("rejudge"):
-        # The two counts would be of two readers: a pass the older one wrote counts as a red here, so
-        # the pinned commit would lose to any candidate for the reader's change alone.
+        # A pass whose tests cannot be read would count as a red here, so the pinned commit would
+        # lose to any candidate for a red nothing measured.
         return {**base, "pinned": pinned, "pick": None, "held": True,
                 "because": f"decision held, the pinned commit is being judged again: {len(base['rejudge'])} "
-                           "unit(s) of it were judged under an older receipt schema",
+                           "unit(s) of it passed with tests that cannot be read",
                 "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
                 "lines": [{"sha": base["sha"], "reds": len(base["reds"]), "unjudged": unjudged_count(base),
                            "rejudge": len(base["rejudge"])}]}
@@ -880,10 +892,9 @@ def standing_of(recs: list[dict], ledger) -> dict:
     measured with the time of the last (`unmeasured`, `last_ns`)."""
     stands = ledger.standing(ledger.verdicts_of(recs))
     judged = [r for r in recs if r.get("verdict") in ("pass", "fail")]
-    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE
-            and r.get("stale_schema") is None]
+    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE]
     why = ""
-    if stands is None and recs and recs[-1].get("stale_schema") is not None:
+    if stands is None and recs and recs[-1].get("unread"):
         why = REJUDGE
     elif stands is None:
         why = f"not measured: {recs[-1].get('unmeasured_why') or 'no reason kept'}" if recs else NOT_RUN
@@ -970,22 +981,72 @@ def calls_of(run: list[dict], secs: Mapping[str, float | None], most_s: float = 
     return calls
 
 
+def wait_of(env: Mapping[str, str], no_wait: bool) -> float:
+    """The seconds a judging waits for its worktree (`TREE_WAIT_S`, `WAIT_ENV`); none with `--no-wait`."""
+    if no_wait:
+        return 0.0
+    value = env.get(WAIT_ENV, "")
+    if not value:
+        return float(TREE_WAIT_S)
+    try:
+        got = float(value)
+    except ValueError:
+        got = -1.0
+    if not 0 <= got < math.inf:
+        raise Refusal(f"{WAIT_ENV} is a count of seconds, not {value!r}")
+    return got
+
+
+def holder_of(text: str) -> str:
+    """Who holds a worktree, as its lock names it (`tree_held`)."""
+    try:
+        doc = json.loads(text)
+        return f"judging pid {int(doc['pid'])} ({doc['mode']} {str(doc['sha'])[:12]}) since {doc['since']}"
+    except (ValueError, KeyError, TypeError):
+        return "a judging that has not named itself yet"
+
+
 @contextlib.contextmanager
-def judging(where: Path, wait: bool) -> Iterator[None]:
-    """One judging of a clone at a time: the lock of the file `where`, waited for, or Busy at once
-    without `wait`. The kernel lets it go when its holder ends, however that ends."""
+def tree_held(tree: Path, sha: str, mode: str, wait_s: float, say: Callable[[str], None],
+              clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+              every_s: float = TREE_SAY_S) -> Iterator[None]:
+    """The worktree `tree` held by the judging that moves it to `sha` and runs bx there: the lock
+    `TREE_LOCK` of the worktree's own git directory, which names its holder (pid, mode, commit,
+    since). A judging that finds it held says that holder every `every_s` and ends Busy past
+    `wait_s`. Nothing of the clone is held: reading takes no lock, and a receipt is a record named
+    by its bytes, published once (`gate_ledger.publish`). The kernel lets the lock go when its
+    holder ends, however that ends."""
     import fcntl
 
-    where.parent.mkdir(parents=True, exist_ok=True)
-    with where.open("a", encoding="utf-8") as held:
+    where = Path(git(tree, "rev-parse", "--absolute-git-dir")) / TREE_LOCK
+    with where.open("a+", encoding="utf-8") as held:
+        started = said = clock()
+        first = True
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                held.seek(0)
+                holder = holder_of(held.read())
+                waited = clock() - started
+                if waited >= wait_s:
+                    raise Busy(f"the worktree {tree} is held by {holder}; waited {waited:.0f} s of "
+                               f"{wait_s:.0f} s ({WAIT_ENV})") from None
+                if first or clock() - said >= every_s:
+                    say(f"dll-lanes: the worktree {tree} is held by {holder}; waiting, {waited:.0f} s of "
+                        f"{wait_s:.0f} s")
+                    first, said = False, clock()
+                sleep(min(TREE_POLL_S, wait_s - waited))
+        # Opened to append: each write lands at the end, which a truncation makes the start.
+        held.truncate(0)
+        held.write(json.dumps({"pid": os.getpid(), "mode": mode, "sha": sha, "since": utc_now()}, sort_keys=True))
+        held.flush()
         try:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if not wait:
-                raise Busy(f"another judging of this clone runs ({where})") from None
-            print("dll-lanes: another judging of this clone runs; this one waits for it", file=sys.stderr, flush=True)
-            fcntl.flock(held, fcntl.LOCK_EX)
-        yield
+            yield
+        finally:
+            held.truncate(0)
+            held.flush()
 
 
 def common_dir(checkout: Path) -> Path:
@@ -1653,15 +1714,22 @@ def selftest() -> int:
     expect("a candidate that holds none ends the reading",
            answer["pick"] == "f" * 40 and taken == ["d", "e", "f"]
            and heard == [("d", "pinned"), ("e", "qualifies"), ("f", "qualifies")], (answer, taken, heard))
-    # Red if a pass of an older receipt schema counts as a red or as judged, or if a pinned commit
-    # that holds one is compared with a candidate judged under the current schema.
+    # Red if a pass whose tests the reader cannot read counts as a red or as judged, or is told
+    # from a run bx did not measure by anything but the reading; or if a pinned commit that holds
+    # one is compared with a candidate.
     import gate_ledger  # noqa: PLC0415
 
-    stale = {"verdict": "unmeasured", "stale_schema": 1, "mode": JUDGE_MODE, "recorded_ns": 5, "commit": other}
-    expect("a unit whose newest receipt is an older schema's pass is to be judged again, no unmeasured run",
-           standing_of([stale], gate_ledger) == {"stands": None, "judged_at": "", "why": REJUDGE,
-                                                "unmeasured": 0, "last_ns": 0},
-           standing_of([stale], gate_ledger))
+    unread = {"verdict": "unmeasured", "unread": "its output holds no closing line", "mode": "changed",
+              "recorded_ns": 5, "commit": other}
+    skipped = {"verdict": "unmeasured", "unmeasured_why": "bx says skipped", "mode": JUDGE_MODE,
+               "recorded_ns": 6, "commit": other}
+    expect("a unit whose newest receipt is a pass with unread tests is to be judged again",
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])]
+           == [{"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 0, "last_ns": 0},
+               {"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 1, "last_ns": 5},
+               {"stands": None, "judged_at": "", "why": "not measured: bx says skipped", "unmeasured": 1,
+                "last_ns": 6}],
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])])
 
     def schema_line(name: str, stands: str) -> dict:
         words = {"p": ("pass", ""), "f": ("fail", ""), "s": (None, REJUDGE)}
@@ -1669,12 +1737,12 @@ def selftest() -> int:
                             [unit(lane, *words[w]) for lane, w in zip(lanes4, stands)])
     old_pin = schema_line("d", "fsss")
     held_answer = pick([old_pin, schema_line("e", "fppp")], "d" * 40, ["e" * 40])
-    expect("a pinned commit judged under an older schema holds the decision until it is judged again",
+    expect("a pinned commit with a pass of unread tests holds the decision until it is judged again",
            (held_answer["pick"], held_answer.get("held"), unjudged_count(old_pin), debt(old_pin),
             len(old_pin["rejudge"])) == (None, True, 0, 1, 3)
            and held_answer["because"].startswith("decision held, the pinned commit is being judged again: 3 unit(s)")
            and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
-    expect("a candidate judged in part under an older schema is passed",
+    expect("a candidate with a pass of unread tests is passed",
            picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",
@@ -1776,18 +1844,61 @@ def selftest() -> int:
            and [u["unit"] for u in ended_line["unjudged"]] == ["E2", "E3"]
            and f"dll-lanes: {sha[:12]} was not judged: ended from outside" in spoke, (calls, ended_line, spoke))
 
-    # One judging of a clone at a time: red if a second starts beside the first, or the lock outlives it.
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
-        lock = Path(tmp) / "store" / "lock"
-        with judging(lock, wait=False):
+    # A judging holds the worktree it moves and nothing of the clone: red if a --judge cannot hold its
+    # worktree and end while a --follow of the same clone holds another, or a second judging in one
+    # worktree holds it beside the first, is not told which judging holds it while it waits, or
+    # waits past its bound.
+    import threading
+
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        fx.commit({"a.txt": "a\n"})
+        linked = Path(tmp) / "linked"
+        git(fx.root, "worktree", "add", "-q", "--detach", str(linked))
+        both = threading.Barrier(2, timeout=30)
+        ended: list[str] = []
+
+        def hold(tree: Path, mode: str) -> None:
+            with tree_held(tree, sha, mode, 0.0, lambda _line: None):
+                both.wait()
+                ended.append(mode)
+
+        threads = [threading.Thread(target=hold, args=(tree, mode)) for tree, mode in ((fx.root, "follow"), (linked, "judge"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        expect("a judge holds its worktree and ends while a follow of the same clone holds another",
+               sorted(ended) == ["follow", "judge"], ended)
+        now = [0.0]
+        heard: list[str] = []
+
+        def tick(secs: float) -> None:
+            now[0] += secs
+
+        with tree_held(fx.root, sha, "follow", 0.0, heard.append):
             try:
-                with judging(lock, wait=False):
-                    second = "ran"
-            except Busy:
-                second = "busy"
-        with judging(lock, wait=False):
-            third = "ran"
-    expect("a second judging is refused while the first runs, and runs after it", (second, third) == ("busy", "ran"))
+                with tree_held(fx.root, other, "judge", 130.0, heard.append, clock=lambda: now[0], sleep=tick,
+                               every_s=60.0):
+                    second = "held"
+            except Busy as err:
+                second = str(err)
+        left = (Path(git(fx.root, "rev-parse", "--absolute-git-dir")) / TREE_LOCK).read_text(encoding="utf-8")
+        with tree_held(fx.root, other, "judge", 0.0, heard.append):
+            third = "held"
+        holder = f"judging pid {os.getpid()} (follow {sha[:12]}) since "
+        expect("a judging waiting for a worktree says which judging holds it each minute, and ends past its bound",
+               second.startswith(f"the worktree {fx.root} is held by {holder}") and "waited 130 s of 130 s" in second
+               and len(heard) == 3 and all(holder in h for h in heard) and third == "held" and left == "",
+               (second, heard, left))
+    bad_waits = []
+    for value in ("x", "-1", "inf", "nan"):
+        try:
+            wait_of({WAIT_ENV: value}, False)
+        except Refusal:
+            bad_waits.append(value)
+    expect("a judging waits three hours, as its variable says, none with --no-wait; another value is refused",
+           (wait_of({}, False), wait_of({WAIT_ENV: "90"}, False), wait_of({WAIT_ENV: "90"}, True))
+           == (3 * 3600, 90.0, 0.0) and bad_waits == ["x", "-1", "inf", "nan"], bad_waits)
 
     # The receipts of a clone, through the store's own reader and writer: red if a digest judged at
     # another commit is not read, a fleet's answer is not kept, or a unit it did not measure is read
@@ -2421,17 +2532,20 @@ def answer(root: Path, args: argparse.Namespace) -> int:
     lines: dict[str, dict] = {}
     missing = 0
 
-    def run(sha: str, lanes: list[str], units: list[dict]) -> None:
-        run_units(root, Path(args.tree).resolve(), sha, lanes, units)
+    wait_s = wait_of(os.environ, args.no_wait)
+    mode = "follow" if args.follow else "judge"
 
-    lock = common_dir(root) / RECEIPTS_DIR / JUDGE_LOCK
-    with contextlib.nullcontext() if args.plan else judging(lock, not args.no_wait):
-        # The pinned commit first: its digests do not move between follows, so what is kept of it is
-        # read whole by every one after, where a candidate's is read only where main did not move it.
-        for sha in dict.fromkeys([pinned, *candidates]):
-            lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
-            missing += todo if args.plan else (unjudged_count(lines[sha]) + len(lines[sha].get("rejudge", []))
-                                               + bool(lines[sha].get("underivable")))
+    def run(sha: str, lanes: list[str], units: list[dict]) -> None:
+        tree = Path(args.tree).resolve()
+        with tree_held(tree, sha, mode, wait_s, note):
+            run_units(root, tree, sha, lanes, units)
+
+    # The pinned commit first: its digests do not move between follows, so what is kept of it is
+    # read whole by every one after, where a candidate's is read only where main did not move it.
+    for sha in dict.fromkeys([pinned, *candidates]):
+        lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
+        missing += todo if args.plan else (unjudged_count(lines[sha]) + len(lines[sha].get("rejudge", []))
+                                           + bool(lines[sha].get("underivable")))
     if args.follow:
         chosen = pick([lines[pinned], *(lines[sha] for sha in candidates)], pinned, candidates, say=told)
         out(chosen, [pinned, chosen["sha"]])

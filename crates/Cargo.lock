@@ -4865,6 +4865,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "critical-section",
+ "foldhash 0.1.5",
  "hashbrown 0.15.5",
  "heapless",
  "hmac",

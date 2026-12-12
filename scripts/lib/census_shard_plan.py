@@ -50,10 +50,14 @@ them out; the verdict (`nondefault-tests-gate.sh --census-join`) reads every sha
 judges each member whole.
 
 A unit weighs the sum of its keys' rows: `<crate>:population` for a population, each leg's key
-(`--list-legs`) for a group of legs. A key with no row takes its crate's share: the crate's row,
-which is its whole census as the table held it before units, over the number of the crate's keys.
-A crate with no row is taken at the median of the crate rows. A key's row is the time the
-layer's record holds for it, the time its last run measured.
+(`--list-legs`) for a group of legs. A key's row is the time the layer's record holds for it, the
+time its last run measured. A key with no row is one no run measured, and it takes the largest
+row of its kind (a population, a leg) in its crate, else in any crate (`unit_costs`): a guess
+below a unit's cost puts it in a shard that is cancelled at its timeout before the unit is
+measured, and the next plan guesses again: run 48848967821 lost two of its sixteen shards to
+the timeout so, their unfinished units left unmeasured. Only when no key of its kind has a row does a key take
+its crate's share, the crate's row (its whole census as the table held it before units) over the
+number of the crate's keys, and a crate with no row the median of the crate rows.
 
 ## The test legs of Layer C1bnl
 
@@ -167,36 +171,67 @@ def read_units(text: str) -> list[tuple[str, str, list[str]]]:
     return units
 
 
-def plan_units(units: list[tuple[str, str, list[str]]], weights: dict[str, int], shards: int,
-               notes: list[str], narrowed: bool = False) -> list[list[str]]:
-    """The census units of each shard: each weighs the sum of its keys' rows, and a key with no
-    row takes its crate's row over the crate's number of keys. `narrowed` is a census of some
-    members only, whose units leave the other crates' rows unread without making them stale."""
+def unit_costs(units: list[tuple[str, str, list[str]]], weights: dict[str, int],
+               notes: list[str], narrowed: bool = False) -> dict[str, float]:
+    """The cost of each census unit, the sum of its keys' rows. A key with no row is one no run has
+    measured, and it takes the largest row of the keys of its kind (its crate's population, or a
+    leg) in its crate, else in any crate: a guess below what a unit costs lands it in a shard that
+    then runs past its budget and is cancelled before the unit is measured, so the next plan
+    guesses again, while a guess above costs one shard's spare time until the unit's row is filed.
+    Only when no key of its kind has a row does a key take its crate's row over the crate's number
+    of keys. `narrowed` is a census of some members only, whose units leave the other crates' rows
+    unread without making them stale."""
     keys_of: dict[str, list[str]] = {}
     for _name, crate, keys in units:
         keys_of.setdefault(crate, []).extend(keys)
+
+    def kind(key: str) -> str:
+        return POPULATION if key.endswith(POPULATION) else "leg"
+
+    largest: dict[tuple[str, str], int] = {}
+    widest: dict[str, int] = {}
+    for crate, keys in keys_of.items():
+        for key in keys:
+            if key in weights:
+                largest[crate, kind(key)] = max(largest.get((crate, kind(key)), 0), weights[key])
+                widest[kind(key)] = max(widest.get(kind(key), 0), weights[key])
     known = [weights[crate] for crate in keys_of if crate in weights]
     fallback = int(statistics.median(known)) if known else 1
-    total: dict[str, int] = {}
+    share: dict[str, float] = {}
     for crate in sorted(keys_of):
-        if crate in weights:
-            total[crate] = weights[crate]
-        else:
-            total[crate] = fallback
-            notes.append(f"{crate} has no weight; its units share the median, {fallback} s")
-        unweighed = [key for key in keys_of[crate] if key not in weights]
-        if unweighed:
-            notes.append(f"{crate}: {len(unweighed)} of {len(keys_of[crate])} key(s) have no "
-                         f"weight; each takes {total[crate]} s / {len(keys_of[crate])}")
+        keys = keys_of[crate]
+        unweighed = [key for key in keys if key not in weights]
+        guessed = [key for key in unweighed if kind(key) not in widest]
+        if guessed:
+            row = weights.get(crate, fallback)
+            if crate not in weights:
+                notes.append(f"{crate} has no weight; its units share the median, {fallback} s")
+            share[crate] = row / len(keys)
+            notes.append(f"{crate}: {len(guessed)} of {len(keys)} key(s) have no row and no key of "
+                         f"their kind has one; each takes {row} s / {len(keys)}")
+        if len(guessed) < len(unweighed):
+            notes.append(f"{crate}: {len(unweighed) - len(guessed)} of {len(keys)} key(s) have no "
+                         "row; each takes the largest row of its kind, its crate's or else any")
     every_key = {key for keys in keys_of.values() for key in keys}
     for name in sorted(set(weights) - set(keys_of) - every_key) if not narrowed else []:
         notes.append(f"{name} has a weight but is no unit's crate or key; the row is ignored")
 
     def weight(crate: str, key: str) -> float:
-        return float(weights[key]) if key in weights else total[crate] / len(keys_of[crate])
+        if key in weights:
+            return float(weights[key])
+        if (crate, kind(key)) in largest:
+            return float(largest[crate, kind(key)])
+        if kind(key) in widest:
+            return float(widest[kind(key)])
+        return share[crate]
 
-    cost = {name: sum(weight(crate, key) for key in keys) for name, crate, keys in units}
-    return _deal(cost, shards)
+    return {name: sum(weight(crate, key) for key in keys) for name, crate, keys in units}
+
+
+def plan_units(units: list[tuple[str, str, list[str]]], weights: dict[str, int], shards: int,
+               notes: list[str], narrowed: bool = False) -> list[list[str]]:
+    """The census units of each shard, dealt by their cost (`unit_costs`)."""
+    return _deal(unit_costs(units, weights, notes, narrowed), shards)
 
 
 def selftest() -> int:
@@ -226,7 +261,10 @@ def selftest() -> int:
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
-    # The census's units: a key with a row weighs its row, one without takes its crate's share.
+    # The census's units. a:z has a row, 60, the largest of a's legs, so a:x and a:y take it too.
+    # No population has a row, so each takes its crate's row over its keys: a's 100 / 4, and b, with
+    # no row, the median of the crate rows (a's 100) / 2. b's leg has no leg of b with a row, so it
+    # takes the largest leg of any crate, a:z's 60.
     units = read_units(
         "pop-a a a:population\n"
         "legs-a-0 a a:x a:y\n"
@@ -235,15 +273,24 @@ def selftest() -> int:
         "legs-b-3 b b:w\n"
     )
     unit_notes: list[str] = []
-    # a: 100 s over its four keys, 25 each, but a:z has its own 60. b has no row: the median of
-    # the crate rows (a's 100) over its two keys, 50 each.
-    unit_parts = plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, unit_notes)
+    costs = unit_costs(units, {"a": 100, "a:z": 60, "stale": 3}, unit_notes)
+    assert costs == {"pop-a": 25.0, "legs-a-0": 120.0, "legs-a-2": 60.0, "pop-b": 50.0,
+                     "legs-b-3": 60.0}, costs
+    unit_parts = plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, [])
     assert sorted(n for p in unit_parts for n in p) == sorted(u[0] for u in units), unit_parts
-    # legs-a-2 at 60, then legs-a-0, legs-b-3 and pop-b at 50 by name, then pop-a at 25.
-    assert unit_parts == [["legs-a-2", "pop-b"], ["legs-a-0", "legs-b-3", "pop-a"]], unit_parts
+    # legs-a-0 at 120, legs-a-2 and legs-b-3 at 60 to the other, pop-b at 50 to the first on the
+    # tie, pop-a at 25 to the lighter second.
+    assert unit_parts == [["legs-a-0", "pop-b"], ["legs-a-2", "legs-b-3", "pop-a"]], unit_parts
     assert any(n.startswith("b has no weight") for n in unit_notes), unit_notes
-    assert any(n.startswith("a: 3 of 4 key(s)") for n in unit_notes), unit_notes
+    assert any(n.startswith("a: 1 of 4 key(s) have no row and no key") for n in unit_notes), unit_notes
+    assert any(n.startswith("a: 2 of 4 key(s) have no row; each takes the largest") for n in unit_notes), \
+        unit_notes
     assert any(n.startswith("stale has a weight") for n in unit_notes), unit_notes
+    # A population with a row is the largest of its kind, so a crate whose population no run
+    # measured takes it, and a leg takes its own crate's largest before any other crate's.
+    measured = unit_costs(units, {"a:population": 40, "a:x": 70, "b:w": 10}, [])
+    assert measured == {"pop-a": 40.0, "legs-a-0": 140.0, "legs-a-2": 70.0, "pop-b": 40.0,
+                        "legs-b-3": 10.0}, measured
     # A census narrowed to some members reads no other crate's row, and calls none of them stale.
     narrowed_notes: list[str] = []
     assert plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, narrowed_notes,

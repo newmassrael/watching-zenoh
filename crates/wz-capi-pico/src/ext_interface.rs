@@ -41,7 +41,7 @@ use crate::abi::z_loaned_bytes_t;
 use crate::bytes::bytes_ref;
 use crate::ffi::{guarded, InCallback};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-#[cfg(feature = "query")]
+#[cfg(wz_session_facts)]
 use crate::session::{session_handle, z_loaned_session_t};
 #[cfg(feature = "query")]
 use wz_session_core::limit_binding::Quota;
@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 8;
+pub const ZEXT_INTERFACE_MINOR: u16 = 9;
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -107,9 +107,37 @@ pub struct zext_session_facts_t {
     /// written by `struct_size`: only into a struct that holds it, so a caller of an earlier minor
     /// version is still answered, and read only where the `struct_size` written covers it.
     pub outbound_key_canon: bool,
+    /// Whether a put the session makes may be addressed to one node (`zext_put`'s destination):
+    /// its `targeted-publication` is on. Added in minor version 9, in the bytes minor version 8
+    /// left zero, so a core of an earlier minor version answers it off. Written in a build with a
+    /// transfer endpoint, the door that reads it, and off in one without.
+    pub targeted_publication: bool,
+    /// Whether the session's engine carries the node at the far end of the link each sample came
+    /// over, which `zext_sample_get_link_peer` answers. Added in minor version 9 as
+    /// `targeted_publication` is, and written in a build with a transfer endpoint and the link
+    /// peer's doors, off in any other.
+    pub link_peer_carried: bool,
     /// Zero: the struct's end, held to its alignment with no padding the compiler adds.
-    pub reserved_tail: [u8; 7],
+    pub reserved_tail: [u8; 5],
 }
+
+/// Whether the session facts are read by a transfer endpoint's binding, the door that asks
+/// `targeted_publication` and `link_peer_carried`: a build without it writes both off, and keeps
+/// no read of either.
+#[cfg(wz_session_facts)]
+const BINDING_READS: bool = cfg!(all(
+    not(wz_additional_apart),
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "connectivity"
+));
+
+/// Whether the engine carries a sample's link peer, as the session facts say it.
+#[cfg(all(wz_session_facts, feature = "link-peer"))]
+const LINK_PEER_CARRIED: bool = BINDING_READS && crate::link_peer::CARRIED;
+#[cfg(all(wz_session_facts, not(feature = "link-peer")))]
+const LINK_PEER_CARRIED: bool = false;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(
@@ -124,14 +152,14 @@ const _: () = assert!(
 
 /// The bytes of a [`zext_session_facts_t`] that end at `replay_depth_max`, the struct of minor
 /// version 5: the least a caller's struct holds, and what is written into one that holds no more.
-#[cfg(feature = "query")]
+#[cfg(wz_session_facts)]
 const SESSION_FACTS_BEFORE_KEY_GATE: usize =
     core::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
 
 /// The bytes of the session facts written into a caller's struct of `stated` bytes: the whole
 /// struct of this version, or the struct of minor version 5 for a caller compiled with it; `None`
 /// for a struct short of that.
-#[cfg(feature = "query")]
+#[cfg(wz_session_facts)]
 fn session_facts_written(stated: usize) -> Option<usize> {
     if stated >= size_of::<zext_session_facts_t>() {
         Some(size_of::<zext_session_facts_t>())
@@ -257,7 +285,7 @@ pub extern "C" fn zext_interface_major_1() -> u16 {
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or valid and writable for
 /// `struct_size` bytes.
-#[cfg(feature = "query")]
+#[cfg(wz_session_facts)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_interface_session_facts(
     session: *const z_loaned_session_t,
@@ -288,14 +316,27 @@ pub unsafe extern "C" fn zext_interface_session_facts(
                 ReplayLiveBeforeAnswer::Deliver => ZEXT_REPLAY_LIVE_DELIVER,
                 ReplayLiveBeforeAnswer::HoldBack => ZEXT_REPLAY_LIVE_HOLD_BACK,
             },
+            #[cfg(feature = "query")]
             targeted_query: crate::get_to_peer::targeted_by(policy),
+            // No get is asked in a build without queries.
+            #[cfg(not(feature = "query"))]
+            targeted_query: false,
             reserved: [0; 3],
+            #[cfg(feature = "query")]
             querier_max_pending_queries: count_of_quota(
                 handle.ext.limits.querier_max_pending_queries(),
             ),
+            // No querier is declared, and no replay cache asks, in a build without queries.
+            #[cfg(not(feature = "query"))]
+            querier_max_pending_queries: 0,
+            #[cfg(feature = "query")]
             replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max()),
+            #[cfg(not(feature = "query"))]
+            replay_depth_max: 0,
             outbound_key_canon: handle.ext.key_gate().judges(),
-            reserved_tail: [0; 7],
+            targeted_publication: BINDING_READS && policy.targeted_publication(),
+            link_peer_carried: LINK_PEER_CARRIED,
+            reserved_tail: [0; 5],
         };
         // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
         // bytes, and the struct has no padding: every byte of `facts` is a field's.
@@ -410,6 +451,25 @@ pub unsafe extern "C" fn zext_interface_time_base_now_ms32(
     guarded(|| crate::time_base::now_ms32_into(time_base, out))
 }
 
+/// The time base's reading now as whole milliseconds in 64 bits, written to `out`: the form a
+/// door that keeps its times as one count from the time base's origin reads, derived by the core
+/// from the program's nanoseconds as `zext_interface_time_base_now_ms32` is. In a build with a
+/// transfer endpoint, whose binding to a session keeps its times so. Added in minor version 9.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
+/// nothing written.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(all(feature = "time-base", feature = "transfer-endpoint"))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_time_base_now_ms64(
+    time_base: *const crate::time_base::zext_loaned_time_base_t,
+    out: *mut u64,
+) -> ZResult {
+    guarded(|| crate::time_base::now_ms64_into(time_base, out))
+}
+
 /// Write where the bytes of `bytes` are into `*data` and `*len`, in place: the payload is one
 /// buffer in this library, so the view is the whole payload and nothing is copied, valid while
 /// the loan is. An empty payload is a length of 0.
@@ -491,8 +551,16 @@ mod tests {
             3 * word + 8
         );
         assert_eq!(
-            offset_of!(zext_session_facts_t, reserved_tail),
+            offset_of!(zext_session_facts_t, targeted_publication),
             3 * word + 9
+        );
+        assert_eq!(
+            offset_of!(zext_session_facts_t, link_peer_carried),
+            3 * word + 10
+        );
+        assert_eq!(
+            offset_of!(zext_session_facts_t, reserved_tail),
+            3 * word + 11
         );
         assert_eq!(size_of::<zext_session_facts_t>(), 3 * word + 16);
         assert_eq!(
@@ -728,7 +796,9 @@ mod tests {
             querier_max_pending_queries: 7,
             replay_depth_max: 7,
             outbound_key_canon: true,
-            reserved_tail: [7; 7],
+            targeted_publication: true,
+            link_peer_carried: true,
+            reserved_tail: [7; 5],
         };
         let mut facts = blank;
         // SAFETY: a local the doors may write, a null session and a gravestone's loan.
@@ -937,6 +1007,65 @@ mod tests {
                 Z_ERR_NULL
             );
             zext_time_base_drop(zext_time_base_move(&mut held));
+        }
+    }
+
+    /// The 64-bit reading is the program's nanoseconds in whole milliseconds, past the point the
+    /// 32-bit reading wraps; a null loan, the gravestone and a null out are refused with nothing
+    /// written. Turned red by a reading that wraps or rounds up, or one written on a refusal.
+    #[cfg(all(feature = "time-base", feature = "transfer-endpoint"))]
+    #[test]
+    fn the_time_base_reads_in_whole_milliseconds_of_64_bits() {
+        use crate::time_base::{
+            zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+            zext_time_base_new, zext_time_base_t,
+        };
+        use core::sync::atomic::{AtomicU64, Ordering};
+
+        unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
+            (*context.cast_const().cast::<AtomicU64>()).load(Ordering::SeqCst)
+        }
+
+        let now = AtomicU64::new((u64::from(u32::MAX) + 7) * 1_000_000 + 999_999);
+        let calls = zext_time_base_t {
+            struct_size: size_of::<zext_time_base_t>(),
+            context: core::ptr::addr_of!(now).cast_mut().cast::<c_void>(),
+            now_ns: Some(now_ns),
+            drop: None,
+        };
+        // SAFETY: locals the doors may write, a time base whose context outlives it.
+        unsafe {
+            let mut program: zext_owned_time_base_t = core::mem::zeroed();
+            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            let mut ms = 0u64;
+            assert_eq!(
+                zext_interface_time_base_now_ms64(zext_time_base_loan(&program), &mut ms),
+                Z_OK
+            );
+            assert_eq!(
+                ms,
+                u64::from(u32::MAX) + 7,
+                "whole milliseconds, not wrapped"
+            );
+            let mut untouched = 9u64;
+            assert_eq!(
+                zext_interface_time_base_now_ms64(core::ptr::null(), &mut untouched),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_interface_time_base_now_ms64(
+                    zext_time_base_loan(&program),
+                    core::ptr::null_mut()
+                ),
+                Z_ERR_NULL
+            );
+            zext_time_base_drop(zext_time_base_move(&mut program));
+            assert_eq!(
+                zext_interface_time_base_now_ms64(zext_time_base_loan(&program), &mut untouched),
+                Z_ERR_NULL,
+                "the gravestone"
+            );
+            assert_eq!(untouched, 9, "nothing written on a refusal");
         }
     }
 }

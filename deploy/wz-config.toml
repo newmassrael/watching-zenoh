@@ -289,6 +289,12 @@ always = ["threads", "entropy"]
 # (a build was attempted and fails, the row's help says why) or `verified` (a lane is green,
 # which is exactly when `lane` is not `none`).
 #
+# `libc_floor` is the oldest C library a device of the platform runs: a glibc release, or for bionic the
+# API level of the oldest Android. A row that leaves it out does not know it, and nothing that needs a
+# newer loader is built for it: a C library packs its relative relocations (DT_RELR) only where this
+# floor's loader reads them and the platform's linker writes them (`wz_package.py`,
+# `packed_relocs_refusal`).
+#
 # `std = "build-std"` is a platform whose standard library has no prebuilt copy (a tier-3 target).
 # The variables a build reads for the triple are derived from it (`toolchain_env`); a platform
 # adds the ones its SDK needs on top in `toolchain_env_extra`.
@@ -301,6 +307,9 @@ std = "prebuilt"
 lane = "build"
 support = "verified"
 sdk_kind = "yocto"
+# The board's image (Yocto kirkstone) carries glibc 2.35, older than the 2.36 whose loader reads packed
+# relative relocations, so its C library links them unpacked.
+libc_floor = "2.35"
 # What a Linux kernel and a glibc 2.35 give a process: pthreads, TCP and UDP sockets, multicast
 # membership, AF_UNIX, files, getrandom, getifaddrs, the wall clock. `raw-ethernet` is the kernel's
 # packet socket and needs CAP_NET_RAW, so a build that asks for it needs a service that holds it.
@@ -9101,7 +9110,9 @@ On, the peer is answered the session's declarations its Interest reaches and
 its DeclareFinal, and for a future Interest the ones declared later, kept
 current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
-interest-answer capability has only off.
+interest-answer capability has only off. Off is the choice of a build that
+does not route: a build that routes keeps a client's future Interest with it
+off too, unanswered, for its router to answer once it holds the client's face.
 '''
 
 [policy.original_default]

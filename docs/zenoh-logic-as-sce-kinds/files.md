@@ -596,6 +596,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/session_task.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_value.rs` | S7 | |
 | `crates/wz-capi-pico/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/sim_world_surface.rs` | excluded: test | The simulated world as a test of a function written against the C ABI alone reaches it, by the symbols `zext_internal_sim_world_*`; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/sized.rs` | S7 | |
 | `crates/wz-capi-pico/src/sized_in.rs` | S7 | |
 | `crates/wz-capi-pico/src/sized_options.rs` | S7 | |
@@ -1524,6 +1525,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/supervisor.rs` | S1 | |
 | `crates/wz-session-core/src/switchboard.rs` | S3 | |
 | `crates/wz-session-core/src/table_growth.rs` | S1 | |
+| `crates/wz-session-core/src/table_hasher.rs` | S1 | |
 | `crates/wz-session-core/src/table_view.rs` | S1 | |
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
