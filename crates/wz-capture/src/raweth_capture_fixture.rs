@@ -41,8 +41,8 @@
 //! to what the compiling build can name — one entry shorter at
 //! `--no-default-features`, where `reassembly` is off. A committed artifact
 //! cannot be a function of the flags of whoever last rebuilt it: the byte
-//! comparison below red at 296 against 260, and the REFRESHER would have
-//! silently shrunk the shipped sample to six messages had it been run there.
+//! comparison below red at 296 against 260, and a bless of what that build
+//! emitted would have shrunk the shipped sample to six messages.
 //! The two callers are now split by which question they ask — see that
 //! function's own doc.
 //! * every FRAME is `raweth_link::frame`'s output, with pico's own default MACs
@@ -123,9 +123,10 @@ const PACKET_SPACING_MICROS: u32 = 1_000;
 
 /// Rebuild the whole file from the encoders — payloads, frames and container.
 ///
-/// The one place the sample's shape is decided, called by the oracle and by the
-/// refresher, so the file that is written and the file that is graded cannot be
-/// built by two different rules.
+/// The one place the sample's shape is decided: the oracle grades the tracked file
+/// against it and keeps what it emits for the bless command
+/// (`scripts/bless-captures.sh`), so the file that is taken and the file that is
+/// graded cannot be built by two different rules.
 fn rebuild() -> Vec<u8> {
     let census = crate::datagram_tests::transport_vocabulary();
     let frames: Vec<Vec<u8>> = census
@@ -148,33 +149,6 @@ fn rebuild() -> Vec<u8> {
     crate::pcap::write(LINKTYPE_ETHERNET, &packets)
 }
 
-/// Rewrite the tracked file from `rebuild`. `#[ignore]`d — it is the REFRESHER,
-/// not a check.
-///
-/// Run it when a census entry or the framing legitimately changes:
-///
-/// ```text
-/// cargo test -p wz-capture --lib refresh_the_tracked_raweth_capture -- --ignored
-/// ```
-///
-/// then run the suite again — `include_bytes!` makes the oracle recompile
-/// against the new file, so the refresh is only believed once it has been
-/// re-graded. Ignored rather than driven by an environment variable so that no
-/// CI run can rewrite the artifact it is meant to be checking, and so the
-/// refresh cannot be mistaken for a passing oracle: this test asserts nothing.
-#[test]
-#[ignore = "REFRESHER, not a check: rewrites the tracked capture"]
-fn refresh_the_tracked_raweth_capture() {
-    let path = wz_codegen_build::data("captures/raweth-transport-messages.pcap");
-    let bytes = rebuild();
-    std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("writing {path:?}: {e}"));
-    std::println!(
-        "wrote {} byte(s) to {} — now re-run the suite to grade it",
-        bytes.len(),
-        TRACKED_PATH
-    );
-}
-
 /// The tracked file IS what the encoders emit, byte for byte.
 ///
 /// This is the provenance claim in machine form. It reads no layout, so it
@@ -182,32 +156,21 @@ fn refresh_the_tracked_raweth_capture() {
 /// covers the payloads, the framing and the container in one comparison.
 #[test]
 fn the_tracked_raweth_capture_is_byte_identical_to_what_wz_emits() {
-    let rebuilt = rebuild();
     let endian = if cfg!(target_endian = "little") {
         "little"
     } else {
         "big"
     };
-    assert_eq!(
-        TRACKED.len(),
-        rebuilt.len(),
-        "{TRACKED_PATH} is {} byte(s) and the encoders emit {} — refresh it with \
-         `cargo test -p wz-capture --lib refresh_the_tracked_raweth_capture -- \
-         --ignored` if a census entry or the framing changed on purpose",
-        TRACKED.len(),
-        rebuilt.len()
+    crate::golden::assert_tracked(
+        TRACKED_PATH,
+        TRACKED,
+        &rebuild(),
+        &std::format!(
+            "This host is {endian}-endian, and pico's header rides the SENDER's byte order: on a \
+             big-endian host a difference is expected and the module doc says why. Otherwise the \
+             file has been hand-edited, or a census entry or the framing changed."
+        ),
     );
-    if let Some(at) = TRACKED.iter().zip(rebuilt.iter()).position(|(a, b)| a != b) {
-        panic!(
-            "{TRACKED_PATH} first differs from what the encoders emit at byte \
-             {at}: tracked {:#04x}, emitted {:#04x}. This host is {endian}-endian, \
-             and pico's header rides the SENDER's byte order — on a big-endian \
-             host this mismatch is expected and the module doc says why. \
-             Otherwise the file has been hand-edited, or a census entry changed \
-             and the fixture was not refreshed.",
-            TRACKED[at], rebuilt[at]
-        );
-    }
 }
 
 /// Both raweth header widths occur in the tracked file.

@@ -112,6 +112,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand, or through bx on a quiet host, as step H0 of docs/c-abi-migration/query-heap.md (3.2) when the router's heap peak is read by site",
     ),
     (
+        "scripts/bless-captures.sh",
+        "writes the tracked captures of captures/, which a lane must not write; the byte-identity check of each capture, a crate test of the lanes, keeps what the encoders emit and its failure names this script",
+        "run by hand by a commit that changes what an encoder of a tracked capture emits",
+    ),
+    (
         "scripts/build-wz-fixture.sh",
         "the recipe of the test fixtures that are builds of this tree's own programs (store `cargo`) (scripts/lib/fixtures.toml), which `fixtures.py ensure` runs when a test enters the fixture; no lane line names it, the test that asks for the fixture does",
         "runs whenever a test that enters one of its fixtures runs in its lane",
