@@ -13704,6 +13704,23 @@
       "carry_forward_bullets": [
         "resubmit item 1897 and the merge-landed items after this lands."
       ]
+    },
+    "Round 5492": {
+      "decision_summary": "Read a lane's pass as a verdict only with its tests, and judge an older pin again before comparing.",
+      "changes_bullets": [
+        "fix(verify): read a lane's pass as a verdict only with its tests.",
+        "fix(ci): hand a layer's test record to the scripts it runs.",
+        "fix(dll-lanes): judge an older-schema pass again before comparing."
+      ],
+      "verification_bullets": [
+        "bash -n run-ci.sh rc0; postsubmit --selftest rc0; dll_lanes --check rc0; lane_digest --check rc0; selftests gate_ledger, dll_lanes 85, test_sets 57, verdict_ledger ok; test_sets --check pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "refill receipts by dll-judge for the pin and main, then (a) records with the pending names."
+      ]
     }
   },
   "inventory_entries": {
