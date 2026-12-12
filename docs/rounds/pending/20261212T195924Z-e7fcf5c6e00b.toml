@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send the group's socket refuses for good ends that group's link, and a put on a lost group link answers the loss; equality compares the new variant. Residue registered: the lost-link sends are not counted on the extension surface.
+'''
+changes = '''
+- docs(debt): Register the uncounted sends of a lost group link.
+- fix(runtime-posix): Log a group's refused send by call and code.
+- refactor(capi-coop): Read a lost link at the cost of the put before it.
+- refactor(runtime-posix): Inline a group send's refusal again.
+- refactor(capi-coop): Keep the lost-link reading off the put's path.
+- test(pico-upstream): Judge the perf pair on Windows as Linux does.
+- fix(capi-coop): Tell a put on a group whose link was lost.
+- fix(runtime-posix): Keep a group send's refusal as the link's failure.
+- fix(gate-diagnostic): Say group-role gates no public path.
+- chore(promises): Census the row's promise word and run its tests.
+- test(ci): Run the listener's heap tests where links promise room.
+- fix(promises): Count a link's promises in its face row's word.
+'''
+verification = '''
+- runtime-posix host-multicast refused-send test 1; coop one_thread group 9+9 (with and without face-send-places), group 93 at bc477682a6; clippy runtime-posix; static gates 16; size_verdict selftest after the merge; size accepted residue pdef +32 api +144 (correctness), nostd -8
+'''
+carry = '''
+- debt-group-lost-link-sends-not-counted
+'''
