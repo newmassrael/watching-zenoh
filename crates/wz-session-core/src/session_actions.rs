@@ -5636,12 +5636,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // The head under the cookie's mutex when it echoes one, then the staged chain
                 // under the chain's: the two scopes stay disjoint.
                 // Read before the cookie's hold: the lease is read under the same lock.
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 let lease_ms = self.own_lease_ms();
                 if echo_inbound_cookie {
                     self.fact_inbound_cookie(|cookie| {
                         encode_open_head_into(
                             buf,
                             &self.params,
+                            #[cfg(all(
+                                feature = "link-settings",
+                                feature = "session-unicast-accept"
+                            ))]
                             lease_ms,
                             initial_sn,
                             is_ack,
@@ -5653,6 +5658,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     encode_open_head_into(
                         buf,
                         &self.params,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                         lease_ms,
                         initial_sn,
                         is_ack,

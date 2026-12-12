@@ -592,14 +592,7 @@ pub fn encode_open_into(
     extensions: ChainRef<'_>,
 ) -> Result<(), CodecError> {
     with_parts(extensions, None, |parts| {
-        let message = open_message(
-            params,
-            params.lease_ms,
-            initial_sn,
-            is_ack,
-            cookie_override,
-            parts,
-        )?;
+        let message = open_message(params, initial_sn, is_ack, cookie_override, parts)?;
         let parts = TransportOpenParts::of(&message);
         TransportOpenWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
     })
@@ -639,13 +632,24 @@ pub fn encode_open_into(
 pub(crate) fn encode_open_head_into(
     buf: &mut crate::tx_buf::EncodeBuf<'_>,
     params: &SessionInitParams,
-    lease_ms: u64,
+    // The lease of the node a taken link answers by its statement, in place of the session's;
+    // a build that answers no node announces the session's and carries no argument for it.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))] lease_ms: u64,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     has_ext: bool,
 ) -> Result<(), CodecError> {
-    let message = open_message(params, lease_ms, initial_sn, is_ack, cookie_override, &[])?;
+    let message = open_message(params, initial_sn, is_ack, cookie_override, &[])?;
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    let message = {
+        let (lease_in_seconds, lease) = crate::lease::lease_to_wire(lease_ms);
+        OpenMessage {
+            lease_in_seconds,
+            lease,
+            ..message
+        }
+    };
     buf.append_byte(open_head_byte(&message, has_ext))?;
     let body = TransportOpenSource::body(&message);
     body.encode(&mut TxSink::new(&mut *buf))
@@ -798,7 +802,6 @@ impl TransportOpenSource for OpenMessage<'_, '_> {
 #[cfg(feature = "codec-open-body")]
 fn open_message<'p, 'e>(
     params: &'p SessionInitParams,
-    lease_ms: u64,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&'p [u8]>,
@@ -809,7 +812,7 @@ fn open_message<'p, 'e>(
     // / `_ack` parity (definitions/transport.c:196-214; the pre-ku
     // manual `lease_in_seconds` knob let wz send `T=0 + VLE 10000`
     // where pico always compacts to `T=1 + VLE 10`).
-    let (lease_in_seconds, wire_lease) = crate::lease::lease_to_wire(lease_ms);
+    let (lease_in_seconds, wire_lease) = crate::lease::lease_to_wire(params.lease_ms);
 
     let cookie_bytes: &[u8] = if !is_ack {
         cookie_override.unwrap_or(&params.cookie)
@@ -1456,6 +1459,7 @@ mod tests {
                     super::encode_open_head_into(
                         &mut split,
                         &params,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                         params.lease_ms,
                         1234,
                         is_ack,
