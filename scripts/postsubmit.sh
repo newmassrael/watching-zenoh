@@ -40,7 +40,10 @@
 # that move that unit. A row goes when the unit passes at a tip that carries a commit saying
 # `Repays: <unit>`, and no other way. At a tip where the API twin's lane (Layer C1tw) passed,
 # the same commit carries the size ledger's job ceilings lowered to its reading
-# (docs/design/twin-reading-per-landing.md). Any other clone judges and writes no row.
+# (docs/design/twin-reading-per-landing.md). The same clone pends the names the tip's layers ran,
+# from the logs its receipts keep (`test_sets.py --pend-kept`), in a landing of their own, so a
+# layer's test record fills from the tier's runs with no one to remember it (`keep_tests`). Any
+# other clone judges and writes no row.
 #
 # ## Where it runs
 #
@@ -344,16 +347,43 @@ keep_rows() {
     bash scripts/land.sh --commit "$(git rev-parse HEAD)"
 }
 
+# keep_tests: the names the tip's layers ran, read from the logs the receipts of runs at the tip
+# keep (`test_sets.py --pend-kept`), pended, committed on the tip and landed, where the queue's
+# test-sets action files them into the records, in the sheriff's clone. A landing of its own: a
+# record the landing refuses (a test gone with no removed row) holds no red row back.
+keep_tests() {
+    local pending="deploy/test-sets/pending" pend_rc=0
+    [[ "$(git config --bool wz.postsubmit-sheriff 2>/dev/null)" == true ]] || return 0
+    python3 -I scripts/lib/test_sets.py --pend-kept "$tip" --pending "$pending" || pend_rc=$?
+    if [[ $pend_rc -ne 0 ]]; then
+        echo "postsubmit: the tests run at ${tip:0:12} disagree with their records or were not kept" \
+            "(exit $pend_rc, above)" >&2
+    fi
+    [[ -n "$(git status --porcelain -- "$pending")" ]] || return "$pend_rc"
+    git add -- "$pending"
+    if ! printf '%s\n' "chore(postsubmit): Pend the tests the tier ran at ${tip:0:12}" "" \
+        "- names and timings the tip's lanes printed, read from the kept logs" \
+        | git commit -q -F - -- "$pending"; then
+        echo "postsubmit: the commit of the pending test records was refused" >&2
+        git reset -q -- "$pending"
+        git clean -fdq -- "$pending"
+        return 1
+    fi
+    bash scripts/land.sh --commit "$(git rev-parse HEAD)"
+}
+
 close_rc=0
 python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: every lane passed at ${tip:0:12}"
     exit 0
     ;;
 3)
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: no lane is red at ${tip:0:12}, and a lane is flaky (above)" >&2
     exit 3
     ;;
@@ -372,6 +402,7 @@ if [[ -s "$work/red" ]]; then
     done
     checkout "$tip"
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
+    keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
 fi
 echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
 exit 1
