@@ -661,6 +661,7 @@ def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
         "assessed_packages": list(data["assessed_package"]),
         "package_features": list(data["package_feature"]),
         "parity": list(data["parity"]),
+        "engine": dict(data.get("engine", {})),
     }
 
 
@@ -682,6 +683,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_assessed_packages(data)
     out += validate_package_features(data)
     out += validate_parity(data)
+    out += validate_engines(data)
     out += validate_caps(data, sources)
     out += upstream_default_findings(data)
     out += validate_platforms(data)
@@ -1562,6 +1564,40 @@ def validate_package_features(data: dict) -> list[str]:
         if "os_needs" in r:
             out += facility_findings(who, r["os_needs"], "os_needs")
     return out
+
+
+def validate_engines(data: dict) -> list[str]:
+    """What is wrong with `[engine]`: an ABI not of two engines (`COOP_ONLY_ABIS`), a rule that is
+    not `by`, `with` and `without`, a `by` that is no capability of the ABI, a `with` or a
+    `without` that is not one of its engines' features (`C_ENGINE_FEATURES`) or the two the same,
+    and a base that names an engine itself, which would put two in one build."""
+    out: list[str] = []
+    engines = set(C_ENGINE_FEATURES.values())
+    caps = {c["id"]: c for c in data["capability"]}
+    for abi, rule in data.get("engine", {}).items():
+        if abi not in COOP_ONLY_ABIS:
+            out.append(f"[engine]: `{abi}` is not an ABI of two engines")
+            continue
+        if not isinstance(rule, dict) or set(rule) != {"by", "with", "without"}:
+            out.append(f"[engine]: `{abi}` states `by`, `with` and `without`, and nothing else")
+            continue
+        if rule["by"] not in caps or abi not in caps[rule["by"]]["abis"]:
+            out.append(f"[engine]: `{abi}` chooses by `{rule['by']}`, which is no capability of it")
+        if rule["with"] not in engines or rule["without"] not in engines or rule["with"] == rule["without"]:
+            out.append(f"[engine]: `{abi}` chooses between {rule['with']!r} and {rule['without']!r}, "
+                       f"which are not its two engines ({', '.join(sorted(engines))})")
+        if engines & set(data["base"].get(abi, [])):
+            out.append(f"[base]: `{abi}` names an engine, which `[engine]` chooses")
+    return out
+
+
+def engine_of(decl: dict, abi: str, have: set[str]) -> list[str]:
+    """The engine feature a build of `abi` with the capabilities `have` runs on, as `[engine]`
+    chooses it; none for an ABI whose base names its one engine."""
+    rule = decl.get("engine", {}).get(abi)
+    if rule is None:
+        return []
+    return [rule["with"] if rule["by"] in have else rule["without"]]
 
 
 def validate_parity(data: dict) -> list[str]:
@@ -3882,7 +3918,7 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
                               f"on: its code is built only beside one of them, so alone it builds "
                               f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
-    return list(decl["base"][abi]) + mine
+    return list(decl["base"][abi]) + engine_of(decl, abi, have) + mine
 
 
 def engine_provided(decl: dict, on: set[str]) -> set[str]:
@@ -8007,7 +8043,8 @@ def check_manifest(decl: dict, abi: str, feats: dict,
     for cid in sorted(others & set(feats)):
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
     default = set(feats.get("default", []))
-    want = set(decl["base"][abi]) | {cid for cid in mine if default_on(caps[cid], abi)}
+    defaults = {cid for cid in mine if default_on(caps[cid], abi)}
+    want = set(decl["base"][abi]) | set(engine_of(decl, abi, defaults)) | defaults
     if abi == "pico":
         want |= set(default_axis_features(decl))
     if default != want:
@@ -9985,9 +10022,39 @@ def cmd_selftest() -> int:
         expect("a feature the pico crate lacks is refused", False)
     except KeyError:
         pass
-    # A build of no capability names its ABI's base alone: the zenoh-c ABI's is its engine.
-    expect("cargo args of nothing name the ABI's base alone",
-           cargo_args(decl, "c", set()) == "--no-default-features --features engine-tokio")
+    # A build of no capability names its ABI's base alone, and for the zenoh-c ABI the engine
+    # `[engine]` chooses: the cooperative one without the router node, the tokio one with it.
+    expect("cargo args of nothing name the ABI's base and the engine without the router node",
+           cargo_args(decl, "c", set()) == "--no-default-features --features os-host")
+    expect("a build with the router node stays on the tokio engine, named first",
+           features_for(decl, "c", {"router-node"})[0] == "engine-tokio"
+           and "os-host" not in features_for(decl, "c", {"router-node"}))
+    expect("a pico build's engine is its base's, and [engine] names none for it",
+           engine_of(decl, "pico", set()) == [] and features_for(decl, "pico", set()) == ["os-host"])
+    expect("a declaration with no [engine] chooses nothing",
+           engine_of({"caps": {}}, "c", {"router-node"}) == [])
+
+    def engine_findings(engine: dict, base_c: list[str] | None = None) -> list[str]:
+        data = {"capability": [{"id": "router-node", "abis": ["core", "c"]},
+                               {"id": "peer", "abis": ["pico"]}],
+                "base": {"c": base_c or [], "pico": ["os-host"]}, "engine": engine}
+        return validate_engines(data)
+
+    rule = {"by": "router-node", "with": "engine-tokio", "without": "os-host"}
+    expect("the shipped [engine] rule validates", engine_findings({"c": rule}) == [])
+    expect("an ABI of one engine is refused in [engine]",
+           any("not an ABI of two engines" in f for f in engine_findings({"pico": rule})))
+    expect("a rule with a key of its own is refused",
+           any("and nothing else" in f for f in engine_findings({"c": {**rule, "else": "x"}})))
+    expect("a rule that chooses by what is no capability of the ABI is refused",
+           any("no capability of it" in f for f in engine_findings({"c": {**rule, "by": "peer"}})))
+    expect("a rule whose two engines are one is refused",
+           any("not its two engines" in f
+               for f in engine_findings({"c": {**rule, "without": "engine-tokio"}})))
+    expect("a rule that names what is not an engine is refused",
+           any("not its two engines" in f for f in engine_findings({"c": {**rule, "with": "peer"}})))
+    expect("a base that names an engine beside [engine] is refused",
+           any("names an engine" in f for f in engine_findings({"c": rule}, ["engine-tokio"])))
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
     # A global axis's chosen option names its features beside the list: the moment a session's
@@ -10748,7 +10815,7 @@ def cmd_selftest() -> int:
            derived("pico", {"link-tcp", "peer"}) >= graded_features("pico-peer"))
     expect("peer is the graded capic-peer",
            derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
-           and graded_features("capic-peer") == {"engine-tokio", "peer"})
+           and graded_features("capic-peer") == {"os-host", "peer"})
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
@@ -13414,9 +13481,10 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp)
             comparison = PROFILES / "host-client-tcp-query.conf"
-            expect("the host comparison preset resolves to the build it was measured with",
+            expect("the host comparison preset, a client, resolves to its build on the "
+                   "cooperative engine",
                    cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features engine-tokio,query")
+                   == "--no-default-features --features os-host,query")
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",

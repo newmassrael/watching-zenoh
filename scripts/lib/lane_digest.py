@@ -5765,7 +5765,8 @@ def _units(ctx: Ctx, lane: str) -> list[formal_units.Unit]:
     except GitError as err:
         raise DigestError(f"lane {lane} at {commit[:12]}: its units: {err}") from err
     try:
-        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE)
+        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE,
+                                     formal_units.LAY)
     except formal_units.Refused as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: its units: {err}") from err
 
@@ -7679,7 +7680,7 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
     script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
     id, and every part of it at the judged tree differs from it. `only` names the lanes asked
     for: the units of any other lane are neither analysed nor returned."""
-    ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged)
+    ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged, only=only)
     if only is not None:
         units = [u for u in units if _split_id(u["name"])[0] in only]
     analyse_all(ctx, [_split_id(u["name"]) for u in units])
@@ -7699,8 +7700,10 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
 
 
 def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
-             judged: bool = True) -> tuple[Ctx, list[dict]]:
-    """The context of rev and the planner's units there, which `lanes` analyses (see it)."""
+             judged: bool = True, only: set[str] | None = None) -> tuple[Ctx, list[dict]]:
+    """The context of rev and the planner's units there, which `lanes` analyses (see it). A lane
+    parted by a product that `only` does not name is not planned: its product is made only by
+    building the judge it lists with, which no other lane's units need."""
     ctx = context(root, rev, decls_from=decls_from)
     tables = tables if tables is not None else {}
     parted = tables.get("parted")
@@ -7714,6 +7717,10 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
     # under a key the product's units would not have.
     unjudged: set[str] = set()
+    if only is not None:
+        unjudged = {lane for lane in listing if lane in runci_plan.PRODUCT_PARTED and lane not in only}
+        if unjudged:
+            listing = parted = {k: v for k, v in listing.items() if k not in unjudged}
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
             listed[lane] = formal_units.parts_of(_units(ctx, lane))
@@ -9954,8 +9961,10 @@ def selftest() -> int:
         laid_at.append(commit)
         tree = GitTree(at, commit)
         product = formal_units.product({"docs/formal/models.json": [
-            {"schema": formal_units.PLAN_SCHEMA, "unit": unit, "kind": "run", "weight": 1, "key": "k",
-             "inputs": [{"path": p, "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
+            {"unit": unit, "kind": "run", "weight": 1, "key": "0" * 64, "scheme": formal_units.UNIT_KEY_SCHEME,
+             "generator": "unavailable",
+             "inputs": [{"path": f"docs/formal/{p}",
+                         "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
                         for p in inputs]} for unit, inputs in planned.items()]})
         (into / formal_units.PRODUCT_DIR).mkdir(parents=True)
         (into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE).write_text(json.dumps(product), encoding="utf-8")
@@ -10043,6 +10052,17 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect("a product that cannot be made refuses the tree a verdict is asked of", refused)
+            # Red if the units of another lane make the product, which only the judge's build makes.
+            others = set(context(fx7.root, later).decls) - {"FM"}
+            asked7 = len(laid_at)
+            try:
+                other7 = lanes(fx7.root, later, tables=fm_tables, only=others)
+                untouched = True
+            except DigestError:
+                other7, untouched = [], False
+            expect("the units of other lanes neither make nor need the product",
+                   untouched and bool(others) and bool(other7) and len(laid_at) == asked7
+                   and all(u["lane"] != "FM" for u in other7), (sorted(others), len(other7)))
             base7 = [u["id"] for u in lanes(fx7.root, later, tables=fm_tables, only={"FM"}, judged=False)]
             expect("and has no unit at a tree only compared", base7 == [], base7)
     finally:

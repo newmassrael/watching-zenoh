@@ -116,7 +116,7 @@
 //! refuses: an oversize datagram past the link MTU, or a write onto a closed
 //! writer channel. Before R2371 the driver's send returned `()`, so those drops
 //! were invisible to the transport, which is precisely the blocker this atom's
-//! residual named. [`LinkSendOutcome`](crate::link::LinkSendOutcome) is that
+//! residual named. `LinkSendOutcome` is that
 //! driver-level hook, and `n_dropped` is charged from it.
 //!
 //! The counter therefore holds upstream's QUANTITY (transport messages the
@@ -338,7 +338,7 @@ pub enum StatDrop {
     /// it there too: a message whose link lane had no room. ⚠ It is ALSO
     /// charged on a write the link driver refuses — an oversize datagram past
     /// the link MTU, or a write onto a closed writer channel, both reported
-    /// through [`LinkSendOutcome`](crate::link::LinkSendOutcome) — a reason
+    /// through `LinkSendOutcome` — a reason
     /// upstream does not have. The module docs carry the full note. On the
     /// receive side it is charged for a datagram a link let go of before the
     /// session read it, having no heap room to copy it into.

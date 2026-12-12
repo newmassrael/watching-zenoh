@@ -233,10 +233,17 @@ core = ["rx-busy-poll", "open-plan"]
 # pico ABI has no other engine.
 pico = ["os-host"]
 
-# `engine-tokio`: the engine a zenoh-c build runs its sessions on (docs/design/tokio-engine-exit.md,
-# T3). Not a capability, as pico's `os-host` is not: every capability of this ABI turns it on until
-# its doors run on the cooperative engine too, and a build that selects none names it here.
-c = ["engine-tokio"]
+# The zenoh-c ABI has two engines and no base of its own: which one a build runs its sessions on
+# is `[engine]`'s to say.
+c = []
+
+# The engine a build of an ABI of two engines runs its sessions on, chosen by one capability
+# (docs/design/tokio-engine-exit.md, T6): `with` where the build carries `by`, `without` where it
+# does not. Neither is a capability, as pico's `os-host` is not. zenoh-c's router is the tokio
+# node's until the router's swap (T5), so a build that carries `router-node` stays on
+# `engine-tokio`, and a client's or a peer's runs on the cooperative engine (`os-host`).
+[engine]
+c = { by = "router-node", with = "engine-tokio", without = "os-host" }
 
 # The operating-system facilities every HOST build asks for whatever its capabilities
 # (docs/target-build-contract.md T9): the runtime keeps threads, dials TCP, and draws entropy for
@@ -2120,7 +2127,7 @@ id = "layout-doors"
 kconfig = "WZ_CAP_LAYOUT_DOORS"
 # Off by default: zenoh-c has no layout report, its program reads a type's size from
 # zenoh_opaque.h at compile time, and the table and its walk cost the client library about 1.5 KB
-# of code (nm, capic-client-coop). The gates that hold this library's types to upstream's read the
+# of code (nm, capic-client). The gates that hold this library's types to upstream's read the
 # report out of a build that turns it on (Layer C1ch's and C1cc's plane, the opaque arms).
 default = "off"
 os_needs = []
@@ -2134,7 +2141,7 @@ id = "config-surface"
 kconfig = "WZ_CAP_CONFIG_SURFACE"
 # Off by default: zenoh-c has no such doors, its program hands its document to z_open, and the
 # doors' copy of the key list and their walks cost the client library about 4 KB of code (nm,
-# capic-client-coop). The tools that classify a config document or compare two builds' surfaces
+# capic-client). The tools that classify a config document or compare two builds' surfaces
 # read a build that turns it on (Layer C1ch's and C1cc's plane).
 default = "off"
 os_needs = []

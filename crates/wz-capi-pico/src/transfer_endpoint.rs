@@ -53,6 +53,10 @@ use crate::zid::z_id_t;
     feature = "link-peer",
     feature = "connectivity"
 ))]
+// The path is named because `wz-capi-pico-ext` takes this file in by `#[path]`, which makes its
+// own modules resolve beside it rather than under `transfer_endpoint/`: rustfmt follows every
+// module whatever its `cfg`, so without the name it looks for a file that is not there.
+#[path = "transfer_endpoint/binding.rs"]
 mod binding;
 
 /// What a message of a transfer is (`zext_transfer_put_t`'s kind).

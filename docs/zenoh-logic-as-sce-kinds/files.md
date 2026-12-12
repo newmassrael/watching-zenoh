@@ -227,6 +227,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/kept.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/egress.rs` | S7 | |
@@ -895,6 +896,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
+| `crates/wz-runtime-coop/src/faces/ports.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces/wait.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/held_gates.rs` | S5 | |
@@ -1367,6 +1369,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
 | `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
+| `crates/wz-session-core/src/outbound_key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/parse_error.rs` | S3 | |
 | `crates/wz-session-core/src/passive.rs` | S3 | |
 | `crates/wz-session-core/src/passive/sn_holes.rs` | S3 | |

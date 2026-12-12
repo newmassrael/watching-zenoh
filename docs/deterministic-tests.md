@@ -295,6 +295,18 @@ answers for its link kind what that kind's link answers.
 `tests::sim::a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld` and
 `a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound` hold the seam.
 
+**Faults of the network.** Each fault a test injects is an event a host's network makes, named by
+the call that injects it; a fault with no call of its own names the call that stands for it.
+
+| Fault | Injected by | What the engine meets | Held by |
+|---|---|---|---|
+| A connection dropped | `Sim::end_stream_at` | each end reads what was written to it, then the end, and takes no write | `tests::multilink_join::a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_last` |
+| A connection reset by its peer, its writes refused | `Sim::end_stream_at`, no call of its own | a stream link whose write fails writes nothing more and leaves its end to its receive (`stream_link`'s `fail`), so a reset and a drop end the link alike; a face whose own link it was goes on over a link that joined it | `tests::multilink_join::a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_last` |
+| A peer that reads nothing | `Sim::withhold_room`, `Sim::give_room` | no room on the streams to it | `tests::sim::a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound` |
+| A datagram socket whose sends fail | `Sim::lose_writes_to` | each write dropped as one whose writer is gone | the tests that call it |
+| Datagrams overtaken or lost | `Sim::disorder` | the queue at an end reordered, one datagram in sixteen lost | the tests that call it |
+| One path slower than the others | `Sim::hold_input_at` | what the peer sends to one stream end is held in flight, so what it sends over its other links is read first | `tests::multilink_join::a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face` |
+
 **The stream seam, its datagram half built.** `tests::listen` and `tests::one_face` were planned on a stream
 listener, a second engine and a raw end beside the simulated datagram ends. Their subjects, read in the code, are the
 stream link's and the listener's own behaviour: the puts of one stream batch handed where they lie

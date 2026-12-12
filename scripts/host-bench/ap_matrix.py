@@ -105,6 +105,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -1367,8 +1368,8 @@ def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
     linked against wz-capi-c built with the package and features of the arm's size case
     (ENGINE_ROUTER_CASES) and the default's capabilities a router's speed rests on
     (ENGINE_ROUTER_CAPABILITIES), in the profile it ships in, and the layout arm of those headers, as
-    scripts/pico-compare.sh builds its engine pair (`parity_build_c_engines`), so the one thing the
-    two differ in is the engine."""
+    `scripts/pico-compare.sh parity c` builds a zenoh-c family's library, so the one thing the two
+    differ in is the engine."""
     import capability_cost_gate as ccg
     import zenoh_c_archive_arm
     from artifact_root import artifact
@@ -2131,7 +2132,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     return cmd_gate(reading, pathlib.Path(args.table))
 
 
-def cmd_build(run: pathlib.Path, engines: bool, make=build) -> int:
+#: What makes a run's programs into run/bin (`build`, or a selftest's): the run's directory and whether its
+#: routers are the engine form's, to the programs by name and what the build recorded.
+Make = Callable[[pathlib.Path, bool], tuple[dict[str, pathlib.Path], dict]]
+
+
+def cmd_build(run: pathlib.Path, engines: bool, make: Make) -> int:
     """The programs of a run built into run/bin and judged by nothing, for a run that reads a cell with a
     tool of its own around it (a profile, a trace) through `run --bin-dir run/bin`: `run` reads at least
     D10's repetitions and judges them, which such a run neither needs nor wants. What the build recorded
@@ -2148,6 +2154,16 @@ def cmd_build(run: pathlib.Path, engines: bool, make=build) -> int:
     (run / "build.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"ap-matrix: the programs are in {run / 'bin'}", flush=True)
     return 0
+
+
+def build_door(words: list[str], make: Make) -> int:
+    """`build --run DIR [--router-engines]`: its words read and the run's programs made by `make`
+    (`cmd_build`)."""
+    parser = argparse.ArgumentParser(prog="ap_matrix.py build")
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--router-engines", action="store_true")
+    args = parser.parse_args(words)
+    return cmd_build(pathlib.Path(args.run), args.router_engines, make)
 
 
 def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
@@ -2823,7 +2839,10 @@ def cmd_selftest() -> int:
         expect("a refused build exits 2 and records nothing",
                cmd_build(failed, False, refused) == 2 and not (failed / "build.json").exists())
         expect("the build subcommand refuses a used directory before it builds anything",
-               main(["ap_matrix.py", "build", "--run", str(built)]) == 2)
+               build_door(["--run", str(built)], made) == 2 and len(asked) == 1)
+        fresh = pathlib.Path(scratch) / "fresh"
+        expect("the build subcommand passes its directory and the engine form on",
+               build_door(["--run", str(fresh), "--router-engines"], made) == 0 and asked[-1] == (fresh, True))
     compiler = shutil.which("cc")
     if compiler is None:
         expect("router_node's own selftest needs a C compiler (cc), and none is on PATH", False)
@@ -2858,11 +2877,7 @@ def main(argv: list[str]) -> int:
     if len(argv) in (2, 3) and argv[1] == "cells":
         return cmd_cells(argv[2] if len(argv) == 3 else "all")
     if len(argv) >= 2 and argv[1] == "build":
-        parser = argparse.ArgumentParser(prog="ap_matrix.py build")
-        parser.add_argument("--run", required=True)
-        parser.add_argument("--router-engines", action="store_true")
-        args = parser.parse_args(argv[2:])
-        return cmd_build(pathlib.Path(args.run), args.router_engines)
+        return build_door(argv[2:], build)
     if len(argv) < 2 or argv[1] not in ("run", "plan"):
         print(__doc__, file=sys.stderr)
         return 64

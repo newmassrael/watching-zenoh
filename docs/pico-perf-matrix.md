@@ -840,9 +840,12 @@ peer role's own net); `pico-linux` measures each landing beside main before it i
 before, from the check set `perf-pair`), the step read as W over B, in a measured lane's run (section 3) whose
 undecided cells have no rows.
 `mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
-matrix by its gate's, and `router-engines`, `c-engines` and `rust-engines` the cells of the engine swaps
-(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's;
-`rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run.
+matrix by its gate's, and `router-engines` and `rust-engines` the cells of the engine swaps
+(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's
+(the zenoh-c client and peer swap's were read by the engine pair `parity c-engines` until the swap moved them);
+`rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run; `c` the parity run of the
+zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that ships in zenoh-c's place
+as its cost over upstream zenoh-c, the fan-in cells of the engine pair among them.
 The Windows widths are boards too, named with what bx cannot yet do for them (their `gap`), and are not read
 until it can.
 

@@ -127,7 +127,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
 /// for an id it does not name) and its schema where the encoding holds it (null for none). A null
 /// encoding reads as the default it is taken for, `zenoh/bytes` with no schema, as
 /// `z_encoding_to_string` renders it. `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written.
+/// `struct_size` short of its base, nothing written.
 ///
 /// # Safety
 /// `encoding` is null or a live loaned encoding; `out` is null or a struct of `struct_size`

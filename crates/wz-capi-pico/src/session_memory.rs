@@ -782,6 +782,25 @@ mod tests {
         u16::try_from(limits.pico_unicast_batch_bytes()).expect("a batch is a u16")
     }
 
+    /// A batch a session states below the widest a link can read: zenoh-pico's own default
+    /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`).
+    const STATED_BATCH: usize = 2048;
+
+    /// The build's limits, lowered to [`STATED_BATCH`] where the build's own batch is the widest
+    /// a link can read (a host profile states zenoh-pico's host value, 65535): a link that reads
+    /// its advertised batch and one that reads the widest are told apart only where the two
+    /// differ, and a document lowers a build's batch the same way.
+    fn limits_below_the_widest() -> SessionLimits {
+        let mut limits = SessionLimits::defaults();
+        if limits.pico_unicast_batch_bytes() >= wz_session_core::session_init_params::RX_BUFFER_SIZE
+        {
+            limits
+                .select_pico_unicast_batch_bytes(STATED_BATCH)
+                .expect("a build's batch is one a session may lower");
+        }
+        limits
+    }
+
     /// The link rows count what the engine holds: on the tokio engine every priority's queue, a
     /// buffer of the stated read storage and two reassemblies for each link; on the cooperative
     /// engine what its arena's plan lends, a receive buffer and a slot of the advertised batch,
@@ -790,7 +809,7 @@ mod tests {
     /// build whose links share pools.
     #[test]
     fn the_link_rows_count_what_the_engine_holds() {
-        let limits = SessionLimits::defaults();
+        let limits = limits_below_the_widest();
         let queue = TxQueueConf::pico_of_snapshot(
             &wz_session_core::policy::SessionPolicy::defaults(),
             &limits,

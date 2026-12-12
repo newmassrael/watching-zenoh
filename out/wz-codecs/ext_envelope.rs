@@ -858,19 +858,9 @@ impl<'a> ExtEnvelopeView<'a> {
         #[allow(clippy::needless_late_init)]
         let extensions: Bounded<::sce_forge_runtime::codec::NonEmptyListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>;
         {
-            struct Noted<'n, 'v> {
-                first: &'n mut Option<super::ext_entry::ExtEntryView<'v>>,
-            }
-            impl<'n, 'v> ::sce_forge_runtime::codec::Judge<super::ext_entry::ExtEntryView<'v>> for Noted<'n, 'v> {
-                fn judge(&mut self, _e: &super::ext_entry::ExtEntryView<'v>) {
-                    if self.first.is_none() {
-                    *self.first = Some(_e.clone());
-                }
-                }
-            }
             let _rest = cursor.rest();
             let mut _first = None;
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { first: &mut _first }));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepFirst::<super::ext_entry::ExtEntryView<'_>>::new(&mut _first)));
             extensions = cursor.settle(::sce_forge_runtime::codec::NonEmptyListView::scanned(ListView::new(_rest, _count, []), _first, _first_end).ok_or(CodecError::NeedMoreBytes).and_then(|_l| Bounded::new(_l).ok_or(CodecError::TooManyElements)));
         }
         Self {

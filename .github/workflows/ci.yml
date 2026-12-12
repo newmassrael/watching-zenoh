@@ -4298,8 +4298,16 @@ jobs:
         # job provides QEMU, the ARM toolchain and (above) zenohd, so a missing one
         # is a regression, not a SKIP. The pin gate first: a restored oracle is
         # graded before anything is concluded from it.
+        #
+        # WZ_ZENOHD_BIN names the router unpacked above, so the lane reads it
+        # rather than asking for the zenohd fixture: the fixture's recipe makes
+        # the router in this machine's oracle store, which holds nothing here,
+        # and would build it from source with the channel the pinned release
+        # declares, which only the interop job installs. The pin gate grades
+        # the named router before the lane runs.
         env:
           WZ_QA_REQUIRE: "1"
+          WZ_ZENOHD_BIN: ${{ github.workspace }}/target/zenohd/zenohd
         run: |
           bash scripts/wz-verify.sh oracle_pin_gate --check
           bash scripts/run-ci.sh --layer Qa
@@ -4810,10 +4818,12 @@ jobs:
         # Both flags: WZ_QZ_REQUIRE for the Zephyr toolchain and QEMU, WZ_QA_REQUIRE
         # for zenohd and its REST plugin. This job provisions all of them, so a
         # missing one is a regression, not a SKIP. The pin gate first: a restored
-        # oracle is graded before anything is concluded from it.
+        # oracle is graded before anything is concluded from it. WZ_ZENOHD_BIN
+        # names the unpacked router, for the reason the Layer Qa step gives.
         env:
           WZ_QZ_REQUIRE: "1"
           WZ_QA_REQUIRE: "1"
+          WZ_ZENOHD_BIN: ${{ github.workspace }}/target/zenohd/zenohd
         run: |
           bash scripts/wz-verify.sh oracle_pin_gate --check
           # shellcheck source=/dev/null  # provisioned by the venv step above
@@ -4825,10 +4835,12 @@ jobs:
         # The matrix's arm-W images (deploy/zephyr-mcu-speed over deploy/zephyr-capi-pico/rust) in
         # both threading arms, built by scripts/mcu-speed.sh --images-only, and the single-threaded
         # one booted under QEMU against the zenohd this job unpacked: a client session and a
-        # subscriber. Both flags, for the reason Layer Qza arms them.
+        # subscriber. Both flags and the named router, for the reasons Layer Qza
+        # sets them.
         env:
           WZ_QZ_REQUIRE: "1"
           WZ_QA_REQUIRE: "1"
+          WZ_ZENOHD_BIN: ${{ github.workspace }}/target/zenohd/zenohd
         run: |
           # shellcheck source=/dev/null  # provisioned by the venv step above
           . ~/zephyrproject/.venv/bin/activate

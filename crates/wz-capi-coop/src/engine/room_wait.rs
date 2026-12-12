@@ -212,7 +212,14 @@ impl GroupsSent {
 
     /// What the put answers its caller where its groups are all it reaches: a drop told on one
     /// group (`FanoutError::HeldConduit`) is answered as sent where another group took the put,
-    /// as a put on faces is (`SendWait::answer`).
+    /// as a put on faces is (`SendWait::answer`). A build whose send lock sends the groups beside
+    /// the links reads them through the put's wait (`SendWait::beside`) and calls this only from
+    /// an admission's retry (`Session::retry_on_links`).
+    #[cfg(any(
+        not(wz_send_lock),
+        not(feature = "multicast-beside-unicast"),
+        all(feature = "admission-retry", feature = "listen")
+    ))]
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
         match self.outcome {
             Err(FanoutError::HeldConduit) if self.took => Ok(0),
@@ -867,7 +874,12 @@ mod tests {
     /// drop.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-beside-unicast", wz_send_lock)
+        any(feature = "multicast-beside-unicast", wz_send_lock),
+        any(
+            not(wz_send_lock),
+            not(feature = "multicast-beside-unicast"),
+            all(feature = "admission-retry", feature = "listen")
+        )
     ))]
     #[test]
     fn a_drop_told_on_a_group_is_answered_sent_once_another_group_took_the_put() {

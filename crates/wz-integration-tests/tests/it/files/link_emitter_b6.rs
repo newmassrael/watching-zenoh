@@ -18,8 +18,9 @@
 //      header).
 //   2. The emit contains the load-bearing tokens from the B6
 //      contract:
-//        - the `#include "sce/forge/link.h"` pull-in of the
-//          forge-runtime C contract
+//        - the `#include "sce/c/forge/link.h"` pull-in of the
+//          forge-runtime C contract, at the path the pinned SCE
+//          names its C runtime headers by
 //        - the `<name>_link_t` typedef composing a `sce_forge_link_t`
 //          driver handle
 //        - the LINK_CLASS / FRAMER_REF / BACKPRESSURE macros
@@ -136,7 +137,7 @@ fn r63_sce_b6_link_emitter_emits_expected_c11_shape() {
 
     let must_contain = [
         // pulls in the forge-runtime C contract
-        r#"#include "sce/forge/link.h""#,
+        r#"#include "sce/c/forge/link.h""#,
         // per-deploy wrapper composes the driver handle
         "lwip_udp_scout_link_t",
         "sce_forge_link_t driver;",
@@ -166,7 +167,7 @@ fn r311ah_sce_b6_link_emitter_emits_expected_session_c11_shape() {
     let emit = emit_link_c11("lwip_udp_session");
 
     let must_contain = [
-        r#"#include "sce/forge/link.h""#,
+        r#"#include "sce/c/forge/link.h""#,
         "lwip_udp_session_link_t",
         "sce_forge_link_t driver;",
         r#"#define LWIP_UDP_SESSION_LINK_CLASS "udp""#,

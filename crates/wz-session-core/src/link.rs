@@ -1571,7 +1571,7 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::tx_lend`] of a frame whose room its sender holds a promise of
-    /// ([`Self::try_reserve_rooms_for`]), asked under that promise: a link whose promises hold
+    /// (`Self::try_reserve_rooms_for`), asked under that promise: a link whose promises hold
     /// room back from its other lends lends it here, and answers [`Self::tx_lend`], which every
     /// other frame of the session is lent by, its KeepAlive among them, past the room promised.
     ///
@@ -2064,7 +2064,7 @@ impl<'a> LinkEnds<'a> {
         write_locator(self.kind, self.dst, out);
     }
 
-    /// Whether what reads the link holds both ends' locators whole ([`crate::face`]): each named
+    /// Whether what reads the link holds both ends' locators whole (`crate::face`): each named
     /// end's is at most [`crate::caps::MAX_LOCATOR_LEN`] bytes, and an IP end's always fits
     /// ([`LONGEST_IP_LOCATOR_LEN`]). What an engine asks of a link before a session stands on it,
     /// refusing the link otherwise, so that no reader is told an end that is not the link's.
@@ -2488,7 +2488,12 @@ pub struct LocalHeld;
 ///   (`TransportMetrics`), which a send counts into where it hands a frame to its link, the read
 ///   where it reads one, and the session's calls read;
 /// - with `transport-stats`, a group's partitions of the stats registry (`GroupPartitions`),
-///   which the group's senders and its receive count into and the registry's read copies.
+///   which the group's senders and its receive count into and the registry's read copies;
+/// - with `session-reconnect`, the declarations kept for a reopen (`DeclarationCache`), which a
+///   declaration records and a retraction prunes from the thread that sends it, the keep-alives'
+///   turn reads for the retractions owed, and the session's calls read; and the interests
+///   awaiting their finals (`DeclarationSync`), noted by the thread that sends one and answered
+///   by the read.
 ///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
@@ -2532,6 +2537,12 @@ mod own_locked {
 
     #[cfg(feature = "session-extshm")]
     impl Listed for crate::extshm::ShmAuthDispatch {}
+
+    #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+    impl Listed for crate::reconnect::DeclarationCache {}
+
+    #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+    impl Listed for crate::declaration_sync::DeclarationSync {}
 }
 
 #[cfg(all(
@@ -2563,6 +2574,12 @@ impl OwnLocked for crate::transport_tx::ShmTxSlot {}
 
 #[cfg(feature = "session-extshm")]
 impl OwnLocked for crate::extshm::ShmAuthDispatch {}
+
+#[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+impl OwnLocked for crate::reconnect::DeclarationCache {}
+
+#[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+impl OwnLocked for crate::declaration_sync::DeclarationSync {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
@@ -2796,7 +2813,7 @@ pub trait SessionRuntime: Runtime + Sized {
     /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
     /// the message's deadline does. A profile whose links answer at once, the wait being made by
     /// the session's owner with nothing of the session held, says `false`: its links are asked
-    /// with no wait ([`RoomWait::for_links`]), a send that names no
+    /// with no wait (`RoomWait::for_links`), a send that names no
     /// way of its own is then asked once, as `RoomAsk::Tries` asks (`crate::session_actions`,
     /// a heap profile's alone, so named and not linked), and a message that finds no room is
     /// handed back to its caller unsent, for the owner to keep or to wait for. A congestion is
@@ -3730,6 +3747,23 @@ mod tests {
         }
         assert!(
             own_locked::<crate::stats_registry::TransportMetrics>().ends_with("TransportMetrics")
+        );
+    }
+
+    /// The declarations a session keeps for a reopen and the interests awaiting their finals keep
+    /// a lock of their own (`OwnLocked`): a declaration records them from the thread that sends
+    /// it under that send's locks, the keep-alives' turn takes the retractions owed and the read
+    /// notes a final under theirs, with no lock in common where several threads drive the faces.
+    /// Turned red, at build, by either taken off the list.
+    #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+    #[test]
+    fn the_declarations_kept_for_a_reopen_keep_a_lock_of_their_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(own_locked::<crate::reconnect::DeclarationCache>().ends_with("DeclarationCache"));
+        assert!(
+            own_locked::<crate::declaration_sync::DeclarationSync>().ends_with("DeclarationSync")
         );
     }
 

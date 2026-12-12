@@ -93,7 +93,8 @@ pub struct EngineCarries {
     /// The gossip of a peer's or a router's links. Without it the session holds no gossip policy.
     pub gossip: bool,
     /// A node that forwards between its faces ([`NodeRole`]), which is what carries out a south
-    /// kept apart (`gateway/south`, [`OpenPlan::carries_south`]).
+    /// kept apart (`gateway/south`, [`OpenPlan::carries_south`]) and what `mode: "router"` asks
+    /// for ([`refuse_unrouted_router`]).
     pub router_node: bool,
     /// The node clock that stamps a session's samples. Without it a document that enables
     /// timestamping for the role is [`OpenRefusal::TimestampingNotInBuild`].
@@ -250,6 +251,19 @@ pub fn dial_role<E: EngineBuild>(mode: Option<&str>) -> WhatAmI {
         Some("peer") => WhatAmI::Peer,
         _ if E::CARRIES.peer => WhatAmI::Peer,
         _ => WhatAmI::Client,
+    }
+}
+
+/// Refuse `role` [`WhatAmI::Router`] to a surface that opens every router as a node
+/// ([`OpenPlan::node_role`]) when its build carries none (`carries_node`, the
+/// [`EngineCarries::router_node`] of that build), by the key that asks for it: the session it
+/// would open announces the role and forwards nothing between its faces, which is not what
+/// `mode: "router"` asks for. Every other role, and a router of a build with a node, passes.
+pub fn refuse_unrouted_router(role: WhatAmI, carries_node: bool) -> Result<(), OpenRefusal> {
+    if matches!(role, WhatAmI::Router) && !carries_node {
+        Err(OpenRefusal::RoleNotInBuild)
+    } else {
+        Ok(())
     }
 }
 
@@ -585,12 +599,19 @@ pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] = &["plugins_loading/sea
 /// `plugins` section the reader honours, whose plugins the session hosts or does not), and
 /// `None` for any other key.
 ///
+/// A key whose reader this build was made without ([`config_key_in_build`]) is `None` whatever
+/// the session reaches: the build refuses the key by its name before any session could act on it,
+/// so the more specific fact answers, and the doors say it is out of the build.
+///
 /// A shared-memory key the session does not act on is [`KeyState::Inert`] in a build without
 /// shared memory, as upstream's built so ignores it, and [`KeyState::Unmapped`] in one with it,
 /// where upstream acts on it. `messages` is acted on only by a session that copies every kind of
 /// message it can name: one that copies some kinds and not others would leave a kind the
 /// document names uncopied.
 pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyState> {
+    if !config_key_in_build(path) {
+        return None;
+    }
     let acted_on = match path {
         // A plugin the session does not host is upstream's to load, so stating one asks for
         // something that will not happen here. A key of the section the reader does not honour
@@ -798,7 +819,8 @@ pub enum OpenRefusal {
     /// Multicast scouting is configured with a group this host cannot scout on.
     Scouting,
     /// The document asks for a listener or a role other than the client's, of an engine that does
-    /// not carry the peer role ([`EngineCarries::peer`]).
+    /// not carry the peer role ([`EngineCarries::peer`]), or for the router's, of a surface whose
+    /// build carries no node ([`EngineCarries::router_node`], [`refuse_unrouted_router`]).
     RoleNotInBuild,
     /// The document enables a clock for this role, for an engine without one
     /// ([`EngineCarries::timestamping`]).
@@ -2683,6 +2705,31 @@ mod tests {
         assert!(!bare.describe().contains("scouting"), "{}", bare.describe());
     }
 
+    /// A router asked of a build that carries no node is refused by the role's key, and a build
+    /// with one, or any other role, passes. Turned red by a router that opens without a node.
+    #[test]
+    fn a_router_is_refused_by_a_build_that_carries_no_node() {
+        assert_eq!(
+            refuse_unrouted_router(WhatAmI::Router, false),
+            Err(OpenRefusal::RoleNotInBuild)
+        );
+        assert!(OpenRefusal::RoleNotInBuild
+            .key()
+            .split(", ")
+            .any(|key| key == "mode"));
+        // CONTROL: a build with a node opens the router, and no build is refused another role.
+        assert_eq!(refuse_unrouted_router(WhatAmI::Router, true), Ok(()));
+        for role in [WhatAmI::Peer, WhatAmI::Client] {
+            for carries_node in [false, true] {
+                assert_eq!(
+                    refuse_unrouted_router(role, carries_node),
+                    Ok(()),
+                    "{role:?}"
+                );
+            }
+        }
+    }
+
     /// An engine without the peer role dials as a client when the document names no mode, and
     /// refuses a listener and every other role by their keys; one with it dials as a peer.
     #[test]
@@ -3197,7 +3244,12 @@ mod tests {
             plugin_host: true,
             ..SessionReach::default()
         };
-        for key in ["plugins_loading/enabled", "plugins_loading/search_dirs"] {
+        // `plugins_loading/enabled` is the loader capability's key, which a build without the
+        // loader answers before any session (`a_capability_the_build_lacks_comes_before_the_session`).
+        for key in ["plugins_loading/enabled", "plugins_loading/search_dirs"]
+            .into_iter()
+            .filter(|key| config_key_in_build(key))
+        {
             for (state, reach) in [(KeyState::Mapped, loading), (KeyState::Unmapped, hosting)] {
                 assert_eq!(key_state::<Nothing>(key, reach), Some(state), "{key}");
                 assert_eq!(key_state::<Everything>(key, reach), Some(state), "{key}");
@@ -3208,6 +3260,60 @@ mod tests {
                 "{key}: a session that hosts plugins and loads no library does not look one up"
             );
         }
+    }
+
+    /// A key whose reader the build was made without is out of the build before any session
+    /// decides it: whatever the session reaches, the doors answer it `NotInBuild`, and a plan
+    /// leaves it unmapped. The loader's `plugins_loading/enabled` is the one capability key a
+    /// session decides; in a build with the loader the session's answer stands (the CONTROL, with
+    /// `plugins_loading/search_dirs`, which no capability holds). Turned red by
+    /// `session_key_state` answering before `config_key_in_build`.
+    #[test]
+    fn a_capability_the_build_lacks_comes_before_the_session() {
+        use ConfigKeyDisposition as D;
+        let loading = SessionReach {
+            plugin_host: true,
+            plugin_loader: true,
+            ..SessionReach::default()
+        };
+        let hosting = SessionReach {
+            plugin_host: true,
+            ..SessionReach::default()
+        };
+        let key = "plugins_loading/enabled";
+        let built = cfg!(feature = "plugin-dynamic-loading");
+        assert_eq!(config_key_in_build(key), built);
+        for reach in [loading, hosting, SessionReach::default()] {
+            if built {
+                assert!(
+                    session_key_state::<Everything>(key, reach).is_some(),
+                    "CONTROL"
+                );
+            } else {
+                assert_eq!(session_key_state::<Everything>(key, reach), None);
+                assert_eq!(
+                    key_state::<Everything>(key, reach),
+                    Some(KeyState::Unmapped)
+                );
+                assert_eq!(
+                    config_key_disposition_of::<Everything>(key, reach),
+                    D::NotInBuild
+                );
+                assert!(!honoured_config_keys_of::<Everything>(reach).any(|k| k == key));
+            }
+        }
+        let dirs = "plugins_loading/search_dirs";
+        assert!(config_key_in_build(dirs), "CONTROL");
+        assert_eq!(
+            session_key_state::<Everything>(dirs, loading),
+            Some(KeyState::Mapped),
+            "CONTROL"
+        );
+        assert_eq!(
+            config_key_disposition_of::<Everything>(dirs, hosting),
+            D::DeclaredUnhonoured,
+            "CONTROL"
+        );
     }
 
     /// Every member of a plugin's document other than the storage manager's is acted on by a

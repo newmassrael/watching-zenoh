@@ -241,6 +241,9 @@ impl Pass {
     }
 
     /// Write `spelling`, unless a write was refused before.
+    // Out of line: its test, the dynamic call and the mark of a refusal were a copy at each
+    // spelling a pass writes, where a call hands the same operands.
+    #[inline(never)]
     fn spell(&mut self, out: &mut dyn FormOut, spelling: &'static str) {
         if !self.refused && !out.spell(spelling) {
             self.refused = true;

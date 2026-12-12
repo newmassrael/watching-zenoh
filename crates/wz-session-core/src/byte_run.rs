@@ -18,7 +18,7 @@
 use crate::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 
 /// A byte string lent for `'a`: its bytes in the slice it starts in and, where it lies along a
-/// chain of chunks, the rest of them in the chunks after that slice's, as a [`ChainRun`] lends it.
+/// chain of chunks, the rest of them in the chunks after that slice's, as a `ChainRun` lends it.
 #[derive(Clone, Copy)]
 pub struct RunRef<'a> {
     first: &'a [u8],
@@ -127,7 +127,10 @@ impl<'a> RunRef<'a> {
     }
 
     /// The bytes of the run.
-    #[inline]
+    // A run with a rest sums two slices, a test and a load more than a read of one length, at
+    // each reader: that is one body. A run of one slice reads its length in line.
+    #[cfg_attr(feature = "advanced-cache", inline(never))]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn len(&self) -> usize {
         let len = self.first.len();
         #[cfg(feature = "advanced-cache")]

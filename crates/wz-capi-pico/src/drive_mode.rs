@@ -906,7 +906,16 @@ mod world_tests {
         let least = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES
             .max(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
             + 2;
-        let chain = LARGE_PAYLOAD.len();
+        // One put places at most the link's bound, its transmit slots (each no wider than the
+        // bound) and one send of the program; a chain twice that is cut on its first put whatever
+        // the build's batch, where a host profile's batch of 65535 takes a chain of 70,000 whole.
+        let placed = least * (1 + wz_capi_coop::arena::LINK_TX_SLOTS) + SEND_CAP;
+        let payload: &'static [u8] = if LARGE_PAYLOAD.len() > 2 * placed {
+            &LARGE_PAYLOAD
+        } else {
+            Box::leak(vec![0xa5; 2 * placed].into_boxed_slice())
+        };
+        let chain = payload.len();
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let world = World::new();
@@ -926,7 +935,7 @@ mod world_tests {
             let _ = world.take_carried();
             let mut refused = 0_usize;
             loop {
-                match put_static(&driven, &LARGE_PAYLOAD, congestion) {
+                match put_static(&driven, payload, congestion) {
                     Z_OK => break,
                     Z_ERR_TRANSPORT_TX_FAILED => refused += 1,
                     other => panic!("a put of the chain under {congestion:?} answered {other}"),

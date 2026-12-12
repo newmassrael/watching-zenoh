@@ -309,7 +309,7 @@ pub enum Unjudged {
 pub enum Refusal {
     /// There is no room for the message now; `room` is the bytes there are.
     NoRoom {
-        /// The bytes of a message there is room for now.
+        /// The bytes of a message there is room for when the answer is given.
         room: u64,
     },
     /// As many transfers are under way as can be; the sender asks again.

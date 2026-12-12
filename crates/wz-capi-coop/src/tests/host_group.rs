@@ -877,7 +877,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
 /// brings. Kept with the seat (the test's word, as a row whose session ended is), its owner gives
 /// it back at its next turn and the seat turns it; let go, the seat gives it again. CONTROL: a
 /// session with one reader gives no row, and turns its group's row itself. Turned red by a group's
-/// row the seat turns where it lies (`Session::lead_group_row`), an owner that keeps a row
+/// row the seat turns where it lies (`Session::group_row_turn`'s `lead`), an owner that keeps a row
 /// that may not go to it (the group arm of `Session::own_pass`), or a seat that turns a row
 /// an owner holds.
 #[cfg(all(wz_owners, target_os = "linux"))]

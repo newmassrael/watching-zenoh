@@ -4,18 +4,23 @@
 """R<landing> (no register item) -- the units of Layer FM: each run the judge of the pinned SCE
 makes of the models of docs/formal, a unit of the lane of its own.
 
-A unit is what `sce-codegen formal models --manifest <manifest> --plan` prints one line for: a run
-TLC searches, an inductive run, a Houdini entry or a symbolic run (SCE's `units_of`), named
-`<module>/<unit>`, with its weight, the files the judge reads to judge it (the modules of its
-EXTENDS and INSTANCE closure, those imported from another manifest, its configuration, each with
-the sha256 of its content) and its key. Which files those are is the judge's to say, never this
-module's: a closure computed here could differ from what the judge reads.
+A unit is what `sce-codegen formal models --manifest <manifest> --list` prints one line for (SCE
+docs/adr/0226; the schema `LIST_SCHEMA` of the pinned SCE): the declaration of the manifest,
+`<manifest file>/declaration`, then each run TLC searches, inductive run, Houdini entry and
+symbolic run (SCE's `units_of`), named `<module>/<unit>` as `--unit` takes it, with its weight,
+the files the judge reads to judge it (the modules of its EXTENDS and INSTANCE closure, those
+imported from another manifest, its configuration, each where the judge read it, with the sha256
+of its content) and its key, under the definition the word `UNIT_KEY_SCHEME` names. Which files
+those are is the judge's to say, never this module's: a closure computed here could differ from
+what the judge reads. A line is read as that schema states it and no other way (`_list_unit`);
+the judge is run from the root, so each path it names is a path of the repository once
+normalised (`repo_path`).
 
 THE PRODUCT. The units of a commit are a function of the SCE commit its gitlink names and the
 files of docs/formal, so they are made once for those, by bx's product action `formal-units`
 (bx.toml; bx docs/rfc/0105), and kept by that key in the fleet: `PRODUCT_FILE` under
-`PRODUCT_DIR`, a JSON document of schema `PRODUCT_SCHEMA` whose entries are the plan lines,
-each with its manifest and its part (`product`). A planner reads them by commit (`units_at`,
+`PRODUCT_DIR`, a JSON document of schema `PRODUCT_SCHEMA` whose entries are the units the lines
+of the list name, each with its manifest and its part (`product`). A planner reads them by commit (`units_at`,
 `bx --product formal-units --at <commit>`) and keeps them by that key, where a machine with no bx
 reads them; one with neither has no units of the lane, never units of another key. A plan the
 fleet runs has them laid in its copy (`parts`).
@@ -32,8 +37,8 @@ from the heaviest down, the K-th of each round counted forward in even rounds an
 
     python3 scripts/lib/formal_units.py parts              the parts, from the product laid here
     python3 scripts/lib/formal_units.py units --bin BIN [--part P | --shard K --shards N]
-                                                       each unit of this tree's plan the pinned judge
-                                                       BIN makes, `<part> TAB <manifest> TAB <unit>`
+                                                       each unit of this tree the pinned judge BIN
+                                                       lists, `<part> TAB <manifest> TAB <unit>`
     python3 scripts/lib/formal_units.py product --bin BIN --out FILE
                                                        the product, as the action writes it
     python3 scripts/lib/formal_units.py --selftest
@@ -41,7 +46,9 @@ from the heaviest down, the K-th of each round counted forward in even rounds an
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -56,8 +63,18 @@ from typing import Callable, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
 
-#: The schema word of a line of the judge's plan (`formal models --plan`).
-PLAN_SCHEMA = "sce-formal-plan/1"
+#: How the judge is asked for the units of a manifest (`formal models --manifest M --list`, SCE
+#: docs/adr/0226), and the schema of a line of its answer, a file of the pinned SCE tree.
+LIST_FLAG = "--list"
+LIST_SCHEMA = "schemas/sce-formal-unit-list.v1.schema.json"
+#: What `LIST_SCHEMA` says of a line: every one of its fields and no other, the kinds of unit, the
+#: word of the definition of its key, and its anchored patterns, each matched whole. The selftest
+#: holds them to the pinned file.
+LIST_FIELDS = ("unit", "kind", "weight", "inputs", "key", "scheme", "generator")
+LIST_KINDS = ("declaration", "run", "inductive", "houdini", "symbolic")
+UNIT_KEY_SCHEME = "sce-formal-unit-key.1"
+LIST_PATTERNS = {"unit": "^[^/]+/.+$", "key": "^[0-9a-f]{64}$", "generator": "^([0-9a-f]{64}|unavailable)$",
+                 "sha256": "^[0-9a-f]{64}$"}
 #: The schema word of the product.
 PRODUCT_SCHEMA = "wz-formal-units/1"
 #: The product action of bx.toml that makes the units, and where it lays them.
@@ -70,8 +87,9 @@ PRODUCT_FLAG = "--product"
 LANE = "FM"
 FORMAL_ROOT = "docs/formal/"
 API_TRACE_PART = "api-trace"
-#: What the product is a function of (bx.toml, the inputs of `formal-units`): the models, the judge
-#: (its gitlink, whose commit fixes its sources and its Cargo.lock) and the code that writes it.
+#: What the product is a function of: the models, the judge (its gitlink, whose commit fixes its
+#: sources and its Cargo.lock) and the code that reads its list. The other inputs of the action
+#: `formal-units` (bx.toml) only find or build that judge.
 PRODUCT_INPUTS = ("docs/formal", "vendor/sce", "scripts/lib/formal_units.py")
 #: The manifests the judge reads, as the lane globs them (`layer_fm_formal_models`).
 MANIFEST_GLOBS = ("docs/formal/models.json", "docs/formal/*/models.json")
@@ -126,57 +144,87 @@ def part_name(manifest: str, unit: str) -> str:
     return clean[:budget - len(suffix)] + suffix
 
 
-def repo_path(manifest: str, path: str) -> str:
-    """A path the judge names, relative to the directory of `manifest`, as a path of the
-    repository; Refused for one that is absolute or leaves the repository."""
+def repo_path(manifest: str, path: object) -> str:
+    """A path the judge names for a unit of `manifest`, where it read the file from the root it
+    was run in (`list_with`), as a path of the repository; Refused for one that is absolute,
+    leaves the repository or names no file."""
     if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
         raise Refused(f"{manifest}: input {path!r} is no relative path")
-    joined = posixpath.normpath(posixpath.join(posixpath.dirname(manifest), path))
-    if joined == ".." or joined.startswith("../"):
+    joined = posixpath.normpath(path)
+    if joined in (".", "..") or joined.startswith("../"):
         raise Refused(f"{manifest}: input {path!r} leaves the repository")
     return joined
 
 
-def _plan_unit(manifest: str, line: object) -> tuple[str, str, int, str, tuple[tuple[str, str], ...]]:
-    """(unit, kind, weight, key, inputs) of one line of the judge's plan; Refused for a line of
-    another schema or shape."""
-    if not isinstance(line, dict) or line.get("schema") != PLAN_SCHEMA:
-        raise Refused(f"{manifest}: a plan line of no schema {PLAN_SCHEMA}: {line!r}")
-    unit, kind, weight, key, inputs = (line.get(k) for k in ("unit", "kind", "weight", "key", "inputs"))
-    if not isinstance(unit, str) or not isinstance(kind, str) or not kind:
-        raise Refused(f"{manifest}: a plan line names no unit and kind: {line!r}")
-    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
-        raise Refused(f"{manifest}: unit {unit}: weight {weight!r} is no count from 1")
-    if not isinstance(key, str) or not key:
-        raise Refused(f"{manifest}: unit {unit}: no key")
-    if not isinstance(inputs, list) or not inputs:
-        raise Refused(f"{manifest}: unit {unit}: no inputs, though the judge reads its modules")
+def _matches(field: str, value: object) -> bool:
+    """Whether `value` is a string the anchored pattern `LIST_PATTERNS[field]` matches whole."""
+    return isinstance(value, str) and re.fullmatch(LIST_PATTERNS[field][1:-1], value) is not None
+
+
+def _count(value: object) -> int | None:
+    """`value` as the schema's integer from 1 (a number with no fraction), else None."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        return None
+    return value
+
+
+def _list_unit(manifest: str, line: object) -> tuple[str, str, int, str, tuple[tuple[str, str], ...]]:
+    """(unit, kind, weight, key, inputs) of one line of the judge's list, the inputs as paths of
+    the repository, sorted; Refused for a line `LIST_SCHEMA` does not admit, or one that names a
+    file twice."""
+    if not isinstance(line, dict) or set(line) != set(LIST_FIELDS):
+        held = set(line) if isinstance(line, dict) else set()
+        lacking, other = sorted(set(LIST_FIELDS) - held), sorted(held - set(LIST_FIELDS))
+        said = "".join([f", lacking {', '.join(lacking)}" if lacking else "",
+                        f", with {', '.join(other)}" if other else ""])
+        raise Refused(f"{manifest}: a list line of no schema {LIST_SCHEMA}{said}: {line!r}")
+    unit, kind, key, inputs = (line[k] for k in ("unit", "kind", "key", "inputs"))
+    if line["scheme"] != UNIT_KEY_SCHEME:
+        raise Refused(f"{manifest}: a list line keys its unit under {line['scheme']!r}, not {UNIT_KEY_SCHEME}")
+    if not _matches("unit", unit):
+        raise Refused(f"{manifest}: unit {unit!r} is no <module>/<unit>")
+    if not isinstance(kind, str) or kind not in LIST_KINDS:
+        raise Refused(f"{manifest}: unit {unit}: kind {kind!r} is none of {', '.join(LIST_KINDS)}")
+    weight = _count(line["weight"])
+    if weight is None:
+        raise Refused(f"{manifest}: unit {unit}: weight {line['weight']!r} is no count from 1")
+    if not _matches("key", key):
+        raise Refused(f"{manifest}: unit {unit}: key {key!r} is no sha256")
+    if not _matches("generator", line["generator"]):
+        raise Refused(f"{manifest}: unit {unit}: generator {line['generator']!r} is no digest of its sources")
+    if not isinstance(inputs, list):
+        raise Refused(f"{manifest}: unit {unit}: inputs {inputs!r} is no list")
     read: dict[str, str] = {}
     for given in inputs:
         if not isinstance(given, dict) or set(given) != {"path", "sha256"}:
             raise Refused(f"{manifest}: unit {unit}: input {given!r} is no {{path, sha256}}")
-        digest = given["sha256"]
-        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        if not _matches("sha256", given["sha256"]):
             raise Refused(f"{manifest}: unit {unit}: input {given['path']!r} has no sha256")
         path = repo_path(manifest, given["path"])
         if path in read:
             raise Refused(f"{manifest}: unit {unit}: input {path} is listed twice")
-        read[path] = digest
+        read[path] = given["sha256"]
     return unit, kind, weight, key, tuple(sorted(read.items()))
 
 
-def product(plans: dict[str, list[object]]) -> dict:
-    """The product (module docstring) of the plan lines of each manifest: every unit with its
+def product(lists: dict[str, list[object]]) -> dict:
+    """The product (module docstring) of the list lines of each manifest: every unit with its
     part, the heaviest first. Refused for a line that does not read, a unit named twice in a
-    manifest, or two units of one part."""
+    manifest, a unit that reads no file, or two units of one part."""
     units: list[Unit] = []
-    for manifest in sorted(plans):
+    for manifest in sorted(lists):
         seen: set[str] = set()
-        for line in plans[manifest]:
-            unit, kind, weight, key, inputs = _plan_unit(manifest, line)
+        for line in lists[manifest]:
+            unit, kind, weight, key, inputs = _list_unit(manifest, line)
             if unit in seen:
-                raise Refused(f"{manifest}: unit {unit} is planned twice")
+                raise Refused(f"{manifest}: unit {unit} is listed twice")
             seen.add(unit)
+            # The part's digest reads what its unit reads; one that reads nothing is no unit the
+            # judge lists, every one of which reads its module or its configuration.
+            if not inputs:
+                raise Refused(f"{manifest}: unit {unit}: no inputs, though the judge reads its modules")
             units.append(Unit(part_name(manifest, unit), manifest, unit, kind, weight, key, inputs))
     _distinct(units)
     units.sort(key=lambda u: (-u.weight, u.part))
@@ -184,6 +232,40 @@ def product(plans: dict[str, list[object]]) -> dict:
             "units": [{"part": u.part, "manifest": u.manifest, "unit": u.unit, "kind": u.kind,
                        "weight": u.weight, "key": u.key,
                        "inputs": [{"path": p, "sha256": h} for p, h in u.inputs]} for u in units]}
+
+
+def _product_unit(entry: object) -> Unit:
+    """One unit of the product, as the Rust planner reads it (`read_entry` of
+    tools/wz-verify/wz-plan/src/formal_units.rs); Refused for an entry of another shape, inputs
+    that are not sorted paths of the repository, or a part that is not its unit's name."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("manifest"), str):
+        raise Refused(f"a unit of the product names no manifest: {entry!r}")
+    manifest = entry["manifest"]
+    unit, kind, key, given = (entry.get(k) for k in ("unit", "kind", "key", "inputs"))
+    if not isinstance(unit, str) or not isinstance(kind, str) or not kind:
+        raise Refused(f"{manifest}: a product entry names no unit and kind: {entry!r}")
+    weight = entry.get("weight")
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+        raise Refused(f"{manifest}: unit {unit}: weight {weight!r} is no count from 1")
+    if not isinstance(key, str) or not key:
+        raise Refused(f"{manifest}: unit {unit}: no key")
+    if not isinstance(given, list) or not given:
+        raise Refused(f"{manifest}: unit {unit}: no inputs, though the judge reads its modules")
+    inputs: list[tuple[str, str]] = []
+    for item in given:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256"}:
+            raise Refused(f"{manifest}: unit {unit}: input {item!r} is no {{path, sha256}}")
+        path, digest = item["path"], item["sha256"]
+        if not _matches("sha256", digest):
+            raise Refused(f"{manifest}: unit {unit}: input {path!r} has no sha256")
+        whole = isinstance(path, str) and path != "" and "\\" not in path and all(
+            s not in ("", ".", "..") for s in path.split("/"))
+        if not whole or (inputs and inputs[-1][0] >= path):
+            raise Refused(f"{manifest}: unit {unit}: the product's inputs are no sorted paths of the repository")
+        inputs.append((path, digest))
+    if entry.get("part") != part_name(manifest, unit):
+        raise Refused(f"{manifest}: unit {unit} is part {entry.get('part')!r}, not {part_name(manifest, unit)!r}")
+    return Unit(entry["part"], manifest, unit, kind, weight, key, tuple(inputs))
 
 
 def _distinct(units: list[Unit]) -> None:
@@ -208,20 +290,7 @@ def read_product(text: str) -> list[Unit]:
         raise Refused(f"the product is no JSON: {err}") from err
     if not isinstance(doc, dict) or doc.get("schema") != PRODUCT_SCHEMA or not isinstance(doc.get("units"), list):
         raise Refused(f"the product is no {PRODUCT_SCHEMA} document")
-    units: list[Unit] = []
-    for entry in doc["units"]:
-        if not isinstance(entry, dict) or not isinstance(entry.get("manifest"), str):
-            raise Refused(f"a unit of the product names no manifest: {entry!r}")
-        manifest = entry["manifest"]
-        given = entry.get("inputs")
-        # The product holds paths of the repository, which read as relative to the root.
-        line = {**{k: v for k, v in entry.items() if k not in ("part", "manifest")}, "schema": PLAN_SCHEMA}
-        unit, kind, weight, key, inputs = _plan_unit("models.json", line)
-        if not isinstance(given, list) or [i.get("path") for i in given] != [p for p, _ in inputs]:
-            raise Refused(f"{manifest}: unit {unit}: the product's inputs are no sorted paths of the repository")
-        if entry.get("part") != part_name(manifest, unit):
-            raise Refused(f"{manifest}: unit {unit} is part {entry.get('part')!r}, not {part_name(manifest, unit)!r}")
-        units.append(Unit(entry["part"], manifest, unit, kind, weight, key, inputs))
+    units = [_product_unit(entry) for entry in doc["units"]]
     _distinct(units)
     return units
 
@@ -257,16 +326,27 @@ def manifests(root: Path) -> list[str]:
     return sorted(found)
 
 
-def plan_with(binary: str, root: Path,
-              run: Callable[[list[str], Path], subprocess.CompletedProcess] | None = None) -> dict:
-    """The product of the tree at `root` as the judge `binary` plans it, each manifest asked
-    once (`formal models --plan`); Refused for a manifest the judge cannot plan."""
-    run = run or (lambda argv, cwd: subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False))
-    plans: dict[str, list[object]] = {}
+#: How a program is run: its argv and the directory it runs in, to its end, its output kept;
+#: OSError when it cannot start. `system_run` is the machine's, and only `main`'s caller and
+#: `bx_product` hand it on, so the selftest runs no program.
+Run = Callable[[list[str], Path], subprocess.CompletedProcess]
+
+
+def system_run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    """`Run` on this machine, in an environment that names no repository a hook named, so git
+    and bx find the one `cwd` is in."""
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, env=_git_env())
+
+
+def list_with(binary: str, root: Path, run: Run) -> dict:
+    """The product of the tree at `root` as the judge `binary` lists its units, each manifest
+    asked once from `root` (`formal models --manifest M --list`); Refused for a manifest the
+    judge cannot list."""
+    lists: dict[str, list[object]] = {}
     for manifest in manifests(root):
-        done = run([binary, "formal", "models", "--manifest", manifest, "--plan"], root)
+        done = run([binary, "formal", "models", "--manifest", manifest, LIST_FLAG], root)
         if done.returncode != 0:
-            raise Refused(f"{manifest}: the judge could not plan it (exit {done.returncode}): "
+            raise Refused(f"{manifest}: the judge could not list its units (exit {done.returncode}): "
                           f"{(done.stderr or done.stdout).strip()}")
         lines: list[object] = []
         for text in done.stdout.splitlines():
@@ -274,11 +354,11 @@ def plan_with(binary: str, root: Path,
                 try:
                     lines.append(json.loads(text))
                 except ValueError as err:
-                    raise Refused(f"{manifest}: a plan line is no JSON: {err}: {text!r}") from err
-        plans[manifest] = lines
-    if not plans:
+                    raise Refused(f"{manifest}: a list line is no JSON: {err}: {text!r}") from err
+        lists[manifest] = lines
+    if not lists:
         raise Refused(f"no manifest of {FORMAL_ROOT} at {root}")
-    return product(plans)
+    return product(lists)
 
 
 #: The units each product read in this process, by `product_key` (`units_at`).
@@ -288,18 +368,19 @@ _AT: dict[str, list[Unit]] = {}
 def bx_product(root: Path, commit: str, into: Path) -> Path:
     """The product of `commit` laid into `into` by bx, which makes it once for its key and keeps
     it (`bx --product`, bx docs/rfc/0105): the path of its file."""
-    if shutil.which("bx") is None:
+    return _product_by(shutil.which("bx"), system_run, root, commit, into)
+
+
+def _product_by(bx: str | None, run: Run, root: Path, commit: str, into: Path) -> Path:
+    """`bx_product` by the bx at `bx` (None: there is none here), run by `run`. Any failure of
+    it is no product to be had here, never a tree refused: no bx says in a form a program reads
+    whether it makes products, and one that does not fails the call as one whose judge fails it
+    does, so the two cannot be told apart."""
+    if bx is None:
         raise Unavailable(f"no bx on PATH here to have the product of {commit[:12]} made or read")
-    return _product_by("bx", root, commit, into)
-
-
-def _product_by(bx: str, root: Path, commit: str, into: Path) -> Path:
-    """`bx_product` by the bx `bx` runs. Any failure of it is no product to be had here, never a
-    tree refused: no bx says in a form a program reads whether it makes products, and one that
-    does not fails the call as one whose judge fails it does, so the two cannot be told apart."""
     argv = [bx, PRODUCT_FLAG, PRODUCT_ACTION, "--at", commit, "--into", str(into)]
     try:
-        done = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
+        done = run(argv, root)
     except OSError as err:
         raise Unavailable(f"`{' '.join(argv)}` cannot be run: {err}") from err
     if done.returncode != 0:
@@ -308,15 +389,17 @@ def _product_by(bx: str, root: Path, commit: str, into: Path) -> Path:
     return into / PRODUCT_DIR / PRODUCT_FILE
 
 
-#: How `units_at` has a commit's product laid: `bx_product`, or a selftest's.
-LAY: Callable[[Path, str, Path], Path] = bx_product
+#: What a caller hands `units_at` to have a commit's product laid: (root, commit, into) to the
+#: path of the product's file under `into`.
+Lay = Callable[[Path, str, Path], Path]
+#: How a caller of `units_at` has a commit's product laid: `bx_product`, or a selftest's.
+LAY: Lay = bx_product
 
 
-def product_key(root: Path, commit: str) -> str:
+def product_key(root: Path, commit: str, run: Run) -> str:
     """What names the product of `commit` here: the object of each of `PRODUCT_INPUTS` there, as
     git lists them, so two commits that leave them alike share one product."""
-    done = subprocess.run(["git", "-C", str(root), "ls-tree", "--full-tree", commit, "--", *PRODUCT_INPUTS],
-                          capture_output=True, text=True, check=False, env=_git_env())
+    done = run(["git", "-C", str(root), "ls-tree", "--full-tree", commit, "--", *PRODUCT_INPUTS], root)
     if done.returncode != 0:
         raise Refused(f"git cannot list {commit[:12]}: {done.stderr.strip()}")
     return done.stdout
@@ -333,14 +416,13 @@ def stored_at(store: Path, key: str) -> Path:
     return store / f"{hashlib.sha256(key.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
 
 
-def units_at(root: Path, commit: str, key: str | None = None, store: Path | None = None) -> list[Unit]:
+def units_at(root: Path, commit: str, key: str, store: Path | None, lay: Lay) -> list[Unit]:
     """The units of `commit` of the repository at `root`, once a process for each product: `key`,
-    its `product_key` as a caller's git lists it (one that reads objects of its own, as a plan of a
-    changed tree does), else as this module's does. The product is the one `store` keeps under
-    that key, else the one `LAY` lays, which `store` then keeps: a product is named by what it is
-    made of, so one kept is the one bx would lay, and a machine with no bx reads it there. With
-    neither, `Unavailable`: there is no other way to these units, and none to another key."""
-    key = product_key(root, commit) if key is None else key
+    its `product_key` as the caller's git lists it (one that reads objects of its own, as a plan of
+    a changed tree does). The product is the one `store` keeps under that key, else the one `lay`
+    lays, which `store` then keeps: a product is named by what it is made of, so one kept is the
+    one bx would lay, and a machine with no bx reads it there. With neither, `Unavailable`: there
+    is no other way to these units, and none to another key."""
     if key not in _AT:
         kept = None if store is None else stored_at(store, key)
         text = None
@@ -351,7 +433,7 @@ def units_at(root: Path, commit: str, key: str | None = None, store: Path | None
                 text = None
         if text is None:
             with tempfile.TemporaryDirectory(prefix="wz-formal-units-") as tmp:
-                laid = LAY(Path(root), commit, Path(tmp))
+                laid = lay(Path(root), commit, Path(tmp))
                 try:
                     text = laid.read_text(encoding="utf-8")
                 except OSError as err:
@@ -369,7 +451,8 @@ def units_at(root: Path, commit: str, key: str | None = None, store: Path | None
 
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], here: Path, run: Run) -> int:
+    """The command `argv` names, run from the tree at `here`, its programs by `run`."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="formal_units.py", description=__doc__.split("\n\n")[0])
@@ -385,7 +468,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     try:
         if args.command == "parts":
-            laid = Path(PRODUCT_DIR) / PRODUCT_FILE
+            laid = here / PRODUCT_DIR / PRODUCT_FILE
             try:
                 text = laid.read_text(encoding="utf-8")
             except OSError as err:
@@ -397,7 +480,7 @@ def main(argv: list[str]) -> int:
             ap.error("parts, or units or product with --bin")
         if args.command == "units" and args.part == API_TRACE_PART:
             return 0
-        made = plan_with(args.bin, Path.cwd())
+        made = list_with(args.bin, here, run)
         if args.command == "product":
             if not args.out:
                 ap.error("product takes --out")
@@ -422,7 +505,6 @@ def main(argv: list[str]) -> int:
 
 
 def selftest() -> int:
-    global LAY
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -442,8 +524,9 @@ def selftest() -> int:
     conn, root = "docs/formal/conn-events/models.json", "docs/formal/models.json"
 
     def line(unit: str, weight: int, *inputs: tuple[str, str], kind: str = "run", key: str = "k") -> dict:
-        return {"schema": PLAN_SCHEMA, "unit": unit, "kind": kind, "weight": weight, "key": key + unit,
-                "inputs": [{"path": p, "sha256": s} for p, s in inputs]}
+        return {"unit": unit, "kind": kind, "weight": weight, "inputs": [{"path": p, "sha256": s} for p, s in inputs],
+                "key": hashlib.sha256((key + unit).encode()).hexdigest(), "scheme": UNIT_KEY_SCHEME,
+                "generator": "unavailable"}
 
     # The name of a part. Red if a plain name is changed, a name of another character or past the
     # length is refused or kept as it is, or the shortened name loses its digest.
@@ -462,45 +545,107 @@ def selftest() -> int:
     expect("a manifest outside docs/formal is refused", "is no manifest" in refused(lambda: part_name("x/models.json", "M/u")))
 
     # The product. Red if a unit is not resolved to the repository's paths, the order is not the
-    # heaviest first, or a plan line of another shape is taken.
-    plans = {conn: [line("ConnEvents/ConnEvents.cfg", 3300, ("ConnEvents.tla", h["a"]), ("../WzApi.tla", h["b"]),
-                         ("ConnEvents.cfg", h["c"])),
-                    line("ConnEvents/ConnEvents_without_x.cfg", 1, ("ConnEvents.tla", h["a"]),
-                         ("ConnEvents_without_x.cfg", h["d"]))],
-             root: [line("WzApi/WzApi_samples.cfg", 40, ("WzApi.tla", h["b"]), ("WzApi_samples.cfg", h["e"]))]}
+    # heaviest first, or a list line of another shape is taken.
+    # Each path as the judge read it, run from the root: the directory of the manifest it was given
+    # joined with the file's name, an import's through the directory of the manifest that names it.
+    here_conn, here_root = "docs/formal/conn-events/", "docs/formal/"
+    plans = {conn: [line("models.json/declaration", 1, (here_conn + "ConnEvents.tla", h["a"]),
+                         (here_conn + "ConnEvents.cfg", h["c"]), (here_conn + "ConnEvents_without_x.cfg", h["d"]),
+                         (here_conn + "../WzApi.tla", h["b"]), kind="declaration"),
+                    line("ConnEvents/ConnEvents.cfg", 3300, (here_conn + "ConnEvents.cfg", h["c"]),
+                         (here_conn + "ConnEvents.tla", h["a"]), (here_conn + "../WzApi.tla", h["b"])),
+                    line("ConnEvents/ConnEvents_without_x.cfg", 1, (here_conn + "ConnEvents.tla", h["a"]),
+                         (here_conn + "ConnEvents_without_x.cfg", h["d"]))],
+             root: [line("WzApi/WzApi_samples.cfg", 40, (here_root + "WzApi.tla", h["b"]),
+                         (here_root + "WzApi_samples.cfg", h["e"]))]}
     made = product(plans)
     units = read_product(json.dumps(made))
+    decl = "conn-events.models.json.declaration"
     expect("the units, heaviest first", [u.part for u in units] == [
         "conn-events.ConnEvents.ConnEvents.cfg", "root.WzApi.WzApi_samples.cfg",
-        "conn-events.ConnEvents.ConnEvents_without_x.cfg"], units)
+        "conn-events.ConnEvents.ConnEvents_without_x.cfg", decl], units)
     expect("an input is a sorted path of the repository", units[0].inputs == (
         ("docs/formal/WzApi.tla", h["b"]), ("docs/formal/conn-events/ConnEvents.cfg", h["c"]),
         ("docs/formal/conn-events/ConnEvents.tla", h["a"])), units[0].inputs)
+    expect("the declaration is a unit of its own kind", units[3].unit == "models.json/declaration"
+           and units[3].kind == "declaration" and len(units[3].inputs) == 4, units[3])
     expect("the parts are the trace checker's and each unit's",
            parts_of(units) == [API_TRACE_PART, *(u.part for u in units)])
+    # Red if a line the pinned schema admits is refused, or one it does not admit is taken: the
+    # list of the judge this module was written for, read before the pin moved, is among them.
+    sample = plans[root][0]
+    lacking = {k: v for k, v in sample.items() if k != "generator"}
+    old = {"schema": "sce-formal-plan/1", **{k: sample[k] for k in ("unit", "kind", "weight", "key", "inputs")}}
     for name, broken, says in [
-        ("a line of another schema", {**plans[root][0], "schema": "sce-formal-plan/0"}, "no schema"),
-        ("a weight of none", {**plans[root][0], "weight": 0}, "no count from 1"),
-        ("a weight that is a boolean", {**plans[root][0], "weight": True}, "no count from 1"),
-        ("no inputs", {**plans[root][0], "inputs": []}, "no inputs"),
-        ("an input with no sha256", {**plans[root][0], "inputs": [{"path": "WzApi.tla", "sha256": "x"}]}, "has no sha256"),
-        ("an input with another field", {**plans[root][0], "inputs": [{"path": "WzApi.tla", "sha256": h["a"], "at": 1}]},
-         "is no {path, sha256}"),
-        ("an input out of the repository", {**plans[root][0], "inputs": [{"path": "../../../x.tla", "sha256": h["a"]}]},
+        ("a line of the plan the pinned judge does not print", old, "lacking generator, scheme, with schema"),
+        ("a line with a field the schema does not admit", {**sample, "at": 1}, "with at"),
+        ("a line lacking a field", lacking, "lacking generator"),
+        ("a line that is no object", ["x"], "of no schema"),
+        ("a key of another definition", {**sample, "scheme": "sce-formal-unit-key.0"}, "keys its unit under"),
+        ("a unit that is no module/unit", {**sample, "unit": "WzApi"}, "is no <module>/<unit>"),
+        ("a unit name across lines", {**sample, "unit": "WzApi/a\nb"}, "is no <module>/<unit>"),
+        ("a kind the schema does not name", {**sample, "kind": "proof"}, "is none of"),
+        ("a weight of none", {**sample, "weight": 0}, "no count from 1"),
+        ("a weight that is a boolean", {**sample, "weight": True}, "no count from 1"),
+        ("a weight with a fraction", {**sample, "weight": 1.5}, "no count from 1"),
+        ("a key that is no sha256", {**sample, "key": "k"}, "is no sha256"),
+        ("a key in capitals", {**sample, "key": sample["key"].upper()}, "is no sha256"),
+        ("a generator that is no digest", {**sample, "generator": "x"}, "no digest of its sources"),
+        ("inputs that are no list", {**sample, "inputs": {}}, "is no list"),
+        ("no inputs", {**sample, "inputs": []}, "no inputs"),
+        ("an input with no sha256", {**sample, "inputs": [{"path": "docs/formal/WzApi.tla", "sha256": "x"}]},
+         "has no sha256"),
+        ("an input with another field",
+         {**sample, "inputs": [{"path": "docs/formal/WzApi.tla", "sha256": h["a"], "at": 1}]}, "is no {path, sha256}"),
+        ("an input with an empty path", {**sample, "inputs": [{"path": "", "sha256": h["a"]}]}, "no relative path"),
+        ("an input out of the repository", {**sample, "inputs": [{"path": "docs/../../x.tla", "sha256": h["a"]}]},
          "leaves the repository"),
-        ("an absolute input", {**plans[root][0], "inputs": [{"path": "/etc/x", "sha256": h["a"]}]}, "no relative path"),
-        ("an input listed twice", {**plans[root][0], "inputs": [{"path": "WzApi.tla", "sha256": h["a"]},
-                                                               {"path": "./WzApi.tla", "sha256": h["a"]}]}, "listed twice"),
-        ("no key", {**plans[root][0], "key": ""}, "no key"),
+        ("an input that names the root", {**sample, "inputs": [{"path": "docs/..", "sha256": h["a"]}]},
+         "leaves the repository"),
+        ("an absolute input", {**sample, "inputs": [{"path": "/etc/x", "sha256": h["a"]}]}, "no relative path"),
+        ("an input listed twice", {**sample, "inputs": [{"path": "docs/formal/WzApi.tla", "sha256": h["a"]},
+                                                        {"path": "docs/formal/./WzApi.tla", "sha256": h["a"]}]},
+         "listed twice"),
     ]:
-        expect(f"{name} is refused", says in refused(lambda b=broken: product({root: [b]})), name)
-    expect("a unit planned twice is refused",
-           "planned twice" in refused(lambda: product({root: [plans[root][0], plans[root][0]]})))
-    clash = refused(lambda: product({"docs/formal/x/models.json": [line("M.N/c", 1, ("a.tla", h["a"]))],
-                                     "docs/formal/x.M/models.json": [line("N/c", 1, ("a.tla", h["a"]))]}))
+        got = refused(lambda b=broken: product({root: [b]}))
+        expect(f"{name} is refused", says in got, (name, got))
+    whole = product({root: [{**sample, "weight": 40.0, "generator": "0" * 64}]})
+    expect("a weight with no fraction and a generator's digest are what the schema admits",
+           whole["units"][0]["weight"] == 40 and isinstance(whole["units"][0]["weight"], int), whole)
+    expect("a unit listed twice is refused",
+           "listed twice" in refused(lambda: product({root: [plans[root][0], plans[root][0]]})))
+    x, xm = "docs/formal/x/", "docs/formal/x.M/"
+    clash = refused(lambda: product({x + "models.json": [line("M.N/c", 1, (x + "a.tla", h["a"]))],
+                                     xm + "models.json": [line("N/c", 1, (xm + "a.tla", h["a"]))]}))
     expect("two units of one part are refused", "are both part x.M.N.c" in clash, clash)
-    cased = refused(lambda: product({root: [line("M/c", 1, ("a.tla", h["a"])), line("m/c", 1, ("a.tla", h["a"]))]}))
+    cased = refused(lambda: product({root: [line("M/c", 1, (here_root + "a.tla", h["a"])),
+                                            line("m/c", 1, (here_root + "a.tla", h["a"]))]}))
     expect("two units whose parts differ only in case are refused", "in lowercase" in cased, cased)
+
+    # The schema of the pinned judge's list. Red if the pin moves to a judge whose list holds
+    # other fields, kinds, patterns or another word for its key than this reader takes.
+    pinned = Path(__file__).resolve().parents[2] / "vendor" / "sce" / LIST_SCHEMA
+    if pinned.is_file():
+        schema = json.loads(pinned.read_text(encoding="utf-8"))
+        props = schema.get("properties") or {}
+        expect("the pinned schema's fields are the reader's",
+               sorted(schema.get("required") or []) == sorted(LIST_FIELDS) and sorted(props) == sorted(LIST_FIELDS)
+               and schema.get("additionalProperties") is False, schema.get("required"))
+        expect("the pinned schema's kinds and word are the reader's",
+               props["kind"].get("enum") == list(LIST_KINDS) and props["scheme"].get("const") == UNIT_KEY_SCHEME,
+               (props["kind"], props["scheme"]))
+        item = (props["inputs"].get("items") or {})
+        said = {"unit": props["unit"].get("pattern"), "key": props["key"].get("pattern"),
+                "generator": props["generator"].get("pattern"),
+                "sha256": (item.get("properties") or {}).get("sha256", {}).get("pattern")}
+        expect("the pinned schema's patterns are the reader's", said == LIST_PATTERNS, said)
+        expect("the pinned schema's counts and inputs are the reader's",
+               props["weight"] == {**props["weight"], "type": "integer", "minimum": 1}
+               and props["inputs"].get("type") == "array" and "minItems" not in props["inputs"]
+               and sorted(item.get("required") or []) == ["path", "sha256"] and item.get("additionalProperties") is False
+               and (item.get("properties") or {}).get("path", {}).get("minLength") == 1, (props["weight"], item))
+    else:
+        print(f"formal_units selftest: {pinned} is not checked out; the reader is not held to it here")
 
     # Reading the product. Red if one of another schema, a part that is not its unit's name or
     # inputs that are not the repository's sorted paths are read.
@@ -511,6 +656,11 @@ def selftest() -> int:
         ("unsorted inputs", {**made, "units": [{**entry, "inputs": entry["inputs"][::-1]}]}, "no sorted paths"),
         ("an input that is no path of the repository",
          {**made, "units": [{**entry, "inputs": [{"path": "docs/formal/../x.tla", "sha256": h["a"]}]}]}, "no sorted paths"),
+        ("an input listed twice", {**made, "units": [{**entry, "inputs": [entry["inputs"][0]] * 2}]}, "no sorted paths"),
+        ("no inputs", {**made, "units": [{**entry, "inputs": []}]}, "no inputs"),
+        ("a weight with a fraction", {**made, "units": [{**entry, "weight": 1.0}]}, "no count from 1"),
+        ("no key", {**made, "units": [{**entry, "key": ""}]}, "no key"),
+        ("an entry that names no manifest", {**made, "units": [{**entry, "manifest": 1}]}, "names no manifest"),
     ]:
         expect(f"a product with {name} is refused", says in refused(lambda d=doc: read_product(json.dumps(d))), name)
     expect("a product that is no JSON is refused", "no JSON" in refused(lambda: read_product("{")))
@@ -520,14 +670,15 @@ def selftest() -> int:
     first = unit_line(units[0])
     expect("a unit's line is its entry's, as the Rust planner hashes it",
            first == UNIT_LINE + hashlib.sha256("\0".join([
-               units[0].part, conn, units[0].unit, "run", "3300", "kConnEvents/ConnEvents.cfg",
+               units[0].part, conn, units[0].unit, "run", "3300", hashlib.sha256(b"kConnEvents/ConnEvents.cfg").hexdigest(),
                f"docs/formal/WzApi.tla\0{h['b']}", f"docs/formal/conn-events/ConnEvents.cfg\0{h['c']}",
                f"docs/formal/conn-events/ConnEvents.tla\0{h['a']}"]).encode()).hexdigest(), first)
     moved = units[0]._replace(inputs=(("docs/formal/WzApi.tla", h["f"]), *units[0].inputs[1:]))
     expect("a unit's line moves with an input and its key",
            unit_line(moved) != first and unit_line(units[0]._replace(key="other")) != first)
-    again = read_product(json.dumps(product({**plans, root: [line("WzApi/WzApi_samples.cfg", 40, ("WzApi.tla", h["f"]),
-                                                                  ("WzApi_samples.cfg", h["e"]))]})))
+    again = read_product(json.dumps(product({**plans, root: [line("WzApi/WzApi_samples.cfg", 40,
+                                                                  (here_root + "WzApi.tla", h["f"]),
+                                                                  (here_root + "WzApi_samples.cfg", h["e"]))]})))
     expect("a unit's line holds when only another unit moves",
            unit_line(next(u for u in again if u.part == units[0].part)) == first)
 
@@ -544,8 +695,8 @@ def selftest() -> int:
             (here / path).write_text("{}\n", encoding="utf-8")
         expect("the manifests are the lane's globs", manifests(here) == [conn, root], manifests(here))
 
-        # The judge's plan, read. Red if a manifest is asked of another command, or a judge that
-        # cannot plan one is taken for an empty plan.
+        # The judge's list, read. Red if a manifest is asked of another command, or a judge that
+        # cannot list one is taken for an empty list.
         asked: list[list[str]] = []
 
         def judge(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -553,13 +704,44 @@ def selftest() -> int:
             text = "".join(json.dumps(x) + "\n" for x in plans[argv[4]])
             return subprocess.CompletedProcess(argv, 0, text, "")
 
-        expect("the judge plans every manifest", plan_with("judge", here, judge) == made
-               and asked[0] == ["judge", "formal", "models", "--manifest", conn, "--plan"], asked)
-        failing = refused(lambda: plan_with("judge", here, lambda a, c: subprocess.CompletedProcess(a, 1, "", "no")))
-        expect("a manifest the judge cannot plan is refused", "could not plan it (exit 1): no" in failing, failing)
+        expect("the judge lists every manifest", list_with("judge", here, judge) == made
+               and asked == [["judge", "formal", "models", "--manifest", m, "--list"] for m in (conn, root)], asked)
+        failing = refused(lambda: list_with("judge", here, lambda a, c: subprocess.CompletedProcess(a, 1, "", "no")))
+        expect("a manifest the judge cannot list is refused", "could not list its units (exit 1): no" in failing,
+               failing)
+        garbled = refused(lambda: list_with("judge", here, lambda a, c: subprocess.CompletedProcess(a, 0, "{\n", "")))
+        expect("a list line that is no JSON is refused", "a list line is no JSON" in garbled, garbled)
 
-        # A commit's units, laid by bx. Red if a commit is laid twice in a process or a product
-        # that is not where it is laid is read as none.
+        # A commit's name for its product. The repository's commits are names here, and what git
+        # lists of the product's inputs at each is its listing: two commits that leave the inputs
+        # alike list them alike. Red if the key is asked of git for other paths than the product's
+        # inputs, or a commit git cannot list is given a key.
+        listings = {
+            "first": f"040000 tree {h['a'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+            "model": f"040000 tree {h['c'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+            "gone": f"040000 tree {h['d'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+        }
+        listings["elsewhere"] = listings["first"]
+        git_asked: list[list[str]] = []
+
+        def git(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            git_asked.append(argv)
+            listed = listings.get(argv[5]) if len(argv) > 5 else None
+            if listed is None:
+                return subprocess.CompletedProcess(argv, 128, "", f"fatal: not a tree object: {argv[5:6]}")
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+
+        def key(commit: str) -> str:
+            return product_key(here, commit, git)
+
+        expect("a commit's product is named by what git lists of the product's inputs there",
+               key("model") == listings["model"]
+               and git_asked == [["git", "-C", str(here), "ls-tree", "--full-tree", "model", "--", *PRODUCT_INPUTS]],
+               git_asked)
+        expect("a commit git cannot list is refused", "git cannot list" in refused(lambda: key("f" * 40)))
+
+        # A commit's units, laid. Red if a commit is laid twice in a process or a product that is
+        # not where it is laid is read as none.
         laid: list[str] = []
 
         def lay(at: Path, commit: str, into: Path) -> Path:
@@ -568,129 +750,102 @@ def selftest() -> int:
             (into / PRODUCT_DIR / PRODUCT_FILE).write_text(json.dumps(made), encoding="utf-8")
             return into / PRODUCT_DIR / PRODUCT_FILE
 
-        def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, check=True,
-                                  env={**_git_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
-
-        def commit(path: str, text: str) -> str:
-            (here / path).parent.mkdir(parents=True, exist_ok=True)
-            (here / path).write_text(text, encoding="utf-8")
-            git("add", "--", path)
-            git("commit", "-q", "-m", path)
-            return git("rev-parse", "HEAD")
-
-        git("init", "-q")
-        git("add", "--", "docs")
-        git("commit", "-q", "-m", "models")
-        first = git("rev-parse", "HEAD")
-        elsewhere = commit("crates/x.rs", "x\n")
-        model = commit("docs/formal/A.tla", "a\n")
-        held, LAY = LAY, lay
         try:
             # Red if a commit that moves none of the product's inputs lays it again, or one that
             # moves a model does not.
-            got = [units_at(here, c) for c in (first, elsewhere, model, model)]
+            got = [units_at(here, c, key(c), None, lay) for c in ("first", "elsewhere", "model", "model")]
             expect("a product is laid once for every commit that shares it",
-                   all(g == units for g in got) and laid == [first, model], laid)
+                   all(g == units for g in got) and laid == ["first", "model"], laid)
             # Red if a caller's own listing of a commit git here cannot read is not taken.
             expect("a key the caller lists names the product",
-                   units_at(here, "e" * 40, product_key(here, model)) == units and laid == [first, model], laid)
+                   units_at(here, "e" * 40, key("model"), None, lay) == units and laid == ["first", "model"], laid)
             # Red if a product laid is not kept under its key, a kept one is laid again, or a machine
             # with no bx and none kept is given anything but Unavailable.
             store = here / "store"
             _AT.clear()
-            units_at(here, model, store=store)
-            kept = stored_at(store, product_key(here, model))
-            expect("a product laid is kept under its key", kept.is_file() and laid == [first, model, model], laid)
+            units_at(here, "model", key("model"), store, lay)
+            kept = stored_at(store, key("model"))
+            expect("a product laid is kept under its key", kept.is_file() and laid == ["first", "model", "model"], laid)
             _AT.clear()
 
             def no_bx(at: Path, c: str, into: Path) -> Path:
                 raise Unavailable("no bx")
 
-            LAY = no_bx
-            expect("a kept product is read where no bx is", units_at(here, model, store=store) == units)
+            expect("a kept product is read where no bx is", units_at(here, "model", key("model"), store, no_bx) == units)
             _AT.clear()
-            unkept = refused(lambda: units_at(here, first, store=store))
+            unkept = refused(lambda: units_at(here, "first", key("first"), store, no_bx))
             expect("with no bx and none kept the units are unavailable", unkept == "no bx", unkept)
             kept.write_text("{", encoding="utf-8")
             _AT.clear()
-            expect("a kept product that does not read is refused", "no JSON" in refused(lambda: units_at(here, model, store=store)))
-            LAY = lay
-            # Red if a failed or unrunnable product call is read as a tree refused rather than no
-            # product to be had, or a call that ends 0 is read as a failure.
-            fakes = here / "fakes"
-            fakes.mkdir()
-            for name, end in (("fails", 2), ("lays", 0)):
-                (fakes / name).write_text(f"#!/bin/sh\necho said >&2\nexit {end}\n", encoding="utf-8")
-                (fakes / name).chmod(0o755)
-
-            def by(bx: str) -> object:
-                try:
-                    return _product_by(bx, here, model, here / "into")
-                except Refused as err:
-                    return err
-
-            failed = by(str(fakes / "fails"))
-            expect("a failed product call is no product to be had",
-                   isinstance(failed, Unavailable) and "exit 2" in str(failed), failed)
-            expect("a bx that cannot be run is no product to be had", isinstance(by(str(fakes / "gone")), Unavailable))
-            expect("a call that ends 0 names where it laid the product",
-                   by(str(fakes / "lays")) == here / "into" / PRODUCT_DIR / PRODUCT_FILE)
-            expect("a model moves the product's name, a file elsewhere does not",
-                   product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
-            LAY = lambda at, c, into: into / "none"  # noqa: E731
-            gone = commit("docs/formal/B.tla", "b\n")
-            expect("a product not laid is refused", "is not where it is laid" in refused(lambda: units_at(here, gone)))
-            expect("a commit git cannot list is refused", "git cannot list" in refused(lambda: units_at(here, "f" * 40)))
-        finally:
-            LAY = held
+            expect("a kept product that does not read is refused",
+                   "no JSON" in refused(lambda: units_at(here, "model", key("model"), store, no_bx)))
             _AT.clear()
-        # Red if a machine with no bx is told the product failed rather than that none can be had
-        # there, which a planner reads as the lane planned whole.
-        path = os.environ.get("PATH", "")
-        os.environ["PATH"] = str(here / "no-bin")
-        try:
-            none = ""
-            try:
-                bx_product(here, first, here)
-            except Unavailable as err:
-                none = str(err)
-            expect("a machine with no bx has no product", "no bx on PATH" in none, none)
+            nowhere = refused(lambda: units_at(here, "gone", key("gone"), None, lambda at, c, into: into / "none"))
+            expect("a product not laid is refused", "is not where it is laid" in nowhere, nowhere)
         finally:
-            os.environ["PATH"] = path
+            _AT.clear()
+
+        # bx's product call. Red if a failed, unrunnable or absent bx is read as a tree refused
+        # rather than no product to be had, a call that ends 0 is read as a failure, or the call
+        # asks for another action, commit or place than the one the product is laid from.
+        bx_asked: list[tuple[list[str], Path]] = []
+
+        def bx(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            bx_asked.append((argv, cwd))
+            if argv[0] == "gone":
+                raise OSError("no such file")
+            return subprocess.CompletedProcess(argv, 2 if argv[0] == "fails" else 0, "", "said\n")
+
+        def by(path: str | None) -> object:
+            try:
+                return _product_by(path, bx, here, "model", here / "into")
+            except Refused as err:
+                return err
+
+        failed = by("fails")
+        expect("a failed product call is no product to be had",
+               isinstance(failed, Unavailable) and "exit 2" in str(failed) and "said" in str(failed), failed)
+        expect("a bx that cannot be run is no product to be had", isinstance(by("gone"), Unavailable))
+        expect("a call that ends 0 names where it laid the product",
+               by("lays") == here / "into" / PRODUCT_DIR / PRODUCT_FILE
+               and bx_asked[-1] == (["lays", PRODUCT_FLAG, PRODUCT_ACTION, "--at", "model", "--into",
+                                     str(here / "into")], here), bx_asked[-1:])
+        asked_before = len(bx_asked)
+        none = by(None)
+        expect("a machine with no bx has no product and runs nothing",
+               isinstance(none, Unavailable) and "no bx on PATH" in str(none) and len(bx_asked) == asked_before, none)
 
         # The commands. Red if `parts` reads anything but the laid product, or `units` takes
         # a part the plan does not hold.
-        me = [sys.executable, "-I", str(Path(__file__).resolve())]
-        missing = subprocess.run([*me, "parts"], cwd=here, capture_output=True, text=True, check=False)
-        expect("parts with no product laid fails", missing.returncode == 2 and "is laid here" in missing.stderr, missing)
+        def command(*argv: str) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    status = main(list(argv), here, judge)
+                except SystemExit as stop:
+                    status = stop.code if isinstance(stop.code, int) else 2
+            return status, out.getvalue(), err.getvalue()
+
+        missing = command("parts")
+        expect("parts with no product laid fails", missing[0] == 2 and "is laid here" in missing[2], missing)
         (here / PRODUCT_DIR).mkdir(parents=True)
         (here / PRODUCT_DIR / PRODUCT_FILE).write_text(json.dumps(made), encoding="utf-8")
-        listed = subprocess.run([*me, "parts"], cwd=here, capture_output=True, text=True, check=False)
-        expect("parts lists the trace checker's and each unit's", listed.stdout.split() == parts_of(units), listed)
-        fake = here / "judge.py"
-        fake.write_text("import json, sys\nplans = " + json.dumps(json.dumps(plans)) + "\n"
-                        "for x in json.loads(plans)[sys.argv[sys.argv.index('--manifest') + 1]]:\n"
-                        "    print(json.dumps(x))\n", encoding="utf-8")
-        binary = here / "judge"
-        binary.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n", encoding="utf-8")
-        binary.chmod(0o755)
+        listed = command("parts")
+        expect("parts lists the trace checker's and each unit's", listed[1].split() == parts_of(units), listed)
 
-        def units_cmd(*more: str) -> subprocess.CompletedProcess:
-            return subprocess.run([*me, "units", "--bin", str(binary), *more], cwd=here, capture_output=True,
-                                  text=True, check=False)
+        def units_cmd(*more: str) -> tuple[int, str, str]:
+            return command("units", "--bin", "judge", *more)
 
         one = units_cmd("--part", units[1].part)
-        expect("a part names its manifest and unit", one.stdout == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\n", one)
-        expect("the trace checker's part names no unit", units_cmd("--part", API_TRACE_PART).stdout == "")
+        expect("a part names its manifest and unit", one[1] == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\n", one)
+        expect("the trace checker's part names no unit", units_cmd("--part", API_TRACE_PART)[1] == "")
         unknown = units_cmd("--part", "root.Gone.gone.cfg")
-        expect("a part the plan does not hold fails", unknown.returncode == 2 and "is no unit" in unknown.stderr, unknown)
+        expect("a part the plan does not hold fails", unknown[0] == 2 and "is no unit" in unknown[2], unknown)
         sliced = units_cmd("--shard", "1", "--shards", "2")
-        expect("a hosted job takes its slice", [x.split("\t")[0] for x in sliced.stdout.splitlines()] == [units[1].part, units[2].part],
-           sliced)
+        expect("a hosted job takes its slice", [x.split("\t")[0] for x in sliced[1].splitlines()] == [units[1].part, units[2].part],
+               sliced)
         both = units_cmd("--part", units[1].part, "--shards", "2")
-        expect("a part and a slice together are refused", both.returncode == 2, both)
+        expect("a part and a slice together are refused", both[0] == 2, both)
     print(f"formal_units selftest: {cases} cases pass")
     return 0
 
@@ -699,4 +854,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], Path.cwd(), system_run))

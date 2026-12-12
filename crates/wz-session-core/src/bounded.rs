@@ -295,7 +295,7 @@ pub trait Storage: 'static {
 
     /// Whether a peer's tables of this policy keep a stage of the peer's queries, the replies the
     /// session's queryables answer them with and the Finals they owe
-    /// ([`PeerTables::finals`](crate::peer_tables::PeerTables::finals)): every policy but the
+    /// (`PeerTables::finals`): every policy but the
     /// region's, whose session answers its peer's queries into a stage of its own and owes their
     /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
     type PeerStages: crate::session_tables::Presence;
@@ -993,7 +993,7 @@ impl Storage for Heap {
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
     #[cfg(not(feature = "heap-tables-refused"))]
-    type Layout = crate::slot_map::Paged<crate::slot_map::Chunks>;
+    type Layout = crate::slot_map::Paged;
     #[cfg(feature = "heap-tables-refused")]
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::HeapRowsRefused<Option<T>>>;
@@ -2421,9 +2421,10 @@ impl<T> IntoIterator for NoRows<T> {
 // through one body (`write_seq`).
 #[repr(C)]
 pub struct LentSeq<T> {
-    /// The first row, or `None` for a table made by `Default` or of all zero bytes, which was
-    /// lent none and is no table to put a value in (`refuse_unlent`).
-    base: Option<NonNull<T>>,
+    /// The first row, as [`BiasedBase`] keeps it: all zero bytes, a table made by `Default` or
+    /// of all zero bytes, read as a table lent none, which is no table to put a value in
+    /// (`refuse_unlent`).
+    base: BiasedBase,
     /// The rows that hold values, and the rows the arena lent, the most the table holds: each
     /// under `u32::MAX`, which [`Arena::lend`] holds a table to, so a table is a pointer and two
     /// words of 32 bits on every target.
@@ -2447,7 +2448,7 @@ impl<T> LentSeq<T> {
     /// writes, hold no value and are used by nothing else for as long as the table lives.
     const unsafe fn lent(base: NonNull<T>, room: u32) -> Self {
         Self {
-            base: Some(base),
+            base: BiasedBase::encode(base),
             len: 0,
             room,
             _owns: PhantomData,
@@ -2462,7 +2463,7 @@ impl<T> LentSeq<T> {
     /// `T` the table owns.
     const unsafe fn holding(base: NonNull<T>, len: u32, room: u32) -> Self {
         Self {
-            base: Some(base),
+            base: BiasedBase::encode(base),
             len,
             room,
             _owns: PhantomData,
@@ -2479,10 +2480,13 @@ impl<T> LentSeq<T> {
     /// every write away from it.
     #[inline(always)]
     fn rows(&self) -> NonNull<T> {
-        match self.base {
-            Some(base) => base,
-            None => NonNull::dangling(),
+        const {
+            assert!(
+                core::mem::align_of::<T>() <= ROW_BIAS,
+                "a lent table's rows are aligned no wider than the place a table lent none reads"
+            );
         }
+        self.base.decode().cast()
     }
 
     /// The rows the arena lent.
@@ -2498,7 +2502,7 @@ impl<T> LentSeq<T> {
     #[inline(always)]
     fn refuse_unlent(&self) {
         debug_assert!(
-            self.base.is_some(),
+            self.base.is_lent(),
             "a value was put in a lent table no arena lent rows to: a table of this policy is \
              made by `Arena::lend`, and a working buffer takes the policy's `Storage::Scratch`"
         );
@@ -2556,9 +2560,51 @@ pub(crate) unsafe fn drop_row<T>(row: *mut u8) {
     unsafe { core::ptr::drop_in_place(row.cast::<T>()) }
 }
 
-// SAFETY: `LentSeq` is `repr(C)` of an `Option<NonNull<T>>`, whose null is `None`, two `u32`s and a
-// `PhantomData`: all zero bytes are a table lent no rows and holding no value, which drops nothing.
+// SAFETY: `LentSeq` is `repr(C)` of a `BiasedBase`, whose all zero bytes are a table lent none
+// (`BiasedBase::NONE`), two `u32`s and a `PhantomData`: all zero bytes are a table lent no rows
+// and holding no value, which drops nothing.
 unsafe impl<T> ZeroEmpty for LentSeq<T> {}
+
+/// What [`BiasedBase`] holds a first row below it by: a power of two no row type's alignment
+/// exceeds (`LentSeq::rows` asserts it), and no larger than one signed byte, so the read of a
+/// first row is a load and the add of an immediate byte.
+const ROW_BIAS: usize = 64;
+const _: () = assert!(ROW_BIAS.is_power_of_two() && ROW_BIAS >= ARENA_ALIGN && ROW_BIAS <= 127);
+
+/// A lent table's first row, held `ROW_BIAS` bytes below itself. All zero bytes, a table lent
+/// none, read as the address `ROW_BIAS`: not null and aligned for every row type, a place a
+/// slice of no rows may start at, which a room of zero keeps every read and write away from. So a
+/// first row is read with no test of whether one was lent. Only [`Self::encode`] and
+/// [`Self::decode`] know the bias; every reader, the erased bodies included, decodes.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct BiasedBase(*mut u8);
+
+impl BiasedBase {
+    /// A table lent none: all zero bytes.
+    const NONE: Self = Self(core::ptr::null_mut());
+
+    /// The first row `rows`. Its provenance is kept: the bias is taken off by a wrapping
+    /// offset, which [`Self::decode`] puts back.
+    const fn encode<T>(rows: NonNull<T>) -> Self {
+        Self(rows.as_ptr().cast::<u8>().wrapping_sub(ROW_BIAS))
+    }
+
+    /// The first row: the one encoded, or the address `ROW_BIAS` for a table lent none.
+    #[inline(always)]
+    fn decode(self) -> NonNull<u8> {
+        // SAFETY: held is either null, which reads as `ROW_BIAS`, not zero, or a first row less
+        // `ROW_BIAS` by a wrapping offset, which reads as that row, not null.
+        unsafe { NonNull::new_unchecked(self.0.wrapping_add(ROW_BIAS)) }
+    }
+
+    /// Whether a first row was encoded: read by a debug build's check (`LentSeq::refuse_unlent`)
+    /// and a test's reading of a description ([`seq_rows`]), never by a table's own path, which
+    /// decodes without asking.
+    fn is_lent(self) -> bool {
+        !self.0.is_null()
+    }
+}
 
 /// The rows of a list of at most `N` rows of `T` that a set of tables lends it: what names, as a
 /// type, the rows a set's handle lends a list ([`Storage::Lend`]).
@@ -3591,12 +3637,13 @@ pub unsafe fn seq_rows(base: NonNull<u8>, line: &SeqPlace) -> (Option<NonNull<u8
         .cast_const();
     // SAFETY: the caller's contract; the fields are read through the raw pointer, as `LentSeq` is
     // `repr(C)` and lies at the same offsets whatever its row type.
-    unsafe {
+    let (base, room) = unsafe {
         (
             core::ptr::addr_of!((*seq).base).read(),
             core::ptr::addr_of!((*seq).room).read(),
         )
-    }
+    };
+    (base.is_lent().then(|| base.decode()), room)
 }
 
 /// Tell the [`LentSeq`] at `seq` from `base` that its `room` rows lie at `rows` and none holds a
@@ -3612,7 +3659,7 @@ unsafe fn write_seq(base: NonNull<u8>, seq: usize, rows: NonNull<u8>, room: u32)
     let seq = base.as_ptr().wrapping_add(seq).cast::<LentSeq<u8>>();
     // SAFETY: the caller's contract.
     unsafe {
-        core::ptr::addr_of_mut!((*seq).base).write(Some(rows));
+        core::ptr::addr_of_mut!((*seq).base).write(BiasedBase::encode(rows));
         core::ptr::addr_of_mut!((*seq).len).write(0);
         core::ptr::addr_of_mut!((*seq).room).write(room);
     }
@@ -3653,15 +3700,12 @@ pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
     // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its first row's place lies at the
     // same offset whatever its row type, and it is read through the raw pointer, so no reference to
     // a table of another row type is made.
-    match unsafe { (*seq.as_ptr()).base } {
-        Some(base) => base,
-        None => NonNull::dangling(),
-    }
+    unsafe { (*seq.as_ptr()).base }.decode()
 }
 
 /// The lent table at `seq` as the bodies every column shares take it ([`take_row_at`] and the
-/// rest): its first row, null for a table lent none, whose room of zero keeps every body from it,
-/// and the place of its length.
+/// rest): its first row, the place a table lent none reads (`BiasedBase`) for one, whose room of
+/// zero keeps every body from it, and the place of its length.
 ///
 /// # Safety
 /// `seq` points at a live [`LentSeq`] of rows of some type.
@@ -3672,10 +3716,7 @@ unsafe fn lent_column(seq: NonNull<LentSeq<u8>>) -> (*mut u8, NonNull<u32>) {
     // whatever its row type; the first row is read and the length's place taken through the raw
     // pointer, so no reference to a table of another row type is made.
     unsafe {
-        let first = match (*seq).base {
-            Some(base) => base.as_ptr(),
-            None => core::ptr::null_mut(),
-        };
+        let first = (*seq).base.decode().as_ptr();
         (
             first,
             NonNull::new_unchecked(core::ptr::addr_of_mut!((*seq).len)),
@@ -4037,7 +4078,7 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     #[inline(always)]
     fn empty() -> Self {
         Self {
-            base: None,
+            base: BiasedBase::NONE,
             len: 0,
             room: 0,
             _owns: PhantomData,
@@ -6596,6 +6637,61 @@ mod tests {
     fn zeroed<T: ZeroEmpty>() -> T {
         // SAFETY: `ZeroEmpty`: all zero bytes are a valid value of `T`.
         unsafe { core::mem::zeroed() }
+    }
+
+    /// A lent table lent none starts its rows at a place not null and aligned for its row type,
+    /// whatever that alignment, and reads as no rows, so a slice of no rows is made from it with no
+    /// test of whether rows were lent. Turned red by a `BiasedBase::decode` that reads all zero
+    /// bytes as null, or at a place not a multiple of a row's alignment.
+    #[test]
+    fn a_table_lent_none_starts_at_an_aligned_place() {
+        // Only its alignment is read: it is a row type no value of is made.
+        #[allow(dead_code)]
+        #[repr(align(64))]
+        struct Wide(u8);
+
+        fn holds<T>() {
+            let seq = zeroed::<LentSeq<T>>();
+            let at = seq.rows().as_ptr() as usize;
+            assert_ne!(at, 0, "the rows of a table lent none are not null");
+            assert_eq!(
+                at % core::mem::align_of::<T>(),
+                0,
+                "and are aligned for a row"
+            );
+            assert!(!seq.base.is_lent(), "all zero bytes are a table lent none");
+            assert_eq!((seq.len(), seq.room()), (0, 0));
+            assert!(SeqBacking::as_slice(&seq).is_empty());
+            let empty = <LentSeq<T> as SeqBacking<T>>::empty();
+            assert_eq!(
+                empty.rows(),
+                seq.rows(),
+                "the empty table reads as all zero bytes do"
+            );
+        }
+        holds::<u8>();
+        holds::<u64>();
+        holds::<u128>();
+        holds::<Wide>();
+    }
+
+    /// A table lent rows reads back the very row it was lent, through its own read and through
+    /// the read of a body compiled once for every row type: the bias is put back where it was
+    /// taken off. Turned red by an encode and a decode that do not undo each other.
+    #[test]
+    fn a_lent_table_reads_back_the_row_it_was_lent() {
+        let mut rows = [core::mem::MaybeUninit::<u64>::uninit(); 4];
+        let base = NonNull::from(&mut rows).cast::<u64>();
+        // SAFETY: the four rows are aligned for `u64`, hold no value, and outlive the table.
+        let mut seq = unsafe { LentSeq::lent(base, 4) };
+        assert_eq!(seq.rows(), base);
+        assert!(seq.base.is_lent());
+        // SAFETY: `seq` is a live lent table, reached by this read alone.
+        let erased = unsafe { first_erased(NonNull::from(&mut seq).cast()) };
+        assert_eq!(erased, base.cast::<u8>());
+        assert!(!BiasedBase::NONE.is_lent());
+        assert_eq!(BiasedBase::NONE.decode().as_ptr() as usize, ROW_BIAS);
+        assert_eq!(BiasedBase::encode(base).decode(), base.cast::<u8>());
     }
 
     /// Every container a region holds reads as empty from all zero bytes: the sequences of each

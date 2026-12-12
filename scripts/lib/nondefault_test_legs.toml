@@ -282,6 +282,14 @@
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 os-host" = ""
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 router-node" = ""
 
+# A build without `router-node` refuses a router (`Z_EINVAL`) and opens a peer of the same
+# document: only a cooperative build without the node is such a build, since the tokio engine
+# runs the node alone.
+"wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa" = "wz-capi-c|hook|files::session_roles::a_router_is_refused_by_a_build_without_the_router_node|"
+"wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa -default" = ""
+"wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa os-host" = ""
+"wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa peer" = ""
+
 # The router on the tokio engine with nothing but `router-node`, the form the router pair's
 # engine arm U is built in: a router document that states nothing of the clock opens, which it
 # does only while the node carries the clock a router stamps with by default.
@@ -1749,6 +1757,19 @@
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-expiry-run" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-held-wait" = ""
+
+# The same module where one send lock takes every face's sends (`threads` without
+# `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
+# there reads its groups through its wait and none through a fan-out, so a body only a fan-out
+# calls is left out of the build, which this row compiles.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested:::cdabcb8c" = "wz-capi-coop|hook|tests::group_congested::|"
+"wz-capi-coop:tests::group_congested:::cdabcb8c -default" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c app-transport" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c group" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
 # A reply a group's full socket had no room for is dropped and charged to the transport's
 # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
@@ -4347,15 +4368,6 @@
 # workspace's unified features and every other row adds one, so its address readers without
 # `locator-iface` ran in no lane.
 "wz-host-net:*:ffffffff" = "wz-host-net|lane||"
-
-# The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
-# `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
-# way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
-# two poisoning tests only this feature compiles). The whole crate: the census refused the
-# tree with "wz-host-sync has 2 test(s) only a feature build reaches ... leaving 2 claimed by
-# NOTHING", the feature being new and no row naming it.
-"wz-host-sync:*:2d3220c0" = "wz-host-sync|hook||"
-"wz-host-sync:*:2d3220c0 std" = ""
 
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the

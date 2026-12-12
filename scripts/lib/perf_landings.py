@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -119,6 +120,7 @@ import kit_compare  # noqa: E402
 import opcount_agree  # noqa: E402
 import perf_matrix as pm  # noqa: E402
 import red_life  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -539,6 +541,55 @@ def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
     return digest({"kind": "engine-swap"}), rows
 
 
+#: Where a parity run of the zenoh-c family leaves its files (pico-compare.sh parity, `bench_keep_last`).
+PARITY_C_LAST = "target/pico-compare/last/parity-c"
+#: The cells of a parity run that are one figure of a build and not of its boots: the size boards read them
+#: (size_landings.py), and this one does not.
+PARITY_SIZE_METRICS = ("text", "file_bytes")
+
+
+def read_parity(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """c: the parity run of the zenoh-c family of `commit` (record.txt's tree, family c) among the runs bx brought
+    back under PARITY_C_LAST, read by its rows (kit_compare.py --format rows): a row `<image>/<metric>` for each build of
+    the run against upstream zenoh-c, the cost ratio of the median of its boots over the reference's with its 95%
+    bootstrap interval, a figure better higher turned over, so below 1 is wz ahead. A cell with no interval has its
+    reason. The instrument is the run's shape: its steps and fan-ins, its boots and sizes, and the reference."""
+    found = []
+    for record in sorted(files.rglob("record.txt")):
+        if f"/{PARITY_C_LAST}/" not in record.as_posix() or not (record.parent / "rows.json").is_file():
+            continue
+        said = dict(line.split("=", 1) for line in record.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if "=" in line)
+        if said.get("tree") == commit and said.get("family") == "c":
+            found.append((record.parent, said))
+    if len(found) != 1:
+        raise Unread(f"{len(found)} parity run(s) of the zenoh-c family of {commit[:12]} under {PARITY_C_LAST}")
+    run, said = found[0]
+    try:
+        cells = json.loads((run / "rows.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as why:
+        raise Unread(f"{run / 'rows.json'} does not read: {why}") from None
+    if not isinstance(cells, list) or not all(isinstance(c, dict) for c in cells):
+        raise Unread(f"{run / 'rows.json'} is not a list of rows")
+    rows: dict[str, Row] = {}
+    for cell in cells:
+        if cell.get("metric") in PARITY_SIZE_METRICS:
+            continue
+        key = f"{cell.get('image')}/{cell.get('metric')}"
+        interval = cell.get("interval")
+        if cell.get("ratio") is None or not interval:
+            rows[key] = Row("too-few", why=f"boots {cell.get('boots')} gave no interval")
+            continue
+        point, lo, hi = float(cell["ratio"]), float(interval[0]), float(interval[1])
+        if min(point, lo, hi) <= 0:
+            rows[key] = Row("too-few", why=f"the ratio {point} [{lo}, {hi}] is not positive")
+            continue
+        if cell.get("better") == "higher":
+            lo, hi, point = 1 / hi, 1 / lo, 1 / point
+        rows[key] = Row(RATIO, point, lo, hi)
+    return digest({k: said.get(k, "") for k in ("steps", "boots", "reference")}), rows
+
+
 #: The files of the pico ABI performance matrix's instrument: the program, its runners and the gate.
 PERF_MATRIX_INSTRUMENT = (
     "scripts/host-bench/perf_probe.c", "scripts/host-bench/perf_matrix.py", "scripts/host-bench/cpu_layout.py",
@@ -574,9 +625,9 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("ap", RATIO, "ap-matrix", read_ap, AP_INSTRUMENT, sampled=True, goals="deploy/ap_superiority.json"),
     Board("router-engines", RATIO, "ap-router-engines", read_swap,
           (*AP_INSTRUMENT, "scripts/lib/engine_swap_perf_gate.py"), sampled=True, goals=ENGINE_SWAP_GOALS),
-    Board("c-engines", RATIO, "pico-parity-c-engines", read_swap,
-          ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/lib/engine_swap_perf_gate.py",
-           "scripts/lib/kit_compare.py"), sampled=True, timeout="8h", goals=ENGINE_SWAP_GOALS),
+    Board("c", RATIO, "pico-parity-c", read_parity,
+          ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/host-bench/rtt_clock.c",
+           "scripts/lib/kit_compare.py"), sampled=True, timeout="12h", artifacts=(PARITY_C_LAST,)),
     Board("rust-engines", RATIO, "fanin-engines", read_swap,
           ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
            "scripts/lib/kit_compare.py"), sampled=True, artifacts=(FANIN_LAST,), goals=ENGINE_SWAP_GOALS),
@@ -1433,6 +1484,23 @@ def check(root: Path) -> list[str]:
 # -- selftest ------------------------------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def fixture_commits() -> Iterator[None]:
+    """Inside it every commit, a fixture's and the one `red_life.land_change` makes for it, carries
+    FIXTURE_COMMIT_ENV's identity and date: a commit id hashes both, and the selftest prints the ids it
+    reads, so they are a function of this script only where no clock or host names them."""
+    kept = {key: os.environ.get(key) for key in FIXTURE_COMMIT_ENV}
+    os.environ.update(FIXTURE_COMMIT_ENV)
+    try:
+        yield
+    finally:
+        for key, value in kept.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def selftest() -> int:
     failures: list[str] = []
     arms = 0
@@ -1557,7 +1625,7 @@ def selftest() -> int:
     expect("an item of many rows keeps to a commit's lines",
            all(len(line.encode()) <= 72 for line in many.splitlines()) and "and 5 more" in many, many)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, fixture_commits():
         base = Path(tmp)
 
         # pico-ir: the run of the commit, among the runs bx brought back.
@@ -1682,6 +1750,43 @@ def selftest() -> int:
                unread(lambda: read_fanin_stock("", files, "a" * 40))
                and read_fanin_stock("", files, "b" * 40)[0] == fan_instrument)
         shutil.rmtree(fan)
+
+        # c: a parity run of the zenoh-c family, each build's cost over upstream zenoh-c's.
+        par = files / PARITY_C_LAST / "h1"
+        par.mkdir(parents=True)
+
+        def parity_run(tree: str = "a" * 40, family: str = "c", steps: str = "all fan_in=1:0,4:0,4:1",
+                       rows_text: str | None = None) -> None:
+            (par / "record.txt").write_text(
+                f"run=r\nfamily={family}\ntree={tree}\nboots=24 of each image, taking turns; sizes=8,1024\n"
+                f"steps={steps}\nreference=zenoh-c-1.10.2 image=wz\nwz_cargo_args=-p wz-capi-c\n", encoding="utf-8")
+            cells = [{"image": "wz", "metric": "rtt_us", "ratio": 0.9, "interval": [0.85, 0.95], "better": "lower"},
+                     {"image": "wz-c", "metric": "throughput_nodrop_8B", "ratio": 1.25, "interval": [1.1, 1.4],
+                      "better": "higher"},
+                     {"image": "wz-c", "metric": "rss_kib_rtt", "ratio": None, "interval": None, "boots": [1, 24],
+                      "better": "lower"},
+                     {"image": "wz", "metric": "text", "ratio": 0.5, "interval": None, "better": None}]
+            (par / "rows.json").write_text(json.dumps(cells) if rows_text is None else rows_text, encoding="utf-8")
+
+        parity_run()
+        par_instrument, parred = read_parity("", files, "a" * 40)
+        expect("a parity run is read as each build's cost over zenoh-c's, a rate turned over, a size cell left out",
+               parred["wz/rtt_us"] == Row(RATIO, 0.9, 0.85, 0.95)
+               and abs(parred["wz-c/throughput_nodrop_8B"].point - 0.8) < 1e-9
+               and abs(parred["wz-c/throughput_nodrop_8B"].lo - 1 / 1.4) < 1e-9
+               and parred["wz-c/rss_kib_rtt"].state == "too-few" and "wz/text" not in parred, parred)
+        refused = [unread(lambda: read_parity("", files, "b" * 40))]
+        for shape in ({"family": "pico"}, {"rows_text": "{"}, {"rows_text": "{}"}):
+            parity_run(**shape)
+            refused.append(unread(lambda: read_parity("", files, "a" * 40)))
+        expect("a parity run of another tree or another family, or with no rows that read, is unread",
+               refused == [True] * 4, refused)
+        parity_run(tree="b" * 40)
+        same = read_parity("", files, "b" * 40)[0] == par_instrument
+        parity_run(steps="rtt fan_in=none")
+        expect("the instrument of a parity run is its shape, not its tree",
+               same and read_parity("", files, "a" * 40)[0] != par_instrument)
+        shutil.rmtree(par)
 
         # The goals: a baseline, a target, and the owner of a gap.
         gboards = {"r": Board("r", RATIO, "c", read_swap, (), sampled=True),
@@ -1870,6 +1975,9 @@ def selftest() -> int:
 
         landing("1000", "feat: the image")
         grew = landing("1100", "feat: more")
+        expect("a fixture's commit is dated and signed by FIXTURE_COMMIT_ENV, so its id is the same every run",
+               g("log", "-1", "--format=%at %ct %an %cn", grew) == "0 0 fixture fixture",
+               g("log", "-1", "--format=%at %ct %an %cn", grew))
         expect("a run that lands nothing reads the newest landing against main before it, and keeps nothing",
                run() == EXIT_OK and rows() == [] and not submitted and not journal.exists()
                and asked == [grew, g("rev-parse", grew + "^")], asked)

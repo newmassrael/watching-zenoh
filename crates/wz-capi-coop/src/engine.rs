@@ -1033,7 +1033,7 @@ pub enum DialFrom {
 }
 
 impl DialFrom {
-    /// Whether the walk looks its node up ([`Self::LookedUp`]).
+    /// Whether the walk looks its node up (`Self::LookedUp`).
     pub const fn looks_up(&self) -> bool {
         match self {
             Self::Listed => false,
@@ -2848,6 +2848,12 @@ pub(crate) struct Takes {
     /// session, to let the session's link go and read the end (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
+    /// The looks of a group's row (`direct`), and the takes of the session's lock they made: one
+    /// each, as a face's look takes it once.
+    #[cfg(feature = "group")]
+    pub(crate) group_looks: core::sync::atomic::AtomicUsize,
+    #[cfg(feature = "group")]
+    pub(crate) group_look_locks: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
@@ -3112,7 +3118,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
     /// The waits of [`Self::kept_waits`] that asked an entry for room (`direct`,
-    /// `KeptWaits::steady` keeps no set that does).
+    /// `KeptWaits::settle` keeps no set that does).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_room_waits: core::sync::atomic::AtomicUsize,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
@@ -3763,7 +3769,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         SeatHeld(self.lock_called())
     }
 
+    // Out of line: a wait blocks, and its let-go before the wait is one body for every seat's
+    // wait rather than a copy in each reader that waits.
     #[cfg(feature = "threads")]
+    #[inline(never)]
     fn wait<'a>(&'a self, held: SeatHeld<'a, L, C, Abi>) -> SeatHeld<'a, L, C, Abi> {
         SeatHeld(held.0.wait(&self.changed))
     }
@@ -3826,18 +3835,38 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(always)]
     fn letting_go(&mut self) {
         let lock = self.lock;
-        // One reading of what both are read off, compared once: a hold that moved none of it, as
-        // most holds of a get do, writes neither again, as zenoh-pico's unlock writes nothing. The
-        // memo is the session's, not the hold's, so what the last writing let-go left is what this
-        // one would write.
-        let inputs = Self::let_go_inputs(&self.0);
-        if self.0.engine.let_go_at.get() == Some(inputs) {
+        // Each part of what both are read off compared, as it is read, with what the last writing
+        // let-go read: a hold that moved none of it, as most holds of a get do, writes neither
+        // again, as zenoh-pico's unlock writes nothing, and keeps no copy of what it read. The memo
+        // is the session's, not the hold's, so what the last writing let-go left is what this one
+        // would write.
+        if Self::let_go_unmoved(&self.0) {
             #[cfg(all(test, feature = "std"))]
             Self::check_let_go_skipped(&self.0, lock);
         } else {
-            Self::let_go_moved(&self.0, lock, inputs);
+            Self::let_go_moved(&self.0, lock);
         }
         self.0.keys.owner_lock_released();
+    }
+
+    /// Whether what the verdicts and the session's own due are read off stands as the last let-go
+    /// that wrote them read it (`EngineHalf::let_go_at`): `false` where none wrote them since
+    /// they were asked to be written again.
+    #[inline(always)]
+    fn let_go_unmoved(core: &EngineState<L, C, Abi>) -> bool {
+        let Some(LetGoInputs {
+            verdicts,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            due,
+        }) = core.engine.let_go_at.get()
+        else {
+            return false;
+        };
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if !core.due_unmoved(&due) {
+            return false;
+        }
+        core.verdicts_unmoved(&verdicts)
     }
 
     /// What the verdicts and the session's own due are read off as this hold leaves the session.
@@ -3850,14 +3879,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// The let-go of a hold that moved what the verdicts or the due are read off, `inputs`: the
-    /// verdicts published where theirs moved (`Declarations::publish_verdicts_at`) and the due
-    /// written, before the lock is let go of, so a put that finds the session held by a later
-    /// holder, and a read of the due's word, read at least what this hold left.
+    /// The let-go of a hold that moved what the verdicts or the due are read off: what they are
+    /// read off read whole, the verdicts published where theirs moved
+    /// (`Declarations::publish_verdicts_at`) and the due written, before the lock is let go of,
+    /// so a put that finds the session held by a later holder, and a read of the due's word, read
+    /// at least what this hold left.
     // Out of line: every hold's drop inlines the let-go, and only a hold that moved something
-    // comes here.
+    // comes here, so the copy of what it read is made here alone.
     #[inline(never)]
-    fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>, inputs: LetGoInputs) {
+    fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
+        let inputs = Self::let_go_inputs(core);
         core.publish_verdicts_at(inputs.verdicts, lock.published());
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         lock.due.leave(core);
@@ -3895,8 +3926,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// again as a take makes it, its thread's marks kept across the wait.
     #[cfg(feature = "threads")]
     fn wait(self, changed: &os::monitor::Condvar) -> Self {
-        let mut this = core::mem::ManuallyDrop::new(self);
-        this.letting_go();
+        let this = core::mem::ManuallyDrop::new(self);
+        // Written whether or not what they are read off moved: a wait blocks, so a comparison
+        // would save it nothing, and the hold's drop keeps the one copy of it.
+        Self::let_go_moved(&this.0, this.lock);
+        this.0.keys.owner_lock_released();
         let lock = this.lock;
         // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
         // alone; the guard goes to the wait, which hands it back holding the lock again.
@@ -4077,7 +4111,7 @@ impl RoomTable {
     /// Each place a face holds now. The walk is over the table's own places, as many as its
     /// storage holds, so it is one body whatever the build's bound of faces, where a walk of the
     /// bound's places was compiled to the bound.
-    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    #[cfg(all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)))]
     fn held_rows(&mut self) -> impl Iterator<Item = (usize, &mut RoomPlace)> + '_ {
         #[cfg(not(wz_on_use))]
         let places = self.places.iter_mut().map(Option::as_mut);
@@ -4716,8 +4750,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// What the first face of `set` that holds its place names to wait on, which a blocking send
-    /// with nothing to wait on of its links looks at (`Session::look_for_room`).
-    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    /// with nothing to wait on of its links looks at (`Session::look_for_room`), which a session of
+    /// one link has none of: its send waits on that link.
+    #[cfg(all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
         lock(&self.rooms)
             .held_rows()
@@ -6640,6 +6675,15 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
 }
 
 impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
+    /// Lets go of what the tables left of a declaration's order: the point a declaration's leftovers
+    /// end. Called only once the session's lock is let go of, never under it, so nothing the order
+    /// owns ends inside the tables. What it owns there ends here: the program's callback of an
+    /// order the session refused before taking it, or a write filter's key made for a link where a
+    /// key owns its rest (`wz-capi-port`'s `owned-key-rests`). In a form where the order owns
+    /// nothing with a drop, this does nothing.
+    #[inline(always)]
+    fn release_after_lock(_order: Option<Self>) {}
+
     /// The table the row of the entity is kept in: `None` for a kind this build keeps no row of,
     /// which another crate of the build turned on in the port.
     fn table(&self) -> Option<DeclaredTable> {
@@ -7650,16 +7694,70 @@ pub(crate) enum BetweenLetGoes {
     /// The verdicts' memo forgotten and the let-go's left as it was: the write the tests' check of
     /// a let-go that writes nothing is there to catch.
     VerdictsForgotten,
+    /// The part at this index of what the let-go's memo holds moved alone, the session left as it
+    /// was: what a let-go that compares that part reads as moved.
+    PartMoved(usize),
+}
+
+#[cfg(all(test, feature = "std"))]
+impl BetweenLetGoes {
+    /// How many parts of the let-go's memo this build reads (`Self::PartMoved`).
+    pub(crate) fn parts() -> usize {
+        LetGoInputs::PARTS.len()
+    }
 }
 
 /// What a hold's let-go reads off the session (`CoreGuard::letting_go`): what the write filters'
 /// verdicts are read off and what the session's own due is. Equal at two let-goes, the second
-/// would publish the verdicts the first did and write the due it wrote, so it does neither.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// would publish the verdicts the first did and write the due it wrote, so it does neither. It is
+/// compared part by part where the parts lie (`Declarations::verdicts_unmoved`,
+/// `Timing::due_unmoved`), not whole.
+#[derive(Clone, Copy)]
 struct LetGoInputs {
     verdicts: VerdictInputs,
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: DueInputs,
+}
+
+#[cfg(all(test, feature = "std"))]
+impl LetGoInputs {
+    /// Each part of the inputs this build reads, moved alone: what a test moves in the memo one at
+    /// a time, so a part the comparison leaves out is found (`Session::let_goes_written`).
+    const PARTS: &'static [fn(&mut Self)] = &[
+        |at| at.verdicts.plans.links ^= 1,
+        |at| at.verdicts.plans.written ^= 1,
+        |at| at.verdicts.plans.subscribers ^= 1,
+        |at| at.verdicts.declared ^= 1,
+        |at| at.verdicts.unasked ^= true,
+        #[cfg(feature = "router")]
+        |at| at.verdicts.speaks ^= true,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        |at| at.due.ledger ^= 1,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        |at| at.due.links ^= 1,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        |at| at.due.written ^= 1,
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        |at| at.due.ports ^= true,
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "listen", feature = "group"),
+            feature = "ticker"
+        ))]
+        |at| at.due.tickers ^= 1,
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "listen", feature = "group"),
+            feature = "liveliness"
+        ))]
+        |at| at.due.retractions ^= 1,
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "listen", feature = "group"),
+            feature = "router"
+        ))]
+        |at| at.due.router_tick_us ^= 1,
+    ];
 }
 
 /// The session's own due as a hold leaves it (`Timing::left_dues`): the word every hold writes as
@@ -12141,6 +12239,10 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// ([`VerdictInputs`]).
     fn verdict_inputs(&self) -> VerdictInputs;
 
+    /// Whether what the verdicts are read off stands at `at`: the parts [`Self::verdict_inputs`]
+    /// reads, each compared as it is read, the first that moved ending the reading.
+    fn verdicts_unmoved(&self, at: &VerdictInputs) -> bool;
+
     /// [`Self::publish_verdicts`] at `inputs`, what [`Self::verdict_inputs`] reads now: a let-go
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
@@ -12356,6 +12458,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             #[cfg(feature = "router")]
             speaks: self.engine.speaks_on_faces(),
         }
+    }
+
+    #[inline(always)]
+    fn verdicts_unmoved(&self, at: &VerdictInputs) -> bool {
+        // Taken apart whole: a part added to the inputs is compared here, or is left unused,
+        // which the build refuses.
+        let VerdictInputs {
+            plans:
+                PlanInputs {
+                    links,
+                    written,
+                    subscribers,
+                },
+            declared,
+            unasked,
+            #[cfg(feature = "router")]
+            speaks,
+        } = *at;
+        let tables = tables(&self.app);
+        let unmoved = links == self.engine.transport.links.generation()
+            && written == self.matching.written()
+            && subscribers == wz_session_core::pubsub::LocalSubscribers::epoch(tables)
+            && declared == tables.declared_epoch();
+        #[cfg(feature = "router")]
+        let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
+        // Last: with groups it walks them, where every other part is one load.
+        unmoved && unasked == self.filters_left_unasked()
     }
 
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
@@ -12788,6 +12917,12 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn due_inputs(&self) -> DueInputs;
 
+    /// Whether what the session's own due is read off stands at `at`: the parts
+    /// [`Self::due_inputs`] reads, each compared as it is read, as
+    /// [`Declarations::verdicts_unmoved`] compares the verdicts'.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    fn due_unmoved(&self, at: &DueInputs) -> bool;
+
     /// The session's own due as this hold leaves it: read anew (`Self::quiet_dues`) only where
     /// what it is read off moved since the last hold that read it, and otherwise the due that hold
     /// read, which is the same. A hold that changes nothing the due depends on (a sample's
@@ -12957,8 +13092,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.session_time.us_at(due_us).min(DUE_READING)
     }
 
+    // Out of line: read whole only where the due is read anew and where a let-go writes, both off
+    // the way of a hold that moved nothing, which compares the parts in place (`Self::due_unmoved`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    #[inline]
+    #[inline(never)]
     fn due_inputs(&self) -> DueInputs {
         DueInputs {
             ledger: self.engine.ledger.moves(),
@@ -12972,6 +13109,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             router_tick_us: self.engine.router_tick_us,
         }
+    }
+
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn due_unmoved(&self, at: &DueInputs) -> bool {
+        // Taken apart whole, as the verdicts' parts are (`Declarations::verdicts_unmoved`).
+        let DueInputs {
+            ledger,
+            links,
+            written,
+            ports,
+            #[cfg(feature = "ticker")]
+            tickers,
+            #[cfg(feature = "liveliness")]
+            retractions,
+            #[cfg(feature = "router")]
+            router_tick_us,
+        } = *at;
+        let unmoved =
+            ledger == self.engine.ledger.moves() && links == self.engine.transport.links.moves();
+        #[cfg(feature = "ticker")]
+        let unmoved = unmoved && tickers == self.engine.tickers.moves();
+        #[cfg(feature = "liveliness")]
+        let unmoved = unmoved && retractions == self.departed.retractions_moved();
+        #[cfg(feature = "router")]
+        let unmoved = unmoved && router_tick_us == self.engine.router_tick_us;
+        unmoved
+            && written == self.matching.written()
+            && ports == self.engine.transport.links.ports_to_ask()
     }
 
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -16306,6 +16472,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             BetweenLetGoes::FacesWritten => core.0.matching.wrote(),
             BetweenLetGoes::Republished => core.0.engine.republish(),
             BetweenLetGoes::VerdictsForgotten => core.0.engine.verdicts_at.set(None),
+            BetweenLetGoes::PartMoved(part) => {
+                let moved = core.0.engine.let_go_at.get().map(|mut at| {
+                    LetGoInputs::PARTS[part](&mut at);
+                    at
+                });
+                core.0.engine.let_go_at.set(moved);
+            }
         }
         core.letting_go();
         core.0.keys.owner_lock_taken();
@@ -21671,7 +21844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
             },
         );
-        drop(unmade);
+        RowOrder::release_after_lock(unmade);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
