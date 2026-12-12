@@ -8267,3 +8267,120 @@ mod shared_memory {
         );
     }
 }
+
+/// A group's `group-tx-coalesce`: what a put leaves open for the puts after it, sent by the next
+/// step of a read that waits on the session's wake, and sent at once where no read waits.
+mod tx_coalesce {
+    use super::*;
+    use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
+    use wz_session_core::qos::CongestionControl;
+
+    /// The payloads put, each told apart in the datagrams that carry it.
+    const PUTS: [&[u8]; 3] = [b"coalesce-first", b"coalesce-second", b"coalesce-third"];
+
+    /// How long the puts may take to leave once the last is made: well under the beacon interval
+    /// of [`open_quiet`]'s group, so only a step the puts themselves asked for meets it.
+    const LEAVE_WITHIN: Duration = Duration::from_secs(1);
+
+    /// Member 1's session under `coalesce`, on a group whose beacons and keep-alives are seconds
+    /// apart, so no step of the session's own cadence sends what the puts left open.
+    fn open_quiet(network: &Arc<Network>, coalesce: GroupTxCoalesce) -> EngineHold<Engine> {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_group_tx_coalesce(coalesce)
+            .expect("the test build keeps every value of group-tx-coalesce in its domain");
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 60_000;
+        config.groups[0].profile.join_interval_ms = 10_000;
+        super::super::group_stack::open_member_under(network, 1, config, policy)
+            .expect("the member joins")
+    }
+
+    /// Put `payload` on the group.
+    fn put(session: &Engine, payload: &[u8]) {
+        let sent = session.publish_on_wire_all(
+            "demo/group/coalesce",
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert!(sent.is_ok(), "the put is sent: {sent:?}");
+    }
+
+    /// Where in what member 1 sent each of `PUTS` lies, by the datagram and the byte within it,
+    /// for those sent yet.
+    fn placed(network: &Network) -> Vec<Option<(usize, usize)>> {
+        let datagrams = network.datagrams.lock().unwrap();
+        let own: Vec<&Vec<u8>> = datagrams
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram)
+            .collect();
+        PUTS.iter()
+            .map(|payload| {
+                own.iter().enumerate().find_map(|(index, datagram)| {
+                    datagram
+                        .windows(payload.len())
+                        .position(|at| at == *payload)
+                        .map(|byte| (index, byte))
+                })
+            })
+            .collect()
+    }
+
+    /// With no read of the session waiting on its wake (none was started), a put under
+    /// `until-drive` leaves as it is made, as under `per-put`: each put is on the group when it
+    /// returns. Turned red by a put that leaves its frame open with no read to send it
+    /// (`GroupTx::coalesces`).
+    #[test]
+    fn with_no_read_waiting_each_put_leaves_as_it_is_made() {
+        let network = Arc::new(Network::default());
+        let session = open_quiet(&network, GroupTxCoalesce::UntilDrive);
+        for (made, payload) in PUTS.iter().enumerate() {
+            put(&session, payload);
+            let placed = placed(&network);
+            assert!(
+                placed[..=made].iter().all(Option::is_some),
+                "put {made} is on the group as it returns: {placed:?}"
+            );
+        }
+        SessionDrive::close(&*session);
+    }
+
+    /// Puts made while the session's read task waits leave in the order they were made, within
+    /// [`LEAVE_WITHIN`] of the last, under either value of the policy; under `until-drive` they
+    /// leave at the step of the read the first one woke, which a group whose own cadence is
+    /// seconds apart meets only so. The CONTROL is `per-put`. Turned red by a frame left open
+    /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
+    /// (`GroupTxCore::offer_held`, the step's hold in `Session::step_group`), or puts reordered.
+    #[test]
+    fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
+        for coalesce in [GroupTxCoalesce::PerPut, GroupTxCoalesce::UntilDrive] {
+            let network = Arc::new(Network::default());
+            let session = open_quiet(&network, coalesce);
+            SessionDrive::start_read_task(&*session).expect("the read task starts");
+            // The read's first passes, the join's own sends among them, end before the puts.
+            std::thread::sleep(Duration::from_millis(100));
+            for payload in PUTS {
+                put(&session, payload);
+            }
+            let last = Instant::now();
+            eventually("every put to leave", || {
+                placed(&network).iter().all(Option::is_some)
+            });
+            let waited = last.elapsed();
+            assert!(
+                waited < LEAVE_WITHIN,
+                "{coalesce:?}: the puts left {waited:?} after the last"
+            );
+            let placed: Vec<(usize, usize)> = placed(&network).into_iter().flatten().collect();
+            assert!(
+                placed.windows(2).all(|pair| pair[0] < pair[1]),
+                "{coalesce:?}: the puts leave in the order they were made: {placed:?}"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
+}

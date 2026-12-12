@@ -77,6 +77,8 @@ use wz_session_core::multicast_tx::{
 use wz_session_core::owned_send::with_send;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
+#[cfg(feature = "threads")]
+use wz_session_core::policy::GroupTxCoalesce;
 use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
@@ -734,6 +736,12 @@ pub(super) struct RowCells {
     /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
     /// of the row's send place, so a word another thread may write while the session steps.
     join_asked: AtomicBool,
+    /// Whether a message left the group's frame open for the messages after it
+    /// ([`GroupTx::push`]), which the session's next step sends, the row's send place held for it
+    /// (`Session::step_group`): written by holders of that place, so a word another thread may
+    /// write while the session steps.
+    #[cfg(feature = "threads")]
+    drive_owed: AtomicBool,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
     /// into the session's reading when the join's end is read or the session closes
     /// (`EngineHalf::retired_groups`). It takes only differences of the session's clock, read on
@@ -771,6 +779,8 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
             join_asked: AtomicBool::new(false),
+            #[cfg(feature = "threads")]
+            drive_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
             #[cfg(feature = "access-acl-multicast")]
@@ -792,6 +802,10 @@ impl RowCells {
         self.gap_lost.get_mut().renew(room);
         self.asks_again.set(false);
         *self.join_asked.get_mut() = false;
+        #[cfg(feature = "threads")]
+        {
+            *self.drive_owed.get_mut() = false;
+        }
         #[cfg(feature = "resource-snapshot")]
         {
             self.meter = wz_session_core::interval_meter::BuildIntervalMeter::new();
@@ -807,6 +821,26 @@ impl RowCells {
     /// `zp_send_join` sends one asked of it; asks made before the session steps are one JOIN.
     fn ask_join(&self) {
         self.join_asked.store(true, Ordering::Release);
+    }
+
+    /// Owe the session's next step the frame a message left open: whether it was owed none
+    /// before, so the step is asked for once a frame.
+    #[cfg(feature = "threads")]
+    fn owe_drive(&self) -> bool {
+        !self.drive_owed.swap(true, Ordering::AcqRel)
+    }
+
+    /// Whether the session's next step owes the socket a frame a message left open.
+    #[cfg(feature = "threads")]
+    fn owes_drive(&self) -> bool {
+        self.drive_owed.load(Ordering::Acquire)
+    }
+
+    /// A step reached the group's stage, whose every reach sends the frame left open first: none
+    /// is owed.
+    #[cfg(feature = "threads")]
+    fn drove(&self) {
+        self.drive_owed.store(false, Ordering::Release);
     }
 
     /// Whether the group's session ended with an end not read yet. The end is moved out to be
@@ -2524,6 +2558,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
+    /// Whether a message sent through the part leaves its frame open for the messages after it,
+    /// as the group's `group-tx-coalesce` at `until-drive` asks: where the session's next step
+    /// owes the group a frame left open already, or a read of the session waits on its wake, which
+    /// the frame left open rings (`direct::RowWake`), so the frame leaves at that read's next
+    /// step. With no such read (none runs, or it waits in the group's receive, which the wake does
+    /// not end) each message leaves as it is sent, as under `per-put`.
+    #[cfg(feature = "threads")]
+    fn coalesces(&self) -> bool {
+        self.stage.params().policy.group_tx_coalesce() == GroupTxCoalesce::UntilDrive
+            && (self.cells.owes_drive()
+                || self
+                    .wake
+                    .as_ref()
+                    .is_some_and(super::direct::RowWake::reader_waits))
+    }
+
     /// Count one send of an operation that reached the part through the row's send place.
     #[cfg(all(test, feature = "app-transport", feature = "threads"))]
     pub(super) fn count_told(&self) {
@@ -2886,6 +2936,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     for GroupTx<K, C, G>
 {
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+        #[cfg(feature = "threads")]
+        if self.coalesces() {
+            let (outcome, open) = self.stage.push_riding(message, true);
+            if open && self.cells.owe_drive() {
+                self.arm_row();
+            }
+            return outcome;
+        }
         self.stage.push_encoded(message)
     }
 
@@ -3305,15 +3363,24 @@ where
     // the Close), each of which inlined the hold's and the try's paths.
     #[inline(never)]
     fn lend(&mut self, mut f: LendStage<'_, Self::Runtime, Self::Driver>) -> bool {
+        // Each reach sends a frame left open first (`GroupTxCore::offer_held`, and what is sent
+        // unframed behind the batch), with the place held: none is owed after it.
+        #[cfg(feature = "threads")]
+        let shared = self.shared;
+        let mut lent = |stage: &GroupCore<K, C, G>| {
+            f.call(stage);
+            #[cfg(feature = "threads")]
+            shared.drove();
+        };
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
                 return false;
             };
-            f.call(&*tx.stage);
+            lent(&tx.stage);
             return true;
         }
         self.row
-            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| f.call(&*tx.stage))))
+            .is_some_and(|row| row.try_tx(self.key, LendTx::new(&mut |tx| lent(&tx.stage))))
     }
 
     fn owe_join(&mut self) {
@@ -4168,6 +4235,20 @@ impl<
         })
     }
 
+    /// Whether a message left the group's frame open for the session's next step to send
+    /// (`GroupTx::push`), which the read holds the group's row's send place for, as for the
+    /// session's own sends (`Session::step_group`).
+    pub(super) fn owes_drive(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            self.row.slot.row().cells().owes_drive()
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            false
+        }
+    }
+
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds
     /// what it held of the stack's free, and the place stays for that join. The receive half goes
     /// with it: it holds the transport's socket and receive buffer (or, for a transport whose
@@ -4911,8 +4992,8 @@ mod gap_asks_tests {
     }
 
     /// A join renews the row's cells where they lie as a join not begun: an input marked, a stop,
-    /// an end, a JOIN asked, an arrival again owed its asks and a member let go for a gap, each
-    /// left by the join before, read as none. The CONTROL is each read before the renewal. Turned
+    /// an end, a JOIN asked, an arrival again owed its asks, a member let go for a gap and a frame
+    /// owed the next step, each left by the join before, read as none. The CONTROL is each read before the renewal. Turned
     /// red by a renewal that leaves one of them (`RowCells::renew`, `GapLost::renew`).
     #[test]
     fn a_join_renews_the_rows_cells_as_a_join_not_begun() {
@@ -4923,11 +5004,15 @@ mod gap_asks_tests {
         row.ask_join();
         row.asks_again.set(true);
         row.gap_lost.borrow_mut().lost(peer(1));
+        #[cfg(feature = "threads")]
+        assert!(row.owe_drive() && row.owes_drive(), "CONTROL: a frame owed");
         assert!(
             row.took.get() && row.stop.get() && row.end_written() && row.asks_again.get(),
             "CONTROL: the join before left its marks"
         );
         row.renew(GROUP_MEMBERS);
+        #[cfg(feature = "threads")]
+        assert!(!row.owes_drive(), "no frame owed");
         assert!(!row.took.get() && !row.stop.get() && !row.asks_again.get());
         assert!(!row.end_written(), "no end");
         assert!(!row.take_join_ask(), "no JOIN asked");
@@ -4935,6 +5020,23 @@ mod gap_asks_tests {
             !row.gap_lost.borrow_mut().arrived(&peer(1)),
             "no member kept for a gap"
         );
+    }
+
+    /// The frame a message left open is owed the session's next step once however many messages
+    /// ride it, so the row is armed for the first alone, and a step that reached the stage owes
+    /// none. Turned red by an owe that answers fresh twice (`RowCells::owe_drive`), or a reach that
+    /// leaves the owe (`RowCells::drove`).
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_frame_left_open_is_owed_the_next_step_once() {
+        let row = cells();
+        assert!(!row.owes_drive(), "none owed before a message");
+        assert!(row.owe_drive(), "the first message asks for the step");
+        assert!(!row.owe_drive(), "the messages riding it do not");
+        assert!(row.owes_drive());
+        row.drove();
+        assert!(!row.owes_drive(), "the step sent it");
+        assert!(row.owe_drive(), "the next frame asks again");
     }
 
     /// A member let go of for a gap is kept until it arrives again, once, and an arrival of a

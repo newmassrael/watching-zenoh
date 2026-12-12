@@ -5341,6 +5341,10 @@ pub(super) struct RowWake {
     /// follows a send finds the row due.
     #[cfg(feature = "threads")]
     reader: NonNull<Option<core::task::Waker>>,
+    /// How many reads of the session wait on that wake now (`Session::readers_waiting`),
+    /// borrowed where it lies as the wake is.
+    #[cfg(feature = "threads")]
+    waiting: NonNull<crate::atomic::AtomicUsize>,
 }
 
 #[cfg(feature = "group")]
@@ -5351,8 +5355,8 @@ impl RowWake {
     /// the session's wake, the one a link's parts wake as their holder leaves a write owed; it
     /// takes none of the session's locks and calls nothing of the program's. The reader's turn of
     /// the row, which reads the clock, writes when the group is next due (`Session::group_after`).
-    /// Cold and out of line: only a socket with no room leaves the group work.
-    #[cold]
+    /// Out of line: a socket with no room leaves the group work, and so does a frame a message
+    /// left open for the messages after it (`group::GroupTx::push`), once each time it is left.
     #[inline(never)]
     pub(super) fn arm(&self) {
         // SAFETY: each stays valid while the wake lives (`Self::entry`).
@@ -5364,6 +5368,36 @@ impl RowWake {
         if let Some(reader) = unsafe { self.reader.as_ref() } {
             reader.wake_by_ref();
         }
+    }
+
+    /// Whether a read of the session waits on its wake now, which [`Self::arm`] rings: a frame
+    /// left open for the messages after it is then sent at that read's next step. A read that
+    /// waits in a group's receive, which leaves the wake out, or none at all, is not counted.
+    #[cfg(feature = "threads")]
+    pub(super) fn reader_waits(&self) -> bool {
+        // SAFETY: as the entry's (`Self::arm`).
+        unsafe { self.waiting.as_ref() }.load(Ordering::Acquire) > 0
+    }
+}
+
+/// A read's wait on the session's wake, counted for as long as it lasts
+/// (`Session::readers_waiting`), the count let go of however the wait ends.
+#[cfg(all(feature = "threads", feature = "group"))]
+struct WakeWait<'s>(&'s crate::atomic::AtomicUsize);
+
+#[cfg(all(feature = "threads", feature = "group"))]
+impl<'s> WakeWait<'s> {
+    /// Count a wait that begins now on `waiting`.
+    fn enter(waiting: &'s crate::atomic::AtomicUsize) -> Self {
+        waiting.fetch_add(1, Ordering::AcqRel);
+        Self(waiting)
+    }
+}
+
+#[cfg(all(feature = "threads", feature = "group"))]
+impl Drop for WakeWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -8969,6 +9003,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lends {
                 self.begin_lent_wait(&mut gathered);
             }
+            #[cfg(all(feature = "threads", feature = "group"))]
+            let _waiting = matches!(gathered, IdleWait::Input { .. })
+                .then(|| WakeWait::enter(&self.readers_waiting));
             gathered.wait(self.rooms.waits(), sleep_idle);
             #[cfg(wz_leaders)]
             if lends {
@@ -9926,6 +9963,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if on.asks_room() {
                 self.takes.kept_room_waits.fetch_add(1, Ordering::Relaxed);
             }
+            #[cfg(feature = "group")]
+            let _waiting = WakeWait::enter(&self.readers_waiting);
             on.wait(left_us, self.rooms.waits(), sleep_us);
             #[cfg(test)]
             self.takes.quiet_wait_ended(!on.found().is_empty());
@@ -10425,6 +10464,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             bound: NonNull::from(&self.timers.0),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&self.reader_wake),
+            #[cfg(feature = "threads")]
+            waiting: NonNull::from(&self.readers_waiting),
         }
     }
 
@@ -10528,7 +10569,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // other thread nothing else reaches them meanwhile, and nothing is held.
         // The sink holds the lock where it is held from its making, and lets it go once the step
         // is made, before the drains its Pushes put off, which take it themselves.
-        let owes = pump.owes_sends(now_us);
+        // So does a step that owes the frame a message left open (`group::GroupTx::push`): the
+        // place is waited for, so a step that meets the sender's hold still sends it.
+        let owes = pump.owes_sends(now_us) || pump.owes_drive();
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -16499,11 +16542,15 @@ mod row_wake_tests {
         let rung = std::sync::Arc::new(Rung(std::sync::atomic::AtomicUsize::new(0)));
         #[cfg(feature = "threads")]
         let reader = Some(core::task::Waker::from(std::sync::Arc::clone(&rung)));
+        #[cfg(feature = "threads")]
+        let waiting = crate::atomic::AtomicUsize::new(0);
         let wake = RowWake {
             entry: NonNull::from(&entry),
             bound: NonNull::from(&bound),
             #[cfg(feature = "threads")]
             reader: NonNull::from(&reader),
+            #[cfg(feature = "threads")]
+            waiting: NonNull::from(&waiting),
         };
         assert_eq!(
             (entry.at_us(), bound.next_us()),
@@ -16519,5 +16566,36 @@ mod row_wake_tests {
             1,
             "the reader's wake is rung once"
         );
+    }
+
+    /// A read is counted as waiting on the session's wake for as long as its wait lasts, which a
+    /// row's wake reads to have a frame left open for it; a wait that ended, however it ended,
+    /// is no longer counted. The CONTROL is the count before any wait. Turned red by a count the
+    /// wait leaves behind (`WakeWait`'s drop), or a wake that reads another word
+    /// (`RowWake::reader_waits`).
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_rows_wake_reads_a_reader_waiting_only_while_it_waits() {
+        let bound = SessionTimers::<ReadWord>::new();
+        let entry = TimerEntry::<ReadWord>::never();
+        let reader = None;
+        let waiting = crate::atomic::AtomicUsize::new(0);
+        let wake = RowWake {
+            entry: NonNull::from(&entry),
+            bound: NonNull::from(&bound),
+            reader: NonNull::from(&reader),
+            waiting: NonNull::from(&waiting),
+        };
+        assert!(!wake.reader_waits(), "CONTROL: no read waits");
+        {
+            let _first = super::WakeWait::enter(&waiting);
+            assert!(wake.reader_waits(), "a read waits");
+            {
+                let _second = super::WakeWait::enter(&waiting);
+                assert!(wake.reader_waits());
+            }
+            assert!(wake.reader_waits(), "one read still waits");
+        }
+        assert!(!wake.reader_waits(), "every wait ended");
     }
 }
