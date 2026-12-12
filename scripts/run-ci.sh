@@ -6503,9 +6503,10 @@ layer_c1mc_model_checked_sessions() {
 # Java it runs on, held to its pin, and fetched only when the pinned one is not in place), so a
 # missing tool is one that could not be had, never a reason to skip.
 #
-# ONE UNIT A CALL. A unit is one run the judge makes of a model (scripts/lib/formal_units.py): its
-# plan (`formal models --manifest M --plan`) names each unit, its weight and the files it reads,
-# and the lane runs each unit by its own call (`--unit`), printing what each cost. The judge prints
+# ONE UNIT A CALL. A unit is the declaration of a manifest or one run the judge makes of a model
+# (scripts/lib/formal_units.py): its list (`formal models --manifest M --list`, SCE docs/adr/0226)
+# names each unit, its weight and the files it reads, and the lane runs each unit by its own call
+# (`--unit`), printing what each cost. The judge prints
 # its report when it has judged every run it took, so a call that took many said nothing of what
 # each cost, and one that was cancelled named no run it was in.
 #
@@ -6559,9 +6560,9 @@ layer_fm_formal_models() {
         echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
         return 1
     fi
-    # The units this run takes, as the pinned judge plans this tree: `<part> TAB <manifest> TAB <unit>`.
+    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB <unit>`.
     if ! fm_units="$(python3 scripts/lib/formal_units.py units --bin "$bin" "${fm_args[@]}")"; then
-        echo "Layer FM FAIL: the judge's plan of this tree could not be read (formal_units.py units," \
+        echo "Layer FM FAIL: the judge's list of this tree's units could not be read (formal_units.py units," \
             "above)" >&2
         return 1
     fi
@@ -9252,7 +9253,8 @@ layer_c1bb_cargo_test_qos() {
     # only a build that omits multilink while keeping `session-extqos` proves it.
     _runci_leg clippy-session-core-nodefault-alltargets.session-extqos.codec-init-body.codec-push.codec-close -- \
         _c1bb_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
-    _runci_leg linkstate -- _runci_guarded_test "C1bb linkstate" cargo test -p wz-runtime-tokio --features routing-router-hat,transport-qos --lib linkstate --quiet
+    # The link-state tests left this crate with the router (`wz-router-core`): Layer C1y runs its
+    # `linkstate_` modules and C1AY its `router_forward` peer cases, so no leg here selects them.
     _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,transport-qos --quiet -- -D warnings
     _runci_leg check-wz.transport-qos -- _c1bb_cargo check -p wz --features transport-qos --quiet
@@ -10127,8 +10129,10 @@ layer_c1af_cargo_test_shm() {
     # count the references of a REAL chunk through a routing pass, and a pass that never let go
     # or a reservation that took none is the defect they redden, so a test that stopped being
     # selected would stop reddening it. The tests of the value of a query and the payload of a
-    # reply sit behind `codec-request` and `codec-response`, so this leg carries both.
-    _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response --lib shm_relay --quiet
+    # reply sit behind `codec-request` and `codec-response`, so this leg carries both. The relay
+    # is held under the router's engine, so the module is built with the router
+    # (`routing-router-hat`).
+    _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response,routing-router-hat --lib shm_relay --quiet
     wz_test_args wz-runtime-tokio shm_e2e
     _runci_leg shm-e2e -- _runci_guarded_test "C1af shm_e2e" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # The shared-memory arm of the establishment-extension rejects, on the same build:

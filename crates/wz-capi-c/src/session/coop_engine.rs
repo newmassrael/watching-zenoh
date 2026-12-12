@@ -2152,7 +2152,7 @@ mod tests {
 
     /// A router's open is held `scouting/delay` in full whether or not it scouts, as zenoh's
     /// `start_router` ends. Turned red by a router open that returns before its delay.
-    #[cfg(feature = "peer")]
+    #[cfg(feature = "router-node")]
     #[test]
     fn a_routers_open_is_held_for_its_scouting_delay() {
         let started = std::time::Instant::now();

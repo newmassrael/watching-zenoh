@@ -1228,7 +1228,14 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # (`wz->zenoh-c partial`), the shared-library `z_put.c` leg and the option defaults
 # (`zenoh-c->wz partial`); the census control, the static `z_put.c` leg and the throughput
 # measurement decline. Counted from the diff, not yet measured.
-FOREIGN_ADJUDICATOR_LINKS = 1109
+# 1109 -> 1115, RISING by six. One is the group leg of
+# `wz_group_cut_marker_netns_zenohd_interop.rs` (`transport-fragmentation wz->zenohd`), whose
+# commit left this count behind. Five are legs that declared nothing: the cooperative storage
+# legs of `coop_storage_pico_put_then_get.rs` (`storage-backend-memory-volume wz->pico partial`
+# twice, `pubsub-put pico->wz`) and the stock pico legs of
+# `wz_keyexpr_declare_on_use_interop.rs` (`declare-keyexpr wz->pico` twice); its two wz-to-wz
+# legs declare `none`. Measured by `audit-crossimpl-proof.sh` (`measured 1115, declared 1109`).
+FOREIGN_ADJUDICATOR_LINKS = 1115
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #
