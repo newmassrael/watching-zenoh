@@ -1850,6 +1850,11 @@ pub struct LinkStamps {
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
+    /// When the link's lease was last judged and passed under the session's `lease-expiry` of
+    /// `once-a-lease`: `None` until the first judgment passes, the establishment standing for the
+    /// judgment before it. The lease judge moves it a lease on as it passes each
+    /// (`crate::drive::judge_lease`). Storage form and clock epoch match `last_inbound_at`.
+    pub lease_check_at: Option<u64>,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -2106,13 +2111,14 @@ pub enum EstablishPhase {
     Established = 0b11,
 }
 
-/// A link's three stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
+/// A link's four stamps ([`LinkStamps`]), each a word of the runtime's (`SessionRuntime::Word`:
 /// an atomic where threads hold the link, a cell where one task does), so the receive stamps a
 /// message with one store and the deadlines read them with loads, under no lock.
 ///
 /// Each stamp has one writer at a time: the receive for `last_inbound_at`, the machine's
 /// `Established` entry for `established_at`, the keepalive judge for `keepalive_tick_at` (one
-/// compare-and-swap, so two judges of one tick end it once), and a reopen for all three. A reader
+/// compare-and-swap, so two judges of one tick end it once), the lease judge for
+/// `lease_check_at` (likewise), and a reopen for all four. A reader
 /// that compares two of them reads them while the duty that compares them is armed
 /// (`LinkState::stamps_while`): a reopen lowers both duties before it clears the stamps, so a
 /// reader that saw a stamp cleared sees its duty lowered too and is answered with nothing.
@@ -2120,6 +2126,7 @@ pub(crate) struct StampWords<W: crate::runtime_cell::WordCell> {
     established_at: W,
     last_inbound_at: W,
     keepalive_tick_at: W,
+    lease_check_at: W,
 }
 
 impl<W: crate::runtime_cell::WordCell> StampWords<W> {
@@ -2128,6 +2135,7 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             established_at: W::new(NO_STAMP),
             last_inbound_at: W::new(NO_STAMP),
             keepalive_tick_at: W::new(NO_STAMP),
+            lease_check_at: W::new(NO_STAMP),
         }
     }
 
@@ -2142,6 +2150,7 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             established_at: Self::read(&self.established_at),
             last_inbound_at: Self::read(&self.last_inbound_at),
             keepalive_tick_at: Self::read(&self.keepalive_tick_at),
+            lease_check_at: Self::read(&self.lease_check_at),
         }
     }
 
@@ -2157,13 +2166,14 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         answer
     }
 
-    /// Clear the three, as a reopen does once it has lowered the duties that read them.
+    /// Clear the four, as a reopen does once it has lowered the duties that read them.
     #[cfg(feature = "session-reconnect")]
     fn clear(&self) {
         for word in [
             &self.established_at,
             &self.last_inbound_at,
             &self.keepalive_tick_at,
+            &self.lease_check_at,
         ] {
             word.store(NO_STAMP, core::sync::atomic::Ordering::Release);
         }
@@ -2177,6 +2187,19 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             .compare_exchange(
                 stamp_word(read),
                 stamp_word(Some(now_ms)),
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Pass the lease's judgment read as following the one at `read`, the next due at `next_ms`:
+    /// `false`, and nothing written, when another judge passed it first.
+    fn pass_check(&self, read: Option<u64>, next_ms: u64) -> bool {
+        self.lease_check_at
+            .compare_exchange(
+                stamp_word(read),
+                stamp_word(Some(next_ms)),
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Acquire,
             )
@@ -2237,6 +2260,13 @@ macro_rules! link_stamp_doors {
             #[inline]
             pub(crate) fn end_keepalive_tick(&self, read: Option<u64>, now_ms: u64) -> bool {
                 self.stamps.end_tick(read, now_ms)
+            }
+
+            /// Pass the lease's judgment a judge read as following the one at `read`, the next
+            /// due at `next_ms`: `false` when another judge passed it first.
+            #[inline]
+            pub(crate) fn pass_lease_check(&self, read: Option<u64>, next_ms: u64) -> bool {
+                self.stamps.pass_check(read, next_ms)
             }
         }
     };

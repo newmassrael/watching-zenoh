@@ -2819,15 +2819,20 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
-    // Only the watch asks the actions anything here.
-    #[cfg(not(feature = "declaration-sync-watch"))]
-    let _ = actions;
-    if now_ms >= deadlines.expiry {
-        step_session(engine, E::LeaseExpired);
-        LeaseCheckOutcome::Expired
-    } else {
-        LeaseCheckOutcome::WithinLease
+    if now_ms < deadlines.expiry {
+        return LeaseCheckOutcome::WithinLease;
     }
+    if deadlines.passes {
+        // The next is due a lease after this one's due and not after the turn that judged it, so
+        // a late turn keeps the judgments where they fell. A judge that finds it passed already
+        // has nothing to do.
+        let _ = actions
+            .link
+            .pass_lease_check(deadlines.checked, deadlines.expiry);
+        return LeaseCheckOutcome::WithinLease;
+    }
+    step_session(engine, E::LeaseExpired);
+    LeaseCheckOutcome::Expired
 }
 
 /// R2678 (`session-close-ingress`) — drain a standing close request and inject
@@ -3282,9 +3287,15 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// When the adopted lease is lost, as the session's `lease-expiry` reads the later of the
-    /// establishment and the last receipt (`LeaseExpiry::lost_at`).
+    /// When the adopted lease is next judged, as the session's `lease-expiry` reads the later of
+    /// the establishment and the last receipt, and the judgment before (`LeaseExpiry::judged_at`).
     expiry: u64,
+    /// Whether that judgment passes, the peer heard since the one before
+    /// (`LeaseExpiry::passes`): the judge then moves the link's judgments on and loses nothing.
+    passes: bool,
+    /// The link's `lease_check_at` the judgment was read from, which the judge that passes it
+    /// finds unchanged: a second judge of the same judgment finds it passed.
+    checked: Option<u64>,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
     #[cfg(feature = "declaration-sync-watch")]
@@ -3327,12 +3338,17 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
     // the keep-alive and the declaration watch count from too, and a receipt costs no more. The
     // session's `lease-expiry` reads it here too, so the receive path reads no rule.
-    let expiry = actions.params.policy.lease_expiry().lost_at(
-        max_stamp(stamps.established_at, stamps.last_inbound_at)?,
-        actions.adopted_lease_ms(),
-    );
+    let rule = actions.params.policy.lease_expiry();
+    let heard = max_stamp(stamps.established_at, stamps.last_inbound_at)?;
+    // The establishment stands for the judgment before the first, as zenoh-pico's lease task
+    // first turns as the session opens: it is spawned with the session's tasks and is ready at
+    // once (`vendor/zenoh-pico/src/net/session.c` @
+    // `tasks[_Z_TRANSPORT_TASK_LEASE] = _zp_unicast_lease_task_fn;`).
+    let checked = max_stamp(stamps.established_at, stamps.lease_check_at).unwrap_or(heard);
     Some(LeaseDeadlines {
-        expiry,
+        expiry: rule.judged_at(heard, checked, actions.adopted_lease_ms()),
+        passes: rule.passes(heard, checked),
+        checked: stamps.lease_check_at,
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(stamps.established_at),
     })

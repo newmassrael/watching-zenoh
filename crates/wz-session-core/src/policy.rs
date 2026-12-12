@@ -94,37 +94,44 @@ impl SnResolution {
 }
 
 impl LeaseExpiry {
-    /// The first millisecond at which a peer last heard in the millisecond `heard_ms`, held to
-    /// `lease_ms`, is lost under this rule.
+    /// The first millisecond at which the lease of a peer is judged under this rule: the peer was
+    /// last heard in the millisecond `heard_ms`, the judgment before was due at `checked_ms`,
+    /// and it is held to `lease_ms`.
     ///
-    /// Under `after-last-receipt` a whole lease after the end of that millisecond, as zenoh's
-    /// tracker expires a link it has read nothing on for the lease.
+    /// Under `after-last-receipt` a whole lease after the end of the millisecond it was heard in,
+    /// as zenoh's tracker expires a link it has read nothing on for the lease; that judgment
+    /// loses it ([`Self::passes`] is never).
     ///
-    /// Under `once-a-lease` the lease is judged once a lease, at each multiple of it on the
-    /// session's clock, and a judgment keeps a peer heard since the one before, as zenoh-pico's
-    /// lease task wakes a lease after the last and lets go of a peer it has not marked received
-    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;`):
-    /// the judgment after the receipt keeps the peer and the next, finding nothing since, loses
-    /// it. A receipt in the lease of the last moves nothing, and the peer is lost between one and
-    /// two leases after it was last heard, never before `after-last-receipt` would lose it. The
-    /// judgments that keep the peer change nothing anyone reads, so the one instant here is all a
-    /// driver wakes for, and a receipt stamps its time under either rule.
-    ///
-    /// A lease of zero is one the wire carries (zenoh reads any count, and zenoh-pico adopts the
-    /// lesser of the two), and under either rule loses the peer the millisecond after it was
-    /// heard. It is judged without a branch of its own: the grid of a zero lease is every
-    /// millisecond, so the remainder is none and the second judgment the one after the first.
+    /// Under `once-a-lease` a lease after the judgment before, whatever was heard, as zenoh-pico's
+    /// lease task wakes a lease after each of its turns
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *executor) {`):
+    /// one addition, and a receipt stamps its time under either rule. A lease of zero,
+    /// which the wire carries, is judged each millisecond, since a judgment due where the last
+    /// was would be read again at once and never let the peer go.
     #[inline]
-    pub fn lost_at(self, heard_ms: u64, lease_ms: u64) -> u64 {
+    pub fn judged_at(self, heard_ms: u64, checked_ms: u64, lease_ms: u64) -> u64 {
         match self {
             Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
-            Self::OnceALease => {
-                let grid =
-                    core::num::NonZeroU64::new(lease_ms).unwrap_or(core::num::NonZeroU64::MIN);
-                // The remainder is at most `heard_ms`: the difference does not wrap.
-                let judged = heard_ms.wrapping_sub(heard_ms % grid);
-                judged.saturating_add(lease_ms).saturating_add(grid.get())
-            }
+            Self::OnceALease => checked_ms.saturating_add(lease_ms.max(1)),
+        }
+    }
+
+    /// Whether a peer last heard in the millisecond `heard_ms` passes the judgment that follows
+    /// the one due at `checked_ms`, which then moves on to a lease later instead of losing it.
+    ///
+    /// Under `once-a-lease` when it was heard since that judgment, as zenoh-pico's lease task keeps
+    /// a peer whose receive marked it since its last turn
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `if (curr_peer->common._received) {`). A receipt in the judgment's own millisecond counts
+    /// as since: a stamp names the millisecond that has begun, the receipt may have followed the
+    /// judgment in it, and a peer is never let go on a receipt the judgment may not have seen.
+    /// Under `after-last-receipt` never: its judgment is the loss.
+    #[inline]
+    pub fn passes(self, heard_ms: u64, checked_ms: u64) -> bool {
+        match self {
+            Self::AfterLastReceipt => false,
+            Self::OnceALease => heard_ms >= checked_ms,
         }
     }
 }
@@ -1125,6 +1132,70 @@ mod tests {
             };
             assert_eq!(defaults.held_replies_at_deadline(), opens);
         }
+    }
+
+    /// Judges the lease of a peer last heard at `heard_ms` from a first judgment at `anchor_ms`
+    /// under `rule`, each judgment it passes due a lease after the one before, as a driver that
+    /// wakes for each does: the millisecond it is lost at.
+    fn lost_at(rule: LeaseExpiry, anchor_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
+        let mut checked_ms = anchor_ms;
+        for _ in 0..1_000 {
+            let due_ms = rule.judged_at(heard_ms, checked_ms, lease_ms);
+            if !rule.passes(heard_ms, checked_ms) {
+                return due_ms;
+            }
+            assert!(due_ms > checked_ms, "{rule:?}: a judgment passed moves on");
+            checked_ms = due_ms;
+        }
+        panic!("{rule:?}: a peer heard at {heard_ms} is never lost");
+    }
+
+    /// Under `once-a-lease` the lease is judged a lease after the judgment before, from the first
+    /// at the open: a peer heard since a judgment passes the next, and the one after, finding
+    /// nothing since, loses it. So a peer heard in a lease is kept by the judgment that ends it
+    /// and lost at the next, a receipt in the same lease moves nothing and one in the judgment's
+    /// own millisecond counts for the next, and the peer is never lost before zenoh's rule loses
+    /// it nor later than two leases after it was heard. A lease of zero is judged each
+    /// millisecond. The CONTROL is zenoh's rule over the same receipts, lost a lease after each.
+    /// Turned red by a judgment off a lease after the last (`judged_at`), by one that keeps a
+    /// peer heard before the last or loses one heard in its millisecond (`passes`), or by a zero
+    /// lease that never moves.
+    #[test]
+    fn once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard() {
+        const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
+        const ZENOH: LeaseExpiry = LeaseExpiry::AfterLastReceipt;
+        assert_eq!(lost_at(ZENOH, 0, 10, 100), 111, "CONTROL");
+        assert_eq!(lost_at(PICO, 0, 10, 100), 200);
+        assert_eq!(
+            lost_at(PICO, 0, 99, 100),
+            200,
+            "the same lease moves nothing"
+        );
+        assert_eq!(
+            lost_at(PICO, 0, 100, 100),
+            300,
+            "one at the judgment counts for the next"
+        );
+        assert_eq!(lost_at(PICO, 0, 100, 40), 160, "the lease judged by");
+        assert_eq!(
+            lost_at(PICO, 1_000, 9_000, 10_000),
+            21_000,
+            "the judgments count from the open"
+        );
+        assert_eq!(lost_at(PICO, 1_000, 1_000, 10_000), 21_000);
+        for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
+            let pico = lost_at(PICO, 1_000, heard_ms, 40);
+            assert!(
+                pico >= lost_at(ZENOH, 1_000, heard_ms, 40) && pico <= heard_ms + 2 * 40,
+                "{pico}: between zenoh's loss and two leases after {heard_ms}"
+            );
+        }
+        assert_eq!(lost_at(ZENOH, 7, 7, 0), 8, "CONTROL");
+        assert_eq!(
+            lost_at(PICO, 7, 7, 0),
+            9,
+            "no lease is judged each millisecond"
+        );
     }
 
     /// `ask` opens whatever the links' forms, and `omit` only where every link is `shared`.
