@@ -170,12 +170,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// the ports go for the next. A client's ports are held for its whole life: its listener is
     /// bound and serves nobody, as zenoh's client routes over the one face it dialled
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
-    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). A session that holds no port
-    /// has nothing a hold changes (`LinkSupervisor::holds_ports`), so its handshakes are not
-    /// counted: a session that only dials walks no face for it.
+    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`).
     ///
-    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
-    /// of the faces.
+    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
     fn hold_ports_while_handshaking(&mut self);
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
@@ -350,8 +347,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = self.faces.get_mut(at) {
             // The life dials its endpoint at its open, the dial begun above; a refusal waits at
             // the retry's pace, the read looking at the life once it is due.
-            let _ = place.row.life.input(LinkInput::Open, now_us);
-            let _ = place.row.life.input(answer, now_us);
+            let lives = &mut self.engine.lives;
+            let _ = place.row.life.input(LinkInput::Open, now_us, lives);
+            let _ = place.row.life.input(answer, now_us, lives);
         }
         Ok(id)
     }
@@ -385,22 +383,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn handshakes_full(&self) -> bool {
-        let pending = self
-            .faces
-            .placed()
-            .filter(|(_, place)| {
-                place.row.id != DIAL_FACE
-                    && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
-            })
-            .count();
+        let pending = self.engine.lives.handshakes();
+        // A test build holds the census to the faces it counts at each read.
+        debug_assert_eq!(
+            pending,
+            self.faces
+                .placed()
+                .filter(|(_, place)| {
+                    place.row.id != DIAL_FACE
+                        && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
+                })
+                .count(),
+            "the census counts each handshake of a face beside the dial role's"
+        );
         pending >= self.engine.config.accept_pending
     }
 
     #[inline(never)]
     fn hold_ports_while_handshaking(&mut self) {
-        if !self.engine.transport.links.holds_ports() {
-            return;
-        }
         let held = self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);

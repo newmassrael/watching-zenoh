@@ -263,9 +263,6 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// session keeps.
     fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
 
-    /// The life of the face's link, in its row `row`, to give an input.
-    fn life_mut<'a>(&'a mut self, row: &'a mut Self::Row) -> Option<&'a mut UnicastLink>;
-
     /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
     fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
@@ -3521,7 +3518,7 @@ impl<
     /// Whether the session holds a port: one whose hold ([`Self::hold_ports`]) changes what is
     /// taken and waited on. A session with none has nothing to hold, whatever its handshakes.
     #[cfg(feature = "listen")]
-    pub fn holds_ports(&self) -> bool {
+    fn holds_ports(&self) -> bool {
         self.held_ports().next().is_some()
     }
 
@@ -4726,6 +4723,37 @@ mod tests {
     /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
     /// each method the supervisor's own over that table, so a test reads as it would of a
     /// supervisor that held its faces.
+    /// A test's record of a face, whose life the test moves itself, with no census: a session's
+    /// records hold their lives in their rows, which move them only with the census
+    /// (`FaceLife::input`).
+    trait TestLife {
+        fn test_life(&mut self) -> &mut UnicastLink;
+    }
+
+    impl TestLife for TestFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for ApartFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for DrainFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
+    impl TestLife for SiteFace {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.life
+        }
+    }
+
     struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
         /// The reader's buffer of waits, which each wait is gathered in.
@@ -4739,7 +4767,7 @@ mod tests {
     impl<L, F, const NP: usize> Supervised<L, F, NP>
     where
         L: SessionLinks,
-        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()>,
+        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()> + TestLife,
     {
         /// The faces, each link's wire read off its record.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
@@ -5008,12 +5036,9 @@ mod tests {
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, each: impl FnMut(&mut F)) {
             self.links.tell_end(&mut self.table, drain, each);
             for at in 0..FacePlaces::<F>::places(&self.table) {
-                if let Some(PlaceMut { face, row, .. }) =
-                    FacePlaces::<F>::place_mut(&mut self.table, at)
+                if let Some(PlaceMut { face, .. }) = FacePlaces::<F>::place_mut(&mut self.table, at)
                 {
-                    if let Some(life) = face.life_mut(row) {
-                        let _ = life.input(LinkInput::Close, 0);
-                    }
+                    let _ = face.test_life().input(LinkInput::Close, 0);
                 }
                 self.links.put_link(&mut self.table, at, Link::Idle);
                 FacePlaces::<F>::let_go_place(&mut self.table, at);
@@ -5399,10 +5424,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -6989,10 +7010,6 @@ mod tests {
             Some(&self.life)
         }
 
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
-        }
-
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
@@ -7256,10 +7273,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -9018,10 +9031,6 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
-        }
-
-        fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
-            Some(&mut self.life)
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}

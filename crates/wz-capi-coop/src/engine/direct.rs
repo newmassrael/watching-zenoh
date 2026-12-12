@@ -12797,7 +12797,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         place
                             .row
                             .life
-                            .input(LinkInput::Taken, now_us)
+                            .input(LinkInput::Taken, now_us, &mut core.engine.lives)
                             .wake_at()
                             .unwrap_or(u64::MAX),
                     );

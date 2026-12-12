@@ -186,13 +186,13 @@ use wz_session_core::lent_push;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
-#[cfg(feature = "connectivity")]
-use wz_session_core::link_life::LinkInput;
 pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
-use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
+use wz_session_core::link_life::{
+    Effects, FaceLives, LifeCensus, LinkInput, LinkRole, LinkTimes, UnicastLink,
+};
 use wz_session_core::locality::Locality;
 use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
@@ -8041,6 +8041,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// How many faces have a replay under way: what tells the session's dues that no face waits on
     /// a replay's turn, with no walk of the faces.
     replays_under_way: ReplaysUnderWay,
+    /// The census of the lives of the session's faces, which each move of a face's life keeps
+    /// (`FaceLife::input`): how many handshakes run, with no walk of the faces.
+    lives: LifeCensus,
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
@@ -8561,11 +8564,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     }
 
     fn life<'a>(&'a self, row: &'a registry::RowHold) -> Option<&'a UnicastLink> {
-        Some(&row.life)
-    }
-
-    fn life_mut<'a>(&'a mut self, row: &'a mut registry::RowHold) -> Option<&'a mut UnicastLink> {
-        Some(&mut row.life)
+        let life: &UnicastLink = &row.life;
+        Some(life)
     }
 
     /// The made link waits in the record for its handshake.
@@ -10943,10 +10943,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 }
 
 /// Where the lives of the session's faces lie: in each place's row of its table of faces
-/// (`SessionState::look`).
-impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> FaceLives for CoopSession<Rec, Abi, Eng, Held> {
-    fn life_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut UnicastLink> {
-        faces.get_mut(at).map(|place| &mut place.row.life)
+/// (`SessionState::look`), their census in the engine's half.
+impl<
+        Rec: 'static,
+        L: CoopLinks + 'static,
+        C: ClockSource + 'static,
+        Abi: EngineCallbacks,
+        Held,
+    > FaceLives for CoopSession<Rec, Abi, EngineHalf<L, C, Abi>, Held>
+{
+    fn tell(
+        faces: &mut FaceTable<Rec>,
+        engine: &mut EngineHalf<L, C, Abi>,
+        at: usize,
+        input: LinkInput,
+        now_us: u64,
+    ) -> Option<Effects> {
+        let place = faces.get_mut(at)?;
+        Some(place.row.life.input(input, now_us, &mut engine.lives))
     }
 
     fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
@@ -15237,6 +15251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
+            addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
             addr_of_mut!((*at).engine.transport_stood).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
@@ -15431,6 +15446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "lookup-walk")]
                             lookup: _,
                         replays_under_way: _,
+                        lives: _,
                     },
                 faces: _,
                 app: _,
