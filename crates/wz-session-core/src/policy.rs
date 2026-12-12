@@ -115,14 +115,15 @@ impl LeaseExpiry {
     /// heard. It is judged without a branch of its own: the grid of a zero lease is every
     /// millisecond, so the remainder is none and the second judgment the one after the first.
     #[inline]
-    pub const fn lost_at(self, heard_ms: u64, lease_ms: u64) -> u64 {
+    pub fn lost_at(self, heard_ms: u64, lease_ms: u64) -> u64 {
         match self {
             Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
             Self::OnceALease => {
-                let grid = if lease_ms == 0 { 1 } else { lease_ms };
-                // `grid` is at least 1 and the remainder at most `heard_ms`: neither wraps.
-                let judged = heard_ms.wrapping_sub(heard_ms.wrapping_rem(grid));
-                judged.saturating_add(lease_ms).saturating_add(grid)
+                let grid =
+                    core::num::NonZeroU64::new(lease_ms).unwrap_or(core::num::NonZeroU64::MIN);
+                // The remainder is at most `heard_ms`: the difference does not wrap.
+                let judged = heard_ms.wrapping_sub(heard_ms % grid);
+                judged.saturating_add(lease_ms).saturating_add(grid.get())
             }
         }
     }
