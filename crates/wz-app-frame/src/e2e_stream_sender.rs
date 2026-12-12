@@ -605,16 +605,16 @@ impl Stamp {
         let (before, after) = payload.split_at_checked(lead).unwrap_or((payload, &[]));
         let stamped = self.header.get(before.len()..).unwrap_or_default();
         lay(out, &[before, stamped, after]);
-        put(out, fields, length_at, |field| length ^ field.xor);
+        put(out, fields, length_at, length, true);
         if let Some((index, raw)) = cell {
-            put(out, fields, index, |_| raw);
+            put(out, fields, index, raw, false);
         }
-        put(out, fields, self.counter_field, |field| counter ^ field.xor);
+        put(out, fields, self.counter_field, counter, true);
         // As `build` writes it: the CRC field holds its `xor` while the CRC is computed.
         let crc_at = profile.crc().field;
-        put(out, fields, crc_at, |field| field.xor);
+        put(out, fields, crc_at, 0, true);
         let crc = crc_over(profile, out);
-        put(out, fields, crc_at, |_| crc);
+        put(out, fields, crc_at, crc, false);
         if self.crc_cache {
             let mut digest = Digest::start(&profile.crc().engine);
             for &item in profile.crc().cover.iter().take(self.prefix) {
@@ -641,14 +641,14 @@ impl Stamp {
     /// fed the covered pieces from the counter on.
     fn finish_cached(&self, out: &mut [u8], register: u64, counter: u64) {
         let fields = self.profile.fields();
-        put(out, fields, self.counter_field, |field| counter ^ field.xor);
+        put(out, fields, self.counter_field, counter, true);
         let crc = self.profile.crc();
         let mut digest = Digest::resume(&crc.engine, register);
         for &item in crc.cover.iter().skip(self.prefix) {
             feed(&self.profile, &mut digest, item, out);
         }
         let value = digest.finish();
-        put(out, fields, crc.field, |_| value);
+        put(out, fields, crc.field, value, false);
     }
 
     /// The message cell this frame carries, as its field index and its integer on the wire: the
@@ -724,10 +724,13 @@ fn held(streams: &mut [Stream], stream: usize) -> Result<&mut Stream, SendError>
     })
 }
 
-/// Write into `out` the field at `index` of `fields`, the integer `raw` gives for it.
-fn put(out: &mut [u8], fields: &[Field], index: usize, raw: impl FnOnce(&Field) -> u64) {
+/// Write into `out` the field at `index` of `fields`: `value`, with the field's `xor` applied
+/// where `xored`. One body for every field a frame is stamped with.
+#[inline(never)]
+fn put(out: &mut [u8], fields: &[Field], index: usize, value: u64, xored: bool) {
     if let Some(field) = fields.get(index) {
-        write_be(window_mut(out, field), raw(field));
+        let xor = if xored { field.xor } else { 0 };
+        write_be(window_mut(out, field), value ^ xor);
     }
 }
 
