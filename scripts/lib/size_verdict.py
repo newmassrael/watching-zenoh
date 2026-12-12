@@ -52,12 +52,27 @@ driver links into a shared library (`crt`), the linker cargo was pointed at (`li
 digest of the library's `.comment`, where its compiler and linker name themselves. Two receipts
 whose fingerprints differ in any line are not compared: exit 2, with the lines that differ.
 
+## Filed by the tools that built them
+
+A receipt is filed as `<tree>/<image>.<key>.<form>`, the key that of its tools (`tools_key`:
+`build_tools.key` of its fingerprint, `comment` left out, which is read off the image). A tree
+measured once is read, never built again, only by the tools that measured it: when a machine's C
+driver, linker, start files or Rust compiler move, the receipts kept from the old tools are of
+another key, a verdict finds no base and head of one key (`pair`), and the side it lacks is
+built again by itself (`scripts/size-verdict.sh`). A receipt also names the machine that built
+it (`HOST`, bx's name of it), so the side built again is built where the other was.
+
 ## Modes
 
 - `compare --label L --diff FILE BASE HEAD`: print the verdict of one image from two receipts,
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
   neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
   built by machines of different fingerprints.
+- `key RECEIPT`: the key of the tools that built it, the name it is filed under.
+- `pair --form F BASE_DIR HEAD_DIR IMAGE`: the base's and the head's receipts of one key, the
+  newest head's first, a line each; exit 1 when the two trees share no tools, naming the lines the
+  newest receipts of the two differ in.
+- `host --form F DIR IMAGE`: the machine that built the newest receipt of IMAGE in DIR, or "".
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them.
 """
 
@@ -66,10 +81,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import os
+import re
 import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_tools  # noqa: E402  (the key of a machine's tools, one definition)
 
 #: The parts flash and RAM are made of, in the order they are printed.
 FLASH = ("text", "rodata", "data.rel.ro", "data")
@@ -129,8 +149,12 @@ class Receipt:
         self.parts: dict[str, int] = {p: 0 for p in PARTS}
         self.symbols: dict[str, int] = defaultdict(int)
         self.fingerprint: dict[str, list[str]] = defaultdict(list)
+        self.host = ""
         sections = symbols = 0
         for line in text.splitlines():
+            if line.startswith("HOST "):
+                self.host = line[5:].strip()
+                continue
             if line.startswith("FP "):
                 key, _, value = line[3:].partition(" ")
                 self.fingerprint[key].append(value)
@@ -176,6 +200,53 @@ def moved_symbols(base: Receipt, head: Receipt) -> list[tuple[int, str]]:
              if head.symbols.get(k, 0) != v]
     moved += [(v, k) for k, v in head.symbols.items() if k not in base.symbols]
     return sorted(moved, key=lambda m: (-m[0], m[1]))
+
+
+#: The fingerprint lines that name no tool: `comment` is read off the image, so it keys nothing.
+NOT_A_TOOL = frozenset({"comment"})
+#: A filed receipt's name: `<image>.<key of its tools>.<form>`.
+FILED = re.compile(r"^(?P<image>[A-Za-z0-9_-]+)\.(?P<key>[0-9a-f]{16})\.(?P<form>r[0-9]+)$")
+
+
+def tools_key(receipt: Receipt) -> str:
+    """The key of the tools that built the image (`build_tools.key` of its fingerprint, the lines
+    read off the image left out): a receipt is filed under it, so one of other tools is never read
+    in its place."""
+    return build_tools.key([(name, value) for name, values in receipt.fingerprint.items()
+                            if name not in NOT_A_TOOL for value in values])
+
+
+def filed(directory: Path, image: str, form: str) -> list[tuple[str, Path]]:
+    """The receipts of `image` in the form `form` filed in `directory` (one tree's), each with
+    the key of its tools, the newest first."""
+    found = []
+    if directory.is_dir():
+        for path in directory.iterdir():
+            m = FILED.match(path.name)
+            if m and m["image"] == image and m["form"] == form and path.stat().st_size:
+                found.append((path.stat().st_mtime, m["key"], path))
+    return [(key, path) for _, key, path in sorted(found, key=lambda f: (-f[0], f[1]))]
+
+
+def pair(base_dir: Path, head_dir: Path, image: str, form: str) -> tuple[Path, Path] | None:
+    """A receipt of the base and one of the head built by the same tools, the newest head's first,
+    or None when the two trees share no tools."""
+    bases = dict(filed(base_dir, image, form))
+    for key, head in filed(head_dir, image, form):
+        if key in bases:
+            return bases[key], head
+    return None
+
+
+def newest_host(directory: Path, image: str, form: str) -> str:
+    """The machine that built the newest receipt of `image` in `directory` (its `HOST` line), or
+    "" when there is none or it names none."""
+    for _, path in filed(directory, image, form):
+        for line in path.read_text().splitlines():
+            if line.startswith("HOST "):
+                return line[5:].strip()
+        return ""
+    return ""
 
 
 def unlike(base: Receipt, head: Receipt) -> list[str]:
@@ -366,10 +437,92 @@ def selftest() -> int:
         expect("an image built by other tools is not compared, exit 2, even where it grew",
                elsewhere_rc == 2 and not (d / "diff4").exists(), elsewhere_rc)
 
+        old_cc = FINGERPRINT
+        new_cc = FINGERPRINT.replace("cc (Ubuntu 13.3.0) 13.3.0", "cc (Ubuntu 13.3.0-2) 13.3.0")
+        k_old = tools_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, old_cc), "a"))
+        k_new = tools_key(Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, new_cc), "b"))
+        # Red if a new C driver files its receipt where the old one's lies: the base is never rebuilt.
+        expect("another C driver is another key", k_old != k_new, (k_old, k_new))
+        expect("what is read off the image keys nothing, the sizes nothing",
+               tools_key(Receipt(_receipt({**BASE_SECTIONS, ".text": 1}, BASE_SYMBOLS,
+                                          old_cc.replace("comment aaaa", "comment bbbb")), "c")) == k_old)
+        base_dir, head_dir = d / "base-tree", d / "head-tree"
+        base_dir.mkdir()
+        head_dir.mkdir()
+
+        def file_as(directory: Path, fp: str, when: int, image: str = "img", form: str = "r4",
+                    host: str = "") -> Path:
+            text = _receipt(BASE_SECTIONS, BASE_SYMBOLS, fp) + (f"HOST {host}\n" if host else "")
+            path = directory / f"{image}.{tools_key(Receipt(text, 'x'))}.{form}"
+            path.write_text(text)
+            os.utime(path, (when, when))
+            return path
+
+        old_base = file_as(base_dir, old_cc, 100, host="pc6")
+        file_as(base_dir, new_cc, 50, image="other")
+        file_as(base_dir, new_cc, 60, form="r3")
+        new_head = file_as(head_dir, new_cc, 200, host="hkl001")
+        # Red if a base of other tools, of another image or of another form pairs with the head.
+        expect("a base kept from other tools pairs with no head", pair(base_dir, head_dir, "img", "r4") is None)
+        quiet = io.StringIO()
+        with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+            unpaired_rc = paired(base_dir, head_dir, "img", "r4")
+        expect("... exit 1, naming the tools the newest of each side do not share",
+               unpaired_rc == 1 and "cc: cc (Ubuntu 13.3.0) 13.3.0 | cc (Ubuntu 13.3.0-2) 13.3.0"
+               in quiet.getvalue(), (unpaired_rc, quiet.getvalue()))
+        expect("the newest receipt names the machine that built it",
+               newest_host(head_dir, "img", "r4") == "hkl001" and newest_host(base_dir, "img", "r4") == "pc6"
+               and newest_host(d / "none", "img", "r4") == "", newest_host(head_dir, "img", "r4"))
+        new_base = file_as(base_dir, new_cc, 300)
+        expect("a base built again by the head's tools pairs with it",
+               pair(base_dir, head_dir, "img", "r4") == (new_base, new_head),
+               pair(base_dir, head_dir, "img", "r4"))
+        newer_head = file_as(head_dir, new_cc.replace("2.39", "2.40"), 400)
+        # Red if the newest head is taken whatever its tools: it shares none with a base.
+        expect("the newest head the base shares tools with is the one paired",
+               pair(base_dir, head_dir, "img", "r4") == (new_base, new_head) and newer_head.exists())
+        old_head = file_as(head_dir, old_cc, 10)
+        expect("of two pairs the newest head's is taken", pair(base_dir, head_dir, "img", "r4")
+               == (new_base, new_head) and old_base.exists() and old_head.exists())
+        (head_dir / "img.0000000000000000.r4").write_text("")
+        expect("an empty receipt, a build that left nothing, is not filed",
+               all(p.stat().st_size for _, p in filed(head_dir, "img", "r4")))
+
     for failure in failures:
         print(f"size_verdict selftest: FAIL {failure}")
     print(f"size_verdict selftest: {'FAIL' if failures else 'ok'} ({len(failures)} failure(s))")
     return 1 if failures else 0
+
+
+def paired(base_dir: Path, head_dir: Path, image: str, form: str) -> int:
+    """`pair` as a mode: the two paths, base then head, exit 0; or exit 1 naming, from the newest
+    receipt of each side, the lines of the tools they do not share."""
+    found = pair(base_dir, head_dir, image, form)
+    if found is not None:
+        print(found[0])
+        print(found[1])
+        return 0
+    newest = [filed(d, image, form) for d in (base_dir, head_dir)]
+    if all(newest):
+        try:
+            base, head = (Receipt(side[0][1].read_text(), str(side[0][1])) for side in newest)
+        except (OSError, Unreadable) as err:
+            print(f"size-verdict: {err}", file=sys.stderr)
+            return 1
+        for line in unlike(base, head):
+            print(f"      {line}"[:200], file=sys.stderr)
+    return 1
+
+
+def keyed(path: Path) -> int:
+    """`key` as a mode: the key of the tools that built the receipt at `path`; exit 2 for a
+    receipt that cannot be read."""
+    try:
+        print(tools_key(Receipt(path.read_text(), str(path))))
+    except (OSError, Unreadable) as err:
+        print(f"size-verdict: {err}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -382,7 +535,25 @@ def main(argv: list[str]) -> int:
     cmp.add_argument("--diff", required=True, type=Path)
     cmp.add_argument("base", type=Path)
     cmp.add_argument("head", type=Path)
+    key_of = sub.add_parser("key")
+    key_of.add_argument("receipt", type=Path)
+    for name in ("pair", "host"):
+        mode = sub.add_parser(name)
+        mode.add_argument("--form", required=True)
+        if name == "pair":
+            mode.add_argument("base_dir", type=Path)
+            mode.add_argument("head_dir", type=Path)
+        else:
+            mode.add_argument("dir", type=Path)
+        mode.add_argument("image")
     args = parser.parse_args(argv)
+    if args.mode == "key":
+        return keyed(args.receipt)
+    if args.mode == "pair":
+        return paired(args.base_dir, args.head_dir, args.image, args.form)
+    if args.mode == "host":
+        print(newest_host(args.dir, args.image, args.form))
+        return 0
     return compare(args.label, args.base, args.head, args.diff)
 
 
