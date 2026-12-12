@@ -7057,6 +7057,17 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
             queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
 
 
+def _may_call(space: _Space, name: str) -> bool:
+    """Whether a text of `space` may call function `name`, by a call `call_sites` reads or any
+    other way: a word of a function but its own that spells it (in a string too, which a command
+    may run), one that glues an expansion onto a start of it (`called`), or a text that may call a
+    function by a name it does not spell. A function the shell reaches (`_Space.reached`), a lane's
+    own among them, which its dispatch line calls, is called."""
+    if space.everything or space.program or name in space.reached:
+        return True
+    return any(name in called(own, {name}) for text in space.texts for held, own in units(text) if held != name)
+
+
 def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> None:
     """The cargo calls of `text` that a function's parameters decide, read in each function it
     defines (`units`) as each call of the function runs them (`given_sites`, `given_texts`); a call
@@ -7071,7 +7082,11 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> N
             given = [unit]
         else:
             sites, covered = given_sites(space.texts, name)
-            if sites is None or not (sites or covered):
+            if sites == [] and not covered and not _may_call(space, name):
+                # No text of the unit may call it: it runs nothing here, as a function of the
+                # dispatch script no lane reaches is none of that lane's.
+                given = []
+            elif sites is None or not (sites or covered):
                 given = [unit]
             else:
                 # Each call of it runs it with its words, a word that is what the text binds once
@@ -10238,7 +10253,8 @@ def selftest() -> int:
         '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
         '    wz_test_args leaf t\n'
         '    _runci_leg leaf-file -- cargo test -p leaf "${WZ_TEST_ARGS[@]}" --quiet\n'
-        '    _runci_leg app-build -- cargo build -p app\n'
+        '    _c1ay_cargo() {\n        (cd crates && cargo "$@")\n    }\n'
+        '    _runci_leg app-build -- _c1ay_cargo build -p app\n'
         '    _runci_leg app-test -- cargo test -p app --lib\n'
         '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
     test_files = {**FIXTURE, RUNCI: test_runci,
@@ -10276,6 +10292,25 @@ def selftest() -> int:
         got = [dt(leaf, "C1ay:app-build") == dt(support, "C1ay:app-build"),
                dt(leaf, "C1ay:app-test") != dt(support, "C1ay:app-test")]
         expect("a plain build is not moved by a dev-dependency, a test build is", all(got), got)
+        # Red if a part whose leg does not call the lane's wrapper of cargo reads the wrapper's
+        # forward as a call it cannot read: every such part would be opaque, and so always selected.
+        parts_opaque = {p: record(fx3.root, base, f"C1ay:{p}")["opaque"] for p in ("leaf", "support", "app-build")}
+        expect("a part whose leg calls no wrapper of cargo is read, and the one that calls it builds through it",
+               not any(parts_opaque.values())
+               and dt(leaf, "C1ay:app-build") != dt(fx3.commit({"crates/app/src/main.rs": "fn main() { }\n"}, None),
+                                                    "C1ay:app-build"), parts_opaque)
+    # Red if a function no text spells is read as one that may run, or one a string spells, a word
+    # that glues an expansion onto it or a program's own space may call is read as one that cannot.
+    held = 'f() {\n    w() {\n        cargo "$@"\n    }\n    echo hi\n}\n'
+    spaces_of = {"none": ([held], False), "string": ([held, 'g() {\n    x="w"\n    "$x" build\n}\n'], False),
+                 "glued": ([held, 'g() {\n    "${p}w" build\n}\n'], False), "program": ([held], True)}
+    called_of = {}
+    for what, (texts, program) in spaces_of.items():
+        space_x = _Space(program=program)
+        space_x.texts = texts
+        called_of[what] = _may_call(space_x, "w")
+    expect("a function no text may call is none, one spelled, glued onto or in a program may be called",
+           called_of == {"none": False, "string": True, "glued": True, "program": True}, called_of)
     # Red if a call's targets are read as fewer than it compiles: a word that may expand to any
     # (`--all-targets`) must leave them unread, a value of a flag that names none must not.
     for sub, words, want in [
