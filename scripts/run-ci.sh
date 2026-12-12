@@ -3483,7 +3483,26 @@ layer_b2_regen_diff() {
         echo "$abs_src" >&2
         return 1
     fi
-    echo "Layer B2 pass (committed out/** == regenerated, no absolute source path)"
+    # The transport chart's TLA+ modules are the same kind of cache: written by the pinned
+    # sce-codegen from the transport document by the action `formal-transport-models`
+    # (docs/formal/transport/README.md), never by hand. So they are written again here, as that
+    # action writes them, and one that is not what is committed is stale: a document or a pin that
+    # moved without its modules.
+    if ! bash scripts/formal/regen-transport-models.sh; then
+        echo "Layer B2 FAIL: the transport chart's TLA+ modules could not be written (above)" >&2
+        return 1
+    fi
+    local models_changed models_new
+    models_changed="$(git diff --name-only -- 'docs/formal/transport/TransportChart*.tla' 2>/dev/null)"
+    models_new="$(git ls-files --others --exclude-standard -- 'docs/formal/transport/TransportChart*.tla' 2>/dev/null)"
+    dirty="$(printf '%s\n%s\n' "$models_changed" "$models_new" | sed '/^$/d')"
+    if [[ -n "$dirty" ]]; then
+        echo "Layer B2 FAIL: the committed transport chart modules are stale vs regenerated —" >&2
+        echo "  run bx --action formal-transport-models and commit docs/formal/transport:" >&2
+        echo "$dirty" >&2
+        return 1
+    fi
+    echo "Layer B2 pass (committed out/** and transport chart modules == regenerated, no absolute source path)"
     return 0
 }
 

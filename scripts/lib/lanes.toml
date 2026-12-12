@@ -103,6 +103,8 @@ class = "E"
 tier = "presubmit"
 cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
+# It writes the transport chart's TLA+ modules again and compares them with the committed ones.
+decl = ["docs/formal/transport/**"]
 
 [[lane]]
 id = "Bc"
