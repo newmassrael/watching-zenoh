@@ -5721,6 +5721,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5561": {
+      "decision_summary": "Trace the probes under valgrind's fair lock, end a trace with lost round trips as not measured, and test round trips held past their timeout in the model checker.",
+      "changes_bullets": [
+        "fix(perf): Trace the probes under valgrind's fair lock.",
+        "test(capi-pico): Round trips after one held past its timeout come back.",
+        "test(capi-pico): Round trips under the model checker, batched or not."
+      ],
+      "verification_bullets": [
+        "6 new tests by name; clippy wz-capi-pico C1mc --all-targets; run_text selftest 34/34; static gates 14"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "perf_matrix selftest runs in its lane"
+      ]
     }
   },
   "inventory_entries": {
