@@ -12595,13 +12595,10 @@ inbound_query_source_info_is_dropped_when_query_source_info_off"
 # test does not falsely red this lane; the load-bearing assert is the `= "0"`.
 layer_c1f_cargo_test_reply() {
     local reply_on=alloc,codec-response,codec-response-final,query-reply
-    _c1f_cargo() {
-        (cd crates && cargo "$@")
-    }
     # How many `reply::tests` a build lists; a build that does not list is a failure, not a count.
     _c1f_reply_tests() {
         local out
-        out="$(_c1f_cargo test -p wz-session-core --no-default-features --features "$1" \
+        out="$(cd crates && cargo test -p wz-session-core --no-default-features --features "$1" \
             --lib reply::tests -- --list 2>/dev/null)" || return 1
         # `grep -c` prints 0 and exits 1 on no match; the count is the verdict, not the status.
         grep -c ': test' <<<"$out" || true
