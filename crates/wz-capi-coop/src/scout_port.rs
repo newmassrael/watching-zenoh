@@ -19,12 +19,13 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use wz_capi_port::ScoutAsk;
+use wz_runtime_coop::udp_link::ReadDatagram;
 #[cfg(feature = "scout-datagram")]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
-use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
+use wz_session_core::scouting_host::window::{ReadsInPlace, ScoutWindow};
 use wz_session_core::scouting_host::{ScoutParams, SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
@@ -54,9 +55,9 @@ pub trait LookupSockets: Sized + Send + 'static {
     fn send(&mut self, scout: &[u8]) -> bool;
     /// Read the datagrams waiting one at a time, each to the start of `buffer`, handing each to
     /// `on_datagram` while it answers `true`: `buffer` is left as the one it answered `false` to
-    /// was read. A datagram longer than `buffer` is handed to nobody, and a socket whose read
-    /// fails is let go of.
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool);
+    /// was read. A datagram longer than `buffer` is handed on as the head of it the buffer took,
+    /// told cut, and a socket whose read fails is let go of.
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool);
     /// Whether no socket is left to read.
     fn gone(&self) -> bool;
     /// Wait up to `ms` milliseconds for a datagram on any socket, returning at once when one
@@ -65,7 +66,7 @@ pub trait LookupSockets: Sized + Send + 'static {
 }
 
 /// A port's read of the datagrams waiting at its place (`LookupSockets::drain`).
-type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]) -> bool);
+type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(ReadDatagram<'_>) -> bool);
 
 /// The calls of one type of [`LookupSockets`], over the place laid out for them: each a forward to
 /// the type's own, so the driver that reads them is one body for every platform's sockets. An ABI
@@ -173,7 +174,7 @@ unsafe fn send<T: LookupSockets>(place: NonNull<u8>, scout: &[u8]) -> bool {
 unsafe fn drain<T: LookupSockets>(
     place: NonNull<u8>,
     buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(&[u8]) -> bool,
+    on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool,
 ) {
     // SAFETY: the caller's contract.
     if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
@@ -244,7 +245,7 @@ impl PortPlace {
         unsafe { (self.port.send)(self.place, scout) }
     }
 
-    fn drain(&self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
+    fn drain(&self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool) {
         // SAFETY: as in `open`.
         unsafe { (self.port.drain)(self.place, buffer, on_datagram) }
     }
@@ -349,25 +350,41 @@ impl Scouting {
         window
     }
 
-    /// Read what the sockets at `at` hold, each datagram into `buffer` and each Hello the window
-    /// takes into `record`, and the clock at `now_us`: whether the scout goes on. It ends when
-    /// its budget has passed, its sockets are gone, or a window that ends at the first Hello took
-    /// one, which `buffer` is then left as.
+    /// Read what the sockets at `at` hold, each datagram into the room `record` lends and each
+    /// Hello the window takes into `record`, where it was read, and the clock at `now_us`:
+    /// whether the scout goes on. It ends when its budget has passed, its sockets are gone, or a
+    /// window that ends at the first Hello took one.
     pub(crate) fn step(
         &mut self,
         at: &PortPlace,
-        record: &mut dyn HelloRecord,
-        buffer: &mut [u8],
+        record: &mut dyn ReadsInPlace,
         now_us: u64,
     ) -> bool {
         let window = &mut self.window;
-        at.drain(buffer, &mut |datagram| {
-            // A datagram read after the window ended is no answer to it.
-            if !window.resolved() {
-                window.datagram(record, datagram);
+        // A Hello kept where it was read holds the room it was read into, so the read ends there
+        // and reads on into the room after it; at most `MAX_SCOUT_HELLOS` times, a Hello past them
+        // being kept nowhere.
+        loop {
+            let (takes, room) = record.reading();
+            let mut kept = false;
+            at.drain(room, &mut |read| {
+                // A datagram read after the window ended is no answer to it.
+                kept = !window.resolved()
+                    && match read {
+                        ReadDatagram::Whole(datagram) => {
+                            window.datagram(takes, datagram) && takes.kept_in_place()
+                        }
+                        ReadDatagram::Cut(head) => {
+                            window.cut(takes, head);
+                            false
+                        }
+                    };
+                !kept && !answered(window)
+            });
+            if !kept || answered(window) {
+                break;
             }
-            !answered(window)
-        });
+        }
         let now_ms = now_us / 1000;
         window.tick(now_ms);
         let gone = at.gone();
@@ -407,8 +424,8 @@ fn answered(window: &ScoutWindow) -> bool {
 }
 
 /// One window of `ask`'s whole budget over sockets of `T` held on this call's frame, as
-/// `sockets` states, each datagram read into `buffer` and each Hello the window takes recorded
-/// in `record`, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
+/// `sockets` states, each datagram read into the room `record` lends and each Hello the window
+/// takes recorded in `record` where it was read, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `while (z_clock_elapsed_ms(&start) < timeout) {`). Sockets that do not open are a window
 /// nobody answers: nothing sent, nothing recorded, no wait.
@@ -417,15 +434,14 @@ pub(crate) fn scout_once<T: LookupSockets>(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    record: &mut dyn HelloRecord,
-    buffer: &mut [u8],
+    record: &mut dyn ReadsInPlace,
 ) {
     let port: &'static LookupPort = const { &LookupPort::of::<T>() };
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
     let at = unsafe { PortPlace::over(port, NonNull::from(&mut place).cast()) };
-    run_on(&at, clock, ask, sockets, record, buffer);
+    run_on(&at, clock, ask, sockets, record);
 }
 
 /// [`scout_once`] over the sockets at `at`: one body for every type of sockets.
@@ -435,8 +451,7 @@ fn run_on(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    record: &mut dyn HelloRecord,
-    buffer: &mut [u8],
+    record: &mut dyn ReadsInPlace,
 ) {
     let windows = Windows {
         exit_on_first: false,
@@ -446,7 +461,7 @@ fn run_on(
     else {
         return;
     };
-    while scouting.step(at, record, buffer, clock.now_us()) {
+    while scouting.step(at, record, clock.now_us()) {
         at.wait(IDLE_WAIT_MS);
     }
 }

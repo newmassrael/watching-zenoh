@@ -28,7 +28,7 @@
 use core::ffi::c_int;
 use core::net::{IpAddr, SocketAddr};
 
-use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_runtime_coop::udp_link::{DatagramSocket, ReadDatagram};
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps::MAX_SCOUT_INTERFACES;
 
@@ -325,18 +325,22 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     /// whose read fails is read no more ([`ReadableAmong::ignore_entry`]), and the others keep
     /// their places.
     pub fn drain(&mut self, buffer: &mut [u8], mut on_datagram: impl FnMut(&[u8])) -> bool {
-        self.drain_while(buffer, |datagram| {
-            on_datagram(datagram);
+        self.drain_while(buffer, |read| {
+            // A datagram longer than the buffer is no answer the scout can read: none of it is.
+            if let ReadDatagram::Whole(datagram) = read {
+                on_datagram(datagram);
+            }
             true
         })
     }
 
-    /// [`Self::drain`], the round ended at the datagram `on_datagram` answers `false` to, which
-    /// `buffer` is left as it was read.
+    /// [`Self::drain`], each datagram longer than `buffer` handed on as the head of it the
+    /// buffer took, told cut, and the round ended at the read `on_datagram` answers `false` to,
+    /// which `buffer` is left as it was read.
     pub fn drain_while(
         &mut self,
         buffer: &mut [u8],
-        mut on_datagram: impl FnMut(&[u8]) -> bool,
+        mut on_datagram: impl FnMut(ReadDatagram<'_>) -> bool,
     ) -> bool {
         let mut any = false;
         for (member, entry) in self.members.iter_mut().zip(self.readable.iter_mut()) {
@@ -352,17 +356,19 @@ impl<S: ReadableAmong> ScoutMembers<S> {
                 // A datagram sent to no group the member keeps, which a socket bound to the
                 // wildcard is handed: read past, and the window reads on.
                 Ok(Some(None)) => any = true,
-                // A datagram longer than the buffer is no answer the scout can read: none of it is.
-                // It was read all the same, so the window reads on.
-                Ok(Some(Some(got))) if got.cut => {
-                    any = true;
-                    wz_session_core::diag_debug!("scout: a datagram longer than the buffer");
-                }
                 // A read that says it wrote more than the buffer holds failed.
                 Ok(Some(Some(got))) => match buffer.get(..got.len) {
-                    Some(datagram) => {
+                    Some(bytes) => {
                         any = true;
-                        if !on_datagram(datagram) {
+                        let read = if got.cut {
+                            wz_session_core::diag_debug!(
+                                "scout: a datagram longer than the buffer"
+                            );
+                            ReadDatagram::Cut(bytes)
+                        } else {
+                            ReadDatagram::Whole(bytes)
+                        };
+                        if !on_datagram(read) {
                             break;
                         }
                     }

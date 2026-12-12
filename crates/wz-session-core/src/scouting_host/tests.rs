@@ -194,25 +194,16 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// A table laid in place over memory that held other bytes is an empty one, as `new` makes it:
-/// no Hello held or refused, zenoh-pico's rules, and a Hello staged and committed is its first.
-/// Turned red by a table laid in place that keeps any of the bytes it was laid over.
+/// A table laid over bytes that held others is an empty one: no Hello held or refused,
+/// zenoh-pico's rules, and a Hello staged and committed is its first. Turned red by a table that
+/// reads the bytes it was laid over as Hellos it holds.
 #[test]
-fn a_table_laid_in_place_is_an_empty_one() {
+fn a_table_laid_over_used_bytes_is_an_empty_one() {
     use self::hello_table::HelloTable;
     use self::window::HelloRecord;
 
-    let mut place = alloc::boxed::Box::new(core::mem::MaybeUninit::<HelloTable>::uninit());
-    // SAFETY: the box holds the bytes of one table, aligned for it; the fill stands for what the
-    // host's memory held before, and `empty_in` writes the table over it.
-    let table = unsafe {
-        place
-            .as_mut_ptr()
-            .cast::<u8>()
-            .write_bytes(0xA5, core::mem::size_of::<HelloTable>());
-        HelloTable::empty_in(core::ptr::NonNull::from(&mut *place).cast());
-        place.assume_init_mut()
-    };
+    let mut bytes = alloc::vec![0xA5; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes);
     assert_eq!((table.len(), table.refused()), (0, 0));
     assert!(table.is_empty() && table.first().is_none());
     assert_eq!(table.chains(), ScoutingExtRule::Refuse);
@@ -239,7 +230,8 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
     let plain = hello_with_ext(0x05);
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes);
     assert_eq!(
         table.chains(),
         ScoutingExtRule::Refuse,
@@ -279,7 +271,8 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
     use crate::ext_admit::ChainRules;
 
     let reserved = hello_with_ext(0x6F);
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
+    let mut table = HelloTable::over(&mut bytes);
     assert_eq!(
         table.chain_rules(),
         ChainRules::Pico,
