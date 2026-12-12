@@ -504,6 +504,9 @@
       "modules": [
         "wz-capi-pico::string_array",
         "wz-capi-pico::transfer_receiver",
+        "wz-capi-pico::transfer_endpoint",
+        "wz-capi-pico::message_payload",
+        "wz-capi-pico::config_plan",
         "wz-capi-pico::log_sink",
         "wz-capi-pico::session_places",
         "wz-capi-c::string_array",
