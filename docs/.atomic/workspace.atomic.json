@@ -13144,6 +13144,23 @@
       "carry_forward_bullets": [
         "Generic families B after this; resolve_parts by reference."
       ]
+    },
+    "Round 5463": {
+      "decision_summary": "End the process when a lock is retaken while unwinding and drive a read team owner over a joined session Close.",
+      "changes_bullets": [
+        "fix(platform): End the process on a lock retaken while unwinding.",
+        "test(capi-coop): Drive a read team's owner over a joined session Close.",
+        "test(platform): Declare the child run the retake test makes."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 533515fd2c: nostd +0, pdef +0, api +0; wz-platform 2 passed; multilink 19 and sim 43 passed; clippy wz-capi-coop three forms and wz-platform rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sync.rs tests thread part moves to the sim world."
+      ]
     }
   },
   "inventory_entries": {
