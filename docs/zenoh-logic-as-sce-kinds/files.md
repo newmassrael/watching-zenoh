@@ -331,6 +331,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/promised_put_heap.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
@@ -622,12 +623,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
 | `crates/wz-capi-pico/src/session.rs` | S7 | |
+| `crates/wz-capi-pico/src/session_counts.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_groups.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_ext.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_memory.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_place.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_places.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_region.rs` | S7 | |
+| `crates/wz-capi-pico/src/session_state.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_step.rs` | S12 | |
 | `crates/wz-capi-pico/src/session_task.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_value.rs` | S7 | |
