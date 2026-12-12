@@ -1569,12 +1569,12 @@ def selftest() -> int:
              '      out="$(cd crates && cargo test -p d -- --list 2>&1)"\n'
              '      echo "  X FAIL: cargo test -p e exited 1"\n'
              '      got="$(cd crates && cargo test -p f --lib y 2>&1)"\n'
-             '      _x_cargo test -p g \\\n'
-             '          --features z\n'
+             '      _x_cargo test -p wz-session-core \\\n'
+             '          --features storage-profile\n'
              '      (cd crates && cargo test -p a --lib) && again=PASS\n')
     expect("a run no judge reads is found, through a wrapper and a substitution, and nothing else",
            unjudged_runs(shell) == [(3, "cargo test -p a --lib"), (8, "cargo test -p f --lib y"),
-                                    (9, "_x_cargo test -p g --features z"), (11, "cargo test -p a --lib")],
+                                    (9, "_x_cargo test -p wz-session-core --features storage-profile"), (11, "cargo test -p a --lib")],
            unjudged_runs(shell))
     wf = ".github/workflows/x.yml"
     found = unjudged_findings({wf: shell, "deploy/test-sets/C1x.txt": shell})
