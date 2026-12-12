@@ -2717,6 +2717,20 @@ pub trait PendingDial<
     fn answered_between_steps(&self) -> bool {
         false
     }
+
+    /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
+    /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
+    /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is
+    /// paced on the session's clock, which a clock the program moves does not move while the
+    /// program waits in its open, so a dial whose word comes only then would be asked never again.
+    fn answer_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
+    const NAMES_ANSWER: bool = false;
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
