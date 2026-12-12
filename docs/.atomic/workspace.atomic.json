@@ -12713,6 +12713,21 @@
       "carry_forward_bullets": [
         "Taken by cherry-pick from a branch that had not landed."
       ]
+    },
+    "Round 5438": {
+      "decision_summary": "A table walk makes the handle of the slot it steps on without a call, so the step past the last subscriber returns at once and every walk of every table spends no saved registers.",
+      "changes_bullets": [
+        "refactor(slot-map): Make a handle in the walk every table shares."
+      ],
+      "verification_bullets": [
+        "size vs 0714e99f72 nostd -26, pdef -10, api -26, no symbol grew; objdump of next_row<Paged> in pdef: the ended walk 7 instructions (about 21 before); slot_map walk tests 3/3 including a new red-first one; clippy wz-session-core all targets; static gates 16; pc5 receive Ir to be read after landing"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc5 receive Ir at main after this landing."
+      ]
     }
   },
   "inventory_entries": {
