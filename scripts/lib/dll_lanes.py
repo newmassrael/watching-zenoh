@@ -162,7 +162,9 @@ HEAD and no changes (`ready_tree`), moved to each commit judged. The receipts ar
 (`<git common directory>/wz-receipts`): run it in a worktree of the clone whose receipts count. One
 judging of a clone runs at a time: a second waits for the first and then finds its receipts, or with
 `--no-wait` ends at once. It ends with the process that started it, and its bx job a while after
-nobody waits for it (`--orphan cancel`).
+nobody waits for it (`--orphan cancel`). Each call asks bx for a passing unit's output too
+(`--show-passing`): a pass whose output shows no block of the tests its layer ran is no verdict
+(`gate_ledger.record`), and `test_sets.py --pend-kept` pends the rows the kept logs hold.
 
 Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged, or the
 commit cannot be derived (`--plan`: one is to run); 2 a usage error, a derivation that fails other than
@@ -1011,7 +1013,10 @@ def bx_run(tree: Path, plan: Path, results: Path, log: Path, bx: str | None = No
     import tool_memory  # noqa: E402
 
     mine = os.getpid()
-    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--results", str(results), "--", "cat", str(plan)]
+    # A passing unit's output is where its layer prints the tests it ran: without it the receipt of
+    # a pass is no verdict (`gate_ledger.record`).
+    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--show-passing", "--results", str(results),
+            "--", "cat", str(plan)]
     with log.open("wb") as kept:
         proc = subprocess.Popen(argv, cwd=tree, env=apart(os.environ), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1799,7 +1804,7 @@ def selftest() -> int:
             status = bx_run(own, sent, results, log, bx=str(fake_bx))
         expect("the units go to one bx --checks ci call, its output said and kept",
                status == 7 and log.read_text(encoding="utf-8")
-               == f"--checks ci --orphan cancel --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
+               == f"--checks ci --orphan cancel --show-passing --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
                and echoed.getvalue() == log.read_text(encoding="utf-8"), (status, log.read_text(encoding="utf-8")))
     expect("a run's reservation is its own, in place of inside this process's",
            (HELD_ENV in apart({HELD_ENV: "1", "x": "y"}), apart({"x": "y"})) == (INSIDE, {"x": "y"}))

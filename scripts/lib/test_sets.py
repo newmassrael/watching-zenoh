@@ -39,15 +39,18 @@ the gone ones to `pending/gone/`, in place of an earlier run's rows of the label
 rows of a label it did not run, another part of the layer, stay), and the verification run
 commits them.
 
-## A unit whose tests cannot be read is refused (`--unjudged`)
+## A pass whose tests cannot be read is no verdict (`unread_tests`)
 
 The log is bx's report of a set (`[<state>] <name>` a unit, its output under it). bx keeps the
 start and the end of a long output and of its middle only the lines that say a verdict, so a
-block can lose rows. A unit whose block lost a line or never closed, or whose output bx cut and
-kept no closing line, is named by `--unjudged`, and `scripts/verify-once.sh` writes its pass as
-no verdict (`gate_ledger.py record --unjudged`): a pass is not run again, and nothing would
-compare the tests it ran with the record. The blocks of every other unit are judged, those of a
-layer's parts together. The landing
+block can lose rows, and without `--show-passing` it prints no output of a passing unit at all.
+`gate_ledger.py record`, which every runner of the lanes writes its receipts through, reads the
+log it keeps with them (`unread_tests`): a pass is no verdict when its unit's block lost a line
+or never closed, when bx cut its output and kept no closing line, or, for a lane whose layer has
+a guarded leg (`gate_ledger.guarded_layers`), when the output holds no whole closed block of
+that layer, the report not holding the output or no log being kept. A pass is not run again, so
+a pass whose tests nothing compared with the record would stand unjudged for good. The blocks
+of every other unit are judged, those of a layer's parts together. The landing
 queue's `test-sets` action (`--file-pending`), a function of the candidate's tree alone, refuses
 a gone row with no removed row, and makes each record its rows and the grown ones less the
 names removed.toml lets the layer drop: a union and a difference, so two landings whose pending
@@ -81,10 +84,19 @@ the fleet, so a record is gathered from that run rather than from running the la
 passed, judges and pends them as `--pend` does, and commits the pending files, each with a line
 and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
-and closed (the rule `--unjudged` reads a unit by) and its log holds the line `run_layer` prints
+and closed (the rule `unit_readings` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
 completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
 commit is an ancestor of `--base`.
+
+## The runs of a lane runner of its own tree (`--pend-kept`)
+
+`scripts/lib/dll_lanes.py` and `scripts/postsubmit.sh` run the lanes in a tree of their own and
+keep each bx call's report in the store beside the receipts (`gate_ledger.keep_log`), asking bx
+for the output of a passing unit too (`--show-passing`). `--pend-kept REV` pends the rows the
+logs the receipts of runs at REV keep, as `--pend` pends a log, into the branch that lands them;
+REV must be HEAD or an ancestor of it, since rows of a commit off that line could name tests the
+landing tree never had.
 
 ## Timings
 
@@ -102,6 +114,7 @@ Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
     test_sets.py --harvest RUN [--base REF] [--pending DIR]
+    test_sets.py --pend-kept REV [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
@@ -111,7 +124,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import math
 import pathlib
@@ -295,25 +310,66 @@ def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
     return blocks, partial | set(open_), closed_any
 
 
-def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
-    """The rows each layer ran, over every unit whose output holds them whole, and why each other
-    unit's tests cannot be judged: a block that lost a line or never closed, or an output bx cut
-    that kept no closing line (every layer that passes closes its block, `test_legs.py --close`).
-    Such a unit's pass is no verdict (`gate_ledger.py record --unjudged`): it runs again."""
-    blocks: dict[str, set[str]] = {}
-    unjudged: dict[str | None, str] = {}
+class UnitReading(NamedTuple):
+    """What one unit of a bx set's report shows of the tests its layers ran."""
+
+    blocks: dict[str, set[str]]           # the rows of each layer whose block it holds whole and closed
+    unread: str | None                    # why its tests cannot be read, or None
+
+
+def unit_readings(text: str) -> dict[str | None, UnitReading]:
+    """Each unit's reading of a bx set's report: the layers it holds a whole block of, and why
+    its tests cannot be read, a block that lost a line or never closed, or an output bx cut that
+    kept no closing line (every layer that passes closes its block, `test_legs.py --close`)."""
+    out: dict[str | None, UnitReading] = {}
     for unit, (lines, cut) in unit_outputs(text).items():
         got, partial, closed_any = _blocks(lines)
         if partial:
-            unjudged[unit] = (f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
-                              f"({'bx left out its middle' if cut else 'a block lost a line'})")
+            out[unit] = UnitReading({}, f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
+                                        f"({'bx left out its middle' if cut else 'a block lost a line'})")
+        elif cut and not closed_any:
+            out[unit] = UnitReading({}, "bx left out the middle of its output and kept no layer's closing line")
+        else:
+            out[unit] = UnitReading(got, None)
+    return out
+
+
+def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
+    """The rows each layer ran, over every unit whose output holds them whole, and why each other
+    unit's tests cannot be judged (`unit_readings`)."""
+    blocks: dict[str, set[str]] = {}
+    unjudged: dict[str | None, str] = {}
+    for unit, reading in unit_readings(text).items():
+        if reading.unread is not None:
+            unjudged[unit] = reading.unread
             continue
-        if cut and not closed_any:
-            unjudged[unit] = "bx left out the middle of its output and kept no layer's closing line"
-            continue
-        for layer, rows in got.items():
+        for layer, rows in reading.blocks.items():
             blocks.setdefault(layer, set()).update(rows)
     return blocks, unjudged
+
+
+def unread_tests(text: str | None, units: list[str], guarded: set[str]) -> dict[str, str]:
+    """Why the tests each unit of `units` ran cannot be read from a bx set's report `text` (None:
+    the run kept no log), by unit; a unit left out can be read. A unit is `<layer>[:<part>]`; one
+    whose layer is in `guarded` (it has a guarded leg) must hold its layer's block whole and
+    closed, since a pass that shows no block is one whose tests nothing compared."""
+    readings = unit_readings(text) if text is not None else {}
+    out: dict[str, str] = {}
+    for unit in units:
+        layer = unit.partition(":")[0]
+        reading = readings.get(unit)
+        if reading is not None and reading.unread is not None:
+            out[unit] = reading.unread
+        elif layer not in guarded:
+            continue
+        elif text is None:
+            out[unit] = f"the run kept no log, so the tests Layer {layer}'s legs ran were not read"
+        elif reading is None:
+            out[unit] = (f"bx's report holds no output of it, so the tests Layer {layer}'s legs ran "
+                         "were not read (a passing unit's output is shown with --show-passing)")
+        elif layer not in reading.blocks:
+            out[unit] = f"its output holds no closing line of the tests Layer {layer}'s legs ran"
+    return out
 
 
 def pending_name(layer: str, rows: set[str]) -> str:
@@ -399,7 +455,7 @@ PASSED = "test-sets passed"
 
 def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
     """The rows of each layer a log shows passed, and why each other layer that printed rows is
-    not taken. A layer is taken when its block is whole and closed (the rule `--unjudged` reads a
+    not taken. A layer is taken when its block is whole and closed (the rule `unit_readings` reads a
     unit by) and the log holds its `PASSED` line; a failed layer of the same run is not taken."""
     lines = text.splitlines()
     blocks, partial, _ = _blocks(lines)
@@ -515,6 +571,37 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
             return 2
         print(f"test-sets: committed the pending files of run {run_id}; the landing files them")
     return 1 if findings else 0
+def pend_kept(root: pathlib.Path, rev: str, records: pathlib.Path, pending: pathlib.Path) -> int:
+    """Pend the tests the logs the clone's receipts of runs at `rev` keep (`gate_ledger.kept_logs`)
+    printed, as `--pend` pends a log: a lane runner that keeps its call's log (`dll_lanes.py`,
+    `scripts/postsubmit.sh`) runs in a tree of its own, so its rows are pended here, in the branch
+    that lands them. `rev` must be HEAD or an ancestor of it: the records are of the tree that
+    lands, and rows of a commit off its line could name tests it never had."""
+    import gate_ledger  # noqa: PLC0415 -- the store is read only here
+
+    try:
+        sha = gate_ledger.resolve(root, rev)
+        if not gate_ledger.is_ancestor(root, sha, gate_ledger.resolve(root, "HEAD")):
+            print(f"test-sets: {rev} is not HEAD or an ancestor of it; its rows are not this line's",
+                  file=sys.stderr)
+            return 2
+        logs = gate_ledger.kept_logs(root, sha)
+    except gate_ledger.LedgerError as err:
+        print(f"test-sets: {err}", file=sys.stderr)
+        return 2
+    if not logs:
+        print(f"test-sets: no receipt of a run at {sha[:12]} keeps a log", file=sys.stderr)
+        return 1
+    findings, written = pend_logs([log.read_text(encoding="utf-8", errors="replace") for log in logs],
+                                  records, pending)
+    print(f"test-sets: {len(logs)} kept log(s) of runs at {sha[:12]} read")
+    for path in written:
+        print(f"test-sets: pending {path}")
+    for line in findings:
+        print(f"test-sets: FAIL {line}")
+    return 1 if findings else 0
+
+
 def time_value(value: str) -> bool:
     """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
     stamp, _, seconds = value.partition(" ")
@@ -1269,6 +1356,60 @@ def selftest() -> int:
     blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1x", block))
     expect("the last report of a unit stands for it",
            (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
+    # Red when a pass whose tests no block shows is read as judged: a report without a passing
+    # unit's output, a unit of a guarded layer whose output closes no block of its layer, a run that
+    # kept no log, or a cut block; or when a layer with no guarded leg is asked for a block.
+    shown = unit("pass", "C1x:a", block) + unit("pass", "C1z", "Layer C1z pass\n")
+    unread = unread_tests(shown, ["C1x:a", "C1y:b", "C1z", "A"], {"C1x", "C1y", "C1z"})
+    expect("each pass of a guarded layer whose block is not in the report is named, and no other",
+           sorted(unread) == ["C1y:b", "C1z"] and "no output of it" in unread["C1y:b"]
+           and "--show-passing" in unread["C1y:b"] and "no closing line" in unread["C1z"], unread)
+    unread = unread_tests(None, ["C1x", "A"], {"C1x"})
+    expect("a run that kept no log reads no test of a guarded layer",
+           list(unread) == ["C1x"] and "kept no log" in unread["C1x"], unread)
+    unread = unread_tests(unit("pass", "A", lost), ["A"], set())
+    expect("a cut block is unread whatever the layer",
+           list(unread) == ["A"] and "bx left out" in unread["A"], unread)
+    expect("a block another layer closed is not this layer's",
+           list(unread_tests(unit("pass", "C1x", y_block), ["C1x"], {"C1x"})) == ["C1x"])
+    # Red when the logs the receipts of a commit keep are not pended, a commit off HEAD's line is
+    # pended, or a commit no receipt keeps a log of reads as pended.
+    import gate_ledger  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as scratch:
+        clone = pathlib.Path(scratch) / "clone"
+        clone.mkdir()
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                                  check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+        run_git("init", "-q", "-b", "main")
+        run_git("commit", "-q", "--allow-empty", "-m", "a")
+        first = run_git("rev-parse", "HEAD")
+        run_git("commit", "-q", "--allow-empty", "-m", "b")
+        tip = run_git("rev-parse", "HEAD")
+        run_git("checkout", "-q", "-b", "side", first)
+        run_git("commit", "-q", "--allow-empty", "-m", "c")
+        side = run_git("rev-parse", "HEAD")
+        run_git("checkout", "-q", "main")
+        report = clone.parent / "report.log"
+        report.write_text(unit("pass", "C1x", block), encoding="utf-8")
+        kept = gate_ledger.keep_log(clone, report)
+        for lane_id, commit in (("C1x", tip), ("C1y", side)):
+            gate_ledger.write_receipt(clone, {"lane": lane_id, "lane_id": lane_id, "digest": "d" * 64,
+                                             "commit": commit, "verdict": "pass", "log_ref": kept["ref"]})
+        records, pending = clone.parent / "records", clone.parent / "pending"
+        records.mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rcs = (pend_kept(clone, tip, records, pending), pend_kept(clone, side, records, pending),
+                   pend_kept(clone, first, records, pending))
+        pended = {row for path in pending.glob("C1x.*.txt") for row in record_rows(path.read_text(encoding="utf-8"))}
+        expect("a commit's kept logs are pended, one off HEAD's line is refused, and one with none says so",
+               rcs == (0, 2, 1) and pended == rows(legs) and "not HEAD or an ancestor" in out.getvalue()
+               and "keeps a log" in out.getvalue(), (rcs, pended, out.getvalue()))
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         records, pending = base / "records", base / "pending"
@@ -1602,9 +1743,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pend", action="store_true")
-    mode.add_argument("--unjudged", action="store_true",
-                      help="print '<unit>\\t<why>' for each unit of the --log reports whose tests "
-                           "cannot be judged, for `gate_ledger.py record --unjudged`")
+    mode.add_argument("--pend-kept", metavar="REV",
+                      help="pend the tests the logs the receipts of runs at REV keep printed (--pending DIR)")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
     mode.add_argument("--timed", metavar="LAYER",
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
@@ -1637,20 +1777,8 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
-    if args.unjudged:
-        if not args.log:
-            print("test-sets: --unjudged takes --log FILE (one or more)", file=sys.stderr)
-            return 2
-        refused = 0
-        for log in args.log:
-            for unit, why in sorted(judge_report(log.read_text(encoding="utf-8", errors="replace"))[1].items(),
-                                    key=lambda item: str(item[0])):
-                if unit is None:
-                    print(f"test-sets: FAIL {log} names no unit, and {why}", file=sys.stderr)
-                    refused = 1
-                else:
-                    print(f"{unit}\t{why}")
-        return refused
+    if args.pend_kept:
+        return pend_kept(ROOT, args.pend_kept, RECORD_DIR, args.pending or PENDING_DIR)
     if args.timed:
         if not args.tier or not _TIER.match(args.tier):
             print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
