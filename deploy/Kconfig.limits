@@ -475,18 +475,33 @@ config WZ_LIMIT_MAX_SCOUT_HELLOS
 	int "MAX_SCOUT_HELLOS"
 	default 16
 	help
-	  The Hellos one scouting window records: the rows of its table, each a node
-	  that answered with its locators. A Hello past them is not recorded and the
-	  window counts it; the window still runs its budget out. The open's lookup,
-	  which ends at the first Hello, takes one.
+	  The Hellos one scouting window records, each a node that answered with its
+	  locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
+	  ABI's). A Hello past them is not recorded and the window counts it; the window
+	  still runs its budget out. The open's lookup, which ends at the first Hello,
+	  takes one.
 
 config WZ_LIMIT_SCOUT_HELLO_LOCATORS
 	int "SCOUT_HELLO_LOCATORS"
 	default 8
 	help
-	  The locators a scouting window keeps of one Hello, each at most
-	  MAX_LOCATOR_LEN bytes, in a text of the Hello's row. A locator past them, or
-	  a longer one, is skipped, never cut short, and counted with the Hello.
+	  The locators of one Hello a scout lends its callback, each at most
+	  MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
+	  lookup keeps. A locator past them, or a longer one, is skipped, never cut
+	  short, and counted with the Hello.
+
+config WZ_LIMIT_SCOUT_RECORD_BYTES
+	int "SCOUT_RECORD_BYTES"
+	default WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
+	help
+	  The bytes one scouting window of the pico C ABI reads its datagrams into and
+	  records the Hellos it takes in, each kept where it was read, after the ones
+	  before it: the storage z_scout takes on its caller's stack, and what
+	  zext_scout_storage_size answers. A datagram longer than the bytes left is read
+	  cut short; a Hello cut so, or past MAX_SCOUT_HELLOS, is not recorded and the
+	  window counts it.
+	
+	  Its default is the value PICO_MULTICAST_BATCH_BYTES takes.
 
 config WZ_LIMIT_CONFIG_DOCUMENT_DEPTH
 	int "CONFIG_DOCUMENT_DEPTH"

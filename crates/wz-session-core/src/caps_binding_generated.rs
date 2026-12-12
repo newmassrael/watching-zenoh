@@ -538,6 +538,18 @@ pub const SCOUT_HELLO_LOCATORS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::SCOUT_RECORD_BYTES`] is bound.
+pub const SCOUT_RECORD_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::CONFIG_DOCUMENT_DEPTH`] is bound.
 pub const CONFIG_DOCUMENT_DEPTH: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,

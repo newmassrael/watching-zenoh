@@ -731,6 +731,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_no_os(data)
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
+    out += validate_limit_default_from(data)
     out += validate_limit_openings(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
@@ -2214,7 +2215,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os"}
+              "derived", "opening", "no_os", "default_from"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -2286,6 +2287,14 @@ LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
 # (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
 # (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
+# A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
+# symbol defaults to the other's, so a configuration that states the other and not this one gets
+# the same number, and the generated Rust of a build whose environment states nothing of it takes
+# the other's constant. Its declared `default` is the other's, the number every reader of the
+# declaration that resolves no configuration reads. Unlike a derivation it is no floor: a value
+# under the other's is a configuration's to state. The other always has a value (it is read by no
+# one capability or feature alone), takes its default by no other rule, and is compiled into the
+# same module, whose constant the Rust names.
 # A parameter whose session value is a term every peer states alike rather than a bound of what a
 # session holds (`[limit.opening]`): `value`, the number a session opens at where its config states
 # none, and `reason`. The build's value is then the capacity: what the build sizes the storage the
@@ -2356,6 +2365,47 @@ def limit_opening(lim: dict, build: int) -> int:
     if not isinstance(opening, dict) or not isinstance(opening.get("value"), int):
         return build
     return min(opening["value"], build)
+
+
+def validate_limit_default_from(data: dict) -> list[str]:
+    """A limit whose default is another's value (`default_from`) names a declared limit, not
+    itself, whose own default is no other's, read in every build and compiled beside it; it states
+    the other's default as its own, and no other rule of a default (a preset, a derivation, a
+    target's default, an opening) beside it. The other's own rules are its value's, which the
+    symbol and the constant it follows already hold."""
+    out: list[str] = []
+    by_id = {lim.get("id"): lim for lim in data["limit"]}
+    rules = ("pico_preset", "zenoh_preset", "no_os", "derived", "opening")
+    for lim in data["limit"]:
+        if "default_from" not in lim:
+            continue
+        lid = lim.get("id", "?")
+        where = f"limit `{lid}`"
+        source = lim["default_from"]
+        other = by_id.get(source) if isinstance(source, str) else None
+        if source == lid:
+            out.append(f"{where}: its default is taken from itself")
+            continue
+        if other is None:
+            out.append(f"{where}: its default is taken from `{source}`, which is no declared limit")
+            continue
+        if "default_from" in other:
+            out.append(f"{where}: its default is taken from `{source}`, whose own default is "
+                       f"taken from another")
+        if "read_by" in other or "read_by_feature" in other:
+            out.append(f"{where}: its default is taken from `{source}`, which a build without its "
+                       f"reader gives no value")
+        if other.get("crate") != lim.get("crate"):
+            out.append(f"{where}: its default is taken from `{source}`, which is compiled into "
+                       f"another crate")
+        for rule in rules:
+            if rule in lim:
+                out.append(f"{where}: its default is taken from `{source}` and `{rule}` gives "
+                           f"it another")
+        if lim.get("default") != other.get("default"):
+            out.append(f"{where}: its default {lim.get('default')!r} is not {other.get('default')!r}, "
+                       f"the default of `{source}` it is taken from")
+    return out
 
 
 def validate_limit_openings(data: dict) -> list[str]:
@@ -5375,12 +5425,15 @@ def emit_kconfig_limits(decl: dict) -> str:
             out.append(f"\tdefault {presets[lim['id']]} if {LIMIT_PRESET_SWITCH}")
         if lim["id"] in bare:
             out.append(f"\tdefault {bare[lim['id']]} if {LIMIT_NO_OS_SWITCH}")
-        out.append(f"\tdefault {lim['default']}")
+        source = default_source(decl, lim)
+        out.append(f"\tdefault {source['kconfig'] if source else lim['default']}")
         out.append("\thelp")
         for line in lim["help"].strip().splitlines():
             out.append(f"\t  {line}" if line else "\t")
         if "derived" in lim:
             out += ["\t"] + [f"\t  {line}" for line in derived_help(lim)]
+        if source:
+            out += ["\t", f"\t  Its default is the value {source['id']} takes."]
         out.append("")
     out.append("endmenu")
     return "\n".join(out) + "\n"
@@ -5426,6 +5479,14 @@ def rust_unread_assert(lim: dict, feature: str) -> list[str]:
         f'    "{lid} is stated for a build without {feature}, which reads it nowhere"',
         ");",
     ]
+
+
+def default_source(decl: dict, lim: dict) -> dict | None:
+    """The limit whose value `lim` takes as its default (`default_from`), or `None`."""
+    source = lim.get("default_from")
+    if source is None:
+        return None
+    return next(other for other in decl["limits"] if other["id"] == source)
 
 
 def derived_help(lim: dict) -> list[str]:
@@ -5533,6 +5594,8 @@ def emit_rust_crate_limits(decl: dict, crate: str) -> str:
         if lim["id"] in zenoh:
             out += rust_zenoh_preset_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+        elif "default_from" in lim:
+            default = lim["default_from"]
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
     return "\n".join(out) + "\n"
 
@@ -5561,6 +5624,8 @@ def emit_rust_limits(decl: dict) -> str:
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
             default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
+        elif "default_from" in lim:
+            default = lim["default_from"]
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         reader = limit_reader_feature(lim)
         if reader:
@@ -11078,6 +11143,28 @@ def cmd_selftest() -> int:
            and any("no `value`" in p for p in validate_limit_presets({"limit": [
                {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
                "upstream_switch": []})))
+    record = {**base_limit, "id": "RECORD", "kconfig": "WZ_LIMIT_RECORD", "default": 10,
+              "default_from": "BATCH_B"}
+    followed = [batch_a, batch_b, record]
+    followed_kconfig = emit_kconfig_limits({"limits": followed})
+    expect("a limit whose default is another's defaults to the other's symbol and says so in its help",
+           "config WZ_LIMIT_RECORD\n\tint \"RECORD\"\n\tdefault WZ_LIMIT_BATCH_B\n" in followed_kconfig
+           and "Its default is the value BATCH_B takes." in followed_kconfig)
+    expect("a limit whose default is another's takes the other's constant where nothing states it",
+           'pub(super) const RECORD: usize = limit(option_env!("WZ_LIMIT_RECORD"), BATCH_B);'
+           in emit_rust_limits({"limits": followed}))
+    expect("a default taken from a declared limit read in every build, at its default, is held",
+           validate_limit_default_from({"limit": followed}) == [])
+    for words, lims in (("taken from itself", [batch_b, {**record, "default_from": "RECORD"}]),
+                        ("no declared limit", [batch_b, {**record, "default_from": "NO_SUCH"}]),
+                        ("is not 10", [batch_b, {**record, "default": 11}]),
+                        ("taken from another", [batch_b, {**record, "id": "TWICE"},
+                                                {**record, "default_from": "TWICE"}]),
+                        ("gives it another", [batch_b, {**record, "derived": queue["derived"]}]),
+                        ("gives no value", [{**batch_b, "read_by": "scout"}, record]),
+                        ("another crate", [{**batch_b, "crate": "wz-quic"}, record])):
+        expect(f"a default taken from another limit is refused where it is {words}",
+               any(words in p for p in validate_limit_default_from({"limit": lims})))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "

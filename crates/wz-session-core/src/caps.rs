@@ -415,14 +415,18 @@ pub const CONFIG_ENTRIES: usize = generated::CONFIG_ENTRIES;
 pub const CONFIG_TEXT_BYTES: usize = generated::CONFIG_TEXT_BYTES;
 
 /// The Hellos one scouting window records in a table (`scouting_host::hello_table::HelloTable`),
-/// whose bytes are that many Hellos of the largest size the build sizes one for. A Hello past the
-/// count or the bytes is counted and not recorded.
+/// within the bytes its host lends it ([`SCOUT_RECORD_BYTES`] for the pico C ABI's). A Hello past
+/// the count or the bytes is counted and not recorded.
 pub const MAX_SCOUT_HELLOS: usize = generated::MAX_SCOUT_HELLOS;
 
-/// The locators of one Hello a scouting table's bytes are sized for and a delivery lends, each at
-/// most [`MAX_LOCATOR_LEN`] bytes. A table keeps a Hello whole; a delivery skips one past them, or
-/// a longer one, and counts it.
+/// The locators of one Hello a delivery lends, each at most [`MAX_LOCATOR_LEN`] bytes, and with
+/// them the size of the one Hello a lookup keeps. A table keeps a Hello whole; a delivery skips one
+/// past them, or a longer one, and counts it.
 pub const SCOUT_HELLO_LOCATORS: usize = generated::SCOUT_HELLO_LOCATORS;
+
+/// The bytes one scouting window of the pico C ABI reads its datagrams into and records the Hellos
+/// it takes in, each where it was read: the storage `z_scout` takes on its caller's stack.
+pub const SCOUT_RECORD_BYTES: usize = generated::SCOUT_RECORD_BYTES;
 
 /// How deep the JSON5 document a config of the pico C ABI is handed may nest, the outermost object
 /// being 1. A deeper document is refused at its door.
