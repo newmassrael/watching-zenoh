@@ -392,14 +392,31 @@ mod cooperative {
         listener: Option<zext_link_settings_t>,
         hold: Duration,
     ) -> (Read3, Read3, Vec<u8>) {
+        let stated = |settings: Option<zext_link_settings_t>| {
+            move |cfg: &mut z_owned_config_t, endpoint: &CStr| {
+                if let Some(settings) = settings {
+                    // SAFETY: a live config, its endpoint and a whole statement.
+                    assert_eq!(unsafe { state_whole(cfg, endpoint, &settings) }, Z_OK);
+                }
+            }
+        };
+        exchange_configured(stated(dialler), stated(listener), hold)
+    }
+
+    /// [`exchange_whole`] of a dialler and a listener whose configs `dialler` and `listener`
+    /// state what they will, each handed its config and the endpoint it dials or listens on.
+    #[cfg(feature = "link-tcp")]
+    fn exchange_configured(
+        dialler: impl FnOnce(&mut z_owned_config_t, &CStr),
+        listener: impl FnOnce(&mut z_owned_config_t, &CStr),
+        hold: Duration,
+    ) -> (Read3, Read3, Vec<u8>) {
         let port = free_port();
         let listen = loopback(port);
         let relay = Relay::to(port);
         unsafe {
             let mut cfg = config_of(&[(Z_CONFIG_LISTEN_KEY, &listen)]);
-            if let Some(settings) = listener {
-                assert_eq!(state_whole(&mut cfg, &listen, &settings), Z_OK);
-            }
+            listener(&mut cfg, &listen);
             let mut listening: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut listening, z_config_move(&mut cfg), std::ptr::null()),
@@ -408,9 +425,7 @@ mod cooperative {
             );
             let heard_by_listener = subscribe(&listening);
             let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &relay.at)]);
-            if let Some(settings) = dialler {
-                assert_eq!(state_whole(&mut cfg, &relay.at, &settings), Z_OK);
-            }
+            dialler(&mut cfg, &relay.at);
             let mut dialling: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut dialling, z_config_move(&mut cfg), std::ptr::null()),
@@ -576,6 +591,64 @@ mod cooperative {
         );
         assert_eq!(batch_size(&down.init), 1024);
         assert_eq!(open_lease_ms(&down.open), 4_500);
+    }
+
+    /// A link taken on a listener answers the node its InitSyn names by the statement made for
+    /// that node: its InitAck offers the node's batch and its OpenAck advertises the node's lease,
+    /// while a statement made for another node leaves the session's own. Turned red by a taken link
+    /// that answers with the session's own, or by a statement read for any node.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_link_taken_on_a_listener_answers_a_node_by_the_statement_made_for_it() {
+        use wz_capi_pico::link_settings::zext_config_set_node_settings;
+        use wz_capi_pico::zid::z_id_t;
+        use wz_capi_pico::Z_CONFIG_SESSION_ZID_KEY;
+        let _program = crate::programs::admit();
+        // The dialler's zid as its config names it, and the same node as the door takes it.
+        const DIALLER_ZID: &CStr = c"01000000-0000-0000-0000-000000000000";
+        let dialler = z_id_t {
+            id: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let other = z_id_t {
+            id: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let stated = zext_link_settings_t {
+            batch_size: 1024,
+            lease_ms: 4_500,
+            ..session_statement()
+        };
+        let answered = |node: z_id_t| {
+            exchange_configured(
+                |cfg, _| {
+                    // SAFETY: a live config and a NUL-terminated value.
+                    let named = unsafe {
+                        zp_config_insert(
+                            z_config_loan_mut(cfg),
+                            Z_CONFIG_SESSION_ZID_KEY,
+                            DIALLER_ZID.as_ptr(),
+                        )
+                    };
+                    assert_eq!(named, Z_OK);
+                },
+                |cfg, _| {
+                    // SAFETY: a live config, a whole zid and a whole statement.
+                    let held = unsafe {
+                        zext_config_set_node_settings(z_config_loan_mut(cfg), &node, &stated)
+                    };
+                    assert_eq!(held, Z_OK);
+                },
+                Duration::ZERO,
+            )
+        };
+        let (_, down, _) = answered(dialler);
+        assert_eq!(batch_size(&down.init), 1024);
+        assert_eq!(open_lease_ms(&down.open), 4_500);
+        let (_, control, _) = answered(other);
+        assert!(
+            batch_size(&control.init) > 1024,
+            "CONTROL: another node's statement leaves the session's batch"
+        );
+        assert_ne!(open_lease_ms(&control.open), 4_500);
     }
 
     /// A link whose endpoint states more keep-alives in a lease sends them more often on an idle

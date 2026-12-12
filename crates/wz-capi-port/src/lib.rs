@@ -128,6 +128,8 @@ pub use drive::{
     DrivenSession, DrivenTurn, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
     TransmitHoldRefused,
 };
+#[cfg(feature = "entity-change")]
+pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,

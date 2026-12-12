@@ -308,6 +308,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/access_rules_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/crossing_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/declared_put.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
@@ -500,6 +501,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_verdict.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_sender.rs` | S12 | |
+| `crates/wz-capi-pico/src/entity_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/entropy.rs` | S12 | |
 | `crates/wz-capi-pico/src/encoding.rs` | S7 | |
 | `crates/wz-capi-pico/src/encoding_parts.rs` | S7 | |
@@ -1158,6 +1160,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
 | `crates/wz-session-core/src/app_link_table.rs` | S12 | |
 | `crates/wz-session-core/src/app_link_table/remainder.rs` | S12 | |
+| `crates/wz-session-core/src/app_link_table/rows.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
 | `crates/wz-session-core/src/atomic.rs` | excluded: test | The crate's names for the atomics its modules share across threads: `core`'s, or `portable-atomic`'s `AtomicU32` on a core with no compare-and-swap, re-exported, and the model checker's (`wz-host-sync`) in a test build with `model`; no logic of its own. |
@@ -1500,10 +1503,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_slot.rs` | S1 | |
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/change.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/own_key.rs` | S2 | |
+| `crates/wz-session-core/src/session_tables/row_fact.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_tables/told.rs` | S7 | |
 | `crates/wz-session-core/src/session_tables/told/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/session_tables/told/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_timeouts.rs` | S1 | |
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |

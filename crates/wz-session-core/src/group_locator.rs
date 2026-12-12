@@ -275,6 +275,21 @@ pub enum GroupLocatorError {
     KeyNotCarried(&'static str),
 }
 
+impl GroupLocatorError {
+    /// The refusal in the word a log names it with (`crate::transport_refusal::Refusal::cause`):
+    /// the key a refusal names is the door's to write.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TooLong => "group_too_long",
+            Self::NotAGroup => "not_a_group",
+            Self::BadValue(_) => "group_bad_value",
+            Self::MetadataNotKept => "group_metadata_not_kept",
+            #[cfg(not(feature = "multicast-locator-keys"))]
+            Self::KeyNotCarried(_) => "group_key_not_carried",
+        }
+    }
+}
+
 impl fmt::Display for GroupLocatorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

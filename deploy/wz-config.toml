@@ -1751,6 +1751,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door)."
 
+# A standing subscriber's allowed origin and a queryable's completeness and allowed origin, read
+# back and changed in place, the entity keeping its id and telling its peers the change under it.
+# Off by default: zenoh-pico reads them once, as it declares the entity
+# (docs/design/zext-publication-options.md, section 3).
+[[capability]]
+id = "entity-settings"
+kconfig = "WZ_CAP_ENTITY_SETTINGS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A standing subscriber's or queryable's settings read back and changed in place (zext_subscriber_get_settings, zext_subscriber_set_settings, zext_queryable_get_settings, zext_queryable_set_settings, wz-own doors)."
+
 # A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
 # the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
 # policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
@@ -2538,7 +2552,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf)."
 
 [[capability]]
 id = "rx-callback-offload"
@@ -5164,7 +5178,8 @@ wire = "none"
 help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
-counted, and the application is not told of it.
+counted, and the application is not told of it. Until that peer's link is
+lost, writes and queries to it are then sent past its filter rather than lost.
 '''
 
 [limit.upstream]

@@ -153,6 +153,11 @@ pub use wz_capi_c as capi_c;
 #[cfg(feature = "runtime-coop-core")]
 pub use wz_runtime_coop as runtime_coop;
 
+// The cooperative engine on a host, which the catalog's features carve
+// (docs/design/t9-catalog-on-coop.md).
+#[cfg(feature = "runtime-coop-host")]
+pub use wz_capi_coop as capi_coop;
+
 // R311y28 — platform-freertos: the FreeRTOS COOPERATIVE SINGLE-TASK profile
 // re-export. This is the ONE platform-* feature that gates real code, and the
 // reason is a target_os limitation: a bare-metal deploy and a FreeRTOS deploy

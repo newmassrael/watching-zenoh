@@ -4220,6 +4220,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
                 .or_else(|| actions.link_admission_node())
             {
                 facts.tell_node(&node, !actions.link_accepted());
+                // Told with the node, before the link is told established: the judge of a second
+                // link to the node reads both.
+                #[cfg(feature = "link-settings")]
+                facts.tell_crossing(actions.stated_crossing());
             }
         }
         let mut told = ReadFacts::of_link(
@@ -6146,6 +6150,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return answer(state).unwrap_or(LinkInput::DialRefused);
         }
         self.face.dial_row(state, row)
+    }
+
+    #[cfg(feature = "link-settings")]
+    fn dial_bound_ms(
+        &mut self,
+        state: &EngineState<L, C, Abi>,
+        _at: usize,
+        row: usize,
+    ) -> Option<u64> {
+        let transport = &state.engine.transport;
+        // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
+        let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
+        transport.handshake_bound_ms(transport.endpoints.dial_text(row), node.as_ref())
     }
 
     #[cfg(feature = "connectivity")]

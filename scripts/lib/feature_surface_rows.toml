@@ -21,6 +21,7 @@
 "axis_reachable wz rest-http-bridge" = ""
 "axis_reachable wz runtime-coop-core" = ""
 "axis_reachable wz runtime-coop-fixed" = ""
+"axis_reachable wz runtime-coop-host" = ""
 "axis_reachable wz runtime-tokio" = ""
 "axis_reachable wz session-lwip-shell" = ""
 
@@ -311,6 +312,7 @@
 "off_axis wz rest-http-bridge" = ""
 "off_axis wz runtime-coop-core" = ""
 "off_axis wz runtime-coop-fixed" = ""
+"off_axis wz runtime-coop-host" = ""
 "off_axis wz runtime-tokio" = ""
 "off_axis wz session-lwip-shell" = ""
 
@@ -435,6 +437,7 @@
 "off_axis wz-capi-coop auth-pubkey" = "`auth-pubkey` gates `SessionPubKey`, the public-key authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name without it), which the crate's own `tests::rsa_identity` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop auth-usrpwd" = "`auth-usrpwd` gates `SessionUsrPwd`, the user-password authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name without it), which the crate's own `tests::user_password` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `Session::arm_driven_reader`, `arm_driven_team`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, and `drive_read_team`, the process's owners of faces turned by such a driver, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
+"off_axis wz-capi-coop entity-change" = "`entity-change` gates `Session::entity_settings` and `Session::change_entity`, a standing subscriber's or queryable's origin and completeness read and changed in place, which the pico ABI's `entity-settings` turns on for its doors and the crate's own `tests::entity_change` runs"
 "off_axis wz-capi-coop filter-listeners" = "`filter-listeners` gates `Session::reserve_matching_listeners` and `Session::reserved_matching_listeners`, the matching listeners reserved for a write filter's entity, which the pico ABI's `publisher-metadata` turns on for what a publisher is declared with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop filter-room" = "`filter-room` gates `Session::keep_filter_room` and `Session::filter_room`, the bytes a write filter's row keeps for the C ABI that declared its entity, which the pico ABI's `publisher-settings` turns on for what a live publisher is changed to send with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
@@ -507,7 +510,8 @@
 # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
 # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
 # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
-# `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
+# `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`,
+# `zext_config_set_node_settings`, `zext_config_set_path`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
 # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and the `ZEXT_QOS_*` mask of
@@ -614,6 +618,11 @@
 "off_axis wz-capi-pico e2e-supervision" = ""
 "off_axis wz-capi-pico encoding-parts" = ""
 "off_axis wz-capi-pico entity-link-table" = ""
+
+# `entity-settings` gates `pub mod entity_settings`, wz's own doors `zext_subscriber_get_settings`,
+# `zext_subscriber_set_settings`, `zext_queryable_get_settings` and `zext_queryable_set_settings`,
+# declared in `zext.h`; off by default, as upstream reads the settings once, at the declaration.
+"off_axis wz-capi-pico entity-settings" = ""
 
 # `entropy-source` gates `pub mod entropy`, whose public items are wz's own doors
 # `zext_entropy_new`, `_loan`, `_move`, `_drop`, `zext_config_set_entropy` and the two
@@ -885,6 +894,7 @@
 "off_axis wz-capi-pico-ext unstable-api" = ""
 "off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `key-wire-forms` gates `wire_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run. `queryable` and `liveliness` gate `EntityOrder::queryable`, `EntityOrder::history_cache`, `EntityOrder::token` and `EntityOrder::liveliness_subscriber`, and the `OrderKind` variants of those kinds: the orders of the kinds a build with that capability declares, which the doors of the engines that serve them make and this crate's `tests::an_order_states_its_kind_and_is_taken_apart_by_it` runs; without either an order states a subscriber alone"
 "off_axis wz-capi-port column-sides" = ""
+"off_axis wz-capi-port entity-change" = "`entity-change` gates `EntitySettings`, `SettingsChange` and `ChangeRefusal` and the provided methods `SessionApi::entity_settings` and `SessionApi::change_entity`, what a C ABI reads and changes of a standing subscriber or queryable, which the cooperative engine's `entity-change` carries out and its `tests::entity_change` runs"
 "off_axis wz-capi-port key-anchors" = ""
 "off_axis wz-capi-port key-wire-forms" = ""
 "off_axis wz-capi-port liveliness" = ""
