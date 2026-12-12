@@ -2562,18 +2562,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The take holds the send lock it was made after; one that does not takes it now, after
         // the session's lock, which it holds no more.
         let send = send.unwrap_or_else(|| self.send_held());
-        // The publication as each group is sent it, which notes its group in the put's report.
-        #[cfg(feature = "group")]
-        let group_put = Self::group_put(&publication, leg.put.send);
-        #[cfg(all(feature = "group", wz_write_reports))]
-        let group_put = GroupPut {
-            report: leg.report,
-            ..group_put
-        };
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if to_group {
             let sent = self
-                .put_on_group_rows_after_take(group_put, groups)
+                .put_on_group_rows_after_take(Self::leg_group_put(&publication, &leg), groups)
                 .answer();
             drop(send);
             return (Some(Answer::Through(keyexpr)), sent);
@@ -2581,7 +2573,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The groups beside the links are sent the put once, under the send lock the faces' first
         // pass is made under; a group that took it is a face that took it for the put's answer.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = wait.beside(self.put_on_group_rows_after_take(group_put, groups));
+        let groups = wait.beside(
+            self.put_on_group_rows_after_take(Self::leg_group_put(&publication, &leg), groups),
+        );
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
         let sent = self.walk_passes(&leg, &reached, wait, self.chain_sender(), None, Some(send));
@@ -3877,6 +3871,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report: None,
         })
+    }
+
+    /// The publication `put` as each group is sent it by the leg `leg`, riding as the leg is sent
+    /// and noting its group in the put's report where the leg carries one.
+    #[cfg(all(feature = "group", wz_send_lock))]
+    #[inline(always)]
+    fn leg_group_put<'p>(put: &'p Publication<'p>, leg: &LinkLeg<'p>) -> GroupPut<'p> {
+        #[cfg(wz_write_reports)]
+        {
+            GroupPut {
+                report: leg.report,
+                ..Self::group_put(put, leg.put.send)
+            }
+        }
+        #[cfg(not(wz_write_reports))]
+        {
+            Self::group_put(put, leg.put.send)
+        }
     }
 
     /// The publication `put` as each group is sent it, riding as `send` says.

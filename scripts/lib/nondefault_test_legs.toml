@@ -2383,6 +2383,19 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
+# The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
+# default): its group legs sent after the take, each noting its group in the write's report.
+"wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
+"wz-capi-coop:tests::publish_fallback:::88fb8192 -default" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 app-transport" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 key-matching-listener" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 link-report" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 listen" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 publish-fallback" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 std" = ""
+"wz-capi-coop:tests::publish_fallback:::88fb8192 threads" = ""
+
 # A write to one node over a program that carries both a stream to the node and the groups it
 # joined (`publish-fallback`): its face while it is up, else one group, the node taking each write
 # once and in order, and the report of the one send it made.

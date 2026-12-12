@@ -14419,16 +14419,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
             // before it, and puts nothing into the parts.
-            let mut send = unsafe { row.site.hold_send() };
-            let row = send
-                .as_mut()
-                .and_then(|send| send.tx())
-                .and_then(|tx| tx.group())
-                .map(|group| self.group_leg_held(group, at, put));
-            Self::note_group(put, at, row.as_ref());
-            if let Some(row) = row {
-                sent.and_row(row);
-            }
+            let Some(mut send) = (unsafe { row.site.hold_send() }) else {
+                Self::note_group(put, at, None);
+                continue;
+            };
+            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
+                Self::note_group(put, at, None);
+                continue;
+            };
+            let row = self.group_leg_held(group, at, put);
+            Self::note_group(put, at, Some(&row));
+            sent.and_row(row);
         }
         sent
     }
