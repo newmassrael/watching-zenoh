@@ -955,6 +955,10 @@ cache = true
 # the judge refuses a module written at another revision. The inputs are the document and what it
 # includes, the pinned SCE the generator is built from and the scripts the run sources; the outputs
 # are the generated modules alone, the configurations beside them being written by hand.
+#
+# `cache = true`: the modules are a function of those inputs, and the action runs before
+# `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
+# 4.2; scripts/lib/derive_outputs_gate.py, `chain_findings`).
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
 inputs = [
@@ -965,6 +969,44 @@ inputs = [
     "vendor/**",
 ]
 outputs = ["docs/formal/transport/TransportChart*.tla"]
+cache = true
+
+# THE UNITS OF LAYER FM (scripts/lib/formal_units.py): what the judge of the SCE revision wz pins
+# lists of every manifest of docs/formal (`sce-codegen formal models --list`, SCE docs/adr/0226),
+# each unit with the files it reads and its key. A product of bx RFC 0105, made once for what it
+# reads and laid at products/formal-units (ignored by git) by `bx --product formal-units --at
+# <commit> --into <dir>`, which a planner calls for each commit whose units it needs
+# (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the pinned SCE the
+# judge is built from, the scripts that build and find it (those `regen-codegen` declares for the
+# same build) and the reader with the modules it imports and the memory table its hold reads. The
+# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The build
+# fetches only the crates vendor/sce's Cargo.lock pins by checksum. The floor is the build of the
+# pinned sce-codegen's, which `[commands.formal-models]` measured.
+[actions.formal-units]
+run = "bash scripts/formal/formal-units.sh products/formal-units/units.json"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "docs/formal/**",
+    "rust-toolchain.toml",
+    "scripts/build-sce.sh",
+    "scripts/formal/formal-units.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/formal_units.py",
+    "scripts/lib/plan_store.py",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+]
+products = ["products/formal-units"]
+cache = true
+network = "pinned"
+memory = { floor_mb = 8192, want_mb = 8192 }
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision of each family they name (the pico
