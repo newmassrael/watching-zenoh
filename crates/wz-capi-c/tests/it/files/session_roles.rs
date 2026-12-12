@@ -249,7 +249,13 @@ unsafe fn put_exactly(publisher: &z_owned_session_t, hits: &Arc<AtomicUsize>, n:
 /// library and keeps this row off a port it does not own.
 #[test]
 fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
-    for mode in ["peer", "router"] {
+    // A build without the router node refuses a router (the test below).
+    let modes: &[&str] = if cfg!(feature = "router-node") {
+        &["peer", "router"]
+    } else {
+        &["peer"]
+    };
+    for &mode in modes {
         let mut config = stated(mode, None, None);
         if mode == "router" {
             config.push(("listen/endpoints", String::from("[]")));
@@ -270,6 +276,31 @@ fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
             drop(Box::from_raw(ctx));
         }
     }
+}
+
+/// A build without `router-node` has no router to open: `mode: "router"` is refused as a role the
+/// build does not carry (`Z_EINVAL`), on either engine, and is not opened as a session that
+/// announces the role and forwards nothing. A peer of the same document opens. Turned red by a
+/// router's open that returns `Z_OK`.
+#[cfg(not(feature = "router-node"))]
+#[test]
+fn a_router_is_refused_by_a_build_without_the_router_node() {
+    let mut router = stated("router", Some(free_port()), None);
+    // A router stamps by default, which a build without a clock refuses first.
+    router.push(("timestamping/enabled", String::from("false")));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&router) };
+    assert_eq!(rc, Z_EINVAL, "a router of a build without the router node");
+    // SAFETY: a gravestone, which drops as a no-op.
+    unsafe { close_session(session) };
+    // CONTROL: the same document as a peer's opens.
+    let mut peer = stated("peer", Some(free_port()), None);
+    peer.push(("timestamping/enabled", String::from("false")));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&peer) };
+    assert_eq!(rc, Z_OK, "a peer of the same build");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
 }
 
 /// A router opened through the C ABI in a build with `router-node` forwards: of two clients that
@@ -346,21 +377,20 @@ fn a_client_with_nothing_to_dial_fails_its_open_listener_or_not() {
 }
 
 /// A south kept apart by subregions is placed by a node, and a build without `router-node` opens
-/// the registry of faces alone and holds none: the open is refused by the key, whatever the
-/// role, and a document that states the preset (or no `gateway` at all) opens as before.
+/// the registry of faces alone and holds none: the open of a peer is refused by the key (a
+/// router's is refused by its role first, as the test above holds), and a document that states
+/// the preset (or no `gateway` at all) opens as before.
 #[cfg(not(feature = "router-node"))]
 #[test]
 fn a_gateway_south_of_subregions_is_refused_and_the_preset_is_not() {
     let subregions = r#"{ south: [ { filters: [ { modes: ["peer"] } ] } ] }"#;
-    for mode in ["peer", "router"] {
-        let mut entries = stated(mode, Some(free_port()), None);
-        entries.push(("gateway", subregions.to_owned()));
-        // SAFETY: a fresh config and session.
-        let (rc, session) = unsafe { open_with(&entries) };
-        assert_eq!(rc, Z_EINVAL, "a {mode} that partitions its south");
-        // SAFETY: a gravestone, which drops as a no-op.
-        unsafe { close_session(session) };
-    }
+    let mut entries = stated("peer", Some(free_port()), None);
+    entries.push(("gateway", subregions.to_owned()));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&entries) };
+    assert_eq!(rc, Z_EINVAL, "a peer that partitions its south");
+    // SAFETY: a gravestone, which drops as a no-op.
+    unsafe { close_session(session) };
     let mut preset = stated("peer", Some(free_port()), None);
     preset.push(("gateway", r#"{ south: "auto" }"#.to_owned()));
     // SAFETY: a fresh config and session.
