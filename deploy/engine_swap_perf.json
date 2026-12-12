@@ -31,18 +31,18 @@
             "family": "c-engines",
             "metric": "throughput_fanin_4p_0us_8B"
           },
-          "tokio": 1762768.8415957862,
-          "coop": 1940545.5451788374,
-          "ratio": 1.1009,
+          "tokio": 1654564.3021327083,
+          "coop": 1973359.7569689597,
+          "ratio": 1.1927,
           "interval": [
-            1.0896,
-            1.108
+            1.1759,
+            1.217
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)"
+          "run": "host-c-engines-20261212T005330-25 (pc5, tree 3fba906378, alternating boots)"
         },
         "sub-mt-4-publishers-8B-1us-callback-work": {
           "unit": "messages/s",
@@ -52,18 +52,18 @@
             "family": "c-engines",
             "metric": "throughput_fanin_4p_1us_8B"
           },
-          "tokio": 949455.2329548058,
-          "coop": 1296845.117895146,
-          "ratio": 1.3659,
+          "tokio": 948739.9759525609,
+          "coop": 1304813.8799414057,
+          "ratio": 1.3753,
           "interval": [
-            1.3626,
-            1.3701
+            1.3728,
+            1.3781
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)"
+          "run": "host-c-engines-20261212T005330-25 (pc5, tree 3fba906378, alternating boots)"
         },
         "sub-mt-1-publisher-8B": {
           "unit": "messages/s",
@@ -73,18 +73,18 @@
             "family": "c-engines",
             "metric": "throughput_fanin_1p_0us_8B"
           },
-          "tokio": 1887306.469579393,
-          "coop": 2027911.0417000973,
-          "ratio": 1.0745,
+          "tokio": 1880383.478501328,
+          "coop": 2063004.044536226,
+          "ratio": 1.0971,
           "interval": [
-            1.0651,
-            1.0908
+            1.0916,
+            1.1109
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)"
+          "run": "host-c-engines-20261212T005330-25 (pc5, tree 3fba906378, alternating boots)"
         },
         "ping-pong-8B-median": {
           "unit": "us",
@@ -94,22 +94,18 @@
             "family": "c-engines",
             "metric": "rtt_us"
           },
-          "tokio": 27,
-          "coop": 26,
-          "ratio": 0.963,
+          "tokio": 27.003999999999998,
+          "coop": 25.606,
+          "ratio": 0.9482,
           "interval": [
-            0.963,
-            1
+            0.9176,
+            0.9548
           ],
           "boots": {
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)",
-          "loses": {
-            "why": "a tie: 26 us against 27, whose interval reaches 1, so the boots tell no lead from noise",
-            "paid_by": "debt-engine-swap-cells-not-won"
-          }
+          "run": "host-c-engines-20261212T005330-25 (pc5, tree 3fba906378, alternating boots)"
         }
       }
     },
