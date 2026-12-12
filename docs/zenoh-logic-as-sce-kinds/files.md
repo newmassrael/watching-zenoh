@@ -1523,6 +1523,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/supervisor.rs` | S1 | |
 | `crates/wz-session-core/src/switchboard.rs` | S3 | |
 | `crates/wz-session-core/src/table_growth.rs` | S1 | |
+| `crates/wz-session-core/src/table_hasher.rs` | S1 | |
 | `crates/wz-session-core/src/table_view.rs` | S1 | |
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |

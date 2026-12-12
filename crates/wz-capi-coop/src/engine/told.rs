@@ -72,6 +72,16 @@ type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
 /// What the program is told of the faces and their peers: each face's change in the order it came,
 /// and the facts of each link.
+/// What the session's side says of the sync of a face's link, for the peer's side to be read
+/// where the router holds the face: the face's place, its replay told, and the peer's hat. None
+/// for a member of a group, which the router does not hold.
+#[cfg(all(feature = "link-facts", feature = "router"))]
+pub(super) type SyncSide = Option<(usize, bool, Option<bool>)>;
+
+/// A build that routes nothing reads every link's sync off the session's side alone.
+#[cfg(all(feature = "link-facts", not(feature = "router")))]
+pub(super) type SyncSide = ();
+
 pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The first change of the session's faces their places hold untold, in the order the face
     /// table made them: each face's place, then each peer row of a group's face, a member, the change
@@ -108,7 +118,7 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
+    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)>;
 
     /// What the session counts of its links as a whole, beside any one link's facts
     /// (`wz_capi_port::SessionApi::session_link_counts`): the unicast links that went since the
@@ -137,7 +147,7 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-        face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
+        face_says: impl FnOnce(usize, &Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
         member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)>;
 
@@ -294,7 +304,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_saying(at, direct, |_, _, _| (), |_, _| ())
+        self.face_link_saying(at, direct, |_, _, _, _| (), |_, _| ())
             .map(|(row, texts, ())| (row, texts))
     }
 
@@ -303,30 +313,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
+    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)> {
         self.face_link_saying(
             at,
             direct,
-            |face, row, facts| {
+            |place, face, row, facts| {
                 // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
                 let loss = face.link.placed().and_then(LinkCounts::link_loss);
-                wz_capi_port::LinkFacts {
+                let ours = face.up.replay.finished();
+                let said = wz_capi_port::LinkFacts {
                     role: facts.role(),
                     declarations_synced: wz_capi_port::LinkFacts::synced(
-                        face.up.replay.finished(),
+                        ours,
                         facts.peer_hat,
                         row.peer.remote_subscribers().initial_declarations_final(),
                     ),
                     lost_frames: loss.map(|loss| loss.frames),
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
+                };
+                #[cfg(feature = "router")]
+                {
+                    (said, Some((place, ours, facts.peer_hat)))
+                }
+                #[cfg(not(feature = "router"))]
+                {
+                    let _ = place;
+                    (said, ())
                 }
             },
-            |row, group_lost| wz_capi_port::LinkFacts {
-                messages_lost_this_life: group_lost,
-                ..wz_capi_port::LinkFacts::unstated(row)
+            |row, group_lost| {
+                let said = wz_capi_port::LinkFacts {
+                    messages_lost_this_life: group_lost,
+                    ..wz_capi_port::LinkFacts::unstated(row)
+                };
+                #[cfg(feature = "router")]
+                {
+                    (said, None)
+                }
+                #[cfg(not(feature = "router"))]
+                {
+                    (said, ())
+                }
             },
         )
+        .map(|(row, texts, (said, side))| (row, texts, said, side))
     }
 
     #[cfg(feature = "link-facts")]
@@ -374,7 +405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
-        face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
+        face_says: impl FnOnce(usize, &Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
         member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
@@ -399,7 +430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             groups,
                         };
                         let (row, texts) = LinkTexts::copied(&joined, &texts);
-                        let said = face_says(face, place.row, facts);
+                        let said = face_says(index, face, place.row, facts);
                         return Some((row, texts, said));
                     }
                     Some(Err(links)) => {
@@ -410,7 +441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(not(wz_face_joins))]
-            let _ = (index, direct);
+            let _ = direct;
             // A face of its own link alone, the row its facts keep: past it the cursor moves on by
             // one.
             match at.checked_sub(1) {
@@ -422,7 +453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         groups,
                     };
                     let (row, texts) = LinkTexts::copied(row, &texts);
-                    let said = face_says(face, place.row, facts);
+                    let said = face_says(index, face, place.row, facts);
                     return Some((row, texts, said));
                 }
             }
