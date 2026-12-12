@@ -1992,9 +1992,11 @@ struct GroupHand<
 }
 
 #[cfg(feature = "group")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    super::group::StepReader for GroupHand<'_, '_, L, C, Abi>
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    super::group::StepReader for GroupHand<'_, 'a, L, C, Abi>
 {
+    type Sink = DirectSink<'a, L, C, Abi>;
+
     fn walk<X: GroupStepReads>(&mut self, reads: &mut X, now_ms: u64) {
         // The run goes on at its own readings: the step's, `now_ms`, is the first of them.
         let _ = now_ms;
@@ -2015,8 +2017,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
-    fn end(&mut self, end: impl FnOnce(&mut dyn wz_session_core::driver_loop::EventSink)) {
-        end(&mut *self.hand);
+    fn sink(&mut self) -> &mut DirectSink<'a, L, C, Abi> {
+        &mut *self.hand
     }
 }
 

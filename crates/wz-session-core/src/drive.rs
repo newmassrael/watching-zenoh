@@ -2729,30 +2729,6 @@ where
     );
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
-    // Where a group's member stages its fragments too, a link's reach the one stage through its
-    // sink as an object, as the member's do.
-    #[cfg(all(
-        feature = "session-unicast",
-        feature = "session-multicast",
-        feature = "codec-join",
-        feature = "codec-close",
-    ))]
-    crate::driver_loop::rejoin_fragment(
-        reasm,
-        fragment,
-        plan,
-        sn_mask,
-        now_ms,
-        face,
-        &mut crate::driver_loop::ReadSink::new(false, on_event)
-            as &mut dyn crate::driver_loop::EventSink,
-    );
-    #[cfg(not(all(
-        feature = "session-unicast",
-        feature = "session-multicast",
-        feature = "codec-join",
-        feature = "codec-close",
-    )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     (DatagramPath::FragmentInPlace, unit.len(), false)
 }
