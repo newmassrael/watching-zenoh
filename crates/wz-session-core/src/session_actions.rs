@@ -238,7 +238,7 @@ use crate::metadata::{PushMetadata, QueryMetadata};
 
 // handshake encoders consumed by the wire-emit action bodies
 // (`encode_close` is the heap form the lend-only profile replaces with
-// `encode_close_into` over a lent slot, so it is named only where it is called.)
+// `write_close` over a lent slot, so it is named only where it is called.)
 #[cfg(all(feature = "codec-close", not(feature = "tx-lend-only")))]
 use crate::handshake_encode::encode_close;
 #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
@@ -5907,8 +5907,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
             let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-            if crate::handshake_encode::encode_close_into(
-                &mut crate::tx_buf::EncodeBuf::from(&mut buf),
+            if crate::handshake_encode::write_close(
+                &mut crate::tx_buf::TxSink::new(&mut buf),
                 reason,
                 self.close_scope_is_session(),
             )

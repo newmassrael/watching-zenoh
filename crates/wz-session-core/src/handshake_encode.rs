@@ -970,9 +970,20 @@ pub fn encode_close_into(
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {
+    write_close(&mut TxSink::new(buf), reason, session)
+}
+
+/// The Close [`encode_close_into`] writes, through `sink`: a sender with a slot of its own
+/// opens the sink over the slot, and no second handle of it is made.
+#[cfg(feature = "codec-close")]
+pub(crate) fn write_close(
+    sink: &mut TxSink<'_>,
+    reason: u8,
+    session: bool,
+) -> Result<(), CodecError> {
     TransportCloseWire::encode_form(
         &TransportCloseParts::of(&CloseMessage::new(reason, session)),
-        &mut TxSink::new(buf),
+        sink,
     )
 }
 
