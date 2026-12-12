@@ -270,7 +270,8 @@
         "wz-capi-coop::engine::direct::Returning",
         "wz-capi-coop::engine::direct::kept::KeptWaits",
         "wz-capi-coop::engine::direct::RefusedFinals",
-        "wz-capi-coop::engine::EngineParts.taken"
+        "wz-capi-coop::engine::EngineParts.taken",
+        "wz-capi-coop::engine::repeats"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -340,7 +341,8 @@
         "wz-runtime-posix::interfaces",
         "wz-runtime-posix::net",
         "wz-capi-coop::tls",
-        "wz-runtime-posix::scouting"
+        "wz-runtime-posix::scouting",
+        "wz-capi-coop::look_up"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:245",
