@@ -13643,6 +13643,21 @@
       "carry_forward_bullets": [
         "transfer endpoint binding as a door next."
       ]
+    },
+    "Round 5488": {
+      "decision_summary": "Declare 32-bit x86 Linux as a platform.",
+      "changes_bullets": [
+        "build(wz-config): Declare 32-bit x86 Linux as a platform."
+      ],
+      "verification_bullets": [
+        "wz_config --check rc0 (8 platforms agree with rustc); static gates 14 rc0; generated outputs unchanged by --write; no image source changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the package verifies the i686 loader on its first build."
+      ]
     }
   },
   "inventory_entries": {
