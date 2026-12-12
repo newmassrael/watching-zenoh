@@ -158,6 +158,30 @@
       "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
     },
     {
+      "id": "canon-read",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.read()"},
+      "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The read of the text's next byte (`FormOut::read`, the pass's loop) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+    },
+    {
+      "id": "canon-keep",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.keep()"},
+      "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of the byte read last (`FormOut::keep`, `Pass::keep`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+    },
+    {
+      "id": "canon-spell",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.spell(spelling)"},
+      "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The write of a spelling the text need not hold (`FormOut::spell`, `Pass::spell`) is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+    },
+    {
+      "id": "canon-settle",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "out.settle("},
+      "callees": "keyexpr_canon::pass::FormOut>?::(read|keep|spell|settle)$",
+      "why": "the canonical form of a key is made by one pass (`keyexpr_canon::pass::canon_pass`) over the writer it is handed as `&mut dyn FormOut`, the one interface of the writers (into a caller's room, `IntoRoom`; over the text, `OverText`; against the text, `OfText`; into a sink, `IntoSink`), so the pass is one body for every one of them. The end of a chunk (`Pass::end_chunk`) or of the form (`canon_pass`), each a `FormOut::settle`, the trait's default or a writer's own is that writer's method of the trait, and no other function: `FormOut` is private to the canonizer, and its methods call no pass back"
+    },
+    {
       "id": "exec-poll",
       "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(ops.poll)("},
       "callees": "^wz_runtime_coop::executor::poll_erased$",
