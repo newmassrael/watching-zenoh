@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+T3 of the tokio engine exit is recorded as in: every door family of the zenoh-c ABI runs on the port, and the tokio arm left is behind engine-tokio (T6) and the router node (T5).
+'''
+changes = '''
+- docs(design): Record T3 of the tokio engine's exit as in.
+'''
+verification = '''
+- docs only; commit hook validate-workspace no new T1 orphan; static gates 14 rc 0
+'''
+carry = '''
+- T6 waits on the ping-pong cell, read again at nanosecond resolution on both engines.
+'''
