@@ -19,6 +19,7 @@ use wz_capi_port::{
     EntityRow, FilterPlane, FilteredPut, GateReport, QueryableSink, Refusal, StatementNotHonoured,
     SubscriberSink, WireKey,
 };
+use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 
@@ -77,15 +78,18 @@ fn history(engine: &IpEngine, key: &str) -> EntityRow {
         .id
 }
 
-/// A publisher's write filter on [`KEY`] that asks no peer: nothing holds its writes back but
-/// its gate.
+/// A publisher's write filter on [`KEY`] that asks its peers.
 fn publisher(engine: &IpEngine) -> wz_capi_port::FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
             KEY,
             &WireKey::literal(),
-            None,
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
             Locality::Remote,
             None,
         )
@@ -93,18 +97,35 @@ fn publisher(engine: &IpEngine) -> wz_capi_port::FilterId {
         .id
 }
 
+/// Each of `routers` declares a subscriber on [`KEY`], so the filter `filter` holds back no put
+/// but by its gate.
+fn subscribed(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    filter: wz_capi_port::FilterId,
+    routers: &[&StandIn],
+) {
+    for router in routers {
+        router.send(Command::DeclareSubscriber(1, KEY));
+    }
+    sim.reads_until(
+        engine,
+        "the routers' subscribers to open the filter",
+        || !engine.write_filter_active(filter),
+    );
+    sim.rest(engine);
+}
+
 /// A put of the publisher `filter`, sent as far as its gates let it.
 fn put(engine: &IpEngine, filter: wz_capi_port::FilterId) {
+    let put = engine.publish_filtered(
+        filter,
+        b"live",
+        wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+    );
     assert!(
-        matches!(
-            engine.publish_filtered(
-                filter,
-                b"live",
-                wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
-            ),
-            FilteredPut::Sent(Ok(_))
-        ),
-        "a gated put is answered as sent"
+        matches!(put, FilteredPut::Sent(Ok(_))),
+        "a gated put is answered as sent: {put:?}"
     );
 }
 
@@ -160,7 +181,7 @@ fn a_link_comes_up_gated_and_opens_once_the_wait_passed() {
         let queryable = history(&engine, HISTORY);
         let filter = publisher(&engine);
         assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
-        sim.rest(&engine);
+        subscribed(&sim, &engine, filter, &[&router]);
         let [sent] = pushes_after_a_barrier(&sim, &engine, [&router]);
         put(&engine, filter);
         assert_eq!(
@@ -204,6 +225,7 @@ fn a_history_gone_before_its_publisher_is_reported_and_its_gates_open_by_the_wai
         let queryable = history(&engine, HISTORY);
         let filter = publisher(&engine);
         assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
+        subscribed(&sim, &engine, filter, &[&router]);
         assert_eq!(
             report(&engine, filter).map(|report| report.history_gone),
             Some(false),
@@ -369,7 +391,7 @@ mod two_links {
             let (first, second, engine) = on_two_faces(&sim, NEVER_MS);
             let queryable = history(&engine, HISTORY);
             let filter = publisher(&engine);
-            assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
+            subscribed(&sim, &engine, filter, &[&first, &second]);
             sim.rest(&engine);
             let [first_sent, second_sent] =
                 pushes_after_a_barrier(&sim, &engine, [&first, &second]);

@@ -61,17 +61,22 @@ impl HistorySources {
     /// it is to be closed afresh). `None` when every number names another queryable.
     pub(super) fn name(&mut self, queryable: EntityId) -> Option<(u8, bool)> {
         if let Some(at) = self.of(queryable) {
-            let row = &mut self.rows[usize::from(at)];
+            let row = self.rows.get_mut(usize::from(at))?;
             row.publishers = row.publishers.saturating_add(1);
             return Some((at, false));
         }
-        let at = self.rows.iter().position(|row| row.publishers == 0)?;
-        self.rows[at] = Source {
+        let (at, row) = self
+            .rows
+            .iter_mut()
+            .enumerate()
+            .find(|(_, row)| row.publishers == 0)?;
+        let at = u8::try_from(at).ok()?;
+        *row = Source {
             queryable: Some(queryable),
             publishers: 1,
             gone: false,
         };
-        Some((u8::try_from(at).ok()?, true))
+        Some((at, true))
     }
 
     /// One publisher of number `at` went: the number is free once none is left.
@@ -97,7 +102,7 @@ impl HistorySources {
     /// which its publishers report gone; `None` for a queryable no publisher names.
     pub(super) fn gone(&mut self, queryable: EntityId) -> Option<u8> {
         let at = self.of(queryable)?;
-        let row = &mut self.rows[usize::from(at)];
+        let row = self.rows.get_mut(usize::from(at))?;
         row.queryable = None;
         row.gone = true;
         Some(at)
