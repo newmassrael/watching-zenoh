@@ -40,10 +40,14 @@ pub(crate) use wz_dgram_dest::Arrival;
 
 /// How many datagrams a group's receive half takes in one call of the host, and the slots of a
 /// group's batch its buffer is cut into, on a host whose sockets take more than one at once
-/// ([`MulticastSocket::RECEIVES_BURSTS`]): the `GROUP_RECEIVE_BURST` limit on Linux and Android
-/// (`recvmmsg`), one elsewhere, whose sockets read a datagram a call.
+/// in a build with `group-rx-burst`: the `GROUP_RECEIVE_BURST` limit on Linux and Android
+/// (`recvmmsg`), one elsewhere, whose sockets read a datagram a call, and in a build without it,
+/// which reads a datagram a call on every host.
 #[cfg(feature = "host-multicast")]
-pub const GROUP_RX_SLOTS: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+pub const GROUP_RX_SLOTS: usize = if cfg!(all(
+    feature = "group-rx-burst",
+    any(target_os = "linux", target_os = "android")
+)) {
     wz_session_core::caps::GROUP_RECEIVE_BURST
 } else {
     1
@@ -118,7 +122,7 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
 
     /// Whether this host's sockets take several datagrams in one call ([`Self::recv_burst`]). A
     /// host whose sockets do not reads a datagram a call, the provided form.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-rx-burst")]
     const RECEIVES_BURSTS: bool = false;
 
     /// Up to [`GROUP_RX_SLOTS`] datagrams queued on the socket in one call of the host: the `i`th
@@ -126,7 +130,7 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     /// [`Self::try_recv_to`] tells one, in the order taken. How many were taken, 0 when none is
     /// queued. `wait`: the first waits as [`Self::recv_waiting_to`] does, the rest are taken only
     /// where queued already. The provided form takes one, into the first slot.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-rx-burst")]
     fn recv_burst(
         &self,
         buf: &mut [u8],
@@ -413,13 +417,13 @@ impl MulticastSocket for PosixUdpSocket {
     }
 
     #[cfg(all(
-        feature = "host-multicast",
+        feature = "group-rx-burst",
         any(target_os = "linux", target_os = "android")
     ))]
     const RECEIVES_BURSTS: bool = true;
 
     #[cfg(all(
-        feature = "host-multicast",
+        feature = "group-rx-burst",
         any(target_os = "linux", target_os = "android")
     ))]
     fn recv_burst(

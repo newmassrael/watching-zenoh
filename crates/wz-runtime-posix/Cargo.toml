@@ -149,6 +149,12 @@ host-multicast = ["alloc", "dep:wz-dgram-dest"]
 # its joined socket is handed, as zenoh-pico's link does, which is all a build that holds one
 # group needs, and its links say they tell no groups apart, so two groups on one port are refused.
 group-destinations = ["host-multicast"]
+# A group link's joined socket read in bursts: on Linux and Android one `recvmmsg` takes up to the
+# `GROUP_RECEIVE_BURST` limit's datagrams into the slots of the group's buffer, which the half
+# lends one a receive (`group::GROUP_RX_SLOTS`). Without it a link reads a datagram a call into
+# the whole buffer, as zenoh-pico's link does, and no code of the burst is linked. Other hosts read
+# a datagram a call either way.
+group-rx-burst = ["host-multicast"]
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask

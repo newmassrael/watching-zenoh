@@ -1,0 +1,3 @@
+summary = '''A multicast group's joined socket read in bursts, one call of a host that can (recvmmsg on Linux and Android) taking up to the GROUP_RECEIVE_BURST limit's datagrams, in a build with group-rx-burst (off by default).'''
+change = "addition"
+adds = ["group-rx-burst"]
