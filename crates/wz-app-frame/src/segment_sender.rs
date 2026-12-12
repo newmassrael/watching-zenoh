@@ -426,9 +426,10 @@ impl SegmentSender {
         let fields = p.fields();
         let pieces = message.len().div_ceil(chunk_bytes);
         for (sent, chunk) in message.chunks(chunk_bytes).enumerate() {
-            // The template's own length: the buffer it was cloned from is written again.
-            header.clear();
-            header.extend_from_slice(template);
+            // The buffer was cloned from the template, so it holds the template's length.
+            if let Some(header) = header.get_mut(..template.len()) {
+                header.copy_from_slice(template);
+            }
             let mut put = |index: usize, value: u64| {
                 if let Some(field) = fields.get(index) {
                     field.write(header, value);

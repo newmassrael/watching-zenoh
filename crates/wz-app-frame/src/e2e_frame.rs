@@ -41,8 +41,10 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
+use wz_app_schema::layout_table::Order;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
@@ -405,11 +407,7 @@ impl OpenedFrame {
 /// field is at most 8 bytes wide (the profile refuses a wider one); of more,
 /// the last 8 are read.
 pub(crate) fn read_be(bytes: &[u8]) -> u64 {
-    let mut be = [0u8; 8];
-    for (slot, byte) in be.iter_mut().rev().zip(bytes.iter().rev()) {
-        *slot = *byte;
-    }
-    u64::from_be_bytes(be)
+    Order::Big.read(bytes)
 }
 
 /// Write the low `out.len()` bytes of `value`, most significant first. A field
@@ -418,13 +416,7 @@ pub(crate) fn read_be(bytes: &[u8]) -> u64 {
 /// per-byte shift loop over a length the compiler cannot bound is vectorised
 /// at every inlined call.
 pub(crate) fn write_be(out: &mut [u8], value: u64) {
-    for (slot, byte) in out
-        .iter_mut()
-        .rev()
-        .zip(value.to_be_bytes().into_iter().rev())
-    {
-        *slot = byte;
-    }
+    Order::Big.write(out, value);
 }
 
 /// The bytes of `frame` `field` stands in. Every field lies inside the header
@@ -966,10 +958,15 @@ fn build_sized(
     let (before, after) = payload.split_at_checked(lead).unwrap_or((payload, &[]));
     // A payload short of the bytes before the header is built only as a template, its lead
     // filled with zeros.
-    let mut bytes = Vec::with_capacity(lead + header + after.len());
-    bytes.extend_from_slice(before);
-    bytes.resize(lead + header, 0);
-    bytes.extend_from_slice(after);
+    let mut bytes = vec![0u8; lead + header + after.len()];
+    if let Some((front, back)) = bytes.split_at_mut_checked(lead + header) {
+        if let Some(front) = front.get_mut(..before.len()) {
+            front.copy_from_slice(before);
+        }
+        if let Some(back) = back.get_mut(..after.len()) {
+            back.copy_from_slice(after);
+        }
+    }
 
     let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
     for (index, (field, (value, parts))) in fields.iter().zip(resolved).enumerate() {

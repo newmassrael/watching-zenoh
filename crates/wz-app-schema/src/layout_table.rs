@@ -33,15 +33,11 @@ impl Order {
         let mut value = [0u8; 8];
         match self {
             Self::Big => {
-                for (slot, byte) in value.iter_mut().rev().zip(bytes.iter().rev()) {
-                    *slot = *byte;
-                }
+                copy_tail(&mut value, bytes);
                 u64::from_be_bytes(value)
             }
             Self::Little => {
-                for (slot, byte) in value.iter_mut().zip(bytes) {
-                    *slot = *byte;
-                }
+                copy_head(&mut value, bytes);
                 u64::from_le_bytes(value)
             }
         }
@@ -52,18 +48,31 @@ impl Order {
     #[inline]
     pub fn write(self, bytes: &mut [u8], value: u64) {
         match self {
-            Self::Big => {
-                let be = value.to_be_bytes();
-                for (slot, byte) in bytes.iter_mut().rev().zip(be.into_iter().rev()) {
-                    *slot = byte;
-                }
-            }
-            Self::Little => {
-                for (slot, byte) in bytes.iter_mut().zip(value.to_le_bytes()) {
-                    *slot = byte;
-                }
-            }
+            Self::Big => copy_tail(bytes, &value.to_be_bytes()),
+            Self::Little => copy_head(bytes, &value.to_le_bytes()),
         }
+    }
+}
+
+/// The last bytes of `from` over the last bytes of `into`, as many as the shorter holds: one
+/// copy whose two lengths are the same count, so it holds no panic of a mismatch. Out of line, so
+/// each read and write of a field is a call of it.
+#[inline(never)]
+fn copy_tail(into: &mut [u8], from: &[u8]) {
+    let n = into.len().min(from.len());
+    let (at, from_at) = (into.len() - n, from.len() - n);
+    if let (Some(into), Some(from)) = (into.get_mut(at..), from.get(from_at..)) {
+        into.copy_from_slice(from);
+    }
+}
+
+/// The first bytes of `from` over the first bytes of `into`, as many as the shorter holds, as
+/// [`copy_tail`] copies the last.
+#[inline(never)]
+fn copy_head(into: &mut [u8], from: &[u8]) {
+    let n = into.len().min(from.len());
+    if let (Some(into), Some(from)) = (into.get_mut(..n), from.get(..n)) {
+        into.copy_from_slice(from);
     }
 }
 

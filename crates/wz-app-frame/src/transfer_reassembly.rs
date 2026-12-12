@@ -644,8 +644,10 @@ impl<'s> Reassembler<'s> {
                     Current::Complete { transfer, .. } => self.previous = Some(transfer),
                     Current::Idle => {}
                 }
-                let marks = self.marks.iter_mut().take(placed.segments.div_ceil(8));
-                marks.for_each(|mark| *mark = 0);
+                let marks = placed.segments.div_ceil(8).min(self.marks.len());
+                if let Some(marks) = self.marks.get_mut(..marks) {
+                    marks.fill(0);
+                }
                 self.current = Current::Open(Open {
                     transfer: segment.transfer,
                     total: placed.total,
