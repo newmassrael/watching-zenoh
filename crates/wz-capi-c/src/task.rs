@@ -21,20 +21,19 @@
 //! Upstream's `fun` is `void *(*)(void *)` — the pthread signature — and its
 //! return value is DISCARDED, because `z_task_join` reports a `z_result_t` and
 //! has nowhere to put a `void*`. wz runs it on a thread of the host's own
-//! (`wz_host_sync::spawn_fn`), whose start, join and detach return no error that
-//! could be a panic: the function and its argument lie in a record of the host's
-//! pool of threads, and a spawn the pool or the system refuses answers
-//! `Z_EINVAL`, as a system that gives no thread does. `fun` is a C function, so
-//! an unwind out of it ends the process at its `extern "C"` frame as it does in
-//! a C program; a join has nothing to report and answers `Z_OK`.
+//! (`wz_host_sync::spawn_on`), whose start, join and detach return no error that
+//! could be a panic: the function and its argument lie in the thread's record,
+//! which lies in the task's own block beside the thread's handle, and a spawn the
+//! system refuses answers `Z_EINVAL`. `fun` is a C function, so an unwind out of
+//! it ends the process at its `extern "C"` frame as it does in a C program; a
+//! join has nothing to report and answers `Z_OK`.
 //!
-//! ## The tasks at once are bound by `HOST_THREADS`
+//! ## The task's block is given back by the last of its two ends
 //!
-//! A task is a thread of the host's one pool (`wz_host_sync::THREADS`, the limit
-//! `HOST_THREADS`: 1024 in a zenoh preset's build, 24 otherwise), whose records
-//! the engine's read tasks take too. The z_task a program runs at once are bound
-//! by it, and one past it is refused with `Z_EINVAL`, the task left a
-//! gravestone; zenoh-c starts each on a thread of the system and counts none.
+//! A task's block holds the thread's record, so it lives until both the thread and
+//! its handle let go of it: a join gives it back before it returns, and a detach
+//! leaves it to whichever comes last, the detach or the thread's end. So the tasks
+//! a program runs at once are bound by the system alone, as zenoh-c's are.
 //!
 //! ## `z_task_attr_t` is accepted and IGNORED, which is upstream's own position
 //!
@@ -43,7 +42,9 @@
 //! Rust convention for "deliberately unused". There is no documented attribute
 //! to honour, so honouring nothing is the faithful reading rather than a gap.
 
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use crate::ffi::{guard_val, guarded, SendPtr};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
@@ -62,21 +63,39 @@ const _: () = {
     assert!(std::mem::size_of::<z_task_attr_t>() == 8);
 };
 
-/// Behind a `z_owned_task_t` handle: the thread, until the task is joined or
-/// detached. Dropping it detaches the thread.
+/// Behind a `z_owned_task_t` handle: the thread's record, and the thread until the
+/// task is joined or detached. Once the thread is started the block is the
+/// record's: its last end gives it back ([`task_given_back`]), so nothing else
+/// frees it. The record is the first field, so the give-back reaches the block
+/// from it.
+#[repr(C)]
 struct TaskState {
-    thread: wz_host_sync::Thread,
+    record: wz_host_sync::ThreadRecord,
+    /// Written once by `z_task_init` and taken once by the call that consumes
+    /// the task; the thread's end touches only the record.
+    thread: UnsafeCell<Option<wz_host_sync::Thread>>,
 }
 
-/// The state behind an owned task, taken OUT of the moved slot.
+/// The give-back of a task's record: the block it lies in goes back.
+///
+/// # Safety
+/// `record` is the first field of a `TaskState` boxed by `z_task_init`, which
+/// neither end reaches any longer.
+unsafe fn task_given_back(record: NonNull<wz_host_sync::ThreadRecord>) {
+    // SAFETY: the caller's; the box was made by `z_task_init` and is dropped once.
+    drop(unsafe { Box::from_raw(record.cast::<TaskState>().as_ptr()) });
+}
+
+/// The thread behind an owned task, taken OUT of the moved slot: joining or
+/// dropping it lets go of the task's record, and the last end gives the block back.
 ///
 /// Every one of `join` / `detach` / `drop` consumes the task, so all three
-/// reclaim the box here and gravestone the caller's slot — which makes a
+/// take the thread here and gravestone the caller's slot — which makes a
 /// defensive second call a no-op rather than a double free.
 ///
 /// # Safety
 /// `this_` must be null, or a valid, writable moved task.
-unsafe fn take_task(this_: *mut crate::abi::z_moved_task_t) -> Option<Box<TaskState>> {
+unsafe fn take_task(this_: *mut crate::abi::z_moved_task_t) -> Option<wz_host_sync::Thread> {
     if this_.is_null() {
         return None;
     }
@@ -88,14 +107,15 @@ unsafe fn take_task(this_: *mut crate::abi::z_moved_task_t) -> Option<Box<TaskSt
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live `Box<TaskState>` this crate leaked in `z_task_init`.
-    Some(unsafe { Box::from_raw(handle as *mut TaskState) })
+    // SAFETY: a block `z_task_init` made whose thread's handle is not taken yet,
+    // so its record is held and the block lives; the thread is taken once.
+    unsafe { (*(*(handle as *const TaskState)).thread.get()).take() }
 }
 
 /// Spawn a task running `fun(arg)` (zenoh-c `z_task_init`).
 ///
-/// The tasks at once are bound by `HOST_THREADS` (see the module note): one past
-/// them answers `Z_EINVAL` and leaves `this_` a gravestone.
+/// A spawn the system refuses answers `Z_EINVAL` and leaves `this_` a
+/// gravestone.
 ///
 /// # Safety
 /// `this_` must be null or valid and writable; `_attr` is ignored and may be
@@ -125,24 +145,36 @@ pub unsafe extern "C" fn z_task_init(
         // asserts `arg` is usable from the spawned thread. `SendPtr` carries
         // that assertion rather than hiding it behind an ad-hoc `unsafe impl`.
         let arg = SendPtr(arg);
-        let spawned = wz_host_sync::spawn_fn(move || {
+        let state = Box::into_raw(Box::new(TaskState {
+            record: wz_host_sync::ThreadRecord::new(),
+            thread: UnsafeCell::new(None),
+        }));
+        // SAFETY: `state` is a live box and `record` its first field.
+        let record = NonNull::from(unsafe { &(*state).record });
+        let body = move || {
             let arg = arg;
             // SAFETY: `fun` is the caller's function pointer and `arg` is theirs
             // to interpret. The return value is discarded because upstream
             // discards it too.
             let _ = unsafe { fun(arg.0) };
-        });
+        };
+        // SAFETY: the record is free, and lies in a block only its give-back frees.
+        let spawned = unsafe { wz_host_sync::spawn_on(record, Some(task_given_back), body) };
         let Some(thread) = spawned else {
-            // No thread was given (the pool's records or the system's limit).
+            // No end held the record, so the block is still this call's.
+            // SAFETY: the box made above, dropped once.
+            drop(unsafe { Box::from_raw(state) });
             // `Z_EINVAL` rather than a dedicated code, for the reason `crate::ffi`
             // gives: zenoh-c's vocabulary has no "spawn failed" and inventing one
             // would put a value in a C program's error handling upstream never
             // emits.
             return Z_EINVAL;
         };
-        let boxed = Box::into_raw(Box::new(TaskState { thread })) as crate::abi::Handle;
+        // SAFETY: the handle holds the record, so the block lives; nothing else
+        // reads `thread` until the slot below names the block.
+        unsafe { *(*state).thread.get() = Some(thread) };
         // SAFETY: the caller's contract.
-        unsafe { *this_ = crate::abi::z_owned_task_t::from_handle(boxed) };
+        unsafe { *this_ = crate::abi::z_owned_task_t::from_handle(state as crate::abi::Handle) };
         Z_OK
     })
 }
@@ -159,8 +191,8 @@ pub unsafe extern "C" fn z_task_init(
 pub unsafe extern "C" fn z_task_join(this_: *mut crate::abi::z_moved_task_t) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
-        if let Some(state) = unsafe { take_task(this_) } {
-            state.thread.join();
+        if let Some(thread) = unsafe { take_task(this_) } {
+            thread.join();
         }
         Z_OK
     })
@@ -176,8 +208,8 @@ pub unsafe extern "C" fn z_task_join(this_: *mut crate::abi::z_moved_task_t) -> 
 #[no_mangle]
 pub unsafe extern "C" fn z_task_detach(this_: *mut crate::abi::z_moved_task_t) {
     guard_val((), || {
-        // SAFETY: the caller's contract, delegated. Dropping the state drops the
-        // thread, which detaches it.
+        // SAFETY: the caller's contract, delegated. Dropping the thread detaches
+        // it, and the last of it and its thread gives the task's block back.
         drop(unsafe { take_task(this_) });
     });
 }
@@ -353,6 +385,43 @@ mod tests {
             z_task_drop(std::ptr::null_mut());
             assert_eq!(z_task_join(std::ptr::null_mut()), Z_OK);
         }
+    }
+
+    /// A task dropped once its function has returned is let go of at the drop or
+    /// by the thread's end, whichever is last, and its slot is gravestoned: the
+    /// order the two ends meet in is the host's (`wz_host_sync`'s tests take each
+    /// in turn, and its model tests both at once). Turned red by a drop that frees
+    /// the task's block while the thread still holds it, under a sanitizer, or by
+    /// a drop that leaves the slot live.
+    #[test]
+    fn a_task_dropped_after_its_function_returned_is_let_go_of() {
+        let ran = AtomicU32::new(0);
+        let mut task = crate::abi::z_owned_task_t::null_value();
+        // SAFETY: `task` is a live stack slot; `ran` outlives the thread, which
+        // is waited for below before the frame ends.
+        let rc = unsafe {
+            z_task_init(
+                &mut task,
+                std::ptr::null(),
+                Some(bump),
+                &ran as *const AtomicU32 as *mut c_void,
+            )
+        };
+        assert_eq!(rc, Z_OK);
+        let started = std::time::Instant::now();
+        // SAFETY: the slot names the live block whose handle is not taken yet.
+        let thread = unsafe { (*(*(task.handle as *const TaskState)).thread.get()).as_ref() }
+            .expect("a started task holds its thread");
+        while !thread.is_finished() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        let mut moved = crate::abi::z_moved_task_t { _this: task };
+        // SAFETY: a live moved task.
+        unsafe { z_task_drop(&mut moved) };
+        // SAFETY: a gravestoned moved task.
+        assert!(!unsafe { z_internal_task_check(&moved._this) });
     }
 
     /// `z_task_drop` DETACHES: the thread still runs, and the owned slot is
