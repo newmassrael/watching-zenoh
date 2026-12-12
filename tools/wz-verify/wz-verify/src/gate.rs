@@ -124,6 +124,15 @@ pub trait Gate: Sync {
         true
     }
 
+    /// The test fixtures (`scripts/lib/fixtures.toml`) its lane makes present before it runs the
+    /// gate, products the tree derives from pinned inputs and reads outside its files.
+    /// `hold_over_this_repository` makes them present the same way before any run, so what a
+    /// run reads there is the product of those inputs, never what the machine happens to hold.
+    #[cfg(test)]
+    fn fixtures(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The forms a lane runs it in beside its check, its selftest and its listing, each one a
     /// run over this repository can make as written: `hold_over_this_repository` makes them too,
     /// so what the port declares a run reads covers every form a lane runs.
@@ -582,6 +591,18 @@ const FAILED_LINES: usize = 40;
 /// that passed while a run did not would be a green the gate never gave.
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
+    for fixture in gate.fixtures() {
+        if let Err(why) = ensure_fixture(fixture) {
+            wz_corpus::hold::failed(
+                HOLD,
+                gate.name(),
+                &format!(
+                    "its input, the fixture `{fixture}` (scripts/lib/fixtures.toml), could not be \
+                     made, so no run of it was held: {why}"
+                ),
+            );
+        }
+    }
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
     let mut forms: Vec<Vec<String>> = vec![words(gate.check_args())];
     if gate.takes_selftest() {
@@ -711,6 +732,41 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
 #[cfg(test)]
 const HOLD: &str = "wz-verify";
 
+/// What `fixtures.py` prints in front of the reason it could not make a fixture.
+#[cfg(test)]
+const FIXTURE_FAIL: &str = "fixtures: FAIL ";
+
+/// Fixture `name` made present in this repository by the program the lanes and the tests of the
+/// tree ask (`python3 scripts/lib/fixtures.py ensure`), or the reason it gave that it could not be.
+#[cfg(test)]
+fn ensure_fixture(name: &str) -> Result<(), String> {
+    let root = this_repository();
+    let out = std::process::Command::new("python3")
+        .arg(root.join("scripts/lib/fixtures.py"))
+        .args(["ensure", name])
+        .current_dir(&root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("python3 scripts/lib/fixtures.py did not start: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Err(text
+        .lines()
+        .find_map(|line| line.strip_prefix(FIXTURE_FAIL))
+        .map_or_else(
+            || {
+                format!(
+                    "`fixtures.py ensure {name}` ended with {} and gave no reason",
+                    out.status
+                )
+            },
+            str::to_string,
+        ))
+}
+
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
 /// reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -794,9 +850,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        declared_reads, failed_lines, held_main, hold_within, list_findings, prog, Context, Gate,
-        Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
+        declared_reads, failed_lines, held_main, hold_within, list_findings, prog, this_repository,
+        Context, Gate, Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
     };
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use wz_corpus::Read;
 
@@ -1178,6 +1235,79 @@ mod tests {
                 && finding.contains("Gate::takes_selftest"),
             "{finding}"
         );
+    }
+
+    /// A gate whose lane makes a fixture present first: `fixture` names it.
+    struct Needy {
+        fixture: &'static [&'static str],
+    }
+
+    impl Gate for Needy {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/needy_gate.py")
+        }
+
+        fn fixtures(&self) -> &'static [&'static str] {
+            self.fixture
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_hold_fails_naming_a_fixture_it_cannot_have_before_it_runs_the_gate() {
+        use std::time::Duration;
+        static UNDECLARED: Needy = Needy {
+            fixture: &["no-such-fixture"],
+        };
+        // Red when a fixture that cannot be made lets the runs go on (they all pass here), or
+        // fails the hold without naming the fixture and the reason fixtures.py gave.
+        let finding = hold_finding(&UNDECLARED, Duration::from_secs(60));
+        assert!(
+            finding.starts_with("needy_gate: its input, the fixture `no-such-fixture`")
+                && finding.contains("no fixture is named 'no-such-fixture'"),
+            "{finding}"
+        );
+    }
+
+    #[test]
+    fn every_fixture_a_gate_asks_its_hold_for_is_one_the_tree_declares() {
+        let path = this_repository().join("scripts/lib/fixtures.toml");
+        let text = std::fs::read_to_string(&path).expect("the fixture declaration reads");
+        let decl: toml::Value = text.parse().expect("the fixture declaration is TOML");
+        let declared: BTreeSet<&str> = decl["fixture"]
+            .as_array()
+            .expect("the declaration holds a fixture array")
+            .iter()
+            .filter_map(|fixture| fixture["name"].as_str())
+            .collect();
+        let asked: Vec<(&str, &str)> = crate::gates::ALL
+            .iter()
+            .flat_map(|gate| gate.fixtures().iter().map(move |name| (gate.name(), *name)))
+            .collect();
+        // Red when no gate asks for a fixture, which would leave this test holding nothing.
+        assert!(!asked.is_empty(), "no gate names a fixture its lane makes");
+        let undeclared: Vec<&(&str, &str)> = asked
+            .iter()
+            .filter(|(_, name)| !declared.contains(name))
+            .collect();
+        // Red when a gate names a fixture scripts/lib/fixtures.toml does not declare.
+        assert!(undeclared.is_empty(), "{undeclared:?}");
     }
 
     #[test]
