@@ -102,6 +102,106 @@ impl Receiver {
             interface,
         }))
     }
+
+    /// Up to `N` datagrams of `socket` in one call of the host (`recvmmsg`): the `i`th into the
+    /// `i`th of the slots of `width` bytes `buf` is cut into, and what [`Self::recv`] tells of
+    /// one into `got[i]`. How many were taken: 0 when nothing is queued (or, for `wait`, when the
+    /// socket's receive timeout ran out before the first). `wait`: the first waits as the
+    /// socket's mode and timeout say and the rest are taken only where they are queued already
+    /// (`MSG_WAITFORONE`); otherwise none waits (`MSG_DONTWAIT`). `C`: the words of each
+    /// datagram's control buffer, 0 for a socket whose destinations are not read, which is told
+    /// none. The host's error number when the receive fails.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn recv_burst<const N: usize, const C: usize>(
+        &self,
+        socket: RawSocket,
+        buf: &mut [u8],
+        width: usize,
+        got: &mut [Arrival; N],
+        wait: bool,
+    ) -> Result<usize, c_int> {
+        if width == 0 {
+            return Ok(0);
+        }
+        // Either family's address fits the IPv6 one, which is all the socket's two can name.
+        // SAFETY: all-zero values of these are valid: no address, no buffer, no message.
+        let mut names: [libc::sockaddr_in6; N] = unsafe { core::mem::zeroed() };
+        let mut iovs: [libc::iovec; N] = unsafe { core::mem::zeroed() };
+        let mut msgs: [libc::mmsghdr; N] = unsafe { core::mem::zeroed() };
+        let mut controls = [[0u64; C]; N];
+        let mut slots = 0usize;
+        for ((((slot, msg), iov), name), control) in buf
+            .chunks_exact_mut(width)
+            .zip(msgs.iter_mut())
+            .zip(iovs.iter_mut())
+            .zip(names.iter_mut())
+            .zip(controls.iter_mut())
+        {
+            iov.iov_base = slot.as_mut_ptr().cast();
+            iov.iov_len = width;
+            msg.msg_hdr.msg_name = (name as *mut libc::sockaddr_in6).cast();
+            msg.msg_hdr.msg_namelen = size_of::<libc::sockaddr_in6>() as libc::socklen_t;
+            msg.msg_hdr.msg_iov = iov;
+            msg.msg_hdr.msg_iovlen = 1;
+            if C > 0 {
+                msg.msg_hdr.msg_control = control.as_mut_ptr().cast();
+                msg.msg_hdr.msg_controllen = core::mem::size_of_val(control) as _;
+            }
+            slots += 1;
+        }
+        let flags = if wait {
+            libc::MSG_WAITFORONE
+        } else {
+            libc::MSG_DONTWAIT
+        };
+        // SAFETY: the first `slots` headers name buffers that are live and writable for the lengths
+        // they give, and the host writes no header past them.
+        let taken = unsafe {
+            libc::recvmmsg(
+                socket,
+                msgs.as_mut_ptr(),
+                slots as c_uint,
+                flags as _,
+                core::ptr::null_mut(),
+            )
+        };
+        if taken < 0 {
+            return match errno() {
+                libc::EAGAIN | libc::EINTR => Ok(0),
+                other => Err(other),
+            };
+        }
+        let taken = wide(taken).min(slots);
+        for (msg, arrival) in msgs.iter().zip(got.iter_mut()).take(taken) {
+            // SAFETY: an all-zero `sockaddr_storage` is a valid value of it.
+            let mut name: libc::sockaddr_storage = unsafe { core::mem::zeroed() };
+            let held = wide(msg.msg_hdr.msg_namelen).min(size_of::<libc::sockaddr_in6>());
+            // SAFETY: the header names an address of `sockaddr_in6`'s size, of which the host
+            // wrote `held` bytes, copied into the larger storage, which does not overlap it.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    msg.msg_hdr.msg_name.cast::<u8>(),
+                    (&mut name as *mut libc::sockaddr_storage).cast::<u8>(),
+                    held,
+                );
+            }
+            let from = socket_addr_of(&name, msg.msg_hdr.msg_namelen).ok_or(libc::EAFNOSUPPORT)?;
+            let (to, interface) = if C == 0 || msg.msg_hdr.msg_flags & libc::MSG_CTRUNC != 0 {
+                (None, None)
+            } else {
+                // SAFETY: `msg`'s header is one the host filled, its control buffer still live.
+                unsafe { destination_of(&msg.msg_hdr) }
+            };
+            *arrival = Arrival {
+                len: wide(msg.msg_len),
+                from,
+                cut: msg.msg_hdr.msg_flags & libc::MSG_TRUNC != 0,
+                to,
+                interface,
+            };
+        }
+        Ok(taken)
+    }
 }
 
 /// Set the integer socket option `name` of `level` on `socket` to `value`.
@@ -272,5 +372,57 @@ mod tests {
             (3, false),
             "as long as the buffer, whole"
         );
+    }
+
+    /// One receive takes every datagram queued, up to its slots, each in its own slot in the order
+    /// sent, with its source, its destination where the control buffers ask it and none where
+    /// they do not, and one longer than its slot told cut; with nothing queued it takes none and
+    /// does not wait. Over the loopback address. Red when a burst writes two datagrams into one
+    /// slot, reads them out of order, loses the cut, or reads a destination with no control.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_burst_takes_each_queued_datagram_into_its_own_slot() {
+        let read = std::net::UdpSocket::bind("127.0.0.1:0").expect("a reading socket");
+        let socket = read.as_raw_fd();
+        let receiver = ask_destination(socket, false).expect("the destination asked");
+        let write = std::net::UdpSocket::bind("127.0.0.1:0").expect("a sending socket");
+        let to = read.local_addr().expect("its address");
+        let sent: [&[u8]; 3] = [b"one", b"two!", b"three"];
+        let send = |datagrams: &[&[u8]]| {
+            for datagram in datagrams {
+                write.send_to(datagram, to).expect("sent");
+            }
+        };
+        let blank = Arrival::untold(0, to, false);
+        let mut buf = [0u8; 4 * 4];
+        let mut got = [blank; 4];
+        assert_eq!(
+            receiver.recv_burst::<4, CONTROL_WORDS>(socket, &mut buf, 4, &mut got, false),
+            Ok(0),
+            "CONTROL: nothing queued, nothing taken"
+        );
+        send(&sent);
+        let taken = receiver
+            .recv_burst::<4, CONTROL_WORDS>(socket, &mut buf, 4, &mut got, true)
+            .expect("a burst");
+        assert_eq!(taken, 3, "the three queued");
+        let from = write.local_addr().expect("its address");
+        for (i, (arrival, datagram)) in got.iter().zip(sent).enumerate() {
+            let cut = datagram.len() > 4;
+            let len = datagram.len().min(4);
+            assert_eq!((arrival.len, arrival.cut), (len, cut), "datagram {i}");
+            assert_eq!(arrival.from, from);
+            assert_eq!(arrival.to, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+            assert_eq!(&buf[i * 4..i * 4 + len], &datagram[..len], "slot {i}");
+        }
+        send(&sent[..2]);
+        let mut untold = [blank; 4];
+        let taken = receiver
+            .recv_burst::<4, 0>(socket, &mut buf, 4, &mut untold, true)
+            .expect("a burst");
+        assert_eq!(taken, 2);
+        assert!(untold[..2].iter().all(|arrival| arrival.to.is_none()));
+        assert_eq!(&buf[..3], b"one");
+        assert_eq!(&buf[4..8], b"two!");
     }
 }

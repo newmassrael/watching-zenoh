@@ -5679,6 +5679,31 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: zenoh-pico's multicast read task reads one datagram and then looks at its lease, and upstream's group link is read by a task of its own. The bound is the cooperative engine's, which reads a group's input under the session's lock."
 
 [[limit]]
+id = "GROUP_RECEIVE_BURST"
+kconfig = "WZ_LIMIT_GROUP_RECEIVE_BURST"
+kind = "parameter"
+range = [1, 1024]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+How many datagrams of a multicast group the C ABI's cooperative engine takes
+off the group's joined socket in one call, on a host whose sockets take several
+at once (recvmmsg on Linux and Android), and the slots of the group's batch each
+group's receive buffer holds for them: a session lays out this many batches for
+each group it may join. A burst costs the reader one call where each datagram
+cost one. Elsewhere a datagram is read a call and a buffer holds one batch. From
+1, which reads a datagram a call, to 1024, the most one call takes.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's multicast link reads one datagram a receive (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `self.mcast_sock.recv_from(buffer)`), and so does zenoh-pico's (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &replen);`). The default is GROUP_READS_PER_MOVE's, so the reads of one move cost one call."
+
+[[limit]]
 id = "ADVANCED_CACHE_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_CACHE_BYTES"
 kind = "bound"

@@ -14,11 +14,22 @@ use wz_runtime_coop::group_transport::GroupInterface;
 use super::{call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
 #[cfg(feature = "host-multicast")]
 use super::{poll_writable, set_nonblocking};
-#[cfg(all(
-    feature = "group-destinations",
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+#[cfg(any(
+    all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ),
+    all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android")
+    )
 ))]
 use crate::group::Arrival;
+#[cfg(all(
+    feature = "host-multicast",
+    any(target_os = "linux", target_os = "android")
+))]
+use crate::group::GROUP_RX_SLOTS;
 
 /// The option that joins an IPv6 group: RFC 3493's `IPV6_JOIN_GROUP`, which Linux and Android
 /// spell `IPV6_ADD_MEMBERSHIP` (the same number), and which zenoh-pico's POSIX link sets
@@ -364,6 +375,39 @@ impl PosixUdpSocket {
     ) -> Result<Option<Arrival>, PosixNetError> {
         wz_dgram_dest::Receiver::default()
             .recv(self.fd, buf, wait)
+            .map_err(PosixNetError::Recv)
+    }
+}
+
+/// The words of each datagram's control buffer in a burst: room for its destination where the
+/// build reads destinations, and none where it does not, whose receive is told none.
+#[cfg(all(
+    feature = "host-multicast",
+    any(target_os = "linux", target_os = "android")
+))]
+const BURST_CONTROL_WORDS: usize = if cfg!(feature = "group-destinations") {
+    wz_dgram_dest::CONTROL_WORDS
+} else {
+    0
+};
+
+#[cfg(all(
+    feature = "host-multicast",
+    any(target_os = "linux", target_os = "android")
+))]
+impl PosixUdpSocket {
+    /// Up to `GROUP_RX_SLOTS` datagrams in one `recvmmsg`, each into its slot of `width` bytes of
+    /// `buf` and told in `got` (`wz_dgram_dest::Receiver::recv_burst`). `wait`: the first waits
+    /// for the socket's receive timeout, the rest are taken only where queued already.
+    pub(crate) fn receive_burst(
+        &self,
+        buf: &mut [u8],
+        width: usize,
+        got: &mut [Arrival; GROUP_RX_SLOTS],
+        wait: bool,
+    ) -> Result<usize, PosixNetError> {
+        wz_dgram_dest::Receiver::default()
+            .recv_burst::<GROUP_RX_SLOTS, BURST_CONTROL_WORDS>(self.fd, buf, width, got, wait)
             .map_err(PosixNetError::Recv)
     }
 }

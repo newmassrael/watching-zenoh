@@ -623,8 +623,9 @@ impl<O: AsRef<[u8]> + AsMut<[u8]>> GroupRx<O> {
 pub enum GroupBuffer {
     /// A buffer of the table the session lent, which the group gives back as it is left.
     Lent(ByteBuf),
-    /// One of the transport's own, this many bytes long: the session's group batch, the length a
-    /// buffer of its table would have, as a session that takes its links' memory on use gives it.
+    /// One of the transport's own, this many bytes long: the length a buffer of the session's table
+    /// would have (the session's group batch, or as many of them as the stack's receive takes at
+    /// once), as a session that takes its links' memory on use gives it.
     Sized(usize),
     /// None: the transport's own, of the largest datagram it reads whole, as links no session
     /// gave group buffers hold it.
@@ -709,8 +710,8 @@ impl GroupSource for Option<LentByteCells> {
     }
 }
 
-/// Each group a buffer of its own taken from the heap as it is joined, as long as the session's
-/// group batch (`Self::sized`): the source of a kind whose sessions take their links' memory on
+/// Each group a buffer of its own taken from the heap as it is joined, as long as the buffer of
+/// the session's table would be (`Self::sized`): the source of a kind whose sessions take their links' memory on
 /// use, so a group holds what the session's table would have lent it and nothing is laid out for
 /// it before it is joined. The groups a session joins at once are its config's, which bounds them.
 #[cfg(all(
@@ -720,7 +721,7 @@ impl GroupSource for Option<LentByteCells> {
 ))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapGroups {
-    /// The bytes of a group's buffer, the session's group batch.
+    /// The bytes of a group's buffer, the length a buffer of the session's table would have.
     bytes: Option<usize>,
 }
 
@@ -730,7 +731,7 @@ pub struct HeapGroups {
     not(feature = "session-slot")
 ))]
 impl HeapGroups {
-    /// Every group a buffer of `bytes`, the session's group batch.
+    /// Every group a buffer of `bytes`, the length a buffer of the session's table would have.
     pub const fn sized(bytes: usize) -> Self {
         Self { bytes: Some(bytes) }
     }

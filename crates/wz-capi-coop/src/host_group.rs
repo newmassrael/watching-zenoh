@@ -82,7 +82,8 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
     /// A group on the port of another the session joined, where the sockets tell no groups apart,
     /// is refused, and a buffer of the group's own the heap refuses is exhausted, before any
     /// socket is made; a group's own buffer reads the largest UDP payload whole where the session
-    /// sized none.
+    /// sized none. A buffer the session lent or sized holds a burst of the group's batches
+    /// (`arena::GROUP_RX_SLOTS`), which the half cuts into as many slots.
     fn join(
         &self,
         group: &GroupLocator,
@@ -93,10 +94,11 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         // Only a session that holds more than one group can join two on one port.
         let apart = self.tells_groups_apart() || cfg!(not(feature = "multicast-beside-unicast"));
         let given = self.ports.port_of(group, apart)?;
+        let slots = slots_of(&rx);
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::NoMemory)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
-        join::<S>(group, port, self, loopback, rx, given.is_none())
+        join::<S>(group, port, self, loopback, (rx, slots), given.is_none())
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -109,7 +111,7 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
 
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
-/// session's or its own, the transport's two halves made apart; `first`, the port the group was
+/// session's or its own, cut into the slots it names, the transport's two halves made apart; `first`, the port the group was
 /// given is kept for its joins again. What the host refuses is told and answered as refused, each
 /// refusal where it is met, so the halves are made in the result the joiner answers and not moved
 /// from another. Port 0 is
@@ -122,7 +124,7 @@ fn join<S: MulticastSocket + 'static>(
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
-    rx: GroupRx<Vec<u8>>,
+    (rx, slots): (GroupRx<Vec<u8>>, usize),
     first: bool,
 ) -> Result<GroupHalves<HostGroupTransport<S>>, LinkOpenError> {
     let refused = |e: MulticastError<S::Error>| {
@@ -155,8 +157,19 @@ fn join<S: MulticastSocket + 'static>(
         link.write,
         link.group,
         rx,
+        slots,
         link.destinations,
     ))
+}
+
+/// The slots of a group's batch the buffer `rx` holds: a burst (`arena::GROUP_RX_SLOTS`) in one
+/// the session lent or sized, which lays out that many batches for each group, and one in a buffer
+/// of the largest UDP payload, which no session sized.
+fn slots_of(rx: &GroupBuffer) -> usize {
+    match rx {
+        GroupBuffer::Unsized => 1,
+        GroupBuffer::Lent(_) | GroupBuffer::Sized(_) => crate::arena::GROUP_RX_SLOTS,
+    }
 }
 
 /// The host's value of a `multicast-loopback` value.
@@ -183,6 +196,24 @@ mod tests {
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
     fn read(endpoint: &str) -> GroupLocator {
         wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+    }
+
+    /// A buffer the session sized holds a burst of the group's batch, as the arena lays one out,
+    /// and one of the largest UDP payload, which no session sized, holds one datagram. Red when
+    /// the joiner cuts a buffer no session sized into slots (each shorter than a datagram it must
+    /// read whole) or reads a sized one a datagram a slot of the whole buffer.
+    #[test]
+    fn a_sized_buffer_holds_a_burst_and_an_unsized_one_a_datagram() {
+        assert_eq!(slots_of(&GroupBuffer::Unsized), 1);
+        assert_eq!(
+            slots_of(&GroupBuffer::Sized(2_048)),
+            crate::arena::GROUP_RX_SLOTS
+        );
+        assert_eq!(
+            crate::arena::GROUP_RX_SLOTS,
+            wz_runtime_posix::group::GROUP_RX_SLOTS,
+            "the arena lays out what the host's receive half reads"
+        );
     }
 
     /// A group on the port of a group the session joined is refused before the host is asked,

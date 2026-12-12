@@ -1771,7 +1771,8 @@ impl TransportRows {
     }
 
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
-    /// as the buffer the arena would lend it (`Self::group_rx_from`), the plan's group batch;
+    /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
+    /// batch;
     /// unsized for a plan that counts no group, which joins none.
     #[cfg(all(feature = "group", wz_on_use))]
     pub(crate) fn groups_sized(&self) -> HeapGroups {
@@ -2270,14 +2271,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
         }
         // A receive buffer for each group the session may join, lent after the links' tables
-        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of the largest
-        // batch a group the config names sends, held to the build's multicast batch. A group's
-        // datagram longer than it is dropped and counted by its transport. A config that names no
-        // group has no table of them in its plan.
+        // (`TransportRows::group_rx_from`): as many as the plan counts groups, each of
+        // `GROUP_RX_SLOTS` slots of the largest batch a group the config names sends, held to the
+        // build's multicast batch. A group's datagram longer than a slot is dropped and counted by
+        // its transport. A config that names no group has no table of them in its plan.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
             let buffers = group_rows(shape.groups);
-            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
+            let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes())
+                .saturating_mul(GROUP_RX_SLOTS);
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
             // from the table (`Self::face_peer_rows`).
@@ -3742,6 +3744,15 @@ pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
 } else {
     least(1, caps::MAX_TASKS)
 };
+
+/// The datagrams of a group's batch each group's receive buffer holds: a burst where the build
+/// joins its groups on the host's sockets, whose receive half takes as many in one call on a host
+/// that can (`wz_runtime_posix::group::GROUP_RX_SLOTS`), and one otherwise.
+#[cfg(feature = "group-host")]
+pub(crate) const GROUP_RX_SLOTS: usize = wz_runtime_posix::group::GROUP_RX_SLOTS;
+/// See the `group-host` form of this constant.
+#[cfg(all(feature = "group", not(feature = "group-host")))]
+pub(crate) const GROUP_RX_SLOTS: usize = 1;
 
 /// The groups of a session that names `groups` its plan counts and its open makes a place for
 /// (`GROUP_FACES`).
