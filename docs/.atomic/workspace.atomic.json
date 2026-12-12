@@ -13332,6 +13332,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5472": {
+      "decision_summary": "Read a close's turns on the clock of its waits, one source for every close deadline.",
+      "changes_bullets": [
+        "fix(runtime-coop): Read a close's turns on the clock of its waits."
+      ],
+      "verification_bullets": [
+        "size-verdict: nostd +0, pdef -187, api -181; runtime-coop 13 named incl. close_blocking, drain red before the fix observed; clippy runtime-coop and capi-coop rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh lane run on main after landing."
+      ]
     }
   },
   "inventory_entries": {
