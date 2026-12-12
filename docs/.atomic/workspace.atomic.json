@@ -4900,6 +4900,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5516": {
+      "decision_summary": "Declare the upstream perf pair not carried on Linux, its end hung on one droppable datagram, each cited line held to the vendored source.",
+      "changes_bullets": [
+        "fix(pico-upstream): Declare the perf pair not carried on Linux."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 263/263, reason_citation_gate --check rc0; the control finished 1 of 4 Linux runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
