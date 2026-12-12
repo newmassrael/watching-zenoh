@@ -64,12 +64,15 @@
 #                                             upstream's own example programs (z_put z_sub z_get z_queryable z_pub_thr
 #                                             z_sub_thr z_ping z_pong) built from one source against the original, which
 #                                             this mode builds from its pinned source with its default switches, and
-#                                             against the wz preset configs/<original>_defconfig; run in alternating
-#                                             boots (default 24 of each) by scripts/host-bench/parity.py, and judged
+#                                             against the wz preset configs/<original>_defconfig (for zenoh-c also
+#                                             against that preset without its router node, arm C,
+#                                             configs/profiles/host-c-peer.conf); run in boots that take turns
+#                                             (default 24 of each) by scripts/host-bench/parity.py, and judged
 #                                             cell by cell by scripts/lib/kit_compare.py, whose `--format rows` output
 #                                             is what deploy/upstream_parity.json holds. The run is left under
 #                                             target/pico-compare/parity-runs/host-<family>-<time>/ (its verdict.txt,
-#                                             rows.json and record.txt beside the boots)
+#                                             rows.json and record.txt beside the boots), and copied to
+#                                             target/pico-compare/last/parity-<family>/<host>/ for a board to read
 #   scripts/pico-compare.sh parity c-engines [boots] [sizes]
 #                                             the same boots with the engine as the one thing that differs: wz-capi-c
 #                                             built twice for the peer role (and its answer to an Interest) and the
@@ -234,7 +237,8 @@
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
 # PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
-# one --fan-in N:W[:S] per comma-separated item); unset, every step and no fan-in, but for `parity c-engines`.
+# one --fan-in N:W[:S] per comma-separated item); unset, every step and, for `parity c` and `parity c-engines`, the
+# fan-ins 1:0,4:0,4:1 (the engine pair runs only the round trip and those).
 #
 # What it does NOT show: anything about an MCU, and the cost in CPU of a lower round trip: read the
 # per-process CPU separately before claiming a latency win.
@@ -2005,7 +2009,7 @@ subprofile() {
 # subprofile-c [size] [count] [rate]: subprofile's legs and reading, run on the zenoh-c family: count_sub and
 # paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
 # and against wz-capi-c for configs/zenoh-c_defconfig in the arm of the original's headers, both built by
-# parity_build_c as `parity c` builds its arms.
+# parity_build_c_pair as `parity c` builds its first two arms.
 # So the zenoh-c preset's Ir per received message (docs/size/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
 # apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
@@ -2020,7 +2024,7 @@ subprofile_c_build() {
     mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
     bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
         || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
-    parity_build_c "$dir"
+    parity_build_c_pair "$dir"
 }
 
 subprofile_c() {
@@ -2879,9 +2883,12 @@ nodrop_c() {
 # bin/<program>_W against the wz preset, from ONE source per program, and lib-P / lib-W hold the libraries the
 # programs run against (copies: a later build of the same crate under target/ does not change what a run
 # measured). A builder sets PARITY_REFERENCE and PARITY_IMAGE (the run's image keys), PARITY_SIZE_P and
-# PARITY_SIZE_W (the file each arm's size cells read) and PARITY_NOTES (lines for the run's record.txt).
+# PARITY_SIZE_W (the file each arm's size cells read) and PARITY_NOTES (lines for the run's record.txt), and a family
+# that holds more than one wz build to its original PARITY_ARM_ARGS, parity.py's --arm and --size-binary of each arm
+# beyond P and W (bin/<program>_<arm> against lib-<arm>).
 
 PARITY_PROGRAMS=(z_put z_sub z_get z_queryable z_pub_thr z_sub_thr z_ping z_pong)
+PARITY_ARM_ARGS=()
 # The paced pair of the throughput cell (parity.py's no-drop search), scripts/host-bench's C sources, built for the
 # C families against each arm's library as the examples are; the Rust family has none.
 PARITY_BENCHES=(paced_pub count_sub work_sub)
@@ -2903,34 +2910,36 @@ parity_fail_log() {
     parity_fail "$@"
 }
 
-# The wz build of an original's preset, configs/<original>_defconfig alone, as the one resolver gives every build
-# (`wz_config.py --resolve-build <abi>` with no preset): the cargo arguments on its first line, then the
-# WZ_LIMIT_<NAME>=<n> and WZ_POLICY_<NAME>=<value> lines the build runs under, without which it would hold every
-# build constant at its host default and not at the value the defconfig sets. Each helper runs in a command
-# substitution, so a refusal goes to stderr and the caller exits.
+# parity_preset_build <original> [preset...]: the wz build of an original's preset, configs/<original>_defconfig alone,
+# or with the presets named merged onto it, as the one resolver gives every build (`wz_config.py --resolve-build
+# <abi> [preset...]`): the cargo arguments on its first line, then the WZ_LIMIT_<NAME>=<n> and
+# WZ_POLICY_<NAME>=<value> lines the build runs under, without which it would hold every build constant at its host
+# default and not at the value the defconfig sets. Each helper runs in a command substitution, so a refusal goes to
+# stderr and the caller exits.
 parity_preset_build() {
-    local abi
-    case "$1" in
+    local abi original="$1"
+    shift
+    case "$original" in
         zenoh-pico) abi=pico ;;
         zenoh-c) abi=c ;;
         zenoh) abi=core ;;
-        *) echo "pico-compare: no ABI builds the original $1" >&2; return 2 ;;
+        *) echo "pico-compare: no ABI builds the original $original" >&2; return 2 ;;
     esac
-    python3 -I scripts/lib/wz_config.py --resolve-build "$abi" \
-        || { echo "pico-compare: NOT-MEASURED, configs/$1_defconfig did not resolve (wz_config.py --resolve-build $abi)" >&2; return 2; }
+    python3 -I scripts/lib/wz_config.py --resolve-build "$abi" "$@" \
+        || { echo "pico-compare: NOT-MEASURED, configs/${original}_defconfig${*:+ with $*} did not resolve (wz_config.py --resolve-build $abi${*:+ $*})" >&2; return 2; }
 }
 
 # The cargo arguments of that build.
 parity_preset_args() {
     local build
-    build="$(parity_preset_build "$1")" || return 2
+    build="$(parity_preset_build "$@")" || return 2
     printf '%s\n' "${build%%$'\n'*}"
 }
 
 # The limits and policies of that build, one a line; none when it sets none.
 parity_preset_env() {
     local build
-    build="$(parity_preset_build "$1")" || return 2
+    build="$(parity_preset_build "$@")" || return 2
     [[ "$build" != *$'\n'* ]] || printf '%s\n' "${build#*$'\n'}"
 }
 
@@ -3038,48 +3047,81 @@ parity_build_rtt_clock() {
         || parity_fail "the round trip's clock shim did not build (see $1/build-rtt-clock.log)"
 }
 
-parity_build_c() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
-    local args env_lines example variant name
+# parity_build_c_wz <dir> <arm> <header> [preset...]: arm <arm> of the zenoh-c family, wz-capi-c built as the one
+# resolver gives the build of configs/zenoh-c_defconfig with the presets named merged onto it (none: the defconfig
+# alone), under its limits and policies, in the layout arm of <header> (parity_c_cargo_words), its library copied to
+# <dir>/lib-<arm>, and its cargo words and environment added to PARITY_NOTES (arm W's unsuffixed, as a run's record
+# has named them).
+parity_build_c_wz() {
+    local dir="$1" arm="$2" header="$3" args env_lines tag=""
     local -a build_env=()
-    parity_zenoh_c_original "$dir" "$prefix" "$ref"
-    parity_build_rtt_clock "$dir" "$prefix"
-    args="$(parity_preset_args zenoh-c)" || exit 2
-    args="$(parity_c_cargo_words "$args" "$prefix/include/zenoh_configure.h")" || parity_fail "$args"
-    env_lines="$(parity_preset_env zenoh-c)" || exit 2
+    shift 3
+    [ "$arm" = W ] || tag="_$arm"
+    args="$(parity_preset_args zenoh-c "$@")" || exit 2
+    args="$(parity_c_cargo_words "$args" "$header")" || parity_fail "$args"
+    env_lines="$(parity_preset_env zenoh-c "$@")" || exit 2
     [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && env "${build_env[@]}" cargo build --profile "$wz_profile" -p wz-capi-c $args) >"$dir/build-wz.log" 2>&1 \
-        || parity_fail "wz-capi-c did not build for the preset (see $dir/build-wz.log)"
-    cp -a "$prefix/lib"/libzenohc.so* "$dir/lib-P/" || parity_fail "the zenoh-c library did not copy"
-    cp "$wz_lib/libwz_capi_c.so" "$dir/lib-W/" || parity_fail "the wz library did not copy"
-    for example in "${PARITY_PROGRAMS[@]}"; do
-        for variant in P W; do
-            name=zenohc
-            [ "$variant" = W ] && name=wz_capi_c
+    (cd crates && env "${build_env[@]}" cargo build --profile "$wz_profile" -p wz-capi-c $args) >"$dir/build-wz-$arm.log" 2>&1 \
+        || parity_fail_log "$dir/build-wz-$arm.log" "wz-capi-c for arm $arm did not build (see $dir/build-wz-$arm.log)"
+    mkdir -p "$dir/lib-$arm"
+    cp "$wz_lib/libwz_capi_c.so" "$dir/lib-$arm/" || parity_fail "the wz library of arm $arm did not copy"
+    PARITY_NOTES+="
+wz_cargo_args$tag=-p wz-capi-c $args
+wz_build_env$tag=${build_env[*]}"
+}
+
+# parity_build_c_programs <dir> <ref> <prefix> <arm>...: upstream's examples of <ref> and the C benches, each built
+# once against each arm's library in <dir>/lib-<arm> (zenoh-c's for P, wz-capi-c's for every other arm).
+parity_build_c_programs() {
+    local dir="$1" ref="$2" prefix="$3" example variant name
+    shift 3
+    for variant in "$@"; do
+        name=wz_capi_c
+        [ "$variant" = P ] && name=zenohc
+        for example in "${PARITY_PROGRAMS[@]}"; do
             cc -std=gnu11 -O2 "$ref/examples/$example.c" -I"$ref/examples" -I"$prefix/include" \
                 -o "$dir/bin/${example}_$variant" -L"$dir/lib-$variant" "-l$name" "-Wl,-rpath,$dir/lib-$variant" -lpthread \
                 2>"$dir/build-${example}_$variant.log" \
                 || parity_fail "$example against $variant did not build (see $dir/build-${example}_$variant.log)"
         done
-    done
-    for example in "${PARITY_BENCHES[@]}"; do
-        for variant in P W; do
-            name=zenohc
-            [ "$variant" = W ] && name=wz_capi_c
+        for example in "${PARITY_BENCHES[@]}"; do
             cc -std=gnu11 -O2 -DBENCH_ZENOHC "$root/scripts/host-bench/$example.c" -I"$prefix/include" \
                 -o "$dir/bin/${example}_$variant" -L"$dir/lib-$variant" "-l$name" "-Wl,-rpath,$dir/lib-$variant" -lpthread \
                 2>"$dir/build-${example}_$variant.log" \
                 || parity_fail "$example against $variant did not build (see $dir/build-${example}_$variant.log)"
         done
     done
+}
+
+# parity_build_c_pair <dir>: arm P, zenoh-c's default arm from its pinned source, and arm W, the zenoh-c preset, with
+# the programs built against each; what subprofile-c reads, and the first two arms of `parity c`.
+parity_build_c_pair() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
+    parity_zenoh_c_original "$dir" "$prefix" "$ref"
+    parity_build_rtt_clock "$dir" "$prefix"
+    PARITY_NOTES="original=zenoh-c nounstable arm built from $ref ($(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' "$ref/rust-toolchain.toml" | head -1) toolchain)"
+    parity_build_c_wz "$dir" W "$prefix/include/zenoh_configure.h"
+    cp -a "$prefix/lib"/libzenohc.so* "$dir/lib-P/" || parity_fail "the zenoh-c library did not copy"
+    parity_build_c_programs "$dir" "$ref" "$prefix" P W
     PARITY_REFERENCE="zenoh-c-$(sed -n 's/^ZENOH_C_VERSION=//p' scripts/zenoh-c-oracle.pin)"
     PARITY_IMAGE="wz-zenoh-c_defconfig"
     PARITY_SIZE_P="$(readlink -f "$dir/lib-P/libzenohc.so")"
     PARITY_SIZE_W="$dir/lib-W/libwz_capi_c.so"
-    PARITY_NOTES="original=zenoh-c nounstable arm built from $ref ($(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' "$ref/rust-toolchain.toml" | head -1) toolchain)
-wz_cargo_args=-p wz-capi-c $args
-wz_build_env=${build_env[*]}"
+}
+
+# The zenoh-c family: each build of the zenoh-c ABI that ships in zenoh-c's place, against upstream zenoh-c. Arm W is
+# the preset, configs/zenoh-c_defconfig, which opens a router as zenoh-c's default build does; arm C is the same preset
+# without the router node (PARITY_C_PEER_PROFILE), the build a client or a peer ships.
+PARITY_C_PEER_PROFILE=configs/profiles/host-c-peer.conf
+parity_build_c() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
+    parity_build_c_pair "$dir"
+    parity_build_c_wz "$dir" C "$prefix/include/zenoh_configure.h" "$PARITY_C_PEER_PROFILE"
+    parity_build_c_programs "$dir" "$ref" "$prefix" C
+    PARITY_ARM_ARGS=(--arm "C=wz-host-c-peer" --size-binary "C=$dir/lib-C/libwz_capi_c.so")
+    PARITY_NOTES+="
+image_C=wz-host-c-peer, the preset with $PARITY_C_PEER_PROFILE merged onto it"
 }
 
 # parity_engine_words <engine> <header>: the cargo words of a wz-capi-c build on <engine> (engine-tokio or os-host)
@@ -3209,6 +3251,7 @@ parity_build_arms() {
     local dir="$1" family="$2"
     rm -rf "$dir"
     mkdir -p "$dir/bin" "$dir/lib-P" "$dir/lib-W"
+    PARITY_ARM_ARGS=()
     bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
         || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
     cc -O2 -shared -fPIC -o "$dir/bin/heap_peak.so" "$root/scripts/host-bench/heap_peak.c" 2>"$dir/build-heap-shim.log" \
@@ -3223,10 +3266,16 @@ parity() {
     local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc runner steps fan spec
     local -a fan_args=() specs=() clock_args=()
     case "$family" in
-        pico | c | rust)
+        pico | rust)
             runner="$family"
             steps="${PICO_CMP_STEPS:-}"
             fan="${PICO_CMP_FAN_IN:-}"
+            ;;
+        c)
+            # The fan-in cells the engine pair reads too, so each build of the family is held to zenoh-c on them.
+            runner=c
+            steps="${PICO_CMP_STEPS:-}"
+            fan="${PICO_CMP_FAN_IN:-1:0,4:0,4:1}"
             ;;
         c-engines)
             runner=c
@@ -3247,6 +3296,7 @@ parity() {
     fi
     tag="host-$family-$(date -u +%Y%m%dT%H%M%S)-$$"
     run="$out/parity-runs/$tag"
+    bench_keep_last "parity-$family" "$run"
     python3 -I "$root/scripts/host-bench/parity.py" --family "$runner" --bin-dir "$dir/bin" --run "$run" \
         --boots "$boots" --sizes "$sizes" --image "$PARITY_IMAGE" --reference "$PARITY_REFERENCE" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
@@ -3254,7 +3304,7 @@ parity() {
         --nodrop-trial-s "${PICO_CMP_NODROP_TRIAL_S:-3}" \
         --heap-shim "$dir/bin/heap_peak.so" --rss-wrapper "$dir/bin/fork_rss" \
         --size-binary "P=$PARITY_SIZE_P" --size-binary "W=$PARITY_SIZE_W" --steps "$steps" "${fan_args[@]}" \
-        "${clock_args[@]}"
+        "${clock_args[@]}" "${PARITY_ARM_ARGS[@]}"
     rc=$?
     [ -d "$run" ] || parity_fail "the boots did not start (parity.py exit $rc)"
     {
@@ -3267,7 +3317,7 @@ parity() {
         echo "threads=$(nproc)"
         echo "cc=$(cc --version | head -1)"
         echo "rustc=$(cd crates && rustc -V)"
-        echo "boots=$boots of each image, alternating; sizes=$sizes"
+        echo "boots=$boots of each image, taking turns; sizes=$sizes"
         echo "steps=${steps:-all} fan_in=${fan:-none}"
         echo "client_cpus=$client_cpus server_cpus=$server_cpus"
         echo "layout=$layout_json"

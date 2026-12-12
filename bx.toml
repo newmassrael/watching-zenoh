@@ -643,6 +643,7 @@ alone_starve_cycles = 4
 
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
+artifacts = ["target/pico-compare/last/parity-c"]
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]

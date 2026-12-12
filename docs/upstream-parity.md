@@ -777,12 +777,17 @@ capture and console; `kit_compare.py --format rows` reads it like a kit run.
 **The arms.** One source per program, compiled or built once per arm on the same host in the same
 run. Arm P, the original, is built here from the pinned source with its own default switches; arm W
 is the wz preset of that original (`wz_config.py --original-features <original>`, which resolves
-`configs/<original>_defconfig` alone).
+`configs/<original>_defconfig` alone). Every build that ships in the original's place is held to it:
+the zenoh-c preset opens a router, as zenoh-c's default build does, and the build a client or a peer
+ships asks for none, so the zenoh-c family has a third arm, C, the preset with
+`configs/profiles/host-c-peer.conf` (no router node) merged onto it. With three arms each round starts
+one arm later, so each holds each place as often. The zenoh-c family also runs the fan-in cells of the
+engine pair (`--fan-in` 1:0, 4:0 and 4:1), so those cells are read against upstream zenoh-c too.
 
 | family | arm P (original) | arm W (wz) | programs | size cells read |
 |---|---|---|---|---|
 | `pico` | vendor/zenoh-pico at its pin, upstream's default cmake build (`zenoh-pico-build-default`, no switch passed), shared library | `wz-capi-pico` for `zenoh-pico_defconfig` in the form the release ships (`perf_matrix.py bench-stdlib`; without `std`: `os-posix` in the place of `engine-coop`, profile `capi-nostd`) unless `PICO_CMP_STDLIB` names the other, built as the size gate builds that form (`perf_matrix.py preset-arm`) | `examples/unix/c11/*.c` of the pin, against the default arm's headers | the shared library |
-| `c` | zenoh-c at the pin of `scripts/zenoh-c-oracle.pin`, built from its source (`install-zenoh-c-arm.sh nounstable`: Release, no unstable API, no shared memory, upstream's pinned toolchain) | `wz-capi-c` for `zenoh-c_defconfig` | `examples/*.c` of that source, against the original's headers | the shared library |
+| `c` | zenoh-c at the pin of `scripts/zenoh-c-oracle.pin`, built from its source (`install-zenoh-c-arm.sh nounstable`: Release, no unstable API, no shared memory, upstream's pinned toolchain) | `wz-capi-c` for `zenoh-c_defconfig`; arm C for it with `host-c-peer.conf` | `examples/*.c` of that source, against the original's headers | the shared library |
 | `rust` | upstream's `examples` package of the pinned tree over upstream's `zenoh` from the registry | the same package with the family in `[patch.crates-io]` and `wz-capi-core` given the preset's features | `examples/examples/*.rs` of the pin | `z_put` |
 
 The Rust package is generated (`z8_upstream_suite.py examples --arm stock|wz`, beside Z8's test

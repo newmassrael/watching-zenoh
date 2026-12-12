@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The boots of a host parity run (docs/upstream-parity.md section 5b): upstream's own example programs,
-built once against the original (arm P) and once against the wz preset that stands in for it (arm W),
-run on one host in alternating boots. It writes a run directory of the shape the verdict module reads
+built once against the original (arm P), once against the wz preset that stands in for it (arm W) and
+once against each other wz build a family ships in that place (an --arm, such as C), run on one host in
+boots that take turns. It writes a run directory of the shape the verdict module reads
 (`scripts/lib/kit_compare.py --run <dir>`), the shape the kit lane's compare runs have:
 
     <run>/manifest.tsv              one line per boot: round, image, the boot's directory
@@ -61,23 +62,25 @@ seconds the workload had, at most 10 percent); an invalid one is run again, up t
 functional workload (pubsub, query) that did not deliver is run again, up to three times. A workload
 that never became valid leaves its metrics out of the boot and says why in `lost`.
 
-The ORDER of the boots alternates by round (A B, B A, A B, ...) as the kit lane's compare does, so a
-drift of the host over the run falls on both images alike.
+The ORDER of the boots turns by round: with two images it alternates (A B, B A, A B, ...) as the kit
+lane's compare does, and with more each round starts one image later (A B C, B C A, C A B, ...), so a
+drift of the host over the run falls on every image alike.
 
     parity.py --family pico|c|rust --bin-dir DIR --run DIR --boots N --image KEY --reference KEY
               --rss-wrapper PATH [--sizes 8,1024] [--client-cpus CPUS] [--server-cpus CPUS] [--pings 20000]
               [--warmup-s 3] [--window-s 10] [--nodrop-trial-s 3] [--heap-shim PATH] [--rtt-clock-shim PATH]
-              [--size-binary P=PATH --size-binary W=PATH] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
+              [--arm ARM=KEY ...] [--size-binary ARM=PATH ...] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
     parity.py --selftest
               the launcher, built here with cc, read from a runner that holds BALLAST_MIB
 
-DIR holds <program>_P and <program>_W for z_put z_sub z_get z_queryable z_pub_thr z_sub_thr z_ping
-z_pong, and for the C families paced_pub and count_sub. The client side (z_ping, z_pub_thr, z_put,
-z_get, paced_pub) is pinned to the client role and the server side to the server role of the one rule of
-cpu_layout.py (plan pair): a side whose flag names CPUs is held to them once checked, a side whose flag is
-unset is derived from the host's topology, and the runner itself is pinned to the harness's core. Every
-boot's host.json carries the layout (`layout`, the record), which kit_compare.py holds to one per run; a
-boot written before the record is read as the old fixed default, LEGACY_LAYOUT.
+DIR holds <program>_P, <program>_W and <program>_<ARM> of each --arm for z_put z_sub z_get z_queryable
+z_pub_thr z_sub_thr z_ping z_pong, and for the C families paced_pub and count_sub. The client side
+(z_ping, z_pub_thr, z_put, z_get, paced_pub) is pinned to the client role and the server side to the
+server role of the one rule of cpu_layout.py (plan pair): a side whose flag names CPUs is held to them
+once checked, a side whose flag is unset is derived from the host's topology, and the runner itself is
+pinned to the harness's core. Every boot's host.json carries the layout (`layout`, the record), which
+kit_compare.py holds to one per run; a boot written before the record is read as the old fixed default,
+LEGACY_LAYOUT.
 """
 
 from __future__ import annotations
@@ -165,6 +168,30 @@ def parse_fan_in(text: str) -> tuple[int, int, int]:
     return publishers, work_us, size
 
 
+#: The arms every run has: the original and the wz preset that stands in for it.
+BASE_ARMS = ("P", "W")
+#: An arm's name, the suffix of its programs in the bin directory.
+ARM_NAME = re.compile(r"^[A-Z]$")
+
+
+def parse_arm(text: str, taken: set[str]) -> tuple[str, str]:
+    """--arm ARM=KEY: one more wz image of the run, its programs <program>_<ARM> and its boots keyed KEY. ARM is
+    one capital letter no arm of `taken` is; KEY is not empty."""
+    arm, sep, key = text.partition("=")
+    if not sep or not ARM_NAME.match(arm) or not key:
+        raise ValueError(f"--arm takes ARM=KEY, ARM one capital letter and KEY not empty, not {text!r}")
+    if arm in taken:
+        raise ValueError(f"--arm {text!r}: the run has an arm {arm} already")
+    return arm, key
+
+
+def boot_order(arms: list[str], rnd: int) -> list[str]:
+    """The arms of round `rnd` (from 1) in the order they boot: the list turned one place a round, so two arms
+    alternate and each of several holds each place once in as many rounds."""
+    turn = (rnd - 1) % len(arms)
+    return arms[turn:] + arms[:turn]
+
+
 def wanted(steps: list[str] | None, name: str) -> bool:
     return steps is None or any(name == s or name.startswith(s + "_") for s in steps)
 
@@ -194,7 +221,7 @@ def programs_of_step(family: str, name: str) -> tuple[str, ...]:
 
 
 def programs_needed(family: str, plan: list[tuple[str, bool]]) -> list[str]:
-    """The programs a run of the plan needs in the bin directory, each as <program>_P and <program>_W."""
+    """The programs a run of the plan needs in the bin directory, each as <program>_<arm> of every arm."""
     return list(dict.fromkeys(p for name, _ in plan for p in programs_of_step(family, name)))
 
 
@@ -992,6 +1019,22 @@ def cmd_selftest() -> int:
            programs_needed("rust", engines) == ["z_ping", "z_pong"])
     expect("--steps thr is the diagnostic pair, not the heap step of the same pair",
            step_plan([8], True, [], ["thr"]) == [("thr_8B", False)])
+    expect("two arms alternate by round, P first, as the kit lane's compare does",
+           [boot_order(["P", "W"], r) for r in range(1, 5)] == [["P", "W"], ["W", "P"], ["P", "W"], ["W", "P"]])
+    turns = [boot_order(["P", "W", "C"], r) for r in range(1, 5)]
+    expect("three arms each hold each place once in three rounds, and the fourth round is the first again",
+           turns[:3] == [["P", "W", "C"], ["W", "C", "P"], ["C", "P", "W"]] and turns[3] == turns[0]
+           and all(sorted(t[i] for t in turns[:3]) == ["C", "P", "W"] for i in range(3)))
+    expect("--arm C=KEY names arm C keyed KEY",
+           parse_arm("C=wz-host-c-peer", set(BASE_ARMS)) == ("C", "wz-host-c-peer"))
+    unnamed = []
+    for text in ("C", "C=", "c=x", "CD=x", "1=x", "P=x", "W=x"):
+        try:
+            parse_arm(text, set(BASE_ARMS))
+        except ValueError:
+            unnamed.append(text)
+    expect("an arm with no key, a name not one capital letter, or the name of an arm the run has is refused",
+           unnamed == ["C", "C=", "c=x", "CD=x", "1=x", "P=x", "W=x"])
     refused = []
     for text in ("4", "0:1", "4:x", "4:1:0", "1:2:3:4"):
         try:
@@ -1052,6 +1095,8 @@ def main() -> int:
     parser.add_argument("--rtt-clock-shim", default="",
                         help="rtt_clock.c built against the zenoh-c headers, which times a C family's round trips")
     parser.add_argument("--rss-wrapper", required=True, help="the launcher built from fork_rss.c")
+    parser.add_argument("--arm", action="append", default=[],
+                        help="ARM=KEY, one more wz image beside W, its programs <program>_<ARM>")
     parser.add_argument("--size-binary", action="append", default=[], help="ARM=PATH, the file of an arm's size cells")
     parser.add_argument("--steps", default="", help="the steps a boot runs, comma separated; all when empty")
     parser.add_argument("--fan-in", action="append", default=[], help="N:W[:S], a fan-in step (the C families)")
@@ -1061,13 +1106,25 @@ def main() -> int:
     except ValueError as why:
         print(f"parity: {why}", flush=True)
         return 64
+    keys = dict(zip(BASE_ARMS, (args.reference, args.image)))
+    try:
+        for text in args.arm:
+            arm, key = parse_arm(text, set(keys))
+            keys[arm] = key
+    except ValueError as why:
+        print(f"parity: {why}", flush=True)
+        return 64
+    if len(set(keys.values())) != len(keys):
+        print(f"parity: two arms share a key ({', '.join(f'{a}={k}' for a, k in keys.items())}), and a key is "
+              "the image its boots are read as", flush=True)
+        return 64
     steps = [s for s in args.steps.split(",") if s] or None
     args.plan = step_plan([int(s) for s in args.sizes.split(",")], bool(args.heap_shim), fan_ins, steps)
     if not args.plan:
         print(f"parity: --steps {args.steps} names no step of this run", flush=True)
         return 64
 
-    missing = [f"{p}_{arm}" for p in programs_needed(args.family, args.plan) for arm in "PW"
+    missing = [f"{p}_{arm}" for p in programs_needed(args.family, args.plan) for arm in keys
                if not os.access(pathlib.Path(args.bin_dir) / f"{p}_{arm}", os.X_OK)]
     if missing:
         print(f"parity: NOT-MEASURED, {args.bin_dir} lacks {', '.join(missing)}", flush=True)
@@ -1090,16 +1147,17 @@ def main() -> int:
     args.client_cpus, args.server_cpus = layout.spec("client"), layout.spec("server")
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=False)
-    keys = {"P": args.reference, "W": args.image}
     for spec in args.size_binary:
         arm, _, path = spec.partition("=")
         if arm not in keys or not path:
-            print(f"parity: --size-binary takes P=PATH or W=PATH, not {spec}", flush=True)
+            print(f"parity: --size-binary takes ARM=PATH of an arm of the run ({', '.join(keys)}), not {spec}",
+                  flush=True)
             return 64
         keep_sizes(run, keys[arm], path)
 
-    print(f"parity: family {args.family}, {args.boots} boots of {keys['P']} (P) and {keys['W']} (W), "
-          f"alternating; client side on {args.client_cpus}, server side on {args.server_cpus}; "
+    images = ", ".join(f"{key} ({arm})" for arm, key in keys.items())
+    print(f"parity: family {args.family}, {args.boots} boots of each of {images}, taking turns; "
+          f"client side on {args.client_cpus}, server side on {args.server_cpus}; "
           f"sizes {args.sizes}; {args.pings} round trips; no-drop trials of {args.nodrop_trial_s} s; "
           f"free-running throughput (diagnostic) window {args.window_s:g} s after {args.warmup_s:g} s; "
           f"heap shim {'on' if args.heap_shim else 'off'}; steps {', '.join(n for n, _ in args.plan)}", flush=True)
@@ -1107,8 +1165,7 @@ def main() -> int:
     layout.pin_harness()
     with (run / "manifest.tsv").open("w", encoding="utf-8") as manifest:
         for rnd in range(1, args.boots + 1):
-            order = ("P", "W") if rnd % 2 else ("W", "P")
-            for arm in order:
+            for arm in boot_order(list(keys), rnd):
                 key = keys[arm]
                 sub = f"{key}-r{rnd}"
                 (run / sub).mkdir()
