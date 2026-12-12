@@ -9,6 +9,10 @@
 
 use super::*;
 use crate::engine::state_places::OwnVacant;
+use wz_session_core::face_table::MadePlace;
+
+/// The dial role's place of the session's face table, made by the open before anything is written.
+type DialPlace<C, L, Abi> = MadePlace<registry::FacePlace<FaceRec<C, L, Abi>>>;
 
 /// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
 /// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
@@ -222,6 +226,10 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, source);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
@@ -274,6 +282,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let vacant = self.vacant::<T>()?;
         // SAFETY: the write leaves the whole value in the allocation reserved for it.
         Ok(unsafe { vacant.fill(|at| at.write(value)) })
+    }
+
+    /// The dial role's place of the session's face table, made now: the table makes each place at
+    /// its first face, and the open writes the dial role's there once nothing after it may refuse
+    /// (`Session::assemble`). Refused when the allocator has no room for it; what it made is the
+    /// table's, given back with it.
+    pub(in crate::engine) fn dial_place(&mut self) -> Result<DialPlace<C, L, Abi>, ArenaRefused> {
+        // SAFETY: as `Self::endpoints`.
+        let faces = unsafe { &mut (*self.state_at()).faces };
+        faces.make_place(0).ok_or_else(|| {
+            heap_refused(core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>())
+        })
     }
 
     /// A row for each of the faces and the dial role's alone made, with a Router of its own under

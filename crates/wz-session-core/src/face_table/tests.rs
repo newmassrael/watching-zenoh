@@ -425,6 +425,55 @@ fn an_allocated_place_is_made_at_its_first_take_alone() {
     assert_eq!(table.get(2).map(|place| place.row.tag), Some(6));
 }
 
+/// A place made ahead is the place its fill takes, and the fill asks the heap for nothing; a full
+/// heap refuses the making with nothing made, and a place past the places is refused. A take of a
+/// place made ahead does not make it again. Turned red by a `make_place` that answers a place without
+/// the store's, or one past the table's, a fill that asks the store again or leaves the kind
+/// unset, or a take that makes its place again.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_place_made_ahead_is_filled_with_no_memory() {
+    let dropped = Rc::new(Cell::new(0));
+    let mut table = FaceTable::<Place, _, 3>::over(Allocated::<Place, 3>::counted(3));
+    let refused = crate::test_heap::refused(|| table.make_place(0).is_none());
+    assert!(refused, "a full heap refuses the place");
+    assert!(table.store.made(0).is_none(), "the refusal made nothing");
+    assert!(
+        table.make_place(3).is_none(),
+        "a place past the places is refused"
+    );
+    let made = table
+        .make_place(0)
+        .expect("CONTROL: the heap gives the place");
+    let place = table.store.made(0);
+    assert!(place.is_some(), "the place is made before its fill");
+    let tag = crate::test_heap::refused(|| {
+        // SAFETY: the place was made by this table and no face took it; the maker writes it whole.
+        let filled = unsafe {
+            table.fill(made, FaceKind::Dial, |at, _| {
+                at.write(FacePlace {
+                    row: Row {
+                        tag: 7,
+                        dropped: Rc::clone(&dropped),
+                    },
+                    told: 0,
+                    up: FaceUp::default(),
+                    record: (),
+                });
+            })
+        };
+        filled.row.tag
+    });
+    assert_eq!(tag, 7, "the fill asks the heap for nothing");
+    assert_eq!(table.store.made(0), place, "the fill takes the place made");
+    assert_eq!(table.kind(0), Some(FaceKind::Dial));
+    assert_eq!(table.get(0).map(|place| place.row.tag), Some(7));
+    // The take of a place another made ahead takes no memory either.
+    assert!(table.make_place(1).is_some());
+    let taken = crate::test_heap::refused(|| put(&mut table, 1, FaceKind::Taken, 8, &dropped));
+    assert_eq!(taken, (true, true), "the take asks the heap for nothing");
+}
+
 /// A store of the build's bound that made no place is all zero bytes, and takes no memory until a
 /// face first takes a place; one counted under the bound holds that count, a place past it refused;
 /// a full heap refuses a place as a value, the store left with none made. Turned red by a count

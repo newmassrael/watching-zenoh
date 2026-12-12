@@ -143,7 +143,7 @@ fn a_tcp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
 /// The ports of a transport the program supplies, listened on again after the open.
 #[cfg(feature = "app-transport")]
 mod app {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use wz_session_core::app_link_table::{
@@ -164,6 +164,45 @@ mod app {
         fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
             f(&mut self.0.lock().unwrap())
         }
+    }
+
+    /// The program's table behind a lock of the test's own that counts each call under it that
+    /// moved the table's room for rows (`AppLinkTable::room`) once an earlier call had taken some:
+    /// a growth of the table after its room was first taken.
+    struct Watched {
+        table: Mutex<AppLinkTable>,
+        grew: Arc<AtomicUsize>,
+    }
+
+    impl TableLock for Watched {
+        fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+            let mut table = self.table.lock().unwrap();
+            let room = table.room();
+            let call = f(&mut table);
+            if room > 0 && table.room() != room {
+                self.grew.fetch_add(1, Ordering::Relaxed);
+            }
+            call
+        }
+    }
+
+    /// A program that takes every open and keeps the handle of the last listener it opened (`.0`),
+    /// which it accepts streams on.
+    struct Listening(Arc<Mutex<Option<LinkHandle>>>);
+
+    impl AppPort for Listening {
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            if kind == AppLinkKind::StreamListen {
+                *self.0.lock().unwrap() = Some(link);
+            }
+            ProgramOpen::Up
+        }
+
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            ProgramSend::Wrote(bytes.len())
+        }
+
+        fn close(&self, _link: LinkHandle) {}
     }
 
     /// A program that refuses to listen while another holds its ports (`.0`), as a stack refuses
@@ -221,6 +260,71 @@ mod app {
         );
         uncounted(|| drop(engine));
         again
+    }
+
+    /// The open takes the room of the program's table for every row the session holds at once,
+    /// a row for each link it may hold and one for each port it listens on
+    /// (`SessionLinks::count_rows`), so neither its listener nor a link the program accepts after
+    /// it, up to the links the session may hold, grows the table past that room. The CONTROL is
+    /// the open listening on the port, the room taken, and each stream accepted. Turned red by an
+    /// open that does not tell the links the rows it takes (`count_rows` left out of
+    /// `lend_session`): its table takes room for the links' rows alone where the tables are lent
+    /// (`AppLinkTable::provision`), which the listener's row grows past, and none where they take
+    /// their memory on use, which the accepted links grow past.
+    #[test]
+    fn the_open_takes_room_for_the_rows_of_its_links_and_ports_at_once() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let at = SocketAddr::new(SESSION_HOST, PORT);
+            let (config, policy) = listening_again_config("tcp", at);
+            let most = crate::arena::links_of(&config).expect("the links are counted");
+            let grew = Arc::new(AtomicUsize::new(0));
+            let listener = Arc::new(Mutex::new(None));
+            let transport = Arc::new(AppTransport::new(
+                Box::new(Watched {
+                    table: Mutex::new(AppLinkTable::new()),
+                    grew: Arc::clone(&grew),
+                }),
+                Box::new(Listening(Arc::clone(&listener))),
+            ));
+            let links = app_links(SessionTransport::new(
+                Arc::clone(&transport),
+                &config.limits,
+            ));
+            let engine = Session::<_, _>::open_with_key_ids(
+                links,
+                sim.clock(),
+                sim.entropy(),
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .unwrap_or_else(|refused| panic!("seed {seed:#x}: the open refused: {refused:?}"));
+            assert_eq!(
+                engine.listening().len(),
+                1,
+                "CONTROL: seed {seed:#x}: the open listens on the port"
+            );
+            assert!(
+                transport.with(|table| table.room()) > 0,
+                "CONTROL: seed {seed:#x}: the open took room for rows"
+            );
+            let listener = listener.lock().unwrap().expect("the open listened");
+            for at in 0..most {
+                let remote = format!("tcp/198.51.100.9:{}", 40_000 + at);
+                assert!(
+                    transport.accepted(listener, &remote).is_ok(),
+                    "CONTROL: seed {seed:#x}: stream {at} of {most} is accepted"
+                );
+            }
+            assert_eq!(
+                grew.load(Ordering::Relaxed),
+                0,
+                "seed {seed:#x}: the table grew after the open first took its room, by its \
+                 listener or one of {most} links accepted"
+            );
+            uncounted(|| drop(engine));
+        });
     }
 
     /// A `tcp/` port of the program's transport listened on again after the open takes nothing

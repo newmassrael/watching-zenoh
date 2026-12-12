@@ -353,7 +353,7 @@ impl<P: Storage, O: Storage> Copy for MappingSpaces<'_, P, O> {}
 /// parameter and not an arm, so the table is read by the one policy the space was built over;
 /// what is read of it is its row alone, so the policies that keep one row (the lent and the
 /// region policies') are read by one body.
-pub struct OwnSpace<'a, P: Storage>(OwnSpaceRepr<'a, P::Key, P::KeyLen>);
+pub struct OwnSpace<'a, P: Storage>(OwnSpaceRepr<'a, P::Key, P::KeyLen, P::Layout>);
 
 impl<P: Storage> Clone for OwnSpace<'_, P> {
     fn clone(&self) -> Self {
@@ -364,8 +364,8 @@ impl<P: Storage> Clone for OwnSpace<'_, P> {
 impl<P: Storage> Copy for OwnSpace<'_, P> {}
 
 /// An [`OwnSpace`] apart from its policy: the row type of its table, `Key` and `Len` the policy's
-/// key and the integer its length is kept in.
-enum OwnSpaceRepr<'a, Key, Len> {
+/// key and the integer its length is kept in, `Rows` how its table's rows lie.
+enum OwnSpaceRepr<'a, Key, Len, Rows: crate::slot_map::RowLayout> {
     /// A space a host keeps behind a handle (a link's table, a test's map).
     Handle(&'a dyn OwnMappingSpace),
     /// The session's table of its declarations; under the lent policy its keys lie in the
@@ -375,19 +375,22 @@ enum OwnSpaceRepr<'a, Key, Len> {
             'a,
             crate::session_tables::kind::Keyexpr,
             crate::session_tables::KeyexprRow<Key, Len>,
+            Rows,
         >,
     ),
 }
 
-impl<Key, Len> Clone for OwnSpaceRepr<'_, Key, Len> {
+impl<Key, Len, Rows: crate::slot_map::RowLayout> Clone for OwnSpaceRepr<'_, Key, Len, Rows> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Key, Len> Copy for OwnSpaceRepr<'_, Key, Len> {}
+impl<Key, Len, Rows: crate::slot_map::RowLayout> Copy for OwnSpaceRepr<'_, Key, Len, Rows> {}
 
-impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength> OwnSpaceRepr<'a, Key, Len> {
+impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map::RowLayout>
+    OwnSpaceRepr<'a, Key, Len, Rows>
+{
     /// The literal a table of the session's declarations holds for `id`, read where it lies;
     /// `None` for a handle, which is asked through its own methods.
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
@@ -1482,12 +1485,13 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
 
 /// Our own spaces as [`resolve_rows`] reads them, apart from their policies: `installed`, the one
 /// the pair holds, first, then `apart`, the session's tables apart from it.
-struct OwnRows<'a, IK, IL, AK, AL> {
-    installed: Option<OwnSpaceRepr<'a, IK, IL>>,
-    apart: Option<OwnSpaceRepr<'a, AK, AL>>,
+struct OwnRows<'a, IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout> {
+    installed: Option<OwnSpaceRepr<'a, IK, IL, IR>>,
+    apart: Option<OwnSpaceRepr<'a, AK, AL, AR>>,
 }
 
-impl<IK, IL, AK, AL> OwnRows<'_, IK, IL, AK, AL>
+impl<IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout>
+    OwnRows<'_, IK, IL, IR, AK, AL, AR>
 where
     IK: KeyBacking,
     IL: crate::bounded::KeyLength,
@@ -1512,12 +1516,21 @@ where
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
 #[inline(never)]
-fn resolve_rows<'k, P: Storage, IK, IL, AK, AL>(
+fn resolve_rows<
+    'k,
+    P: Storage,
+    IK,
+    IL,
+    IR: crate::slot_map::RowLayout,
+    AK,
+    AL,
+    AR: crate::slot_map::RowLayout,
+>(
     arm: Space,
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
     spaces: MappingSpaces<'k, P>,
-    own: OwnRows<'_, IK, IL, AK, AL>,
+    own: OwnRows<'_, IK, IL, IR, AK, AL, AR>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound>

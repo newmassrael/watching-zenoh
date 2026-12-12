@@ -98,8 +98,8 @@ use crate::row_callback::{
 use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
-    Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, SlotsLend,
-    SlotsMut, SlotsRef, Vacant,
+    Handle, RawHandle, RawRemoval, RawSlots, Removal, RowLayout, SlotMap, SlotRows, Slots,
+    SlotsLend, SlotsMut, SlotsRef, Vacant,
 };
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
@@ -1072,6 +1072,8 @@ struct KeyexprRules {
     local_until_entity: bool,
     /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
     retire_at_close: bool,
+    /// `redeclared-key-announce` `again`: a told declaration held once more is told again.
+    again: bool,
 }
 
 impl KeyexprRules {
@@ -1859,6 +1861,20 @@ impl CountsOwn {
             false
         }
     }
+}
+
+/// What the session reads of itself to judge its write filters ([`SessionTables::judge_filter`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterJudging {
+    /// Whether the peers' declarations judge a write at all: not where a router speaks for the
+    /// session, nor where its `write-filter-scope` is `off`.
+    pub judged: bool,
+    /// Whether a filter of the session was left unasked, so one addressed to no node holds no
+    /// write back.
+    pub unasked: bool,
+    /// Whether the session delivers to its own subscribers and to its own queryables.
+    pub own_subscribers: bool,
+    pub own_queryables: bool,
 }
 
 /// Whether a write filter lets a write through, by the reach its row keeps and by each half of a
@@ -2811,25 +2827,37 @@ pub type ReplyCallback<F> = Latched<<F as RowCallbacks>::Reply, <F as RowCallbac
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
 /// The key expression declarations lent for one operation, to read.
-pub type KeyexprsRef<'a, P> =
-    SlotsRef<'a, kind::Keyexpr, KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>>;
+pub type KeyexprsRef<'a, P> = SlotsRef<
+    'a,
+    kind::Keyexpr,
+    KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
+    <P as Storage>::Layout,
+>;
 /// The key expression declarations lent for one operation, to change.
-pub type KeyexprsMut<'a, P> =
-    SlotsMut<'a, kind::Keyexpr, KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>>;
+pub type KeyexprsMut<'a, P> = SlotsMut<
+    'a,
+    kind::Keyexpr,
+    KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
+    <P as Storage>::Layout,
+>;
 /// The one table of entities lent for one operation, to read.
-pub type SubscribersRef<'a, F, P> = SlotsRef<'a, kind::Subscriber, Subscriber<F, P>>;
+pub type SubscribersRef<'a, F, P> =
+    SlotsRef<'a, kind::Subscriber, Subscriber<F, P>, <P as Storage>::Layout>;
 /// The one table of entities lent for one operation, to change.
-pub type SubscribersMut<'a, F, P> = SlotsMut<'a, kind::Subscriber, Subscriber<F, P>>;
+pub type SubscribersMut<'a, F, P> =
+    SlotsMut<'a, kind::Subscriber, Subscriber<F, P>, <P as Storage>::Layout>;
 /// The write filters lent for one operation, to read.
 pub type WriteFiltersRef<'a, P> =
-    SlotsRef<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>>;
+    SlotsRef<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>, <P as Storage>::Layout>;
 /// The write filters lent for one operation, to change.
 pub type WriteFiltersMut<'a, P> =
-    SlotsMut<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>>;
+    SlotsMut<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>, <P as Storage>::Layout>;
 /// The pending gets lent for one operation, to read.
-pub type PendingGetsRef<'a, F, P> = SlotsRef<'a, kind::PendingGet, PendingGet<F, P>>;
+pub type PendingGetsRef<'a, F, P> =
+    SlotsRef<'a, kind::PendingGet, PendingGet<F, P>, <P as Storage>::Layout>;
 /// The pending gets lent for one operation, to change.
-pub type PendingGetsMut<'a, F, P> = SlotsMut<'a, kind::PendingGet, PendingGet<F, P>>;
+pub type PendingGetsMut<'a, F, P> =
+    SlotsMut<'a, kind::PendingGet, PendingGet<F, P>, <P as Storage>::Layout>;
 
 /// The queryables of a session's history caches ([`SessionTables::history_queryables`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3579,15 +3607,22 @@ impl<C> ListenerAsk<C> {
     /// any subscriber's does. An ask of another kind is handed back as it was.
     #[cfg(feature = "declaration-aggregation")]
     pub fn untold(mut self) -> Self {
+        self.make_untold();
+        self
+    }
+
+    /// Make the ask told to no peer where it is a subscriber's, where it lies
+    /// ([`Self::untold`]).
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn make_untold(&mut self) {
         if self.facts.kind == ListenerKind::Samples {
             self.facts.untold = true;
         }
-        self
     }
 
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
     /// callback is handed with it where the tables write the row
-    /// ([`SessionTables::declare_listener_on`]), and what a refusal hands back with it, so a value
+    /// ([`SessionTables::declare_listener_on`]), and what a refusal leaves in its place, so a value
     /// the row is made of is carried as one with the callback and never made into a row of its own.
     pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
         let Self { facts, callback } = self;
@@ -3932,6 +3967,29 @@ pub struct GetBegun {
     pub request: RequestId,
 }
 
+/// Which ids a key expression declaration of the session's own may take
+/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
+/// own, one type for every caller of the engine so the key step is one body whichever asks it.
+pub trait KeyIdRule {
+    /// Whether a declaration may take `id`.
+    fn admits(&self, id: ExprId) -> bool;
+}
+
+impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
+    fn admits(&self, id: ExprId) -> bool {
+        self(id)
+    }
+}
+
+/// A rule lent to the steps that ask it more than once ([`KeyIdRule`]), one type for each.
+pub(crate) struct LentRule<'r, R>(pub(crate) &'r R);
+
+impl<R: KeyIdRule> KeyIdRule for LentRule<'_, R> {
+    fn admits(&self, id: ExprId) -> bool {
+        self.0.admits(id)
+    }
+}
+
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What each face's peer was told of the declarations, and the retractions owed
@@ -3946,6 +4004,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule_keyexprs`]).
     keyexpr_rules: KeyexprRules,
+    /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
+    declare_rules: own_key::DeclareRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]).
     subscriber_epoch: u64,
@@ -4215,8 +4275,8 @@ type FoundKeyexpr<'a, Key, Len> = Option<(KeyexprHandle, &'a KeyexprRow<Key, Len
 /// which every lookup that knows only the id reads. Generic over the row's key and not the
 /// storage, so storages that keep the same key share the one body.
 #[inline(never)]
-pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength>(
-    keyexprs: SlotsRef<'_, kind::Keyexpr, KeyexprRow<Key, Len>>,
+pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength, Rows: RowLayout>(
+    keyexprs: SlotsRef<'_, kind::Keyexpr, KeyexprRow<Key, Len>, Rows>,
     id: ExprId,
 ) -> FoundKeyexpr<'_, Key, Len> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
@@ -4281,7 +4341,7 @@ struct SlotUndeclared {
 // reaches by its row's read and its row's taking alone.
 #[inline(never)]
 fn undeclare_slot<P: Storage>(
-    mut slots: RawSlots<'_>,
+    mut slots: RawSlots<'_, P::Layout>,
     mut keyexprs: KeyexprsMut<'_, P>,
     handle: RawHandle,
     idle: bool,
@@ -4331,7 +4391,7 @@ type UndeclaredRead<X, U, Key> = (X, Option<RetractedUndeclared<U, Key>>);
 /// before it is retired, `before` reads in the same look, handed back with the answer whether
 /// or not the row went: `None` alone for no live row.
 fn undeclare_retracted<'a, K: 'a, R, P, U, X>(
-    mut table: SlotsMut<'a, K, R>,
+    mut table: SlotsMut<'a, K, R, P::Layout>,
     keyexprs: KeyexprsMut<'_, P>,
     handle: Handle<K>,
     rules: KeyexprRules,
@@ -4878,6 +4938,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
+            declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
             memo,
@@ -5283,7 +5344,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         key: &str,
         apart: bool,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
         self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
     }
@@ -5299,7 +5360,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         links: RowLinks,
         apart: bool,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
         // the declaration found by it; a key is made only once the table has room for its row, so
@@ -5377,6 +5438,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the peers were told it, for its retraction to go on the wire. The last hold's going takes
     /// the row whatever the session's `declared-key-retire` says: what a declaration no link took,
     /// or one the session refused, is let go of by.
+    // Out of line: a release on a session a step ended and a key a client's one link refused
+    // each inlined it, the table's lookup of its row with it.
+    #[inline(never)]
     pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
         let rules = KeyexprRules {
             retire_at_close: false,
@@ -5414,16 +5478,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         announce: crate::policy::DeclaredKeyAnnounce,
         retire: crate::policy::DeclaredKeyRetire,
+        redeclared: crate::policy::RedeclaredKeyAnnounce,
     ) {
         self.keyexpr_rules = KeyexprRules {
             local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
             retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
+            again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
         };
+    }
+
+    /// State what the session's policies rule of its own declarations, before anything is
+    /// declared ([`SessionTables::declare`]).
+    pub fn rule_declarations(&mut self, rules: own_key::DeclareRules) {
+        self.declare_rules = rules;
     }
 
     /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
     /// on it does: its row, for the caller to tell the peers before the entity; `None` for one
     /// told already, and for none.
+    // Out of line: the declaration moves two keys to the wire, and inlined each move laid out the
+    // table's lookup of its row again.
+    #[inline(never)]
     pub fn tell_keyexpr(&mut self, declared: KeyexprRef) -> Option<KeyexprHandle> {
         let (handle, stage) = self
             .keyexpr_row_at(declared)
@@ -5579,11 +5654,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next key expression id: from 1, past any still declared and any `usable` refuses;
     /// `None` when every id is one or the other.
-    fn mint_expr(&mut self, usable: impl Fn(ExprId) -> bool) -> Option<ExprId> {
+    fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
-            if usable(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
+            if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
         }
@@ -5809,19 +5884,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     schema,
                 };
                 return self
-                    .put_filter(
-                        filter,
-                        ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
-                        // A filter's own declaration is the one its key is named by, its hold the
-                        // caller's where the caller hands that one.
-                        form.prefix.map(|prefix| OwnDeclaration {
-                            handle: prefix,
-                            handed: form.handed() == Some(prefix),
-                        }),
-                        FilterOwner::Entity,
-                        links,
-                    )
-                    .map(Declared::entity)
+                    .put_entity_filter(filter, ask, form, links)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
@@ -5834,27 +5897,62 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
-    /// holds, once the row is admitted and numbered, in the one write of the row: a callback that
-    /// is a large value of its engine's is never carried through the declaration, and a refusal
-    /// hands back the ask whole, as it was handed, nothing made, so a caller keeps what it lets go
-    /// of after a refusal as the one value it asked with.
+    /// The write filter `filter` put as an entity's ([`EntityAsk::WriteFilter`]), its Interest
+    /// named as `ask` says, numbered by an id it spends where it asks none, its key named by the
+    /// declaration `form` names, whose hold is the caller's where the caller hands that one.
+    fn put_entity_filter(
+        &mut self,
+        filter: FilterAsk<'_>,
+        ask: Option<InterestName<'_>>,
+        form: KeyForm,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, RegisterError> {
+        self.put_filter(
+            filter,
+            ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
+            form.prefix.map(|prefix| OwnDeclaration {
+                handle: prefix,
+                handed: form.handed() == Some(prefix),
+            }),
+            FilterOwner::Entity,
+            links,
+        )
+        .map(Declared::entity)
+    }
+
+    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what the ask
+    /// in `ask`, the caller's place, holds, once the row is admitted and numbered, in the one write
+    /// of the row: a callback that is a large value of its engine's is never carried through the
+    /// declaration. The ask leaves its place only once the table admits the row; refused, it is
+    /// there as it was handed, nothing made, so a caller lets go of what it asked with where it
+    /// keeps it. An empty place is refused as a full table, nothing admitted. Why, and the holds
+    /// the refusal kept ([`Refused::kept`]).
     pub fn declare_listener_on<C>(
         &mut self,
         key: &str,
         form: KeyForm,
-        ask: ListenerAsk<C>,
+        ask: &mut Option<ListenerAsk<C>>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         links: RowLinks,
-    ) -> Result<DeclaredEntity, Refused<ListenerAsk<C>>> {
-        let ListenerAsk { facts, callback } = ask;
-        let asked = |callback| ListenerAsk { facts, callback };
-        match self.admit_listener(key, form, RowFacts { links, ..facts }) {
-            Ok(place) => place
-                .put_made(callback, make)
-                .map_err(|refused| refused.taking(asked)),
-            Err(why) => Err(Refused::new(why, asked(callback))),
-        }
+    ) -> Result<DeclaredEntity, (RegisterError, HeldKeyexprs)> {
+        let Some(facts) = ask.as_ref().map(|ask| ask.facts) else {
+            return Err((RegisterError::TableFull, (None, None)));
+        };
+        let place = self
+            .admit_listener(key, form, RowFacts { links, ..facts })
+            .map_err(|why| (why, (None, None)))?;
+        // An admitted place dropped unput is free again, nothing numbered or held.
+        let Some(ListenerAsk { callback, .. }) = ask.take() else {
+            return Err((RegisterError::TableFull, (None, None)));
+        };
+        place.put_made(callback, make).map_err(|refused| {
+            // The place is empty, its ask taken above: nothing in it is let go of.
+            core::mem::forget(ask.replace(ListenerAsk {
+                facts,
+                callback: refused.callback,
+            }));
+            (refused.why, refused.kept)
+        })
     }
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every
@@ -6870,6 +6968,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             by_row: (row.count_local() && own) || (row.counts_peers() && peers),
             own,
             peers,
+        }
+    }
+
+    /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
+    /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
+    /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
+    /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
+    /// does one addressed to no node while a filter of the session was left unasked.
+    pub fn judge_filter(
+        &self,
+        row: &WriteFilterRow<P::Key>,
+        judging: FilterJudging,
+        peers: &impl PeerDeclarations,
+    ) -> crate::filter_verdicts::RowVerdict {
+        let own_delivered = match row.plane() {
+            Plane::Subscribers => judging.own_subscribers,
+            Plane::Queryables { .. } => judging.own_queryables,
+        };
+        let answer =
+            (judging.judged && row.holds_writes() && (row.node().is_some() || !judging.unasked))
+                .then(|| self.write_filter_row_answer(row, peers, own_delivered));
+        crate::filter_verdicts::RowVerdict {
+            holds_back: answer.is_some_and(|answer| !answer.by_row),
+            wanted_here: judging.own_subscribers
+                && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
+            shut_own: answer.is_some_and(|answer| !answer.own),
+            shut_peers: answer.is_some_and(|answer| !answer.peers),
         }
     }
 
@@ -8553,8 +8678,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRowsView
-    for SlotsRef<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsRef<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
         self.iter().any(|(_, row)| {
@@ -8578,8 +8709,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRowsView
-    for SlotsMut<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsMut<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool {
         self.read().any_row(f)
@@ -8595,8 +8732,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRows
-    for SlotsMut<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsMut<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     type Sink = S;
     type RowId = SubscriberHandle;
@@ -9526,6 +9669,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     }
 }
 
+pub mod own_key;
 pub mod told;
 
 #[cfg(test)]

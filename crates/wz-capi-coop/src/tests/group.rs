@@ -2344,7 +2344,7 @@ mod asked {
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
     /// place before the query. Turned red by
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`RecordActions::keeps_finals` of a group, `Session::write_owed`), or by a step
+    /// (`keep_final`, `Session::write_owed`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(
         feature = "threads",
@@ -2926,6 +2926,59 @@ mod alive {
         );
         member.undeclare_entity(subscriber);
         assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
+        SessionDrive::close(&*member);
+    }
+
+    /// A group joined again after its link was lost is asked again for the tokens the session's
+    /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
+    /// that steps the join again; the open's join asked once, at the subscriber's declaration, and
+    /// the read that finds the link lost asks nothing. CONTROL: the Interest at the declaration and
+    /// the join again. Turned red by a join again that owes the group no ask (the
+    /// `liveliness_ask_owed` that `GroupFaces::join_group` writes, false for a join again).
+    #[test]
+    fn a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens() {
+        const KEY: &str = "demo/alive/again/**";
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.redial_ms = Some(0);
+        let member = open_member(&network, 1, config).expect("the member joins");
+        let asked = || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, datagram)| {
+                    *from == 1 && datagram.windows(KEY.len()).any(|at| at == KEY.as_bytes())
+                })
+                .count()
+        };
+        let (_subscriber, _heard) = subscribe(&member, KEY, false);
+        assert_eq!(
+            asked(),
+            1,
+            "CONTROL: the subscriber's Interest at its declaration"
+        );
+        network.cut(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(asked(), 1, "the read that finds the link lost asks nothing");
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(
+            network.joins_of(1),
+            2,
+            "CONTROL: the row's next turn joins again"
+        );
+        // The ask leaves by the turn that steps the join again, or by a step after it that
+        // writes what the turn staged.
+        for _ in 0..3 {
+            if asked() == 2 {
+                break;
+            }
+            SessionDrive::read(&*member, false).expect("the session reads");
+        }
+        assert_eq!(asked(), 2, "the join again is asked once more");
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(asked(), 2, "and once only");
         SessionDrive::close(&*member);
     }
 }
@@ -3893,7 +3946,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`Session::group_sent`).
+    /// (`GroupTx::left`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -3927,6 +3980,37 @@ mod cut {
             first.engine.group_congestion_drops(Priority::DEFAULT),
             0,
             "CONTROL: the put's frame is held, not dropped"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
+    /// Under the policy on, a declaration the group is told, whose frame the group's socket refused,
+    /// marks the group's row due at once, as a put's does, so the reader offers the frame again on
+    /// the group's tick and not at the next beacon a minute away, whichever form the operation
+    /// tells the group in: a plan's leg to the row or a try of the row's send place. CONTROL: the
+    /// declaration's frame is not on the wire while the socket is full. Turned red by a tell that
+    /// leaves its group's row due as it was (`GroupTx::left`).
+    #[test]
+    fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        });
+        let row_due = || first.engine.group_row_due_us().expect("the group's row");
+        let at_the_beacon = row_due();
+        first.full.store(true, Ordering::SeqCst);
+        let wrote = first.wire.lock().unwrap().len();
+        let _heard = subscribe(&first.engine, "demo/group/told");
+        assert_eq!(
+            first.wire.lock().unwrap().len(),
+            wrote,
+            "CONTROL: nothing leaves on the wire while the socket is full"
         );
         let marked = row_due();
         assert!(
@@ -5455,6 +5539,35 @@ mod in_place {
         SessionDrive::close(&*member);
     }
 
+    /// A group joined at the open has its join's session built, its send part placed in the row's
+    /// send place and its first JOIN sent by the open's one turn of the group's row, as any turn
+    /// builds a join the stack answered: the open joins every group first and builds none apart
+    /// from that turn. CONTROL: the stack was asked to join once. Turned red by a first turn that
+    /// leaves an answered join unbuilt (`Session::group_look` not seating it), whose first JOIN
+    /// then waits for a read, or by an open that turns a row more than once.
+    #[test]
+    fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let network = Arc::new(Network::default());
+        let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        assert_eq!(
+            network.joins_of(1),
+            1,
+            "CONTROL: the stack was asked to join once"
+        );
+        assert_eq!(
+            member.takes.group_row_turns.load(SeqCst),
+            1,
+            "the open turned the group's row once"
+        );
+        assert_eq!(
+            network.beacons_of(1),
+            1,
+            "and that turn built the join's session, which sent its first JOIN"
+        );
+        SessionDrive::close(&*member);
+    }
+
     /// A member whose group link is lost has its group moved on by the turns of the group's row:
     /// the turn that steps the lost session reads its end, and the row's next turn joins the group
     /// again, builds the new join's session in the row and steps it, whose first step sends its
@@ -6772,7 +6885,7 @@ mod member_interest {
 
     /// An answer the group's socket refuses part of, under the policy that keeps a datagram the
     /// socket refused (`multicast-send-hold`, on): what a member is answered is owed, never
-    /// queued, and written again whole by a later walk, its `DeclareFinal` last; a Final a query
+    /// queued, and gone on with by a later walk from where it stopped, its `DeclareFinal` last; a Final a query
     /// owes stays in its query's row. Member 1's stack refuses datagrams as its [`Gate`] says.
     #[cfg(feature = "multicast-send-hold")]
     mod owed {
@@ -6899,13 +7012,14 @@ mod member_interest {
 
         /// A member's Interest whose second declaration the socket refuses is owed, with no Final
         /// sent; once the socket takes datagrams again, the refused declaration leaves from where
-        /// the group kept it, and the next walk writes the whole answer again with its one Final
-        /// last. Nothing of it is counted as dropped. CONTROL: the first declaration left before
-        /// the socket filled. Turned red by an answer that sends its Final past the refusal (the
-        /// stop in `MemberAnswer::reply`), by an owed answer no walk writes again
-        /// (`GroupNotes::answer_owed`), or by a refusal counted as a drop.
+        /// the group kept it, and the next walk goes on with the answer from where it stopped, as
+        /// a link's does: no declaration told twice, its one Final last. Nothing of it is counted
+        /// as dropped. CONTROL: the first declaration left before the socket filled. Turned red by
+        /// an answer that sends its Final past the refusal (`MemberAnswer::stopped`), by an owed
+        /// answer no walk goes on with (`GroupNotes::answer_owed`), by one written again from its
+        /// first row, or by a refusal counted as a drop.
         #[test]
-        fn an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final() {
+        fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
             const INTEREST: u64 = 11;
             let network = Arc::new(Network::default());
             let gate = Arc::new(Gate {
@@ -6937,14 +7051,8 @@ mod member_interest {
             read_on(&session);
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
-                [
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Final
-                ],
-                "the refused declaration as the socket took it, then the whole answer, one Final"
+                [Said::Subscriber, Said::Subscriber, Said::Final],
+                "the refused declaration as the socket took it, then the rest, one Final"
             );
             assert_eq!(
                 session.group_drops(),
@@ -6954,12 +7062,13 @@ mod member_interest {
             SessionDrive::close(&*session);
         }
 
-        /// A second member's Interest that comes while the first's answer is owed writes the owed
-        /// answer first; still refused, the second is answered with nothing, no declaration and no
-        /// Final, and counted as one dropped reply, so a group row owes one answer at most. The
-        /// first is answered whole once the socket takes datagrams again. Turned red by a second
-        /// answer written past the owed one, by one kept beside it, or by a drop left uncounted
-        /// (`GroupNotes::answer_member`).
+        /// A second member's Interest that comes while the first's answer is owed goes on with the
+        /// owed answer first; still refused, the second is answered with nothing, no declaration
+        /// and no Final, and counted as one dropped reply, so a group row owes one answer at most.
+        /// The first goes on from where it stopped once the socket takes datagrams again, each
+        /// declaration told once. Turned red by a second answer written past the owed one, by one
+        /// kept beside it, by a drop left uncounted (`GroupNotes::answer_member`), or by an owed
+        /// answer written again from its first row.
         #[test]
         fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
             const FIRST: u64 = 12;
@@ -7001,14 +7110,8 @@ mod member_interest {
             read_on(&session);
             assert_eq!(
                 declarations(&said(&network, since, Some(FIRST))),
-                [
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Final
-                ],
-                "the first answered whole once the socket took datagrams"
+                [Said::Subscriber, Said::Subscriber, Said::Final],
+                "the first went on from where it stopped once the socket took datagrams"
             );
             assert_eq!(
                 declarations(&said(&network, since, Some(SECOND))),
@@ -7039,7 +7142,7 @@ mod member_interest {
         /// Final with no room does, nothing of it sent or counted as dropped, and leaves by the
         /// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
         /// socket refuses. Turned red by a group's Final the records answer at once
-        /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
+        /// (`keep_final`), by one no walk sends again
         /// (`Session::write_owed`), or by one sent twice.
         #[cfg(feature = "queryable")]
         #[test]

@@ -1478,7 +1478,7 @@ config WZ_POLICY_KEY_WIRE_FORM_ALLOWS_ON_USE
 
 choice WZ_POLICY_HELD_PUBLISH_DROP
 	prompt "held-publish-drop"
-	default WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES
+	default WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE
 	help
 	  What a droppable publish is dropped on when it finds the session held by a send
 	  that waits on one of its faces, in an engine that holds every face under one

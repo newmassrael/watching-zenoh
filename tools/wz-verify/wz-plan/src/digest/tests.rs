@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/6"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/7"
 
 [[lane]]
 id = "C"
@@ -1213,7 +1213,6 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         cadence: "push".to_string(),
         cadence_reason: String::new(),
         resources: None,
-        shards: None,
     };
     let decls: IndexMap<String, LaneDecl> =
         [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
@@ -1653,6 +1652,245 @@ fn digest_a_member_part_reads_its_crates_closure() {
             "a part that is no <crate> of a member has no digest: {bad}"
         );
     }
+}
+
+/// Red if a unit of a lane parted by a product (`runci_plan::PRODUCT_PARTED`) reads a model its
+/// judge does not say it reads, stops reading one it does, or holds still when its own line of the
+/// product moves; if the lane is not listed from its product, or a product is laid twice for one
+/// key; or if a machine with no bx refuses the plan. The fixture's lane W becomes FM, whose models
+/// are two modules, B extending A: `lane_digest.py`'s selftest of the same.
+#[test]
+fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    assert_eq!(
+        runci_plan::product_of("FM"),
+        Some(formal_units::PRODUCT_ACTION)
+    );
+    assert!(runci_plan::INPUT_PARTED.contains(&"FM"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "run_layer W layer_w_workspace",
+            "run_layer FM layer_w_workspace",
+        )
+        .replace(
+            "layer_w_workspace() {\n",
+            "layer_w_workspace() {\n    local part=\"${WZ_FM_PART:-}\"\n",
+        );
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace(
+                "id = \"W\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\n",
+                "id = \"FM\"\nfn = \"layer_w_workspace\"\nclass = \"E\"\ndecl = [\"docs/formal/**\"]\n",
+            ),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer FM")),
+        ("docs/formal/models.json", "{}\n".to_string()),
+        ("docs/formal/A.tla", "a\n".to_string()),
+        ("docs/formal/A.cfg", "a\n".to_string()),
+        ("docs/formal/B.tla", "b\n".to_string()),
+        ("docs/formal/B.cfg", "b\n".to_string()),
+        ("docs/formal/README.md", "r\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    assert!(lookup(&files, lane_decl::DECL_PATH).contains("decl = [\"docs/formal/**\"]"));
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let b_only = fx.commit(&[("docs/formal/B.tla", Some("b2\n"))], &[]);
+    let a_too = fx.commit(&[("docs/formal/A.tla", Some("a2\n"))], &[]);
+    let readme = fx.commit(&[("docs/formal/README.md", Some("r2\n"))], &[]);
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 7; }\n"))],
+        &[],
+    );
+    let laid: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(vec![]));
+    let lay = {
+        let laid = laid.clone();
+        move |root: &Path, commit: &str, into: &Path| -> Result<PathBuf, formal_units::Refused> {
+            laid.borrow_mut().push(commit.to_string());
+            let manifest = "docs/formal/models.json";
+            let units: Vec<serde_json::Value> = [
+                ("A/A.cfg", vec!["A.cfg", "A.tla"]),
+                ("B/B.cfg", vec!["A.tla", "B.cfg", "B.tla"]),
+            ]
+            .into_iter()
+            .map(|(unit, inputs)| {
+                let inputs: Vec<serde_json::Value> = inputs
+                    .into_iter()
+                    .map(|p| {
+                        let path = format!("docs/formal/{p}");
+                        let blob =
+                            git(root, &["show", &format!("{commit}:{path}")]).expect("a blob");
+                        serde_json::json!({"path": path, "sha256": sha(&blob)})
+                    })
+                    .collect();
+                serde_json::json!({
+                    "part": formal_units::part_name(manifest, unit).expect("a part"),
+                    "manifest": manifest, "unit": unit, "kind": "run", "weight": 1, "key": "k",
+                    "inputs": inputs,
+                })
+            })
+            .collect();
+            let doc = serde_json::json!({"schema": formal_units::PRODUCT_SCHEMA, "units": units});
+            let dir = into.join(formal_units::PRODUCT_DIR);
+            std::fs::create_dir_all(&dir).expect("the product's directory");
+            std::fs::write(dir.join(formal_units::PRODUCT_FILE), doc.to_string())
+                .expect("the product");
+            Ok(dir.join(formal_units::PRODUCT_FILE))
+        }
+    };
+    let store = wz_corpus::scratch::TempDir::new("wz-formal-units-store-").expect("a store");
+    let mut dg = Digester::new(fx.root());
+    dg.product_lay = Rc::new(lay);
+    dg.product_store = Some(store.path.clone());
+    let parts = [
+        None,
+        Some("api-trace"),
+        Some("root.A.A.cfg"),
+        Some("root.B.B.cfg"),
+    ];
+    let mut moved = |a: &str, b: &str| -> Vec<Option<&str>> {
+        parts
+            .iter()
+            .filter(|part| {
+                let id = part.map_or("FM".to_string(), |p| format!("FM:{p}"));
+                dg.digest(a, &id, Some(reader), None).expect("a digest")
+                    != dg.digest(b, &id, Some(reader), None).expect("a digest")
+            })
+            .copied()
+            .collect()
+    };
+    assert_eq!(
+        moved(&start, &b_only),
+        vec![None, Some("api-trace"), Some("root.B.B.cfg")],
+        "a model one unit reads moves the lane, the trace checker and that unit alone"
+    );
+    assert_eq!(
+        moved(&b_only, &a_too),
+        parts.to_vec(),
+        "a model both read moves both"
+    );
+    assert_eq!(
+        moved(&a_too, &readme),
+        vec![None, Some("api-trace")],
+        "a file of the models no unit reads moves no unit"
+    );
+    assert_eq!(
+        moved(&readme, &app),
+        parts.to_vec(),
+        "a file the lane reads elsewhere moves every unit"
+    );
+    let mut tables = empty_tables();
+    tables.parted = Some(Parted::from([(
+        "FM".to_string(),
+        ("WZ_FM_PART".to_string(), vec!["false".to_string()]),
+    )]));
+    let fm = |units: Vec<J>| -> Vec<String> {
+        ids(&units)
+            .into_iter()
+            .filter(|id| id.split(':').next() == Some("FM"))
+            .collect()
+    };
+    let listed = fm(dg.lanes(&app, &tables, None, true).expect("the lanes"));
+    assert_eq!(
+        listed,
+        vec!["FM:api-trace", "FM:root.A.A.cfg", "FM:root.B.B.cfg"],
+        "the lane is listed from its product, not by its lister"
+    );
+    let distinct: BTreeSet<String> = laid.borrow().iter().cloned().collect();
+    assert_eq!(
+        (laid.borrow().len(), distinct.len()),
+        (4, 4),
+        "a product is laid once for each of its keys: {:?}",
+        laid.borrow()
+    );
+    for bad in ["FM:root.Gone.gone.cfg", "FM:core.f"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no unit of the product has no digest: {bad}"
+        );
+    }
+    let no_bx = |_: &Path, _: &str, _: &Path| -> Result<PathBuf, formal_units::Refused> {
+        Err(formal_units::Refused {
+            message: "no bx".into(),
+            unavailable: true,
+        })
+    };
+    let mut kept = Digester::new(fx.root());
+    kept.product_lay = Rc::new(no_bx);
+    kept.product_store = Some(store.path.clone());
+    assert_eq!(
+        fm(kept.lanes(&app, &tables, None, true).expect("the lanes")),
+        listed,
+        "a machine with no bx lists the units of a kept product as bx's does"
+    );
+    for part in ["FM:root.A.A.cfg", "FM:root.B.B.cfg"] {
+        assert_eq!(
+            kept.digest(&app, part, Some(reader), None)
+                .expect("a digest"),
+            dg.digest(&app, part, Some(reader), None).expect("a digest"),
+            "one input, one key, with bx or without: {part}"
+        );
+    }
+    let later = fx.commit(&[("docs/formal/C.tla", Some("c\n"))], &[]);
+    let mut none = Digester::new(fx.root());
+    none.product_lay = Rc::new(no_bx);
+    none.product_store = Some(store.path.clone());
+    assert_eq!(
+        fm(none.lanes(&later, &tables, None, true).expect("the lanes")),
+        Vec::<String>::new(),
+        "a lane whose product cannot be had here has no unit, not one of another key"
+    );
+    let mut failing = Digester::new(fx.root());
+    failing.product_store = None;
+    failing.product_lay = Rc::new(
+        |_: &Path, _: &str, _: &Path| -> Result<PathBuf, formal_units::Refused> {
+            Err(formal_units::Refused {
+                message: "the judge failed".into(),
+                unavailable: false,
+            })
+        },
+    );
+    assert!(
+        matches!(
+            failing.lanes(&later, &tables, None, true),
+            Err(Error::Digest(_))
+        ),
+        "a product that cannot be made refuses the tree a verdict is asked of"
+    );
+    assert_eq!(
+        fm(failing
+            .lanes(&later, &tables, None, false)
+            .expect("the lanes")),
+        Vec::<String>::new(),
+        "and has no unit at a tree only compared"
+    );
 }
 
 /// The planner and the hosted workflows: what every lane runs through, and what none reads but a

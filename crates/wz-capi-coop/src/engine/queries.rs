@@ -37,8 +37,8 @@ use super::pinned::{QueryFrom, Walk};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation, and the calls that answer through the face's kind (a link's
-/// actions, a group's replies). The walk is the engine's, compiled once for every kind of face;
-/// only these calls are compiled for each.
+/// actions; a group's records answer nothing under the session's lock). The walk is the engine's,
+/// compiled once for every kind of face; only these calls are compiled for each.
 pub(super) trait QueryFace {
     /// The face the query came from.
     fn face(&self) -> HeldFace;
@@ -84,11 +84,15 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
     }
 
     fn hold_answers(&self) -> bool {
-        wz_session_core::response_sink::ResponseSink::hold_replies(self.answer.sink())
+        self.answer
+            .sink()
+            .is_some_and(wz_session_core::response_sink::ResponseSink::hold_replies)
     }
 
     fn release_answers(&self, raised: bool) {
-        wz_session_core::response_sink::ResponseSink::release_replies(self.answer.sink(), raised);
+        if let Some(sink) = self.answer.sink() {
+            wz_session_core::response_sink::ResponseSink::release_replies(sink, raised);
+        }
     }
 
     #[cfg(feature = "queryable")]

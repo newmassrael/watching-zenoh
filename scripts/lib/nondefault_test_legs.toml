@@ -1406,6 +1406,19 @@
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd threads" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd tx-held-wait" = ""
 
+# The stalled links' tests in zenoh-pico's locks (`wz_send_lock`: `threads` and `listen`
+# without the default `face-send-places`), where one transmit lock holds every face: what a
+# publish's caller is answered beside a blocking one must hold there as in each face's place.
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 std" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 threads" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 tx-held-wait" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
@@ -1938,6 +1951,14 @@
 # to every address listed at the host's addresses but loopback, and a closed session's none.
 "wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
 "wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
+
+# A session's own delivery on a build of one thread and no key-matching listener (`-default`,
+# `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
+# tests compiled in that form, whose imports no default feature then keeps in use.
+"wz-capi-coop:tests::local:::89862d80" = "wz-capi-coop|hook|tests::local::|"
+"wz-capi-coop:tests::local:::89862d80 -default" = ""
+"wz-capi-coop:tests::local:::89862d80 local-subscriber" = ""
+"wz-capi-coop:tests::local:::89862d80 std" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb" = "wz-capi-coop|hook|tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer|"
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb local-subscriber" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb transport-shm" = ""
@@ -2082,6 +2103,14 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# A publish addressed to a set of nodes on a build whose session hands its own subscribers
+# nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
+"wz-capi-coop:tests::put_targets:::4276d381" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::4276d381 listen" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 publish-targets" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 query" = ""
+"wz-capi-coop:tests::put_targets:::4276d381 queryable" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
 # clients that dialled it, the session's own subscribers among them.
@@ -2552,6 +2581,17 @@
 # the model checker by Layer C1mc.
 "wz-capi-pico:*:922450bd" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:922450bd e2e-supervision" = ""
+
+# The release client library's form, the size verdict's image without `std`
+# (`pico-client-coop-nostd`): the crate's whole suite in exactly the features that library is
+# built with. The one leg in this form ran a single test, and every other run of the crate adds
+# features, so what compiles only without the features they add ran nowhere else.
+"wz-capi-pico:*:9a73be3d" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:9a73be3d -default" = ""
+"wz-capi-pico:*:9a73be3d link-tcp" = ""
+"wz-capi-pico:*:9a73be3d link-udp" = ""
+"wz-capi-pico:*:9a73be3d os-host" = ""
+"wz-capi-pico:*:9a73be3d single-thread" = ""
 
 # The node's resource snapshot taken and read from C (`zext_snapshot_*`): the target that
 # handshakes two sessions, takes a snapshot of the one that listened and reads it back as
@@ -4303,6 +4343,11 @@
 "wz-host-net:*:a358969b" = "wz-host-net|hook||"
 "wz-host-net:*:a358969b locator-iface" = ""
 
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its address readers without
+# `locator-iface` ran in no lane.
+"wz-host-net:*:ffffffff" = "wz-host-net|lane||"
+
 # The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
 # `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
 # way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
@@ -4385,6 +4430,11 @@
 "wz-node-time:*:e47ef2e0 pubsub-ts-stack" = ""
 "wz-node-time:*:e47ef2e0 time-base" = ""
 "wz-node-time:*:e47ef2e0 time-hlc" = ""
+
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its clock without `time-hlc` ran
+# in no lane.
+"wz-node-time:*:ffffffff" = "wz-node-time|lane||"
 
 # What those doors do, once, in the node's time both C ABIs and both engines share
 # (`wz-node-time`'s `observation`): the unit tests of the clock callback and of the refusals.
@@ -4470,6 +4520,11 @@
 "wz-rest:*:8749a640" = "wz-rest|hook||"
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
+
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its bridge without
+# `rest-sse-subscribe` ran in no lane.
+"wz-rest:*:ffffffff" = "wz-rest|lane||"
 
 # The router as the feature names it and nothing an engine adds (`router` alone): no Put or Del
 # read for a hosted subscriber, no fragmentation, no batching. The wide leg below turns on what
@@ -5057,6 +5112,11 @@
 "wz-runtime-core:*:c47c106c" = "wz-runtime-core|hook||"
 "wz-runtime-core:*:c47c106c alloc" = ""
 
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its errors without `alloc` ran in
+# no lane.
+"wz-runtime-core:*:ffffffff" = "wz-runtime-core|lane||"
+
 # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
 # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
 "wz-runtime-posix:*:3861fcfd" = "wz-runtime-posix|hook||"
@@ -5526,6 +5586,11 @@
 # configuration's mapping onto the document, the key loader) stay beside that runtime.
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273" = "wz-runtime-tokio|hook|zenoh_config_runtime_tests::|"
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 zenoh-config" = ""
+
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its owed work without `group`,
+# `interest-answer`, `key-wire-forms` and `liveliness` ran in no lane.
+"wz-session-control:*:ffffffff" = "wz-session-control|lane||"
 
 # A group member's session with no unicast session: its link halves keep no batch their link
 # refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
@@ -7630,6 +7695,11 @@
 "wz-storage-volumes:*:844559f9 storage-backend-filesystem" = ""
 "wz-storage-volumes:*:844559f9 storage-mgr-dynamic-volume-loading" = ""
 
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its volume builds without
+# `storage-backend-filesystem` ran in no lane.
+"wz-storage-volumes:*:ffffffff" = "wz-storage-volumes|lane||"
+
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,
 # strip-prefix, replication, aligner, wildcard and garbage-collection subsets (step 4),
@@ -7734,6 +7804,11 @@
 "zenoh-keyexpr:*:9baf38c1" = "zenoh-keyexpr|hook||"
 "zenoh-keyexpr:*:9baf38c1 internal" = ""
 "zenoh-keyexpr:*:9baf38c1 unstable" = ""
+
+# The crate in its own default form, the build that names it alone: Layer C1 tests it in the
+# workspace's unified features and every other row adds one, so its core types without `internal`
+# ran in no lane.
+"zenoh-protocol:*:ffffffff" = "zenoh-protocol|lane||"
 
 # ── the empty endpoint and locator ──
 #

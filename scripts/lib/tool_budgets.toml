@@ -637,6 +637,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."formal_units.py"]
+mem_mb = 512
+where = "local"
+
+[tool."formal_units.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fuzz_seeds.py"]
 mem_mb = 512
 where = "local"
@@ -1053,6 +1061,14 @@ mem_mb = 512
 where = "local"
 
 [tool."pico_upstream_programs.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."pico_windows_fuzz.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pico_windows_fuzz.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1487,6 +1503,14 @@ mem_mb = 512
 where = "local"
 
 [tool."test_sources.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."text_faults.py"]
+mem_mb = 512
+where = "local"
+
+[tool."text_faults.py --selftest"]
 mem_mb = 128
 where = "local"
 

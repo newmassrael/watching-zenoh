@@ -433,3 +433,50 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
         assert_eq!(*told.lock().unwrap(), [false]);
     });
 }
+
+/// The session's own close of two faces up tells a watcher of the faces the same events in the
+/// same order however the end lets go of the faces' links: none, since the watch ends with the
+/// session and the close tells the faces' departures to no watcher. CONTROL: each face stood
+/// and the watcher was told of none before the close. Turned red by a close that tells a
+/// departure of a face it let go of, or tells them in another order.
+#[cfg(feature = "listen")]
+#[test]
+fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
+    /// Where the second stand-in accepts, and the node it answers as.
+    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    const SECOND_ZID: u8 = 0xc5;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
+            dial_set: crate::DialSet::Every,
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        let told: Arc<Mutex<Vec<(FaceEventKind, u8)>>> = Arc::default();
+        let into = told.clone();
+        engine
+            .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    into.lock().unwrap().push((kind, face.zid[0]));
+                },
+            )))
+            .expect("an open session watches its faces");
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "CONTROL: seed {seed:#x}: no event before the close"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert_eq!(*told.lock().unwrap(), Vec::new(), "seed {seed:#x}");
+    });
+}

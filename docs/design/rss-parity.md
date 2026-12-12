@@ -338,3 +338,60 @@ before any design:
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
   either.
+
+## 8. A table's rows a page at a time
+
+An on-use session took each slot map's whole count of rows at its first insert: the entity table
+42,688 B (232 rows of 184) and the declared keys' 10,624 B (332 of 32) in the tcp round trip cell's
+held heap (`perf_matrix.py heap-sites`, 53,328 B in two blocks under `take_column`), for the one or
+two rows a role writes. The rows' column of that policy is now `on_use::PagedRows`: pages of the
+most rows a power of two counts that fit in 4,096 B (16 entity rows, 128 key rows), each taken as a
+row first reaches it, the list of their places taken with the first. Rows never move, so a handle's
+place and a lent row's address stay as they were. The metadata column (8 B a row) is still taken
+whole at the first insert.
+
+How a column's rows lie is a property of its type (`slot_map::RowLayout`, `Storage::Layout`):
+`Flat`, one place the rows follow one another from, a word, read as `first + at * stride` as every
+column was before; and `Paged`, the place of the list of the pages' places, a word too, read as
+`list[at >> shift] + (at & mask) * stride`, its shift read off the stride every body is handed
+(`PageRows`: a page of memory's rows for the on-use policy, by bit operations and no division;
+32 rows to a chunk for the growable policy). So a body called with a paged table's rows takes the
+arguments it takes for a flat one. The fixed, the lent and the region policies' tables are flat;
+the on-use policy's and the growable policy's are paged. The list is taken with the first page, in
+one block, so a table's first row takes as many allocations as when its rows were taken whole. The
+bodies every table shares (`find_row`, `next_row`, `RawSlots`) are one source generic over the
+layout, which the compiler emits once for each layout a build keeps: no flag is read at run time,
+and a build whose tables all lie flat is the code it was. The search of a row by an address inside
+it walks the pages in one out-of-line body (`place_over_pages`).
+
+The forms set aside:
+
+- **V, every column read as a page list, a flat one as the one-entry list `&first`** (three words,
+  `{first, pages, shift}`): one body and no flag, but every build with `alloc` paid the three
+  words and the load for its flat tables too. Measured on the merge base of the time: the
+  client image without the heap +1,272 B and its API twin +1,688 B, neither of which keeps a paged
+  table.
+- **`Paged` carrying its shift beside the list** (two words): every call of a shared body with a
+  paged table's rows took one argument more, though the shift is a function of the stride; the
+  on-use image grew 3,048 B, most of it spread over the callers of those bodies.
+- **The list taken apart from the first page**: a table's first row took three allocations where
+  it took two, and a declaration of a subscriber, a queryable or a publisher took ten where it
+  took six.
+- **The layout chosen by a cargo feature**: a feature is unified across the build graph, so it
+  leaks into every crate that builds this one, and it cannot tell apart two forms of column kept
+  in one build (a fixed table beside an on-use one). The column's type can.
+- **R, the list's place kept in the table** (one more word a table, read by every `at()`): a
+  table's rows would be reached through a field the column writes as it grows, so a lend of the
+  rows would need that field in a `Cell` beside the table, 8 B more for every table of every
+  build, and a write on a read path.
+- **A, the flat column's place written as a page list of one by its address as an integer**: the
+  one-entry list is then an integer turned back into a pointer, which holds only under exposed
+  provenance, which the strict-provenance interpreter (`Vmiri`) refuses.
+
+The tests (`slot_map::tests::a_paged_*` and `on_use::tests::a_page_holds_*`, both in the
+interpreter's unit `paged-rows`) read: the first insert takes the metadata column, the list and one
+page; rows across a page's edge read, change and are found by address; earlier rows stay where they
+were; the count bounds the pages; a refused page leaves the table as it was and is taken after; a
+refused list or first page keeps only the metadata column it was given; the drop gives back every
+page taken and drops each row once; and each policy reads its tables by the layout its columns lie
+in (`a_tables_rows_are_found_by_its_columns_layout`).

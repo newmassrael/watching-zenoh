@@ -213,9 +213,10 @@ pub mod key_arena;
 #[cfg(feature = "alloc")]
 pub mod held_key;
 
-// The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
-// from the allocator at its first value, all at once, and a key an allocation of its own counted
-// against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
+// The columns and the keys of the on-use storage policy ([`bounded::OnUse`]): a sequence's rows
+// taken from the allocator at its first value, all at once, a table's rows a page at a time, and a
+// key an allocation of its own counted against the session's key budget. Gated on `alloc`, whose
+// allocator it takes them from.
 #[cfg(feature = "alloc")]
 pub mod on_use;
 

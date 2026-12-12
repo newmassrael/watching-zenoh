@@ -2473,7 +2473,7 @@ fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
 /// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
 /// under `once`, upstream's, and twice under `again`, each before the subscriber declared after
 /// the second hold. Turned red by a key held once more whose declaration is sent under `once`,
-/// or not sent under `again` (`declare_own_key`).
+/// or not sent under `again` (`Replays::announce_key`).
 #[test]
 fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
     use wz_session_core::policy::RedeclaredKeyAnnounce;
