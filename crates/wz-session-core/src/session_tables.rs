@@ -8096,11 +8096,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return true;
         };
         fan.ungated = false;
-        let hear = RowsHear::Fan {
-            reach: fan.reach,
-            face: fan.face,
-        };
-        self.pin_rows(&rows, &mut fan.next, hear, calls, begin)
+        let (reach, face) = (fan.reach, fan.face);
+        self.pin_rows(
+            &rows,
+            &mut fan.next,
+            |row| reach.hears(face, row),
+            calls,
+            begin,
+        )
     }
 
     /// [`Self::pin`] of a peer's query: the queryables its key's plan names that hear it
@@ -8120,9 +8123,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return true;
         };
         let mut next = query.reached_from();
-        let whole = self.pin_rows(&rows, &mut next, RowsHear::Query(&*query), calls, begin);
+        let whole = self.pin_rows(
+            &rows,
+            &mut next,
+            |row| handed(row, KindRecord::Query) && query.hears(queryable_ref(row)),
+            calls,
+            begin,
+        );
         query.resume_at(next);
         whole
+    }
+
+    /// Pin the rows at the places `rows` names from `next` on that `hears` takes, each with a
+    /// call begun by `begin`, as [`Self::pin`] does: `next` is left at the row `calls` had no
+    /// room for, `false`, or past the last place, `true`. A place whose row went is passed.
+    fn pin_rows<C>(
+        &self,
+        rows: &PlannedRows,
+        next: &mut usize,
+        hears: impl Fn(&Subscriber<F, P>) -> bool,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        let entities = self.subscribers.lend_ref(self.subscribers_lend());
+        for place in rows.places().skip_while(|place| *place < *next) {
+            let Some((_, row)) = entities.live_handle_at(place) else {
+                continue;
+            };
+            if !hears(row) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                *next = place;
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+        }
+        *next = PlannedRows::WIDTH;
+        true
     }
 
     /// [`Self::pin`] of the verdicts the matching listeners are owed: the first listener owed
@@ -8133,74 +8174,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         now: &mut bool,
         calls: &mut impl crate::bounded::PinRoom<C>,
-        begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
     ) -> bool {
         if self.write_filters_table().is_none() {
             return true;
         }
-        self.pin_rows(
-            &PlannedRows::FULL,
-            &mut 0,
-            RowsHear::Verdict(now),
-            calls,
-            begin,
-        )
-    }
-
-    /// Pin the rows at the places `rows` names from `next` on that `hear` takes, each with a
-    /// call begun by `begin`, as [`Self::pin`] does: `next` is left at the row `calls` had no
-    /// room for, `false`, or past the last place, `true`; a verdict's walk ends, `false`, at
-    /// the first listener it takes. A place whose row went is passed. One walk for every reach,
-    /// what each takes read off `hear`, so a fan, a query and a verdict share its body.
-    fn pin_rows<C>(
-        &self,
-        rows: &PlannedRows,
-        next: &mut usize,
-        mut hear: RowsHear<'_>,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
-    ) -> bool {
-        let entities = self.subscribers.lend_ref(self.subscribers_lend());
-        for place in rows.places().skip_while(|place| *place < *next) {
-            let Some((_, row)) = entities.live_handle_at(place) else {
+        let mut cursor = 0;
+        while let Some((_, row)) = self.next_entity(&mut cursor) {
+            let Some((listener, owed)) = self.owed_status(row) else {
                 continue;
             };
-            let owed = match &hear {
-                RowsHear::Fan { reach, face } => {
-                    if !reach.hears(*face, row) {
-                        continue;
-                    }
-                    None
-                }
-                #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-                RowsHear::Query(query) => {
-                    if !(handed(row, KindRecord::Query) && query.hears(queryable_ref(row))) {
-                        continue;
-                    }
-                    None
-                }
-                RowsHear::Verdict(_) => match self.owed_status(row) {
-                    Some(owed) => Some(owed),
-                    None => continue,
-                },
-            };
             if calls.room_left() == 0 {
-                *next = place;
                 return false;
             }
-            if let (Some((listener, owed)), RowsHear::Verdict(now)) = (owed, &mut hear) {
-                listener.told.set(owed);
-                **now = owed;
-            }
+            listener.told.set(owed);
+            *now = owed;
             if let Some(call) = begin(&row.callback) {
                 let kept = calls.put(call).is_ok();
                 debug_assert!(kept, "room for the call was found before it began");
             }
-            if owed.is_some() {
-                return false;
-            }
+            return false;
         }
-        *next = PlannedRows::WIDTH;
         true
     }
 
@@ -9404,19 +9398,6 @@ fn settled(read: Planned<'_>, gate: &mut KeyGate<'static>, count: bool) -> Optio
             None
         }
     }
-}
-
-/// What a pin of the rows a plan names takes of each row (`SessionTables::pin_rows`): a fan's
-/// rows that hear its record, a query's queryables that hear it, or the first matching listener
-/// owed its filter's status, whose status is written to the `bool` for its call.
-enum RowsHear<'r> {
-    Fan {
-        reach: FanReach,
-        face: FaceLink,
-    },
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    Query(&'r crate::query::pinned::PinnedQuery<'r>),
-    Verdict(&'r mut bool),
 }
 
 /// The kind of row a [`PinnedFanOut`] reaches: the subscribers, for a message, or the liveliness
