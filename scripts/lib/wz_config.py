@@ -6023,7 +6023,7 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// Every limit that is a constant of the build, by its id: a number the code runs with that",
         "/// sizes no storage and only the build decides, so neither snapshot holds it, a document that",
         "/// states it is refused by name, and no reading of what the build reserves counts it.",
-    ] + rust_static_array(f"pub static BUILD_CONSTANT_LIMITS: [&str; {len(constants)}] =", constants) + [
+    ] + packed_names_rust("BUILD_CONSTANT_LIMITS", "BUILD_CONSTANT_LIMIT_IDS", constants) + [
         "",
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
@@ -12600,9 +12600,11 @@ Close early.
            ["properties"]["limits"]["properties"])
     expect("a build constant is named in BUILD_CONSTANT_LIMITS and is no capacity, so no reading of "
            "what the build reserves counts it",
-           'pub static BUILD_CONSTANT_LIMITS: [&str; 1] = ["MAX_A"];' in ksnap
-           and "pub static CAPACITY_LIMITS: [&str; 0] = [];" in ksnap
-           and "pub static BUILD_CONSTANT_LIMITS: [&str; 0] = [];" in emit_rust_limit_snapshots(cdecl))
+           'const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in ksnap
+           and "pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }>"
+           in ksnap
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in ksnap
+           and "const BUILD_CONSTANT_LIMIT_IDS: [&str; 0] = [];" in emit_rust_limit_snapshots(cdecl))
     expect("a build constant's binding row names its storage",
            "    storage: Storage::BuildConstant,\n" in emit_rust_limit_bindings(kdecl))
     expect("a crate below the session core may read a build constant",

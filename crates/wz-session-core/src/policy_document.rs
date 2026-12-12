@@ -1538,7 +1538,6 @@ impl FoundLimit {
             .or_else(|| {
                 BUILD_CONSTANT_LIMITS
                     .iter()
-                    .copied()
                     .find(|constant| *constant == id)
                     .map(Self::Constant)
             })
@@ -3638,9 +3637,9 @@ mod tests {
     /// capacities, taken from a layer, or refused as a capacity or a limit the build lacks.
     #[test]
     fn a_build_constant_is_in_neither_snapshot_and_is_refused_by_name() {
-        assert!(BUILD_CONSTANT_LIMITS.contains(&"LINK_CLOSE_LINGER_US"));
-        for constant in BUILD_CONSTANT_LIMITS.iter().copied() {
-            assert!(!CAPACITY_LIMITS.contains(&constant), "{constant}");
+        assert!(BUILD_CONSTANT_LIMITS.contains("LINK_CLOSE_LINGER_US"));
+        for constant in BUILD_CONSTANT_LIMITS.iter() {
+            assert!(!CAPACITY_LIMITS.contains(constant), "{constant}");
             assert!(
                 SESSION_LIMITS.iter().all(|entry| entry.id() != constant),
                 "{constant}"
