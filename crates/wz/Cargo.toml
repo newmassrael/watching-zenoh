@@ -2637,3 +2637,25 @@ preset-cortex-m4-default = [
     "routing-client",
     "time-ntp64",
 ]
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-lwip-shell"]
+one-of = ["session-lwip-fixed"]
+says = "needs a form of the task pool"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["platform-zephyr-fixed"]
+one-of = ["wz-runtime-zephyr/session-slot", "platform-zephyr"]
+says = "needs a form of the task pool"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["platform-freertos", "platform-zephyr"]
+says = "`platform-freertos` and `platform-zephyr` are mutually exclusive"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["api-compat-pico", "api-compat-c"]
+says = "api-compat-pico and api-compat-c cannot be enabled together"

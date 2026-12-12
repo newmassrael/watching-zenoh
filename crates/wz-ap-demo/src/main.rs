@@ -89,6 +89,14 @@ use std::process::ExitCode;
 
 use wz::runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
+// Every module of the binary reads the AP runtime a preset brings, so a build of its other
+// features alone stops at an unresolved import that names no preset.
+#[cfg(not(any(feature = "preset-ap-client", feature = "preset-ap-full")))]
+compile_error!(
+    "wz-ap-demo: the demo runs an AP preset's sessions: name `preset-ap-client` (the default) or \
+     `preset-ap-full`"
+);
+
 mod advanced_lines;
 mod args;
 #[cfg(feature = "engine-coop")]

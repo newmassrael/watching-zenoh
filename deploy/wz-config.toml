@@ -2341,6 +2341,23 @@ implies = ["unstable-api"]
 help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors)."
 
 [[capability]]
+id = "entropy-source"
+kconfig = "WZ_CAP_ENTROPY_SOURCE"
+# Off by default: zenoh-pico draws its random bytes from the operating system, and so does a build
+# made as it is. A program that runs its sessions in a simulation of
+# its own (seeded, replayed, or with the system's generator made to fail so that a hidden draw
+# shows) turns it on and hands each config the source its session draws every random byte from:
+# its zid, its cookie key, its handshake nonces and its first sequence numbers. It asks nothing of
+# the operating system. The pico ABI's doors are zext_* and part of its unstable surface; the
+# cooperative engine draws through the one source it is handed at the open.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "An entropy source the program supplies in place of the system's generator: every random byte of a session opened from a config that names it (its zid, its cookie key, its handshake nonces and its first sequence numbers) is drawn from the program's fill (zext_entropy_* and zext_config_set_entropy, wz-own doors)."
+
+[[capability]]
 id = "object-pool"
 kconfig = "WZ_CAP_OBJECT_POOL"
 # Off by default, as zenoh-pico has no such doors. The pools themselves are not this capability's:

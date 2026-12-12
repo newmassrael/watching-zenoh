@@ -77,6 +77,7 @@ feature-sets = [
         "segment-sender",
         "supervision",
         "time-base",
+        "entropy-source",
         "transfer-endpoint",
         "transfer-receiver",
         "transfer-sender",
@@ -730,6 +731,12 @@ time-base = [
     "wz-node-time/time-base",
     "wz-capi-coop?/time-base",
 ]
+# `entropy-source`: an entropy source the program supplies (`zext_entropy_*`,
+# `zext_config_set_entropy`), which every random draw of a session opened from the config that
+# names it reads in place of the system's generator: its zid, its cookie key, its handshake nonces
+# and its first sequence numbers. wz's own, which zenoh-pico has not, so off as the reference build
+# is, and part of the unstable surface as the other wz doors are.
+entropy-source = ["unstable-api"]
 # `object-pool`: the doors through which a program reserves, with counts of its own, the fixed pools
 # the objects it holds outside a session are taken from (a session, a publisher, a subscriber, a
 # queryable, a liveliness token, an owned sample, reply or query, a payload, a config, a kept hello),
@@ -1547,6 +1554,7 @@ pinning-lock = [
     "proto-text",
     "app-transport",
     "time-base",
+    "entropy-source",
     "object-pool",
     "object-pool-region",
     "memory-provider",
@@ -1997,3 +2005,38 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # against (`tests/pico_abi_option_layout.rs`), through their one resolver, which grades each root's
 # provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+one-of = ["os-host", "os-zephyr"]
+says = "a build needs a system to run its sessions on"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["single-thread", "multi-thread"]
+says = "each name the threading arm the library is"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["transport-link-quic"]
+one-of = ["host-std"]
+says = "on the cooperative engine links `std`, and this host"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["link-tls"]
+one-of = ["transport-link-tls", "tls-mbedtls"]
+says = "is the tls/ link a secure channel provides"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["tls-material-at-link", "tls-empty-roots-refused"]
+one-of = ["transport-link-tls", "tls-mbedtls", "transport-link-quic"]
+says = "are what a TLS link provides"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["transport-link-tls", "tls-mbedtls"]
+says = "each provide the tls/ link"
+
+[[package.metadata.wz.each-feature.refused]]
+features = ["os-zephyr"]
+says = "WZ_TICKS_PER_SEC is not set"

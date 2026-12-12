@@ -46,6 +46,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$ROOT/scripts/lib/guarded-test.sh"
 wz_artifact_root_init "$ROOT" || exit 2
 
 say() { echo "measure-link-policies: $*"; }
@@ -209,8 +211,8 @@ for row in "${row_list[@]}"; do
     say "row $row: measuring $library"
     # The test build does not read the policy values: only the library carries them, so every row
     # runs one build of the test.
-    if ! (cd "$ROOT/crates" && env "${measure_env[@]}" cargo test -p wz-integration-tests --test it -- \
-        --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture); then
+    if ! _runci_guarded_test "link policy row $row" env "${measure_env[@]}" cargo test -p wz-integration-tests \
+        --test it -- --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture; then
         say "row $row: the measurement failed" >&2
         failed+=("$row")
     fi

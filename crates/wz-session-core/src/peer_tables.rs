@@ -841,7 +841,14 @@ pub fn lend_peer_pools(
     const HEAD: usize = crate::slot_map::CHAIN_HEAD_BYTES;
     const DIRECTORY: usize = match Arena::span(core::mem::size_of::<PeerSpaces>()) {
         Some(bytes) => bytes,
-        None => panic!("a directory is a span"),
+        // Never taken: the assertion below stops the build that would take it.
+        None => usize::MAX,
+    };
+    const {
+        assert!(
+            Arena::span(core::mem::size_of::<PeerSpaces>()).is_some(),
+            "a directory is a span"
+        )
     };
     // The directory and the heads are one span: one check of the arena for both.
     const SPAN: usize = DIRECTORY + PEER_POOLS * HEAD;
