@@ -102,8 +102,8 @@ and input; a Nix derivation holds its builder. bx has that model already (RFC 00
    under
    a key that omits an input is not a verdict (bx RFC 0084 principle 1, theorem 1).
 2. **No version number stands for code.** A change of what a pass means is a change of the code that
-   says it, and so of the key. `RECEIPT_SCHEMA`, `stale_schema` and `REJUDGE` are a key kept by
-   hand; they retire (section 8).
+   says it, and so of the key. `RECEIPT_SCHEMA` and `stale_schema` are a key kept by hand; they
+   retire (section 8).
 3. **The expensive observation and the cheap judgment are two actions.** The judgment takes the
    observation's product by content (bx RFC 0105 4.6, "a unit's verdict is a function of the bytes
    it
@@ -349,7 +349,7 @@ bx RFC 0075 (two weeks, with no "would have answered" whose real run was not a p
 
 | Stage | What moves | Why no input is omitted | Needs |
 |---|---|---|---|
-| 0.1 | wz only, now. Receipts become observations: the verdict of a receipt is J (`test_sets.unread_tests` and the layer's guarded legs) evaluated when it is read, over its kept log and the record at its commit; nothing derived is kept. `RECEIPT_SCHEMA`, `tests_unread`, `stale_schema`, `REJUDGE` go. A pass whose log was not kept cannot be judged by J and is "to judge" (it runs); a pass whose log was kept is judged again in seconds | the judging code is now an input of every verdict read, by being the code that reads (its digest is the code that runs); a log is content-addressed by its SHA-256 (`keep_log`, `scripts/lib/gate_ledger.py:487`) | - |
+| 0.1 | wz only, now. Receipts become observations: the verdict of a receipt is J (`test_sets.unread_tests` and the layer's guarded legs) evaluated when it is read, over its kept log and the record at its commit; nothing derived is kept. `RECEIPT_SCHEMA`, `tests_unread` and `stale_schema` go; a receipt's format is a word no earlier reader takes as judged. A pass whose tests J cannot read is "to judge" (it runs; the pick's hold now keys on that reading, `REJUDGE`, not on a schema); a pass whose log was kept is judged again in seconds | the judging code is now an input of every verdict read, by being the code that reads (its digest is the code that runs); a log is content-addressed by its SHA-256 (`keep_log`, `scripts/lib/gate_ledger.py:487`) | - |
 | 0.2 | wz only, now. A reader that needs a unit's digest at another commit computes it with that commit's own `lane_digest` (run in its projection, as `own_verdict` runs its reader, and kept by that reader's tree), never the running one | the writer's key function finds the writer's receipts; a mismatch is no longer read as "not run" | - |
 | 0.3 | wz only, now. The pick counts every commit by J_R (0.1) and holds while the pinned commit has a unit J_R cannot judge | one judgment for both sides | 0.1 |
 | 0.4 | wz only, now. The planner's store is split into records, indexes and bookkeeping (4.4) | a record's name holds every input of its bytes, so one name has one content; nothing is read under a slot's name as content | - |
@@ -370,7 +370,7 @@ observations are kept, not what a verdict means.
 
 | Retires | When | Replaced by |
 |---|---|---|
-| `RECEIPT_SCHEMA`, `tests_unread`, `stale_schema`, `REJUDGE` and the pick's older-schema hold | stage 0.1 | J evaluated on read |
+| `RECEIPT_SCHEMA`, `tests_unread`, `stale_schema`; the pick's hold by schema | stage 0.1 | J evaluated on read; the hold keyed by J's reading (`gate_ledger.judged`, `unread`) |
 | The planner store's slot files (`analyses`, `program-keys`, `reader`, `digests` as grown tables) and `.usage` in the record tree | stage 0.4 | records, indexes outside the tree |
 | The running reader's digests of older commits in `dll_lanes` (`provider_of`) | stage 0.2 | the commit's own key function |
 | The receipt store `wz-receipts` (lanes, logs, plans), `gate_ledger.py`'s plan modes, `SCHEMA` | stage 2 | bx's result cache and its records |

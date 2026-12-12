@@ -44,8 +44,8 @@ commits them.
 The log is bx's report of a set (`[<state>] <name>` a unit, its output under it). bx keeps the
 start and the end of a long output and of its middle only the lines that say a verdict, so a
 block can lose rows, and without `--show-passing` it prints no output of a passing unit at all.
-`gate_ledger.py record`, which every runner of the lanes writes its receipts through, reads the
-log it keeps with them (`unread_tests`): a pass is no verdict when its unit's block lost a line
+`gate_ledger.judged`, through which every receipt is read, reads the log its run kept with it
+(`unread_of`), so the code that reads a pass judges it: a pass is no verdict when its unit's block lost a line
 or never closed, when bx cut its output and kept no closing line, or, for a lane whose layer has
 a guarded leg (`gate_ledger.guarded_layers`), when the output holds no whole closed block of
 that layer, the report not holding the output or no log being kept. A pass is not run again, so
@@ -353,16 +353,22 @@ def unread_tests(text: str | None, units: list[str], guarded: set[str]) -> dict[
     the run kept no log), by unit; a unit left out can be read. A unit is `<layer>[:<part>]`; one
     whose layer is in `guarded` (it has a guarded leg) must hold its layer's block whole and
     closed, since a pass that shows no block is one whose tests nothing compared."""
-    readings = unit_readings(text) if text is not None else {}
+    return unread_of(unit_readings(text) if text is not None else None, units, guarded)
+
+
+def unread_of(readings: dict[str | None, UnitReading] | None, units: list[str],
+              guarded: set[str]) -> dict[str, str]:
+    """`unread_tests` over a report's `unit_readings` (None: the run kept no log), so a reader
+    of many receipts of one run parses its report once."""
     out: dict[str, str] = {}
     for unit in units:
         layer = unit.partition(":")[0]
-        reading = readings.get(unit)
+        reading = (readings or {}).get(unit)
         if reading is not None and reading.unread is not None:
             out[unit] = reading.unread
         elif layer not in guarded:
             continue
-        elif text is None:
+        elif readings is None:
             out[unit] = f"the run kept no log, so the tests Layer {layer}'s legs ran were not read"
         elif reading is None:
             out[unit] = (f"bx's report holds no output of it, so the tests Layer {layer}'s legs ran "
