@@ -342,7 +342,15 @@ _TEST_ARGS = re.compile(r"\bwz_test_args\s+([\w-]+)\s+(\w+)(?:[ \t]+(\w+))?")
 # itself or through a script of its own that sources that file, asks the same capability.
 GUARDED_LIB = "scripts/lib/guarded-test.sh"
 GUARDED_TEST = re.compile(r"\b_runci_guarded_test\b")
-GUARDED_SCRIPTS = ("scripts/kit-lane.sh", "scripts/zephyr-passive-witness.sh")
+GUARDED_SCRIPTS = (
+    "scripts/kit-lane.sh",
+    "scripts/lib/capture_provenance_gate.sh",
+    "scripts/measure-link-policies.sh",
+    "scripts/nanopb-reference-sizes.sh",
+    "scripts/regen-calibration.sh",
+    "scripts/verify-codegen.sh",
+    "scripts/zephyr-passive-witness.sh",
+)
 _CARGO_TEST_CRATE = re.compile(r"\bcargo\s+test\b.*?\s-p\s+([\w-]+)")
 _LIB_FILTER = re.compile(r"\s--lib\s+([\w:]+)")
 # The read-only checkout a lane runs another lane in (`scripts/lib/read-only-tree.sh`): a bwrap
