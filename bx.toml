@@ -402,7 +402,10 @@ needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository:
 # SCE's own `[platform.linux.tools.tlaps]` declares it, at the same place, so a machine holds one
 # build for both repositories, from the pin and the installer of the SCE revision this tree pins.
 # Without this entry bx cannot ask for it, and a run of the proofs goes to a machine without it.
-# `needed_by` is the prover's command, `tlapm`, or the entry's own `bin/tlaps` that runs it.
+# The proofs run through `scripts/lib/tlaps_proofs.py` (`[commands.tlaps-proofs]`), which takes the
+# prover and its z3 from this place alone (formal_tools.py) and never a tlapm or z3 on PATH, which
+# is whatever one machine was given by hand and no pin names. `needed_by` is that runner, or the
+# entry's own `bin/tlaps` run by its path.
 [platform.linux.tools.tlaps]
 version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
 version_pattern = '^  "tlaps": \{"version": "([0-9a-z.+-]+)"'
@@ -412,7 +415,7 @@ prefix_link     = "~/.local/tlaps/{version}"
 install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlaps {prefix} {scratch}"
 install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json", "vendor/sce/sce-build/src/formal/tlapm-switch.export"]
 packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
-needed_by       = ["tlapm", "bin/tlaps"]
+needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
@@ -863,6 +866,13 @@ needs = ["bwrap"]
 run = "env WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
 memory = { floor_mb = 8192, want_mb = 16384 }
 
+# The TLAPS proofs of docs/formal/app-transport/proof, by the pinned prover
+# (`[platform.linux.tools.tlaps]`): `bx --command tlaps-proofs`. The runner proves two modules at
+# once; six tlapm runs at once ran a 32 GB machine out of memory, so the floor is two such runs.
+[commands.tlaps-proofs]
+run = "python3 scripts/lib/tlaps_proofs.py"
+memory = { floor_mb = 12288, want_mb = 16384 }
+
 # The checks that analyse whole trees. Each holds itself to its row of `scripts/lib/tool_budgets.toml`
 # (3072 MB, in the 15/16 of the grant a tool takes), and starts a worker per 512 MB of it and core it is
 # given, so it is asked by that and not by what its past runs held. How many processes a run is given is
@@ -1237,9 +1247,12 @@ local = "never"
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
 #   name in a slot that had not built it could not run.
+# - .cache/watching-zenoh/plan-store: the planner's records (scripts/lib/plan_store.py), each named
+#   by a digest of what made it and written by rename, trimmed under a lock of its own. Unshared,
+#   every slot planned the whole tree again; in the git directory, bx carried them back (RFC 0029).
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
           ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
-          ".cache/watching-zenoh/oracles/fixtures"]
+          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/plan-store"]
 
 [land]
 remote         = "origin"
