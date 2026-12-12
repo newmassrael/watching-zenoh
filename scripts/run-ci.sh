@@ -4290,6 +4290,8 @@ layer_c0_test_discipline() {
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
+    # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
+    _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
