@@ -3770,7 +3770,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// [`SubscriberPeer::set_reads_key_table`] for this registry's peer.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
     pub fn set_reads_key_table(&mut self, agreed: bool) {
         self.parts().0.set_reads_key_table(agreed)
     }
@@ -4112,7 +4112,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// the link this side reads announced the same table (`crate::extkeytable`), on every plane
     /// that resolves through `mapping_spaces`. Stamped by the engine that drives the link, after
     /// each handshake message and before the records that follow it.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
     pub fn set_reads_key_table(&mut self, agreed: bool) {
         self.naming.reads_key_table = agreed;
     }
@@ -5876,7 +5876,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     }
 
     /// [`SubscriberPeer::set_reads_key_table`] for this registry's peer.
-    #[cfg(feature = "static-key-ids")]
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
     pub fn set_reads_key_table(&mut self, agreed: bool) {
         self.peer.set_reads_key_table(agreed);
     }
