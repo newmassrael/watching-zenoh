@@ -2002,7 +2002,6 @@ mod path_task_admission {
     #[cfg(feature = "link-dispatch")]
     #[test]
     fn a_dispatch_task_runs_where_its_receive_task_does() {
-        use super::path_tasks::MOST_PATH_TASKS;
         use wz_session_core::policy::ConcurrentReads;
 
         let mut on = SessionPolicy::defaults();
@@ -2010,6 +2009,8 @@ mod path_task_admission {
             .expect("a build with link-tasks admits concurrent-reads on");
         #[cfg(wz_owners)]
         {
+            use super::path_tasks::MOST_PATH_TASKS;
+
             let mut off = SessionPolicy::defaults();
             off.select_concurrent_reads(ConcurrentReads::Off)
                 .expect("every build admits concurrent-reads off");
@@ -3420,7 +3421,7 @@ pub(crate) struct Takes {
     pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
     /// The waits of a path's receive task for its dispatch task to take in what waited outside
     /// the task's lane (`path_tasks::dispatch`).
-    #[cfg(feature = "link-dispatch")]
+    #[cfg(all(feature = "link-dispatch", wz_owners))]
     pub(crate) dispatch_waits: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look

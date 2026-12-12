@@ -152,6 +152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Wait, on the receive task of the path `path` in the run `run`, while samples its links
     /// delivered wait outside the lane of the path's dispatch task: the path's links are not read
     /// until the task took them in, or until the run is over or the session ended.
+    #[cfg(wz_owners)]
     pub(super) fn wait_dispatched(&self, path: u8, run: usize) {
         let Some(task) = self.paths.dispatch_of(path) else {
             return;

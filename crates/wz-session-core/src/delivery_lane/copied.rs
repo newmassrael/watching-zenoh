@@ -875,13 +875,13 @@ mod tests {
         let sample = |payload: &'static [u8]| {
             SampleRef::new("k", payload, SampleKind::Put, Reliability::BestEffort)
         };
-        let large = [7u8; 40];
+        static LARGE: [u8; 40] = [7; 40];
         assert_eq!(
             lane.admit_with(&sample(b"first"), SubscriberOverload::Block, 1),
             Admission::Admitted
         );
         assert_eq!(
-            lane.admit_with(&sample(&large), SubscriberOverload::Block, 2),
+            lane.admit_with(&sample(&LARGE), SubscriberOverload::Block, 2),
             Admission::Held
         );
         assert_eq!(
@@ -900,7 +900,7 @@ mod tests {
         assert!(!lane.admit_held(), "the large one fits no lane");
         let (meta, large_extra) = lane.take_alone_with(&mut scratch).expect("the large one");
         assert_eq!(large_extra, 2);
-        assert_eq!(LaneSample::of(&scratch, &meta).record().payload, &large[..]);
+        assert_eq!(LaneSample::of(&scratch, &meta).record().payload, &LARGE[..]);
         assert!(lane.admit_held(), "the third goes in behind it");
         let (_, third) = lane.take_head_with(&mut scratch).expect("the third");
         assert_eq!(third, 3);
