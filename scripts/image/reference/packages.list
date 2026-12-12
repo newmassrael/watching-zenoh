@@ -1,0 +1,10 @@
+bubblewrap
+ca-certificates
+clang-format-18
+cmake
+g++
+gcc
+git
+make
+ninja-build
+python3

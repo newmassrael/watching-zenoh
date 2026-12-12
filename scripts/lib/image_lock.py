@@ -42,6 +42,19 @@ the files it names as `shared`: build.sh, which builds every variant, and the to
 the variant that installs it. A file is an input of every variant that uses it, and of no other.
 `lanes` says whether the package census holds the variant's list against the lanes.
 
+Two kinds of variant, by that flag:
+
+  * the BUILD variant (`noble build`, `lanes` set): the environment this tree's lanes run in, the
+    one bx.toml's `[image] select` names. Its list is held against the lanes both ways (below),
+    so what it carries is what the lanes need and nothing unexplained.
+  * a REFERENCE variant (`noble reference`, `lanes` not set): an environment another tree picks
+    by its own declaration (its own `[image]` naming this lock's line), for example to build the
+    reference C implementation a consumer's parity census compares against. The list is the
+    contract: its packages.list, with the versions its Containerfile holds, is what that tree
+    relies on, so a package goes in or out of it by that tree's need, never by this tree's lanes.
+    The census does not read it, no lane of this tree runs in it, and `select` naming it is a
+    finding. Its recipe hash and lock line are held as the build variant's are.
+
 ## The recipe hash
 
 Each variant has its own. The sha256 of a manifest: one `file <sha256> <path>` line for each of
@@ -148,7 +161,11 @@ class Variant:
 # The environment this tree's lanes build in: the toolchain rust-toolchain.toml pins and the lint
 # binaries at PINS_YML's pins, held against the lanes both ways.
 BUILD = Variant(("noble", "build"), (TOOLCHAIN, BUILD_SH), CI_PINS, lanes=True)
-VARIANTS = (BUILD,)
+# An environment another tree picks by its own declaration, the list its contract (see "The
+# variants"): the build variant's base image and snapshot, a C and C++ compiler held to one version
+# in its Containerfile, and the tools to build and format C with. No lane of this tree runs in it.
+REFERENCE = Variant(("noble", "reference"), (BUILD_SH,))
+VARIANTS = (BUILD, REFERENCE)
 
 # Programs a lane asks for that the recipe downloads at a PINS_YML pin, by the prefix of the pin.
 DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
@@ -407,6 +424,15 @@ def build_args(root: Path = ROOT, variant: Variant = BUILD) -> list[str]:
     return [f"SOURCE_DATE_EPOCH={epoch}", *(f"{k}={v}" for k, v in sorted(pins.items()))]
 
 
+def select_findings(selected: Variant) -> list[str]:
+    """The variant bx.toml's [image] select names is one the census holds to the lanes: the tree's
+    own builds run in it, and a reference variant's list answers to another tree."""
+    if selected.lanes:
+        return []
+    return [f"bx.toml [image] select names [{' '.join(selected.key)}], a variant the census does "
+            "not hold to the lanes: the tree's builds run in one that it does"]
+
+
 def recipe_dir_findings(tracked: list[str], lock: str,
                         variants: tuple[Variant, ...] = VARIANTS) -> list[str]:
     """Every tracked file of scripts/image is a recipe file of a variant or the lock, and every
@@ -607,9 +633,7 @@ def check(root: Path = ROOT) -> int:
         return 2
     findings = lock_findings(lock_text, recipes)
     findings += recipe_dir_findings(tracked, decl.lock)
-    if not selected.lanes:
-        findings.append(f"bx.toml [image] select names [{' '.join(decl.select)}], a variant the "
-                        "census does not hold to the lanes: the tree's builds run in one that it does")
+    findings += select_findings(selected)
     for v in VARIANTS:
         if v.lanes:
             findings += census(packages[v.key], named, pins[v.key], containerfiles[v.key], variant=v)
@@ -850,6 +874,15 @@ def selftest() -> int:
                and len(build_args(root, tool)) == 1 + len(CI_PINS), "the build variant's arguments")
         expect(build_args(root, bare) == ["SOURCE_DATE_EPOCH=1794700800"],
                "a variant that takes no pin is given none")
+    # Red if the tree's own variants lose the shapes the cases above hold: the reference variant
+    # moved by the toolchain or a lint pin, or held to the lanes.
+    expect([v for v in VARIANTS if v.lanes] == [BUILD], "the census holds the build variant alone")
+    expect(select_findings(BUILD) == [] and len(select_findings(REFERENCE)) == 1,
+           "select naming the reference variant is a finding")
+    expect(REFERENCE.shared == (BUILD_SH,) and REFERENCE.pins == (),
+           "the reference variant shares the build script alone and takes no pin")
+    expect(len({v.key for v in VARIANTS}) == len(VARIANTS)
+           and all(v.key[0] == BUILD.key[0] for v in VARIANTS), "one distribution, a key a variant")
     expect(variant_of(("noble", "build"), pair) is tool and variant_named("reference", pair) is bare,
            "a variant by its key and by its name")
     refused(lambda: variant_of(("noble", "lint"), pair), "a key no variant has")
