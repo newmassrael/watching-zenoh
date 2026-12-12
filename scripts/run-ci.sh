@@ -5246,6 +5246,10 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
+    # The Windows fuzz run of the release DLL (L37 of docs/release-proof-pico-windows.md) runs on a
+    # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
+    # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
+    _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
