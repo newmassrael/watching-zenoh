@@ -25897,13 +25897,13 @@ mod tests {
         resolve_wireexpr(&wireexpr.body, &hashbrown::HashMap::new()).expect("a literal key")
     }
 
-    /// A node whose own session has a namespace: the session names its keys relative to it. What
-    /// it declares, publishes and asks is put under it on the way in, and a sample, a query, a
-    /// reply it is handed is stripped of it, a message about a key outside it is not the
-    /// session's, and what the router hosts for itself is not under it at all.
-    #[cfg(feature = "routing-namespace")]
+    /// A node whose own session has a namespace reads and puts its samples relative to it: a
+    /// subscriber of the session is handed the key without the namespace and a Put outside it is
+    /// not its, and a Put of the session goes out under it. A build that reads no Put hands the
+    /// session no sample, so this half holds where the build reads one.
+    #[cfg(all(feature = "routing-namespace", feature = "pubsub-put"))]
     #[test]
-    fn the_nodes_own_session_names_its_keys_relative_to_its_namespace() {
+    fn the_nodes_own_session_reads_and_puts_its_samples_relative_to_its_namespace() {
         let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
             wz_session_core::namespace::Namespace::with_keys(
                 wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
@@ -25942,6 +25942,25 @@ mod tests {
             literal_key(&forwarded_push(&sink.frame_bytes(0)).keyexpr),
             "ext/ns/zenoh/out"
         );
+    }
+
+    /// A node whose own session has a namespace asks and answers relative to it: a query it is
+    /// handed and a reply it is told are stripped of it, what it asks is put under it, a query
+    /// about a key outside it is not the session's, and what the router hosts for itself is not
+    /// under it at all.
+    #[cfg(feature = "routing-namespace")]
+    #[test]
+    fn the_nodes_own_session_names_its_keys_relative_to_its_namespace() {
+        let fwd = RouterForwarder::new(zid(0x01)).with_local_namespace(
+            wz_session_core::namespace::Namespace::with_keys(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ext/ns")
+                    .expect("a prefix"),
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            ),
+        );
+        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        fwd.tick();
 
         // A queryable of the session is handed the key without the namespace and answers under
         // it; a query outside the namespace is not its.

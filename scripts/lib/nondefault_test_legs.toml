@@ -5250,6 +5250,14 @@
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
 
+# A node's own session under a namespace in a router that reads no Put (`router`,
+# `routing-namespace`, no `pubsub-put`): its queries and replies are relative to the
+# namespace there too, and its samples' half is not compiled. The wide leg reads a Put, so no
+# other leg builds this form.
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c" = "wz-router-core|hook|router_forward::tests::the_nodes_own_session_|"
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c router" = ""
+"wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c routing-namespace" = ""
+
 # Fixed-memory step S6 -- the same crate under the SESSION-SLOT profile, a row of
 # its own because the selector swaps the task pool, the join handles, the local
 # set and the timer queue for their static forms (and drops the tests that build
