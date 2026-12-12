@@ -713,14 +713,19 @@ impl Profile {
     pub fn max_gap_limit(&self) -> u64 {
         self.counter
             .max_gap_ceiling
-            .unwrap_or_else(|| self.fields[self.counter.field].max_value())
+            .unwrap_or_else(|| self.counter_field().map_or(0, Field::max_value))
+    }
+
+    /// The counter's field, which the profile's reader made one of its fields.
+    fn counter_field(&self) -> Option<&Field> {
+        self.fields.get(self.counter.field)
     }
 
     /// What a judge of this profile's frames is configured with.
     pub fn judge_config(&self) -> JudgeConfig {
         let counter = &self.counter;
         JudgeConfig {
-            counter_bytes: self.fields[counter.field].bytes,
+            counter_bytes: self.counter_field().map_or(0, |field| field.bytes),
             max_gap: counter.max_gap,
             timeout_ms: counter.timeout_ms,
         }
@@ -744,7 +749,8 @@ impl Profile {
         match &self.length.counts {
             LengthCounts::Frame => total,
             LengthCounts::FrameMinus(skipped) => {
-                let skipped: usize = skipped.iter().map(|&i| self.fields[i].bytes).sum();
+                let fields = skipped.iter().filter_map(|&i| self.fields.get(i));
+                let skipped: usize = fields.map(|field| field.bytes).sum();
                 total - skipped as u64
             }
         }

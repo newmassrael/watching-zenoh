@@ -22,35 +22,47 @@ pub enum Order {
 }
 
 impl Order {
-    /// The value `bytes`, 1 to 8 of them, make in this order.
+    /// The value `bytes`, 1 to 8 of them, make in this order; of more, the 8 nearest the
+    /// least significant end.
     ///
     /// A field is at most 8 bytes wide, so its bytes are a run of the value's own bytes in the
-    /// field's order: a copy, not a per-byte shift loop, which the compiler vectorises for a
-    /// length it cannot bound.
+    /// field's order: a copy of at most 8, not a per-byte shift loop, which the compiler
+    /// vectorises for a length it cannot bound.
     #[inline]
     pub fn read(self, bytes: &[u8]) -> u64 {
-        let width = bytes.len();
         let mut value = [0u8; 8];
         match self {
             Self::Big => {
-                value[8 - width..].copy_from_slice(bytes);
+                for (slot, byte) in value.iter_mut().rev().zip(bytes.iter().rev()) {
+                    *slot = *byte;
+                }
                 u64::from_be_bytes(value)
             }
             Self::Little => {
-                value[..width].copy_from_slice(bytes);
+                for (slot, byte) in value.iter_mut().zip(bytes) {
+                    *slot = *byte;
+                }
                 u64::from_le_bytes(value)
             }
         }
     }
 
     /// Write `value` into `bytes`, 1 to 8 of them: the inverse of [`Self::read`]. Bits past
-    /// their width are not written.
+    /// their width are not written, and of more than 8 bytes the ones past the value's are left.
     #[inline]
     pub fn write(self, bytes: &mut [u8], value: u64) {
-        let width = bytes.len();
         match self {
-            Self::Big => bytes.copy_from_slice(&value.to_be_bytes()[8 - width..]),
-            Self::Little => bytes.copy_from_slice(&value.to_le_bytes()[..width]),
+            Self::Big => {
+                let be = value.to_be_bytes();
+                for (slot, byte) in bytes.iter_mut().rev().zip(be.into_iter().rev()) {
+                    *slot = byte;
+                }
+            }
+            Self::Little => {
+                for (slot, byte) in bytes.iter_mut().zip(value.to_le_bytes()) {
+                    *slot = byte;
+                }
+            }
         }
     }
 }
@@ -162,4 +174,44 @@ pub enum Layout<'t> {
         /// The fields, in the order they are written.
         fields: &'t [NumberedField],
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Order;
+
+    /// Every byte distinct, so a byte out of place shows.
+    const VALUE: u64 = 0x8877_6655_4433_2211;
+
+    /// Each width from 1 to 8 reads back what was written, in either order, and the bytes beside
+    /// the field are not touched; past 8 bytes only the 8 at the value's end are. Turned red by
+    /// `Order::read` or `write` laying the bytes from the wrong end.
+    #[test]
+    fn each_order_writes_and_reads_every_width_from_its_own_end() {
+        for width in 1..=8usize {
+            let low = VALUE & (u64::MAX >> (64 - 8 * width));
+            for order in [Order::Big, Order::Little] {
+                let mut out = [0xEEu8; 10];
+                let field = &mut out[1..1 + width];
+                order.write(field, VALUE);
+                assert_eq!(order.read(field), low, "{order:?} width {width}");
+                assert_eq!(
+                    (out[0], out[1 + width]),
+                    (0xEE, 0xEE),
+                    "{order:?} width {width}"
+                );
+            }
+        }
+        assert_eq!(Order::Big.read(&[1, 2, 3]), 0x01_0203);
+        assert_eq!(Order::Little.read(&[1, 2, 3]), 0x03_0201);
+
+        let mut wide = [0u8; 10];
+        Order::Big.write(&mut wide, VALUE);
+        assert_eq!(wide[..2], [0, 0]);
+        assert_eq!(Order::Big.read(&wide), VALUE);
+        let mut wide = [0u8; 10];
+        Order::Little.write(&mut wide, VALUE);
+        assert_eq!(wide[8..], [0, 0]);
+        assert_eq!(Order::Little.read(&wide), VALUE);
+    }
 }

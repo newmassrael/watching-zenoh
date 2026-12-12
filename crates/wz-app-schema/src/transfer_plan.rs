@@ -390,8 +390,8 @@ impl<'t> TransferPlan<'t> {
 
     /// The row of `class`.
     #[inline]
-    pub const fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
-        self.classes[class as usize].as_ref()
+    pub fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {
+        self.classes.get(class as usize)?.as_ref()
     }
 
     /// Whether every message of the protocol states `role`, so that two transfers that differ in
