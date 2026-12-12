@@ -245,7 +245,8 @@ struct Task {
 /// Start the polling task's thread running `body`; `None` when the host gave none.
 #[cfg(feature = "multi-thread")]
 fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
-    wz_host_sync::spawn_fn(body)
+    static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("wz-stream");
+    wz_host_sync::spawn_as(&POLLING, body)
 }
 
 /// Whether the calling thread is the task's own.

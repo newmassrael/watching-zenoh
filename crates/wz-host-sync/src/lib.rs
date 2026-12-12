@@ -1068,6 +1068,99 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
     spawn_in(take_process_record(), body)
 }
 
+/// [`spawn_fn`] on a thread of `role`, which names itself by the role and how many of the role's
+/// threads were spawned before it (`ThreadRole`) before `body` runs, so the system's tools and a
+/// reader of the process's threads tell it by what it is for. The number is taken here, in the
+/// order the role's threads are spawned, and the name is written on the thread: nothing is
+/// allocated, and the body's record holds no more than the role and the number.
+#[cfg(any(unix, windows))]
+pub fn spawn_as<F: FnOnce() + Send + 'static>(
+    role: &'static ThreadRole,
+    body: F,
+) -> Option<Thread> {
+    let number = role.spawned.fetch_add(1, Ordering::Relaxed);
+    spawn_fn(move || {
+        role.name_this_thread(number);
+        body();
+    })
+}
+
+/// The bytes a thread's name holds, its ending NUL among them: what Linux keeps of a name.
+#[cfg(any(unix, windows))]
+const NAME_BYTES: usize = 16;
+/// The digits of a thread's number in its name, always this many, so the name is its role's with
+/// the digits written in and nothing laid out as the thread starts: a role's numbers are told apart
+/// up to ten thousand threads of it in one process.
+#[cfg(any(unix, windows))]
+const NUMBER_DIGITS: usize = 4;
+/// The most of a role's name a thread's name keeps: what is left of 15 bytes past a dash and the
+/// digits.
+#[cfg(any(unix, windows))]
+const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
+
+/// What a kind of thread the library starts is for, which names each of its threads by the role
+/// and how many of the role's threads were spawned before it (`spawn_as`): the same names in every
+/// run that spawns the role's threads in the same order. The count is the host's own atomic, not
+/// the model's: naming a thread orders nothing another thread reads.
+#[cfg(any(unix, windows))]
+pub struct ThreadRole {
+    /// The role's first `ROLE_BYTES` bytes and a dash, the digits' room past them and a NUL.
+    name: [u8; NAME_BYTES],
+    /// Where the digits go in `name`.
+    digits_at: u8,
+    spawned: core::sync::atomic::AtomicU32,
+}
+
+#[cfg(any(unix, windows))]
+impl ThreadRole {
+    /// The role `role`, none of its threads spawned yet.
+    pub const fn new(role: &'static str) -> Self {
+        let role = role.as_bytes();
+        let kept = if role.len() < ROLE_BYTES {
+            role.len()
+        } else {
+            ROLE_BYTES
+        };
+        let mut name = [0u8; NAME_BYTES];
+        let mut at = 0;
+        while at < kept {
+            name[at] = role[at];
+            at += 1;
+        }
+        name[kept] = b'-';
+        Self {
+            name,
+            digits_at: (kept + 1) as u8,
+            spawned: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// The name of the role's thread `number`, NUL-ended: its last `NUMBER_DIGITS` digits, with
+    /// leading zeros.
+    fn name_of(&self, number: u32) -> [u8; NAME_BYTES] {
+        let mut name = self.name;
+        // Each digit apart, so the four are written in one store, with no loop.
+        let digits: [u8; NUMBER_DIGITS] = [
+            b'0' + (number / 1000 % 10) as u8,
+            b'0' + (number / 100 % 10) as u8,
+            b'0' + (number / 10 % 10) as u8,
+            b'0' + (number % 10) as u8,
+        ];
+        let at = usize::from(self.digits_at);
+        if let Some(room) = name.get_mut(at..at + NUMBER_DIGITS) {
+            room.copy_from_slice(&digits);
+        }
+        name
+    }
+
+    /// Name the calling thread the role's thread `number`. Out of line: every role's threads name
+    /// themselves by this one body.
+    #[inline(never)]
+    fn name_this_thread(&self, number: u32) {
+        host::name_this_thread(&self.name_of(number));
+    }
+}
+
 /// [`spawn_fn`] on `taken`, a record a take of a pool answered: `None`, the body then dropped
 /// here, where it found none. The part that depends on the body's type is the move into the room
 /// and the pointer to its run; taking a record and starting the thread are one function for every
@@ -1824,6 +1917,58 @@ mod tests {
         thread.join();
         assert_eq!(seen.load(Ordering::SeqCst), id);
         assert_ne!(id, current_thread());
+    }
+
+    /// A name is the role, a dash and the number's last four digits, NUL-ended, the role cut to
+    /// fit 15 bytes. Turned red by a name that drops a digit, keeps a role past what fits, or
+    /// writes no NUL after it.
+    #[test]
+    fn a_name_is_the_role_and_four_digits_of_its_number() {
+        fn ended(text: &[u8]) -> [u8; NAME_BYTES] {
+            let mut name = [0u8; NAME_BYTES];
+            name[..text.len()].copy_from_slice(text);
+            name
+        }
+        let read = ThreadRole::new("wz-read");
+        assert_eq!(read.name_of(0), ended(b"wz-read-0000"));
+        assert_eq!(read.name_of(42), ended(b"wz-read-0042"));
+        assert_eq!(read.name_of(123_456), ended(b"wz-read-3456"));
+        let long = ThreadRole::new("a-role-longer-than-fits");
+        assert_eq!(long.name_of(7), ended(b"a-role-lon-0007"));
+    }
+
+    /// A thread of a role names itself by the role and its number before its body runs, and the
+    /// role's next thread takes the next number; a thread spawned with no role keeps the name it
+    /// was given. Read from the thread itself with the call Linux reads a name by. Turned red by a
+    /// spawn that names no thread, names it after the body ran, a role that hands one number
+    /// twice, or a thread with no role named.
+    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    #[test]
+    fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
+        fn own_name() -> [u8; 16] {
+            let mut name = [0u8; 16];
+            // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+            unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+            name
+        }
+        fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
+            let seen = Arc::new(Mutex::new([0u8; 16]));
+            spawn(seen.clone()).expect("a host gives a thread").join();
+            let mut name = [0u8; 16];
+            name.copy_from_slice(&*seen.lock());
+            name
+        }
+        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
+        let first = of_role();
+        let second = of_role();
+        assert_eq!(&first[..13], b"wz-test-0000\0");
+        assert_eq!(&second[..13], b"wz-test-0001\0");
+        assert_eq!(
+            seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
+            own_name(),
+            "a thread of no role keeps its maker's name"
+        );
     }
 
     /// A sleep in microseconds lasts at least what it asks, below a millisecond and past one. Turned
