@@ -5,6 +5,7 @@
 each with the last verdict a run completed on main, and every place a red can be switched off.
 
     verdict_ledger.py [--at REV] [--days N] [--max-runs N] [--repo OWNER/NAME] [--json FILE] [--no-dll]
+                      [--moved]
     verdict_ledger.py --fresh [--at REV] [--days N] [--repo OWNER/NAME] [--apply] [--no-dll]
     verdict_ledger.py --switches [--at REV] [--json FILE] [--show N]
     verdict_ledger.py --check
@@ -18,6 +19,11 @@ the legs that failed in them sat on main unseen: every reader of the runs passed
 judged nothing, as if nothing were owed. No verdict is red (owner, 2026-12-12). This ledger is the
 reading every gate of that rule starts from: what the tree declares, and what a run last judged of
 each.
+
+`--max-runs` bounds the runs read of each workflow (0 reads all); a row it leaves unread says so,
+and only a row a unit of the bounded workflow runs. `--moved` gives each failed row whether the
+digest of what it reads (`lane_digest.digest` of its lane, or of a leg's part) moved between its
+verdict's commit and REV: an unmoved red fails there still, a moved one is no verdict of REV.
 
 ## What is declared (`declared`)
 
@@ -162,6 +168,11 @@ WORKFLOW_WINDOW_H = {
     "upstream-watch.yml": 48,
     "verdict-freshness.yml": 6,
 }
+#: Where a reading of a completed run is kept (`run_key`); a hosted reader keeps the directory
+#: above it between runs (verdict-freshness.yml), so a run is read from GitHub once.
+RUNS_STORE = "verdict-ledger/runs"
+#: The modules a reading of a run is a function of, beside the run (`read_run`).
+READER_FILES = ("verdict_ledger.py", "commit_verdict.py", "lane_verdicts.py", "nondefault_legs.py", "row_table.py")
 #: The status `--fresh --apply` sets on the commit it read.
 STATUS = "verdicts fresh"
 RED_LANES = "deploy/red-lanes.json"
@@ -307,14 +318,14 @@ def legs_of(text: str | None) -> Legs:
     return Legs([leg.name for leg in listed], by_label, {row_table.leg_part(leg.name): leg.name for leg in listed})
 
 
-def lane_cadences(text: str | None) -> dict[str, str]:
-    """Each lane of a declaration with its cadence."""
+def lane_entries(text: str | None) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Each lane of a declaration with its cadence and the packages it declares."""
     import lane_decl
 
     if not text:
         return {}
     entries, _ = lane_decl.parse(text)
-    return {e.id: e.cadence for e in entries}
+    return {e.id: (e.cadence, tuple(e.packages)) for e in entries}
 
 
 class Declared(NamedTuple):
@@ -325,6 +336,8 @@ class Declared(NamedTuple):
     dll_note: str
     #: the workflows no run of main judges (a tag starts them)
     off_main: tuple[str, ...] = ()
+    #: the packages each lane declares (lanes.toml), for the owner a row is given
+    packages: dict[str, tuple[str, ...]] = {}
 
 
 def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[str],
@@ -350,9 +363,9 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
     for (wf, job, lane, _name), rid in named.items():
         by_place.setdefault((wf, job, lane), set()).add(rid)
     alone = {k: next(iter(v)) for k, v in by_place.items() if len(v) == 1}
-    cadences = lane_cadences(show(rev, LANES_TOML))
-    windows = {lane: WINDOW_H.get(c) for lane, c in cadences.items()}
-    rows += [Row(f"lane:{lane}", "lanes", None, lane, window=windows[lane]) for lane in cadences]
+    entries = lane_entries(show(rev, LANES_TOML))
+    windows = {lane: WINDOW_H.get(c) for lane, (c, _) in entries.items()}
+    rows += [Row(f"lane:{lane}", "lanes", None, lane, window=windows[lane]) for lane in entries]
     legs = legs_of(show(rev, LEGS_TOML))
     rows += [Row(f"leg:{name}", "legs", None, LEG_LANE, window=windows.get(LEG_LANE)) for name in legs.names]
     note = ""
@@ -363,7 +376,8 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
             rows += [Row(f"dll:{lane}", "dll", None, lane, window=windows.get(lane)) for lane in dll()]
         except Exception as err:  # noqa: BLE001 -- the derivation refuses in many ways; each is a reason said
             note = f"not derived: {err}"
-    return Declared(rows, Index(named, templated, alone), legs, note, tuple(off_main))
+    packages = {lane: pkgs for lane, (_, pkgs) in entries.items()}
+    return Declared(rows, Index(named, templated, alone), legs, note, tuple(off_main), packages)
 
 
 # -- the observations ------------------------------------------------------------------------------
@@ -432,6 +446,9 @@ class Source(NamedTuple):
     show: Callable[[str, str], str | None]
     #: the lines of a job's log, by its id
     log: Callable[[int], str]
+    #: a reading of a run kept by its key (`run_key`), or None; and the keeper of one
+    kept_run: Callable[[str], "dict | None"] = lambda _key: None
+    keep_run: Callable[[str, dict], None] = lambda _key, _record: None
 
 
 class Reading(NamedTuple):
@@ -456,6 +473,46 @@ def list_runs(src: Source, wf: str, since: str) -> list[dict]:
             break
         page += 1
     return sorted(out, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True)
+
+
+def reader_hash() -> str:
+    import hashlib
+
+    whole = hashlib.sha256()
+    here = Path(__file__).resolve().parent
+    for name in READER_FILES:
+        whole.update(name.encode() + b"\0" + (here / name).read_bytes())
+    return whole.hexdigest()
+
+
+def run_key(run: dict) -> str:
+    """What a reading of a completed run is kept by: its id, its attempt and its last update (a
+    re-run moves both), and the code that reads it (¦READER_FILES¦)."""
+    return f"{int(run['id'])}-{run.get('run_attempt') or 1}-{run.get('updated_at') or ''}-{reader_hash()[:16]}"
+
+
+def read_run(src: Source, run: dict, wf: str, kind: str, doc: dict, legs: Legs) -> dict:
+    """What one completed run says, before it is put in rows: each unit instance's outcomes, and
+    what the log behind each instance of Layer C1bnl says of the legs. A function of the run (its
+    latest attempt), its workflow file at its head and the table of legs, so it is kept by
+    ¦run_key¦."""
+    run_id = int(run["id"])
+    jobs = commit_verdict.read_jobs(src.fetch, src.repo, run_id)
+    plan = (commit_verdict.read_plan(src.fetch, src.repo, run_id)
+            if lane_verdicts.PLAN_JOB in (doc.get("jobs") or {}) else None)
+    seen, ids = commit_verdict.observe(commit_verdict.RunRead(run, wf, kind, jobs, plan, doc))
+    job_of = {str(j.get("name") or ""): j for j in jobs}
+    units: list[dict] = []
+    said: dict[str, dict[str, str]] = {}
+    unread: list[str] = []
+    for orow, got in seen.items():
+        job_id, lane = ids[orow]
+        units.append({"name": orow[1], "job": job_id, "lane": lane, "outcomes": [s.outcome for s in got]})
+        if lane == LEG_LANE:
+            for s in got:
+                said.setdefault(orow[1], {}).update(
+                    _legs_of_instance(src, legs, s, job_of.get(orow[1]), orow[1], unread))
+    return {"units": units, "legs": said, "unread": unread}
 
 
 def read_runs(src: Source, d: Declared, workflows: list[str], since: str, on_main: Callable[[str], bool],
@@ -510,40 +567,40 @@ def read_runs(src: Source, d: Declared, workflows: list[str], since: str, on_mai
                     continue
             if not any(wanted(r) and (r.kinds is None or kind in r.kinds) for r in rows):
                 continue
-            if read >= max_runs:
+            if max_runs and read >= max_runs:
                 capped[wf] = str(run.get("created_at") or "")
                 break
             read += 1
             run_id = int(run["id"])
-            try:
-                jobs = commit_verdict.read_jobs(src.fetch, src.repo, run_id)
-                plan = (commit_verdict.read_plan(src.fetch, src.repo, run_id)
-                        if lane_verdicts.PLAN_JOB in (doc.get("jobs") or {}) else None)
-            except commit_verdict.Unreadable as err:
-                unread.append(f"{wf} run {run_id}: {err}")
-                continue
-            seen, ids = commit_verdict.observe(commit_verdict.RunRead(run, wf, kind or "", jobs, plan, doc))
+            key = run_key(run)
+            record = src.kept_run(key)
+            if record is None:
+                try:
+                    record = read_run(src, run, wf, kind or "", doc, d.legs)
+                except commit_verdict.Unreadable as err:
+                    unread.append(f"{wf} run {run_id}: {err}")
+                    continue
+                if record["unread"]:
+                    unread += record["unread"]
+                else:
+                    src.keep_run(key, record)
             when = str(run.get("created_at") or "")
             source = f"{wf} run {run_id}"
             per_row: dict[str, list[str]] = {}
-            job_of = {str(j.get("name") or ""): j for j in jobs}
-            for orow, got in seen.items():
-                job_id, lane = ids[orow]
-                outcomes = [s.outcome for s in got]
-                rid = d.index.find(wf, job_id, lane, orow[1])
+            for unit in record["units"]:
+                rid = d.index.find(wf, unit["job"], unit["lane"], unit["name"])
                 if rid:
-                    per_row.setdefault(rid, []).extend(outcomes)
-                if lane:
-                    per_row.setdefault(f"lane:{lane}", []).extend(outcomes)
-                if lane != LEG_LANE or not legs_pending():
-                    continue
-                for s in got:
-                    for leg, word in _legs_of_instance(src, d.legs, s, job_of.get(orow[1]), orow[1], unread).items():
+                    per_row.setdefault(rid, []).extend(unit["outcomes"])
+                if unit["lane"]:
+                    per_row.setdefault(f"lane:{unit['lane']}", []).extend(unit["outcomes"])
+            for name, said in record["legs"].items():
+                for leg, word in said.items():
+                    if f"leg:{leg}" in leg_rows:
                         add(f"leg:{leg}", Obs(when, commit, word if word in (PASS, FAIL) else None, word,
-                                              f"{source} ({orow[1]})"))
+                                              f"{source} ({name})"))
             for rid, outcomes in per_row.items():
-                verdict, said = run_verdict(outcomes)
-                add(rid, Obs(when, commit, verdict, said, source))
+                verdict, said_ = run_verdict(outcomes)
+                add(rid, Obs(when, commit, verdict, said_, source))
         total += read
     return Reading(obs, total, listed, unread, capped)
 
@@ -632,27 +689,102 @@ def fold(obs: list[Obs]) -> dict:
     return out
 
 
-def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict[str, str]) -> list[dict]:
-    """Each declared row with its state, and for a row with no verdict, why."""
+def owner_of(r: Row, d: Declared, owners: dict[str, str]) -> str:
+    """Who a row that holds no fresh verdict goes to: the owner its unit's row of red-lanes.json
+    names, else the lane and the crates it judges (a leg's crate is its package)."""
+    unit = red_unit(r)
+    if owners.get(unit):
+        return owners[unit]
+    if r.family == "legs":
+        return f"crate {r.id[len('leg:'):].split(':')[0]}, lane {LEG_LANE}"
+    if r.lane:
+        pkgs = d.packages.get(r.lane) or ()
+        return f"lane {r.lane}" + (f", crates {', '.join(p.split(':')[-1] for p in pkgs)}" if pkgs else "")
+    return f"job {r.workflow}:{r.job}"
+
+
+def red_owners(text: str | None) -> dict[str, str]:
+    """The owner each row of red-lanes.json names, by its unit."""
+    try:
+        doc = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    out: dict[str, str] = {}
+    for row in doc.get("rows") or [] if isinstance(doc, dict) else []:
+        if isinstance(row, dict) and row.get("owner"):
+            out[str(row.get("lane") or "").split(" :: ")[0]] = str(row["owner"])
+    return out
+
+
+def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict[str, str],
+           owners: dict[str, str] | None = None) -> list[dict]:
+    """Each declared row with its state and the owner it goes to, and for a row with no verdict, why."""
     lanes = {r.lane for r in d.rows if r.family == "lanes"}
+    # A lane, and a leg by its lane, is read from the workflows whose units run it, so only a cap on
+    # one of those leaves it unread.
+    lane_wfs: dict[str, set[str]] = {}
+    for r in d.rows:
+        if r.workflow and r.lane:
+            lane_wfs.setdefault(r.lane, set()).add(r.workflow)
     out: list[dict] = []
     for r in d.rows:
         got = fold(observed.get(f"lane:{r.lane}" if r.family == "dll" else r.id) or [])
-        row = {"id": r.id, "family": r.family, "window": r.window, "unit": red_unit(r), **got}
+        row = {"id": r.id, "family": r.family, "window": r.window, "unit": red_unit(r),
+               "owner": owner_of(r, d, owners or {}), **got}
         if got["state"] == UNKNOWN:
+            stopped = sorted(({r.workflow} if r.workflow else set())
+                             | lane_wfs.get(LEG_LANE if r.family == "legs" else r.lane, set()) & set(capped))
+            stopped = [w for w in stopped if w in capped]
             if r.kinds == ():
-                why = "owed by no run: no run of the push or of nights.json lets its job run"
+                cause, why = "owed-by-no-run", "owed by no run: no run of the push or of nights.json lets its job run"
             elif got["after"]:
-                why = f"no verdict since {since}; newest: {got['newest_unjudged']}"
+                cause, why = "judged-nothing", f"no verdict since {since}; newest: {got['newest_unjudged']}"
             elif r.family == "dll" and r.lane not in lanes:
-                why = "no lane of lanes.toml has this id"
-            elif r.workflow in capped or (r.family in ("lanes", "legs") and capped):
-                why = f"no verdict in the runs read (--max-runs stopped {', '.join(sorted(capped))})"
+                cause, why = "no-lane", "no lane of lanes.toml has this id"
+            elif stopped:
+                cause, why = "capped", f"no verdict in the runs read (--max-runs stopped {', '.join(stopped)})"
             else:
-                why = f"no run or receipt of main since {since} observed it"
-            row["why"] = why
+                cause, why = "unobserved", f"no run or receipt of main since {since} observed it"
+            row["why"], row["cause"] = why, cause
         out.append(row)
     return out
+
+
+def digest_unit(r: Row, d: Declared) -> str | None:
+    """The unit of lanes.toml whose digest (`lane_digest.digest`) holds what a row reads: a leg's
+    part of Layer C1bnl, a lane's id; None for a job that runs no lane step."""
+    if r.family == "legs":
+        name = r.id[len("leg:"):]
+        part = next((p for p, n in d.legs.by_part.items() if n == name), None)
+        return f"{LEG_LANE}:{part}" if part else None
+    return r.lane or None
+
+
+def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str, str], str]) -> None:
+    """Gives each failed row `moved`: `unmoved` when the digest of what it reads is the same at its
+    verdict's commit and at `tip` (it fails there still, as far as a verdict can say), `moved` when
+    it differs (no verdict yet of what is there), or `no digest: <why>`."""
+    by_id = {r.id: r for r in d.rows}
+    memo: dict[tuple[str, str], str] = {}
+
+    def of(rev: str, unit: str) -> str:
+        if (rev, unit) not in memo:
+            memo[rev, unit] = digest_of(rev, unit)
+        return memo[rev, unit]
+
+    for row in rows:
+        if row["state"] != FAIL:
+            continue
+        unit = digest_unit(by_id[row["id"]], d)
+        if unit is None:
+            row["moved"] = "no digest: a job that runs no lane step"
+            continue
+        try:
+            then, now = of(row["sha"], unit), of(tip, unit)
+        except Exception as err:  # noqa: BLE001 -- the digest's reader names what it could not read
+            row["moved"] = f"no digest: {type(err).__name__}: {str(err)[:120]}"
+            continue
+        row["moved"] = "unmoved" if then == now else "moved"
 
 
 def red_unit(r: Row) -> str:
@@ -703,12 +835,20 @@ def stale(row: dict, now: dt.datetime, held: set[str]) -> str:
 
 
 def counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    """Per family: the rows of each state, those a later run judged nothing of (`stale`), the
+    unknown rows by their cause (`unknown:<cause>`) and the failed rows by whether their inputs
+    moved since (`fail:<moved>`, with `--moved`)."""
     out: dict[str, dict[str, int]] = {}
     for row in rows:
         c = out.setdefault(row["family"], {PASS: 0, FAIL: 0, UNKNOWN: 0, "stale": 0})
         c[row["state"]] += 1
         if row["state"] != UNKNOWN and row["after"]:
             c["stale"] += 1
+        if row.get("cause"):
+            c[f"unknown:{row['cause']}"] = c.get(f"unknown:{row['cause']}", 0) + 1
+        if row.get("moved"):
+            word = row["moved"].split(":")[0]
+            c[f"fail:{word}"] = c.get(f"fail:{word}", 0) + 1
     return {f: out[f] for f in FAMILIES if f in out}
 
 
@@ -717,8 +857,9 @@ def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str, 
     lines = [f"verdict-ledger: {rev[:12]}, main's runs since {since}: {reading.read} read of "
              f"{reading.listed} listed, {len(reading.unread)} unread"]
     for fam, c in counts(rows).items():
+        extra = "".join(f", {k} {v}" for k, v in sorted(c.items()) if ":" in k)
         lines.append(f"  {fam}: {sum(c[k] for k in (PASS, FAIL, UNKNOWN))} row(s): {c[PASS]} pass, "
-                     f"{c[FAIL]} fail, {c[UNKNOWN]} unknown; {c['stale']} stale")
+                     f"{c[FAIL]} fail, {c[UNKNOWN]} unknown; {c['stale']} stale{extra}")
     if note:
         lines.append(f"  dll: {note}")
     if off_main:
@@ -727,10 +868,10 @@ def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str, 
         lines.append(f"  {wf}: --max-runs stopped the reading before the run of {first}")
     for row in rows:
         if row["state"] == FAIL:
-            lines.append(f"FAIL     {row['id']}  {row['sha'][:12]} {row['date']} {row['source']}")
+            lines.append(f"FAIL     {row['id']}  [{row['owner']}]  {row['sha'][:12]} {row['date']} {row['source']}")
     for row in rows:
         if row["state"] == UNKNOWN:
-            lines.append(f"UNKNOWN  {row['id']}  {row['why']}")
+            lines.append(f"UNKNOWN  {row['id']}  [{row['owner']}]  {row['why']}")
     return lines
 
 
@@ -740,7 +881,7 @@ def fresh_report(rows: list[dict], now: dt.datetime, held: set[str]) -> tuple[li
     for row in rows:
         why = stale(row, now, held)
         if why:
-            lines.append(f"STALE    {row['id']}  {why}")
+            lines.append(f"STALE    {row['id']}  [{row['owner']}]  {why}")
     for row in rows:
         if row["state"] == FAIL and row["unit"] in held and not stale(row, now, held):
             lines.append(f"HELD RED {row['id']}  {row['sha'][:12]} {row['date']} ({RED_LANES})")
@@ -902,6 +1043,28 @@ def leg_log_reader(root: Path, fetch: Callable[[str], bytes], repo: str) -> Call
     return log
 
 
+def run_store(root: Path) -> tuple[Callable[[str], "dict | None"], Callable[[str, dict], None]]:
+    """The reader and the keeper of the readings of runs (`RUNS_STORE`)."""
+    import plan_store
+
+    store = plan_store.store(RUNS_STORE, checkout=root)
+
+    def kept(key: str) -> dict | None:
+        try:
+            got = json.loads(plan_store.read_text(store / f"{key}.json"))
+        except (OSError, ValueError):
+            return None
+        return got if isinstance(got, dict) and {"units", "legs"} <= set(got) else None
+
+    def keep(key: str, record: dict) -> None:
+        try:
+            plan_store.write_text(store / f"{key}.json", json.dumps(record, sort_keys=True))
+        except OSError:
+            pass
+
+    return kept, keep
+
+
 def dll_lanes_at(root: Path, commit: str) -> list[str]:
     import dll_lanes
 
@@ -949,12 +1112,13 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
     dispatched = commit_verdict.kinds_of(nights) if nights else {}
     on_main = main_commits(root, rev)
     rev_docs = {wf: commit_verdict.workflow_doc(show(rev, f"{commit_verdict.WORKFLOW_DIR}/{wf}")) for wf in workflows}
-    src = Source(fetch, repo, show, leg_log_reader(root, fetch, repo))
+    kept, keep = run_store(root)
+    src = Source(fetch, repo, show, leg_log_reader(root, fetch, repo), kept, keep)
     reading = read_runs(src, d, workflows, since, on_main, dispatched, max_runs, rev_docs)
     observed = {k: list(v) for k, v in reading.obs.items()}
     for rid, got in read_receipts(store_records(root), on_main, since, d.legs).items():
         observed.setdefault(rid, []).extend(got)
-    return ledger(d, observed, since, reading.capped), reading, since, d
+    return ledger(d, observed, since, reading.capped, red_owners(show(rev, RED_LANES))), reading, since, d
 
 
 # -- selftest --------------------------------------------------------------------------------------
@@ -1161,6 +1325,32 @@ def selftest() -> int:
     check("a run nothing still waits on is not read", not any("/runs/304/" in p for p in asked), asked)
     check("two runs read", reading.read == 2, reading.read)
 
+    # Each owner is the crate or lane a row goes to; a red row's own owner comes first.
+    check("a leg goes to its crate", rows["leg:b:t:::00000003"]["owner"] == f"crate b, lane {LEG_LANE}",
+          rows["leg:b:t:::00000003"]["owner"])
+    check("a unit goes to its lane, a job unit to its job",
+          rows["ci.yml:ci/C1"]["owner"] == "lane C1" and rows["ci.yml:other"]["owner"] == "job ci.yml:other",
+          (rows["ci.yml:ci/C1"]["owner"], rows["ci.yml:other"]["owner"]))
+    owned = {r["id"]: r for r in ledger(d._replace(packages={"C1": ("crates:wz-a",)}), reading.obs, "2026-12-01",
+                                        reading.capped, red_owners(json.dumps({"rows": [
+                                            {"lane": f"{LEG_LANE} :: b|t|x", "owner": "session 9"}]})))}
+    check("a lane names the crates it declares, a red row its owner",
+          owned["ci.yml:ci/C1"]["owner"] == "lane C1, crates wz-a"
+          and owned["leg:a:*:00000001"]["owner"] == "session 9", (owned["ci.yml:ci/C1"]["owner"],
+                                                                 owned["leg:a:*:00000001"]["owner"]))
+
+    # A run read once is kept by its key and not asked of GitHub again; a re-run is another key.
+    kept: dict[str, dict] = {}
+    keeping = src._replace(kept_run=kept.get, keep_run=kept.__setitem__)
+    first = read_runs(keeping, d, ["ci.yml"], "2026-12-01", on_main, {}, 50, docs)
+    asked.clear()
+    again = read_runs(keeping, d, ["ci.yml"], "2026-12-01", on_main, {}, 50, docs)
+    check("a kept run is read from its record alone", not any("/jobs" in p or "/artifacts" in p for p in asked)
+          and len(kept) == 2, (asked, sorted(kept)))
+    check("and reads as it did", ledger(d, again.obs, "2026-12-01", {}) == ledger(d, first.obs, "2026-12-01", {}))
+    check("a re-run is another key", run_key({"id": 1, "run_attempt": 1, "updated_at": "a"})
+          != run_key({"id": 1, "run_attempt": 2, "updated_at": "b"}))
+
     capped = read_runs(src, d, ["ci.yml"], "2026-12-01", on_main, {}, 1, docs)
     rows = {r["id"]: r for r in ledger(d, capped.obs, "2026-12-01", capped.capped)}
     check("--max-runs stops the reading and says so", "ci.yml" in capped.capped, capped.capped)
@@ -1168,7 +1358,35 @@ def selftest() -> int:
           rows["leg:a:*:00000002"]["state"] == UNKNOWN and "--max-runs" in rows["leg:a:*:00000002"]["why"],
           rows["leg:a:*:00000002"])
     c = counts(list(rows.values()))
-    check("the counts by family", c.get("legs") == {PASS: 1, FAIL: 0, UNKNOWN: 2, "stale": 0}, c)
+    check("the counts by family, the unknown by cause", c.get("legs") == {PASS: 1, FAIL: 0, UNKNOWN: 2, "stale": 0,
+                                                                          "unknown:capped": 1,
+                                                                          "unknown:judged-nothing": 1}, c)
+    elsewhere = {r["id"]: r for r in ledger(d, capped.obs, "2026-12-01", {"night-dispatch.yml": "2026-12-09"})}
+    check("a cap on a workflow that runs no unit of a lane leaves its legs unobserved, not capped",
+          elsewhere["leg:a:*:00000002"]["cause"] == "unobserved", elsewhere["leg:a:*:00000002"])
+    check("--max-runs 0 reads every run", not read_runs(src, d, ["ci.yml"], "2026-12-01", on_main, {}, 0,
+                                                        docs).capped)
+
+    # A failed row is told whether what it reads moved since its verdict, by the digest of its unit.
+    failed = [r for r in ledger(d, reading.obs, "2026-12-01", {}) if r["state"] == FAIL]
+    seen_units: list[tuple[str, str]] = []
+
+    def fake_digest(at: str, unit: str) -> str:
+        seen_units.append((at, unit))
+        if unit.endswith("broken"):
+            raise ValueError("unreadable")
+        return "same" if unit.startswith(LEG_LANE) else at
+
+    mark_moved(failed, d, "t" * 40, fake_digest)
+    by = {r["id"]: r.get("moved") for r in failed}
+    check("a leg whose part's digest is the same is unmoved, a lane whose digest differs moved",
+          by.get("leg:b:t:::00000003") == "unmoved" and by.get("ci.yml:ci/C1") == "moved", by)
+    check("a leg's digest is its part's", (("t" * 40), f"{LEG_LANE}:{row_table.leg_part('b:t:::00000003')}")
+          in seen_units, seen_units)
+    check("a job with no lane has no digest", all(v.startswith("no digest") for k, v in by.items()
+                                                    if k.startswith("ci.yml:other")), by)
+    check("the counts say which failed rows moved",
+          counts(failed).get("legs", {}).get("fail:unmoved") == 1, counts(failed))
 
     # Freshness: a row with no window, no verdict, a newer run that judged nothing, an old verdict,
     # or a red no row of red-lanes.json holds, is stale; the rest is fresh.
@@ -1178,7 +1396,7 @@ def selftest() -> int:
             unit: str = "C1") -> dict:
         return {"id": "r", "family": "lanes", "window": window, "unit": unit, "state": state, "after": after,
                 "newest_unjudged": "cancelled (x)" if after else "", "sha": "m" * 40, "date": at[:10], "at": at,
-                "source": "s", "why": "no run"}
+                "source": "s", "why": "no run", "owner": "lane C1"}
 
     check("a recent pass is fresh", stale(row(PASS), now, set()) == "")
     check("a pass with no window is stale", "no window" in stale(row(PASS, window=None), now, set()))
@@ -1193,7 +1411,8 @@ def selftest() -> int:
         == {"C1cs:shard-0-of-2", "C1cs", "C1bnl", "job:pico-dll"})
     lines, n = fresh_report([{**row(PASS), "id": "a"}, {**row(UNKNOWN), "id": "b"}, {**row(FAIL), "id": "c"}],
                             now, {"C1"})
-    check("the stale rows are counted and a held red named", n == 1 and lines[1].startswith("STALE    b")
+    check("the stale rows are counted, each with its owner, and a held red named",
+          n == 1 and lines[1].startswith("STALE    b  [lane C1]")
           and lines[2].startswith("HELD RED c"), lines)
 
     # The declaration: where a workflow runs, and every row and workflow with a window.
@@ -1264,10 +1483,12 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--at", metavar="REV", default="origin/main")
     ap.add_argument("--days", type=int, default=DAYS)
-    ap.add_argument("--max-runs", type=int, default=MAX_RUNS)
+    ap.add_argument("--max-runs", type=int, default=MAX_RUNS, help="the runs read of each workflow; 0 reads all")
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--json", metavar="FILE", type=Path)
     ap.add_argument("--no-dll", action="store_true")
+    ap.add_argument("--moved", action="store_true",
+                    help="give each failed row whether what it reads moved since its verdict (lane digests)")
     ap.add_argument("--apply", action="store_true", help="--fresh: set the status on the commit read")
     ap.add_argument("--show", type=int, default=20, help="--switches: the sites shown of each kind")
     ap.add_argument("--root", type=Path, default=ROOT)
@@ -1305,6 +1526,11 @@ def main(argv: list[str]) -> int:
         return EXIT_UNREAD
     for line in reading.unread:
         print(f"verdict-ledger: unread: {line}", file=sys.stderr)
+    if args.moved:
+        import lane_digest
+
+        mark_moved(rows, d, rev, lambda at, unit: lane_digest.digest(root, at, unit))
+        lane_digest.keep_stores()
     if args.fresh:
         lines, n = fresh_report(rows, dt.datetime.now(dt.timezone.utc),
                                 held_reds(commit_verdict.git_show(root)(rev, RED_LANES)))

@@ -16,6 +16,10 @@
 # row is named within six hours of its window passing. It reads the runs of the last two days, the
 # longest window, so a verdict it cannot see is one too old to count.
 #
+# WHAT IT KEEPS. What it read of each completed run, by the run's id, attempt and last update, in an
+# Actions cache entry saved under this run's id (class `verdict-ledger-runs`): a run is asked of
+# GitHub once, whichever reading reads it first. A record four days old is dropped before the save.
+#
 # WHAT IT HOLDS. `actions: read` (the runs, their jobs, their plans and the logs of the legs' jobs),
 # `contents: read` (the checkout and its history: a run is read by the workflow file at its head)
 # and `statuses: write` (the status `verdicts fresh` on the commit read); the workflow-level token
@@ -57,9 +61,19 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      - name: Restore the runs already read
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/plan-store/verdict-ledger
+          key: verdict-ledger-runs-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            verdict-ledger-runs-
+
       - name: Name each row with no fresh verdict
+        id: fresh
         env:
           GH_TOKEN: ${{ github.token }}
+          WZ_PLAN_STORE: ${{ runner.temp }}/plan-store
         shell: bash
         run: |
           rc=0
@@ -73,3 +87,15 @@ jobs:
           done < "$RUNNER_TEMP/fresh.txt"
           cat "$RUNNER_TEMP/fresh.txt"
           exit "$rc"
+
+      - name: Drop the readings four days old
+        # A stale row fails the reading, and the runs it read are kept all the same.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.fresh.outcome != 'skipped' }}
+        shell: bash
+        run: find "$RUNNER_TEMP/plan-store/verdict-ledger" -type f -mtime +4 -delete 2>/dev/null || true
+      - name: Keep the runs read
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.fresh.outcome != 'skipped' && hashFiles(format('{0}/plan-store/verdict-ledger/**', runner.temp)) != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/plan-store/verdict-ledger
+          key: verdict-ledger-runs-${{ github.run_id }}-${{ github.run_attempt }}
