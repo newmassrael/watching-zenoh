@@ -438,8 +438,6 @@ fn main() {
         // The ingress rules read the face's peer off its actions.
         "CARGO_FEATURE_INTERCEPTORS",
         "CARGO_FEATURE_TRANSPORT_SHM",
-        // Whether the face's link agreed the build's key table is read off its actions.
-        "CARGO_FEATURE_STATIC_KEY_IDS",
     ]
     .into_iter()
     .any(set)
