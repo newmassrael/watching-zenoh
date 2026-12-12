@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give a link one owner of its life: close in one look, and judge a close with the seat taken in one test thread.
+'''
+changes = '''
+- feat(session-core): Lose an established link that a close ends.
+- refactor(session-core): Carry a face's close through its life.
+- refactor(capi-coop): End each face of a close through its life.
+- refactor(capi-coop): Keep a read's count of a lost link out of the loss.
+- test(capi-coop): Hold what the close of the faces tells and writes.
+- docs(size): Read how a close reaches each face through its life.
+- refactor(capi-coop): Leave a unicast face's end to its lost link.
+- refactor(session-core): Let a closed plane's sinks go one by one.
+- refactor(session-core): Let a plane's sinks go by its close alone.
+- test(capi-coop): Dial the next peer once the listener's face is free.
+- refactor(capi-coop): Close each row's life under its own read slot.
+- docs(size): Write the order of a close's drain and its rows' closes.
+'''
+verification = '''
+- size-verdict of the merged S1 tip ba8e20ba43: nostd -49, pdef -15, api -62 (later commits change tests only); with out/ regenerated: the close test alone 1 passed, tests::faces:: 10 passed, all tests:: in the multilink form 896 passed; clippy three forms rc0
+'''
+carry = '''
+- parflake engine fix next: one pass claims one face when a reader waits.
+'''
