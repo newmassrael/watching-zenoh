@@ -395,20 +395,20 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
               named: str | None = None) -> dict:
     """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
     tree (`overlay`, `--derive`). With `record`, what it asked of the tree is written there
-    (`recorded`), each analysis made afresh in a store of its own: one read back from the store
-    reads nothing. With `objects`, `commit` is the projection of the commit `named`, its objects
-    there (`derive_projection`), and the derivation is held to the declaration (`held`)."""
+    (`recorded`): an analysis read back from the store asks the tree's guard what its making asked
+    (`lane_digest.ANALYSIS_FORMAT`), so the clone's store serves this derivation too. With
+    `objects`, `commit` is the projection of the commit `named`, its objects there
+    (`derive_projection`), and the derivation is held to the declaration (`held`)."""
     started = time.monotonic()
     named = named or commit
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp, \
-            tempfile.TemporaryDirectory(prefix="wz-dll-lanes-store-") as fresh:
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree, _objects_env(root, objects) if objects is not None else None)
         overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
         # A store named by the caller (`plan_store.ENV`) is the one it means.
-        store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
+        store = os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
         env = {**apart(os.environ), PLAN_STORE_ENV: store, DECL_UNJUDGED_ENV: "1"}
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
@@ -469,10 +469,11 @@ def cache_dir() -> Path | None:
         return None
 
 
-def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[dict, bool]:
-    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there;
-    whether it was kept). A record that does not read back as a derivation is made again, and one
-    that cannot be written is not kept: the cache changes no answer."""
+def cached(directory: Path | None, key: str, make: Callable[[], dict],
+           keep: Callable[[dict], bool] = lambda _got: True) -> tuple[dict, bool]:
+    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there
+    when `keep` says so; whether it was kept). A record that does not read back as a derivation is
+    made again, and one that cannot be written is not kept: the cache changes no answer."""
     path = directory / f"{key}.json" if directory is not None else None
     if path is not None:
         try:
@@ -482,7 +483,7 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
         except (OSError, ValueError):
             pass
     made = make()
-    if path is not None:
+    if path is not None and keep(made):
         try:
             directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix=".", suffix=".tmp",
@@ -1760,24 +1761,54 @@ def outside(root: Path, commit: str, asked: Mapping[str, list[str]]) -> dict[str
     return {kind: sorted(paths) for kind, paths in guard.asked.items() if paths}
 
 
+def check_key(root: Path, commit: str, lib: Path | None = None) -> str:
+    """The name of `--check`'s readings of `commit` (`checked`): what they are a function of, the
+    commit's tree, which both derivations read, and the reader that makes them (`reader_hash`)."""
+    tree = git(root, "rev-parse", f"{commit}^{{tree}}")
+    said = json.dumps(["check", SCHEMA, tree, reader_hash(lib or running_lib())])
+    return "check-" + hashlib.sha256(said.encode()).hexdigest()
+
+
+def check_readings(root: Path, commit: str) -> dict:
+    """What `--check` judges of `commit`: the whole tree's derivation and what it asked
+    (`recorded`), and its projection's derivation (`derivation`), None with why where that fails."""
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-") as tmp:
+        asked_file = Path(tmp) / "asked.json"
+        derived = derive_at(root, commit, record=asked_file)
+        asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    try:
+        projected, refused = derivation(root, commit), None
+    except Refusal as err:
+        projected, refused = None, str(err)
+    return {"schema": SCHEMA, "derived": derived, "asked": asked, "projected": projected, "refused": refused}
+
+
+def checked(root: Path, commit: str, make: Callable[[], dict] | None = None,
+            directory: Path | None = None, lib: Path | None = None) -> tuple[dict, bool]:
+    """(`check_readings` of `commit`, or `make`'s, kept in `directory` (by default `cache_dir`)
+    under `check_key` with the reader at `lib`; whether they were kept). Readings whose projection
+    failed are not kept: the failure may be the machine's, and is judged again."""
+    return cached(directory or cache_dir(), check_key(root, commit, lib),
+                  make or (lambda: check_readings(root, commit)), keep=lambda got: got.get("projected") is not None)
+
+
 def check(root: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pico_windows_package as pwp  # noqa: E402
 
     head = commit_of(root, "HEAD")
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-") as tmp:
-        asked_file = Path(tmp) / "asked.json"
-        derived = derive_at(root, head, record=asked_file)
-        asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    readings, kept = checked(root, head)
+    if kept:
+        print(f"dll-lanes: the readings of {head[:12]}'s tree by this reader are kept (`check_key`): read back")
+    derived, asked, projected = readings["derived"], readings["asked"], readings["projected"]
     print("dll-lanes: asked of the whole tree -- " + ", ".join(f"{kind} {len(asked[kind])}" for kind in sorted(asked)))
     # The declaration is measured: what the whole tree's derivation asked outside it, and what its
     # projection's derivation answers otherwise (a read no guard sees, a child process's).
     findings = [f"the derivation asked {kind} {what}, which derive_inputs.py does not declare"
                 for kind, paths in outside(root, head, asked).items() for what in paths]
-    try:
-        projected = derivation(root, head)
-    except Refusal as err:
-        findings.append(f"the derivation of HEAD's projection failed where the whole tree's did not: {err}")
+    if projected is None:
+        findings.append(f"the derivation of HEAD's projection failed where the whole tree's did not: "
+                        f"{readings['refused']}")
         projected = derived
     moved = sorted(k for k in set(derived) | set(projected)
                    if k not in ("spent", "at") and derived.get(k) != projected.get(k))
@@ -2365,6 +2396,34 @@ def selftest() -> int:
         expect("a cache that cannot be written answers all the same",
                cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
 
+
+    # --check's readings are kept by the commit's tree and the reader (`check_key`): red if a commit
+    # of a tree read already is read again, one of another tree or read by another reader takes
+    # the kept readings, or readings whose projection failed are kept.
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        c_one = fx.commit({"a.txt": "a\n"})
+        c_two = fx.commit({"a.txt": "b\n"})
+        c_back = fx.commit({"a.txt": "a\n"})
+        lib_a, lib_b = Path(tmp) / "lib-a", Path(tmp) / "lib-b"
+        for lib_, text in ((lib_a, "A = 1\n"), (lib_b, "A = 2\n")):
+            lib_.mkdir()
+            (lib_ / "m.py").write_text(text, encoding="utf-8")
+        c_made: list[str] = []
+
+        def c_make(at: str, projected: bool = True) -> Callable[[], dict]:
+            def make_() -> dict:
+                c_made.append(at)
+                return {"schema": SCHEMA, "derived": {"at": at}, "asked": {}, "projected": {"at": at} if projected else None,
+                        "refused": None if projected else "no"}
+            return make_
+
+        c_kept = Path(tmp) / "kept"
+        c_said = [checked(fx.root, c, c_make(c), c_kept, lib_)[1]
+                  for c, lib_ in ((c_one, lib_a), (c_back, lib_a), (c_two, lib_a), (c_one, lib_b))]
+        c_failed = [checked(fx.root, c_two, c_make(c_two, False), c_kept, lib_b)[1] for _ in range(2)]
+        expect("a check's readings are kept by the commit's tree and the reader, and not where they failed",
+               c_said == [False, True, False, False] and c_made == [c_one, c_two, c_one, c_two, c_two]
+               and c_failed == [False, False], (c_said, c_made, c_failed))
 
     # A derivation is kept by the commit's projection (`derive_inputs`): red if a commit that moves
     # only the bytes of a path no derivation reads is derived again, or one that moves a read path

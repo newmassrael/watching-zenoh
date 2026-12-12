@@ -340,6 +340,10 @@ import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
+#: The form of a stored analysis (`_store`): one that holds what its making asked the tree's guard
+#: (`git_tree.ASKED`, in `Analysis.probes`), so a reading that takes it asks the guard alike. A
+#: record of another form does not say what it read and is made again (`COUNTS["unasked"]`).
+ANALYSIS_FORMAT = "wz-lane-analysis/2"
 #: The schema word of a build's key (`build_record`), apart from a lane's.
 BUILD_SCHEMA = "wz-build-digest/1"
 RUNCI = "scripts/run-ci.sh"
@@ -5470,7 +5474,7 @@ _LATEST: dict[tuple[str, bytes, str | None], list[tuple[str, Analysis]]] = {}
 #: commit of the run; the store files written and those that did not read back; the lists of
 #: parted lanes' parts run (`lanes`); and the units `told` told moved or unmoved without their
 #: records. `report` says it.
-COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
+COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable", "unasked",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
                                          "records remembered", "explanations read", "program keys read",
                                          "texts made", "texts read", "narrowed", "unjudged"),
@@ -5880,7 +5884,7 @@ def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | Non
     lane, or else one the store holds, the one stored at this very commit first."""
     commit = ctx.tree.commit
     for then, latest in _LATEST.get((lane, canon, part), ()):
-        if _carried(ctx.tree.root, then, commit, latest):
+        if _carried(ctx.tree.root, then, commit, latest) and _asked_again(ctx, latest):
             COUNTS["carried"] += 1
             return latest
     asked = {then for then, _ in _LATEST.get((lane, canon, part), ())}
@@ -5895,10 +5899,22 @@ def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | Non
             if d is None or d.context:
                 continue
         found = _stored_analysis(lane, canon, part, then)
-        if found is not None and _carried(ctx.tree.root, then, commit, found):
+        if found is not None and _carried(ctx.tree.root, then, commit, found) and _asked_again(ctx, found):
             COUNTS["stored"] += 1
             return found
     return None
+
+
+def _asked_again(ctx: Ctx, a: Analysis) -> bool:
+    """Whether an analysis taken at ctx's tree says what its making asked the tree's guard; if so,
+    asked again here (`git_tree.ask_again`), so a guard hears of an analysis read back what it
+    hears of one made. One whose probes are kept no more is not taken."""
+    asked = git_tree.asked_of(a.probes)
+    if asked is None:
+        COUNTS["unasked"] += 1
+        return False
+    git_tree.ask_again(ctx.tree, asked)
+    return True
 
 
 def _remember(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
@@ -6293,6 +6309,9 @@ def _stored_analysis(lane: str, canon: bytes, part: str | None, commit: str) -> 
         return None
     try:
         a = json.loads(plan_store.read_text(path))
+        if a.get("format") != ANALYSIS_FORMAT:
+            COUNTS["unasked"] += 1
+            return None
         return _shared(Analysis(
             a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
             list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
@@ -6360,7 +6379,8 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
     path = _store_file(lane, canon, part, commit)
     if path is None:
         return
-    text = json.dumps({**a._asdict(), "files": sorted(a.files), "reads": sorted(a.reads)}, sort_keys=True)
+    text = json.dumps({**a._asdict(), "files": sorted(a.files), "reads": sorted(a.reads), "format": ANALYSIS_FORMAT},
+                      sort_keys=True)
     try:
         plan_store.write_text(path, text)
     except OSError:
@@ -6385,7 +6405,8 @@ def report() -> str:
     where = STORE / _reader_version()[:16] if STORE is not None else "none (this process only)"
     return (f"lane_digest: analyses {COUNTS['made']} made, {COUNTS['stored']} from the store, "
             f"{COUNTS['carried']} carried in the run; store files {COUNTS['written']} written, "
-            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable; parts listed "
+            f"{COUNTS['unwritten']} unwritten, {COUNTS['unreadable']} unreadable, {COUNTS['unasked']} not saying "
+            f"what they asked; parts listed "
             f"{COUNTS['listed']} time(s); told without records {COUNTS['told moved']} moved, "
             f"{COUNTS['told unmoved']} unmoved; digests {COUNTS['digests made']} made, "
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
@@ -11106,6 +11127,62 @@ def selftest() -> int:
             apart = Analysis(*copy.deepcopy(tuple(made)))
             expect("an analysis whose parts are shared is the same", _shared(apart) == made
                    and all(type(a) is type(b) for a, b in zip(_shared(apart), made)))
+
+            # Red if an analysis read back from the store asks the tree's guard otherwise than its
+            # making did: a derivation that records what it reads (`dll_lanes.py --check`) reads
+            # the store's analyses as it reads those it makes.
+            def guard_heard(rev: str) -> dict[str, list[str]]:
+                tid = git(fx3.root, "rev-parse", f"{rev}^{{tree}}").decode().strip()
+                _ANALYSIS.clear()
+                _LATEST.clear()
+                _STORED.clear()
+                _CTX.clear()
+                with git_tree.guarded(tid, git_tree.Declaration(()), record=True) as heard_by:
+                    ctx_ = context(fx3.root, rev)
+                    for lane_ in ("C", "G", "W"):
+                        analyse(ctx_, lane_)
+                return {kind: sorted(paths) for kind, paths in heard_by.asked.items()}
+
+            asked_store = str(Path(store) / "asked")
+            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: asked_store, "WZ_ARTIFACT_ROOT": asked_store})
+            made_before, stored_before = COUNTS["made"], COUNTS["stored"]
+            heard_made = guard_heard(quiet)
+            made_then = COUNTS["made"] - made_before
+            heard_back = guard_heard(quiet)
+            expect("an analysis read back asks the tree's guard what its making asked",
+                   made_then == 3 and COUNTS["made"] - made_before == 3 and COUNTS["stored"] - stored_before == 3
+                   and heard_back == heard_made and "scripts/lib/gate.py" in heard_made["read"],
+                   (made_then, COUNTS["stored"] - stored_before, heard_made, heard_back))
+            # Red if a change to a file one analysis read makes another again, or not that one.
+            touched = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# asked\n"}, None)
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            _STORED.clear()
+            _CTX.clear()
+            ctx_touched = context(fx3.root, touched)
+            again_made = {}
+            for lane_ in ("C", "G", "W"):
+                before = COUNTS["made"]
+                analyse(ctx_touched, lane_)
+                again_made[lane_] = COUNTS["made"] - before
+            fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
+            expect("a change to a file one analysis read makes that analysis again and no other",
+                   again_made == {"C": 0, "G": 1, "W": 0}, again_made)
+            # Red if a record of the form before what it asked was kept is taken: it would ask the
+            # guard nothing, and a derivation that records what it reads would read less.
+            older = _store_file("C", _entry_key(ctx_touched, "C", None)[1], None, quiet)
+            doc = json.loads(older.read_text(encoding="utf-8"))
+            doc.pop("format")
+            older.unlink()
+            older.write_text(json.dumps(doc), encoding="utf-8")
+            unasked_before, made_before = COUNTS["unasked"], COUNTS["made"]
+            _ANALYSIS.clear()
+            _LATEST.clear()
+            _STORED.clear()
+            analyse(context(fx3.root, quiet), "C")
+            expect("a stored analysis that does not say what it asked is made again",
+                   COUNTS["unasked"] - unasked_before == 1 and COUNTS["made"] - made_before == 1,
+                   (COUNTS["unasked"] - unasked_before, COUNTS["made"] - made_before))
             STORE = None
         coded = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "print('read')\n"}, None)
         fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
