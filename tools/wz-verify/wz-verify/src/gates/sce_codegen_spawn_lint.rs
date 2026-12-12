@@ -117,6 +117,15 @@ static SH_INVOKE_RE: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// Cargo building the generator, `--bin sce-codegen` naming the binary target it makes: a build
+/// spawns nothing, so the name is taken out of the command before the spawn is looked for, and a
+/// spawn chained after the build on the same line is still read.
+static SH_BUILD_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"\bcargo\s+(?:\+\S+\s+)?build\b[^;&|]*?--bin[\s=]+sce-codegen\b",
+        pyre::NONE,
+    )
+});
 static SH_LOCATION_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(&locations_alternation(), pyre::NONE));
 static PY_BINARY_RE: LazyLock<Re> = LazyLock::new(|| Re::new(&format!("^{BIN_PATH}$"), pyre::NONE));
@@ -262,7 +271,8 @@ pub fn findings_in(rel: &str, text: &str) -> Vec<String> {
         }
     } else if is_shell(rel) {
         for (n, line) in shell_code_lines(text) {
-            if SH_INVOKE_RE.is_match(&line) || SH_LOCATION_RE.is_match(&line) {
+            let unbuilt = SH_BUILD_RE.sub_str(&line, "cargo build");
+            if SH_INVOKE_RE.is_match(&unbuilt) || SH_LOCATION_RE.is_match(&unbuilt) {
                 found.push(format!("{rel}:{n}: {}", py::strip(&line)));
             }
         }
@@ -537,6 +547,14 @@ fn bad() -> Vec<(&'static str, &'static str)> {
             ),
         ),
         ("m.py", "env[\"SCE_SCHEMAS_DIR\"] = str(schemas)\n"),
+        (
+            "n.sh",
+            "cargo build --bin sce-codegen && sce-codegen generate --language rust x\n",
+        ),
+        (
+            "o.sh",
+            "cargo run --bin sce-codegen -- --workspace-root x generate\n",
+        ),
     ]
 }
 
@@ -547,6 +565,8 @@ const GOOD_SH: &str = concat!(
     "sce_codegen_spawn \"$SCE_CODEGEN\" \"$ROOT/vendor/sce\" \"$err\" \\\n",
     "    generate --language rust\n",
     "cargo build --release --features cli --bin sce-codegen\n",
+    "cargo build --release -p sce-build --features cli --bin sce-codegen \\\n",
+    "    --config profile.release.lto=false 9>&-\n",
     "echo \"verify-codegen: sce-codegen is not the pinned build.\" >&2\n",
     "if [[ ! -x \"$WZ_SCE_CODEGEN_BIN\" ]]; then :; fi\n",
 );

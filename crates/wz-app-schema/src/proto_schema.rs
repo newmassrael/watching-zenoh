@@ -429,7 +429,8 @@ impl<'a> Linker<'_, 'a> {
 
         self.link_file(idx, &ast, &deps)?;
         self.state[idx] = State::Done;
-        chain.pop();
+        let left = chain.pop();
+        debug_assert_eq!(left, Some(idx), "the load leaves the file it entered");
         Ok(())
     }
 
@@ -1172,7 +1173,8 @@ impl<'a> Linker<'_, 'a> {
                 }
             }
         }
-        stack.pop();
+        let left = stack.pop();
+        debug_assert_eq!(left, Some(msg), "the walk leaves the message it entered");
         Ok(())
     }
 
