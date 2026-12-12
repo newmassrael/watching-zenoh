@@ -268,7 +268,7 @@
         "wz-capi-coop::engine::direct::ReaderOwn",
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
-        "wz-capi-coop::engine::direct::KeptWaits",
+        "wz-capi-coop::engine::direct::kept::KeptWaits",
         "wz-capi-coop::engine::direct::RefusedFinals",
         "wz-capi-coop::engine::EngineParts.taken"
       ],
@@ -282,8 +282,8 @@
       "owner": "L0",
       "what": "the wait set: the waits of the links, the idle wait and the clock's wake",
       "modules": [
-        "wz-runtime-coop::faces::IdleWait",
-        "wz-runtime-coop::faces::WaitRoom",
+        "wz-runtime-coop::faces::wait::IdleWait",
+        "wz-runtime-coop::faces::wait::WaitRoom",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
