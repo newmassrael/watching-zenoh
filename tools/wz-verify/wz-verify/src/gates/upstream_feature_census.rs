@@ -102,7 +102,7 @@ pub const ANSWERS: [Answer<'static>; 21] = [
     (
         "runtime_plugins",
         Some("adminspace-config-hotreload"),
-        "the config-diff-driven runtime plugin lifecycle -- upstream gates its `PluginDiff` adminspace legs on this, and wz's hot-reload feature is the same surface over its own registry",
+        "the config-diff-driven runtime plugin lifecycle -- upstream gates its adminspace legs on this (`zenoh/src/net/runtime/adminspace.rs` @ `diffs.push(PluginDiff::Start(request))`), and wz's hot-reload feature is the same surface over its own registry",
     ),
     (
         "shared-memory",
