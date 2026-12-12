@@ -21,6 +21,7 @@
 "axis_reachable wz rest-http-bridge" = ""
 "axis_reachable wz runtime-coop-core" = ""
 "axis_reachable wz runtime-coop-fixed" = ""
+"axis_reachable wz runtime-coop-host" = ""
 "axis_reachable wz runtime-tokio" = ""
 "axis_reachable wz session-lwip-shell" = ""
 
@@ -311,6 +312,7 @@
 "off_axis wz rest-http-bridge" = ""
 "off_axis wz runtime-coop-core" = ""
 "off_axis wz runtime-coop-fixed" = ""
+"off_axis wz runtime-coop-host" = ""
 "off_axis wz runtime-tokio" = ""
 "off_axis wz session-lwip-shell" = ""
 
