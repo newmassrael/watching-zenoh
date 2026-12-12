@@ -954,7 +954,10 @@ struct HeadGates {
 /// received, then the gates of [`refuse_frame`], a refusal reported to `on_event` as the copying
 /// path reports it. The path holds no decoded message, so the engine takes the event of a link
 /// that ends at once, before the report.
+// Hinted inline: its two callers hold the head and the frame in registers, and out of line the
+// calls' spills cost more than its body does (pico-default, measured).
 #[cfg(feature = "codec-frame")]
+#[inline]
 fn admit_head_in_place<
     R: SessionRuntime,
     T: TimeSource,
@@ -2819,10 +2822,8 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
-    // Only the watch asks the actions anything here.
-    #[cfg(not(feature = "declaration-sync-watch"))]
-    let _ = actions;
-    if now_ms >= deadlines.expiry {
+    // A judgment that keeps the link counts its lease anew (`SessionLinkActions::lease_kept_at`).
+    if now_ms >= deadlines.expiry && !actions.lease_kept_at(now_ms) {
         step_session(engine, E::LeaseExpired);
         LeaseCheckOutcome::Expired
     } else {

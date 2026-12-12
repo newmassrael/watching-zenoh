@@ -473,6 +473,27 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
+#[cfg(feature = "original-zenoh-pico")]
+fn bundle_with_lease_expiry(
+    rule: crate::policy::LeaseExpiry,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params
+        .policy
+        .select_lease_expiry(rule)
+        .expect("a build serving zenoh-pico holds both rules");
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
 /// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
 /// (`TxQueueConf::tells_its_end`): zenoh's with `true`, zenoh-pico's with `false`.
 #[cfg(feature = "codec-close")]
@@ -7231,6 +7252,59 @@ mod link_stamps {
              in the millisecond {stamp_ms}"
         );
         assert_eq!(deadline, stamp_ms + 1 + lease, "and no later than it must");
+    }
+
+    /// A message read 8 s after the establishment: under zenoh's rule it stamps its time, the lease
+    /// counts from it and its expiry keeps nothing; under zenoh-pico's it marks the link and moves
+    /// nothing, the judgment a lease after the establishment finds the mark, takes it and keeps
+    /// the link until the next, one lease later, which finds no mark and keeps nothing, and a
+    /// message after a judgment marks the link for the next. The CONTROL is zenoh's rule over the
+    /// same receipt. Turned red by a lease that reads no rule, or reads it off the build and not
+    /// the session, by a receipt that moves the lease under `once-a-lease` or marks it under
+    /// zenoh's rule, by a judgment that keeps an unmarked link or leaves the mark, or by a next
+    /// judgment anywhere but one lease after the last.
+    #[cfg(feature = "original-zenoh-pico")]
+    #[test]
+    fn a_receipt_moves_the_lease_or_keeps_the_link_by_the_rule_the_session_states() {
+        use crate::policy::LeaseExpiry;
+        use crate::policy_binding::PolicyValue;
+        // A build that states its rule holds that one alone (`binding = "build"`): there is no other
+        // to set beside it.
+        if !(LeaseExpiry::DOMAIN.contains(LeaseExpiry::AfterLastReceipt)
+            && LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease))
+        {
+            return;
+        }
+        let (zenoh, _zenoh_link) = super::bundle_with_lease_expiry(LeaseExpiry::AfterLastReceipt);
+        let (pico, _pico_link) = super::bundle_with_lease_expiry(LeaseExpiry::OnceALease);
+        for actions in [&zenoh, &pico] {
+            actions.link.set_lease_armed(true);
+            actions.link.fact_established_at(|slot| *slot = Some(1_000));
+            actions.stamp_rx_activity_at(9_000);
+        }
+        let lease = pico.adopted_lease_ms();
+        assert_eq!(lease, 10_000, "the bundle's lease, no peer's");
+        let wake = |actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>| {
+            crate::drive::lease_deadlines(actions).map(crate::drive::LeaseDeadlines::wake)
+        };
+        let expiry = 9_000 + 1 + lease;
+        assert_eq!(
+            wake(&zenoh),
+            Some(expiry),
+            "CONTROL: a lease after the receipt"
+        );
+        assert!(!zenoh.lease_kept_at(expiry), "CONTROL: where it ends");
+
+        let judged = 1_000 + 1 + lease;
+        assert_eq!(wake(&pico), Some(judged), "a lease after the establishment");
+        assert!(pico.lease_kept_at(judged), "the receipt keeps the link");
+        let next = judged + lease;
+        assert_eq!(wake(&pico), Some(next), "judged again one lease later");
+        assert!(!pico.lease_kept_at(next), "nothing received since: the end");
+        pico.stamp_rx_activity_at(next + 5);
+        assert_eq!(wake(&pico), Some(next), "a receipt moves nothing");
+        assert!(pico.lease_kept_at(next), "and marks the link for the next");
+        assert_eq!(wake(&pico), Some(next + lease));
     }
 
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease

@@ -1823,6 +1823,10 @@ pub struct LinkStamps {
     /// halved to 8-byte u64), and the storage form matches the
     /// [`TimeSource::now_monotonic_ms`] contract that wz callers
     /// will use across AP + Phase W targets.
+    ///
+    /// Under `lease-expiry = once-a-lease` a receipt marks the link instead and stamps no time
+    /// (`LinkState::mark_received`): this holds the instant of the last judgment of the lease that
+    /// kept the link, `None` until one did.
     pub last_inbound_at: Option<u64>,
     /// R84 — monotonic timestamp in milliseconds captured when the
     /// session FSM enters the `Established` state. Populated by the
@@ -1921,6 +1925,12 @@ pub struct LinkState<R: SessionRuntime> {
     /// Raised and lowered through [`Self::set_lease_armed`] alone, which has the due read anew, as
     /// `keepalive_armed` is through `Self::set_keepalive_armed`.
     lease_armed: core::sync::atomic::AtomicBool,
+    /// Whether a message was received since the last judgment of the lease, under
+    /// `lease-expiry = once-a-lease` ([`Self::mark_received`]): a receipt under that rule stamps
+    /// no time, and `last_inbound_at` holds the instant the lease is counted from, written by the
+    /// judgment ([`SessionLinkActions::lease_kept_at`]). A reopen leaves it: the new handshake's
+    /// receipts mark the link before its first judgment.
+    lease_heard: crate::runtime_cell::ReceiptMark<R::Flag>,
     /// Where the link's session stands against its establishment, as the session machine's
     /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
     /// ([`SessionLinkActions::is_established`]) and to "did this transport reach a session" (the
@@ -2422,6 +2432,13 @@ impl<R: SessionRuntime> LinkState<R> {
             stamp_word(Some(now_ms)),
             core::sync::atomic::Ordering::Release,
         );
+    }
+
+    /// Mark the link as having received a message since the last judgment of its lease
+    /// (`once-a-lease`), with one store.
+    #[inline]
+    pub(crate) fn mark_received(&self) {
+        self.lease_heard.set();
     }
 
     /// Start this link's keepalive worker. Its first tick counts from the establishment, and
@@ -4249,6 +4266,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
                 lease_armed: core::sync::atomic::AtomicBool::new(false),
+                lease_heard: crate::runtime_cell::ReceiptMark::new(),
                 establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
@@ -10054,13 +10072,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
     }
 
-    /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]).
+    /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]): under
+    /// `once-a-lease` a mark, which reads no clock and is one store where it is taken.
+    #[inline]
+    pub(crate) fn stamp_rx_activity(&self) {
+        match self.params.policy.lease_expiry() {
+            crate::policy::LeaseExpiry::AfterLastReceipt => self.stamp_rx_activity_now(),
+            crate::policy::LeaseExpiry::OnceALease => {
+                self.link.mark_received();
+                self.paced_heard();
+            }
+        }
+    }
+
+    /// [`Self::stamp_rx_activity`] under `after-last-receipt`.
     // Out of line: every receive path that stamps so takes it, and the clock read and lock it
     // inlines were copied into each.
     #[inline(never)]
-    pub(crate) fn stamp_rx_activity(&self) {
-        self.link.note_received_at(self.clock.now_monotonic_ms());
-        self.paced_heard();
+    fn stamp_rx_activity_now(&self) {
+        self.stamp_rx_activity_at(self.clock.now_monotonic_ms());
     }
 
     /// The RX-activity stamp at `now_ms`, a reading of this session's clock its caller already
@@ -10069,8 +10099,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::observe_control`]: a Frame carries no handshake fact.
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
-        self.link.note_received_at(now_ms);
+        match self.params.policy.lease_expiry() {
+            crate::policy::LeaseExpiry::AfterLastReceipt => self.link.note_received_at(now_ms),
+            crate::policy::LeaseExpiry::OnceALease => self.link.mark_received(),
+        }
         self.paced_heard();
+    }
+
+    /// At `now_ms`, the lease's expiry or later: whether the session's `lease-expiry` keeps the
+    /// link. Under `after-last-receipt` the expiry is the end. Under `once-a-lease` it is a
+    /// judgment, as zenoh-pico's lease task makes one once a lease
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;`):
+    /// one that finds the link marked takes the mark, keeps the link and counts its lease from
+    /// itself, so the next judgment is one lease after it; one that finds no mark ends it.
+    pub(crate) fn lease_kept_at(&self, now_ms: u64) -> bool {
+        match self.params.policy.lease_expiry() {
+            crate::policy::LeaseExpiry::AfterLastReceipt => false,
+            // The deadline reads `last_inbound_at` as the instant the lease counts from.
+            crate::policy::LeaseExpiry::OnceALease => self
+                .link
+                .lease_heard
+                .keep_at(&self.link.stamps.last_inbound_at, now_ms),
+        }
     }
 
     /// The link received a transport message, which a sender pacing its window reads as a turn

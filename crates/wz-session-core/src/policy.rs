@@ -891,6 +891,9 @@ mod tests {
             build
                 .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
                 .expect("inside the domain");
+            build
+                .select_lease_expiry(own_or_build(original, LeaseExpiry::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -928,6 +931,7 @@ mod tests {
                     "crossing-links",
                     "group-tx-coalesce",
                     "held-publish-drop",
+                    "lease-expiry",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -1000,6 +1004,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
+                assert!(LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).lease_expiry(),
+                    LeaseExpiry::OnceALease
                 );
             }
         }

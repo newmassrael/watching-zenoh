@@ -14,7 +14,8 @@
 //!
 //! The lease is judged here, once, for both kinds of peer ([`PeerRx::lapsed`]): a peer is lost once
 //! its lease, capped by the transport's own, has wholly passed since the millisecond it was last
-//! heard in.
+//! heard in. Under `lease-expiry = once-a-lease` a message marks the peer heard instead, and the
+//! lease is judged once a lease from the admission on ([`PeerRx::keep_if_heard`]).
 
 use core::sync::atomic::Ordering;
 
@@ -54,6 +55,11 @@ pub struct PeerRx<W: WordCell = core::cell::Cell<u64>> {
     /// The protocol patch level the peer's fragment chains are read under
     /// ([`crate::extpatch::negotiate_patch`]).
     patch: W,
+    /// Under `once-a-lease`, whether the peer was heard since the last judgment of its lease, as
+    /// zenoh-pico marks a member (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+    /// `entry->common._received = true;`). `heard_ms` then holds the instant the lease is counted
+    /// from: the admission, then each judgment that kept the peer.
+    heard_mark: crate::runtime_cell::ReceiptMark<W::Flag>,
 }
 
 impl<W: WordCell> PeerRx<W> {
@@ -66,17 +72,36 @@ impl<W: WordCell> PeerRx<W> {
             heard_ms: W::new(0),
             lease_ms: W::new(0),
             patch: W::new(u64::from(crate::extpatch::NO_PATCH)),
+            heard_mark: crate::runtime_cell::ReceiptMark::new(),
         }
     }
 
     /// Hold the peer `zid` of role `whatami`, heard at `now_ms` and held to `lease_ms`: what a
     /// link's admitted Open and a member's JOIN do. The gates are seeded apart, by the Open's
     /// initial number or the JOIN's next numbers ([`Self::gates`]).
-    pub fn admit(&mut self, zid: SessionZid, whatami: WhatAmI, lease_ms: u64, now_ms: u64) {
+    pub fn admit(
+        &mut self,
+        zid: SessionZid,
+        whatami: WhatAmI,
+        lease_ms: u64,
+        now_ms: u64,
+        rule: crate::policy::LeaseExpiry,
+    ) {
+        self.restate(zid, whatami, lease_ms);
+        // The lease counts from the admission under either rule, and under `once-a-lease` the JOIN
+        // that admits is heard too, as zenoh-pico marks the member its JOIN makes.
+        self.heard(now_ms);
+        if matches!(rule, crate::policy::LeaseExpiry::OnceALease) {
+            self.heard_mark.set();
+        }
+    }
+
+    /// Hold the zid, role and lease a JOIN of the admitted peer states, which moves no lease:
+    /// the JOIN is a message heard ([`Self::heard_under`]) as any other is.
+    pub fn restate(&mut self, zid: SessionZid, whatami: WhatAmI, lease_ms: u64) {
         self.zid = Some(zid);
         self.whatami = Some(whatami);
         self.lease_ms.store(lease_ms, Ordering::Relaxed);
-        self.heard(now_ms);
     }
 
     /// Make the row hold no peer again, its gates admitting nothing on the ring they had: what a
@@ -126,6 +151,27 @@ impl<W: WordCell> PeerRx<W> {
     #[inline]
     pub fn heard(&self, now_ms: u64) {
         self.heard_ms.store(now_ms, Ordering::Relaxed);
+    }
+
+    /// The peer was heard at `now_ms`, under `rule`: its time stamped under
+    /// `after-last-receipt` ([`Self::heard`]), and under `once-a-lease` a mark the next judgment
+    /// of its lease reads ([`Self::keep_if_heard`]), with no time.
+    #[inline]
+    pub fn heard_under(&self, rule: crate::policy::LeaseExpiry, now_ms: u64) {
+        match rule {
+            crate::policy::LeaseExpiry::AfterLastReceipt => self.heard(now_ms),
+            crate::policy::LeaseExpiry::OnceALease => self.heard_mark.set(),
+        }
+    }
+
+    /// At `now_ms`, the peer's lease due under `once-a-lease` ([`Self::lapse_due_ms`]) or
+    /// later: whether the judgment keeps the peer, which it does when the peer was marked heard
+    /// since the last, the mark then taken and the lease counted from the judgment, as zenoh-pico's
+    /// lease task keeps a member it heard and clears the mark for the next
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `curr_peer->common._received = false;`).
+    pub fn keep_if_heard(&self, now_ms: u64) -> bool {
+        self.heard_mark.keep_at(&self.heard_ms, now_ms)
     }
 
     /// Hold the peer to `lease_ms` from now on: a lease adopted, or restated by a JOIN.
@@ -185,6 +231,8 @@ impl<W: WordCell> PeerRx<W> {
 #[cfg(test)]
 mod tests {
     use super::{PeerRx, RxHead};
+    use crate::policy::LeaseExpiry;
+    use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use crate::sn::{from_wire, mask_from_res, RxAdmit};
     use wz_codecs::whatami::WhatAmI;
@@ -204,7 +252,13 @@ mod tests {
 
     fn admitted(lease_ms: u64, now_ms: u64) -> PeerRx {
         let mut peer = row();
-        peer.admit([1, 2, 3, 4].into(), WhatAmI::Peer, lease_ms, now_ms);
+        peer.admit(
+            [1, 2, 3, 4].into(),
+            WhatAmI::Peer,
+            lease_ms,
+            now_ms,
+            LeaseExpiry::AfterLastReceipt,
+        );
         peer
     }
 
@@ -302,5 +356,78 @@ mod tests {
         assert!(peer.honours_fragment_markers());
         peer.clear();
         assert!(!peer.honours_fragment_markers());
+    }
+
+    /// Under `once-a-lease` a message marks the peer and moves no due; the judgment at the due
+    /// keeps a marked peer, takes the mark and counts the lease from itself, one lease after the
+    /// last, and the next, with no mark, keeps nothing; a late judgment counts from itself; a JOIN
+    /// that restates the lease moves no count. The CONTROL is `after-last-receipt` over
+    /// the same message, which moves the due. Turned red by a mark that moves the due, by a
+    /// judgment that keeps an unmarked peer or leaves the mark, or by one that counts from
+    /// anything but the last judgment.
+    #[test]
+    fn a_peer_marked_since_its_last_judgment_is_kept_once_at_its_due() {
+        let zenoh = admitted(100, 1_000);
+        zenoh.heard_under(LeaseExpiry::AfterLastReceipt, 1_050);
+        assert_eq!(zenoh.lapse_due_ms(u64::MAX), Some(1_151), "CONTROL: moved");
+        assert!(
+            !zenoh.keep_if_heard(1_151),
+            "CONTROL: no mark under zenoh's rule"
+        );
+        // A build that states its rule holds that one alone (`binding = "build"`): there is no other
+        // to set beside it.
+        if !(LeaseExpiry::DOMAIN.contains(LeaseExpiry::AfterLastReceipt)
+            && LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease))
+        {
+            return;
+        }
+        let mut pico = admitted(100, 1_000);
+        pico.heard_under(LeaseExpiry::OnceALease, 1_050);
+        assert_eq!(
+            pico.lapse_due_ms(u64::MAX),
+            Some(1_101),
+            "a mark moves no due"
+        );
+        assert!(pico.keep_if_heard(1_101), "marked since the admission");
+        assert_eq!(
+            pico.lapse_due_ms(u64::MAX),
+            Some(1_201),
+            "judged again one lease after the judgment"
+        );
+        assert!(!pico.keep_if_heard(1_201), "the mark was taken");
+        assert_eq!(
+            pico.lapse_due_ms(u64::MAX),
+            Some(1_201),
+            "and nothing moved"
+        );
+        pico.heard_under(LeaseExpiry::OnceALease, 1_210);
+        assert!(
+            pico.keep_if_heard(1_250),
+            "a late judgment keeps the marked peer"
+        );
+        assert_eq!(
+            pico.lapse_due_ms(u64::MAX),
+            Some(1_350),
+            "and the next is one lease after it, not after the due it was late for"
+        );
+        pico.restate([1, 2, 3, 4].into(), WhatAmI::Peer, 50);
+        assert_eq!(
+            pico.lapse_due_ms(u64::MAX),
+            Some(1_300),
+            "a restated lease counts from the last judgment, not from the JOIN"
+        );
+
+        let mut joined = row();
+        joined.admit(
+            [1, 2, 3, 4].into(),
+            WhatAmI::Peer,
+            100,
+            1_000,
+            LeaseExpiry::OnceALease,
+        );
+        assert!(
+            joined.keep_if_heard(1_101),
+            "the JOIN that admits marks the member"
+        );
     }
 }

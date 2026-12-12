@@ -47,9 +47,59 @@ pub trait FlagCell {
     fn reset(&self) -> bool;
 }
 
+/// Whether a link's peer or a group's member was heard since the last judgment of its lease,
+/// under `lease-expiry = once-a-lease`: zenoh-pico's mark of a peer received
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `peer->common._received = true;`), which
+/// a receipt sets and the judgment takes. A build whose domain leaves that rule out holds no flag
+/// and no code of it: the mark is an array of [`RECEIPT_MARKS`] flags, as a `Bound` holds
+/// none of a policy the build fixes.
+pub(crate) struct ReceiptMark<F> {
+    mark: [F; RECEIPT_MARKS],
+}
+
+/// How many flags a [`ReceiptMark`] holds: one where the build's domain allows
+/// `once-a-lease`, none where it does not.
+pub(crate) const RECEIPT_MARKS: usize =
+    <crate::policy::LeaseExpiry as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::LeaseExpiry::OnceALease as usize) as usize;
+
+impl<F: FlagCell> ReceiptMark<F> {
+    /// A mark that is not set.
+    pub(crate) fn new() -> Self {
+        Self {
+            mark: core::array::from_fn(|_| F::new(false)),
+        }
+    }
+
+    /// Set the mark: a message was received.
+    #[inline]
+    pub(crate) fn set(&self) {
+        if let Some(mark) = self.mark.first() {
+            mark.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The judgment of the lease at `now_ms`, its due or later, of a lease counted from the
+    /// instant `from` holds: whether the mark was set, which it takes, so a receipt after it sets
+    /// the next judgment's. A judgment that finds it counts the lease from itself, to the end of
+    /// the millisecond before, so the next falls one lease after it, as zenoh-pico's lease task
+    /// sleeps a lease once it has judged. The one body a link's judgment and a member's share.
+    #[inline]
+    pub(crate) fn keep_at<W: WordCell>(&self, from: &W, now_ms: u64) -> bool {
+        let kept = self.mark.first().is_some_and(F::reset);
+        if kept {
+            from.store(now_ms.saturating_sub(1), Ordering::Release);
+        }
+        kept
+    }
+}
+
 /// A `u64` written through a shared reference: `AtomicU64` or `Cell<u64>`. Additions wrap, as
 /// an atomic's do.
 pub trait WordCell {
+    /// The flag of the same concurrency: a holder of words that marks an event beside them
+    /// ([`ReceiptMark`]) needs no second parameter to name it.
+    type Flag: FlagCell;
     /// A word holding `value`.
     fn new(value: u64) -> Self;
     /// The value, read with `order` where the word is atomic.
@@ -217,6 +267,8 @@ impl FlagCell for Cell<bool> {
 
 #[cfg(target_has_atomic = "64")]
 impl WordCell for AtomicU64 {
+    type Flag = AtomicBool;
+
     #[inline]
     fn new(value: u64) -> Self {
         AtomicU64::new(value)
@@ -258,6 +310,12 @@ impl WordCell for AtomicU64 {
 // host builds it too, so its tests run it.
 #[cfg(any(not(target_has_atomic = "64"), feature = "no_std"))]
 impl WordCell for crate::atomic64::AtomicU64 {
+    #[cfg(target_has_atomic = "8")]
+    type Flag = AtomicBool;
+    // Where the core has no swap, the flag whose `reset` is still one step.
+    #[cfg(not(target_has_atomic = "8"))]
+    type Flag = portable_atomic::AtomicBool;
+
     #[inline]
     fn new(value: u64) -> Self {
         crate::atomic64::AtomicU64::new(value)
@@ -341,6 +399,8 @@ mod modelled {
     }
 
     impl WordCell for AtomicU64 {
+        type Flag = AtomicBool;
+
         fn new(value: u64) -> Self {
             AtomicU64::new(value)
         }
@@ -374,6 +434,8 @@ mod modelled {
 }
 
 impl WordCell for Cell<u64> {
+    type Flag = Cell<bool>;
+
     #[inline]
     fn new(value: u64) -> Self {
         Cell::new(value)

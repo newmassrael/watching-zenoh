@@ -647,6 +647,8 @@ mod tests {
     }
 
     impl WordCell for CountedWord {
+        type Flag = Cell<bool>;
+
         fn new(value: u64) -> Self {
             Self {
                 value: Cell::new(value),
