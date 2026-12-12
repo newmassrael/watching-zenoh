@@ -427,7 +427,7 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `declared_reliability`, `priority_range` | `apply_negotiated_qos_to_link`; `select_link` under `transport-multilink`, which no build of `wz-capi-coop` has | the read's step | the read slot |
 | `link_lease` (`link-admission`) | `install_placed_link_admission` at the placement; `decide_admitted`; `link_admission_node` in the read's tell and the look's `read_node` | the open or the look, the read's step | the read slot |
 | `transport_deletion_taken` | `peer_deleted_transport`, `check_out_of_band`; the pump's `owes_out_of_band` (`direct.rs`); `reset_for_reopen` | the read's step, the life's look | the read slot |
-| `declaration_cache`, `declaration_sync` | `record_and_send`, `retract_and_send`, `note_interest_sent`; `replay_one`, `replay_turn`; `note_declare_finals_in`; `reset_for_reopen` | an operation, the life's look and the replay's turn under the session | the session's lock |
+| `declaration_cache`, `declaration_sync` (`session_actions.rs` @ `declaration_cache:`) | `record_and_send`, `retract_and_send`, `note_interest_sent` (a declaration told to a face, written by whichever thread holds its send place); `send_owed_retractions` (the keep-alives' turn, `drive.rs` `check_keepalive_deadline`); `replay_one`, `replay_turn`; `note_declare_finals_in`; `reset_for_reopen` | a leg, an operation, the keep-alives' turn beside the read, the read's step, the life's look | a lock of its own |
 | `node_ids` | `alloc_next_token_id`, `alloc_next_entity_id`, `alloc_next_interest_id` (`share_node_ids` has no caller) | an operation | the session's lock |
 | `egress_reply_gate` | `reply_egress_verdict`, `send_declare`, `send_declare_from_parts` (`set_egress_reply_gate` has no caller in the build) | a send | the face's send place |
 | `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
@@ -439,8 +439,9 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
 
 A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
-conduit, `SessionFacts`, the queue shape, `TransportMetrics`, and the shared-memory handoff and
-authenticator of a build with `transport-shm`. Each other value's takers share
+conduit, `SessionFacts`, the queue shape, `TransportMetrics`, the shared-memory handoff and
+authenticator of a build with `transport-shm`, and the declarations kept for a reopen and the
+interests awaiting their finals of a build with `session-reconnect`. Each other value's takers share
 the lock in its last column. Where a build gains a taker (a host that installs a block-first
 hand-off, a deferral or a fragment budget, a `wz-capi-coop` with `shm` or
 `transport-multilink`), its row is read again before the build lands. a7 makes the last column
