@@ -211,9 +211,8 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
 /// every face's (`Session::timers_due_us`). CONTROL: the end was read, and the group waits to be
-/// joined again. Turned red by a join again whose time lies in the group's join alone
-/// (`GroupFace::rejoin_at_us`, read only by `Timing::dues`), the row due at no time
-/// (`Session::group_look` leaving the row's due unwritten).
+/// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
+/// at no time (`Session::group_look` not arming the life's wake).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -1496,7 +1495,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`Session::group_look`, `GroupFace::changes_send_half`).
+/// (`Session::group_look` taking the row for a look that moves the group's life).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
@@ -5740,7 +5739,7 @@ mod in_place {
     /// again, builds the new join's session in the row and steps it, whose first step sends its
     /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
     /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (`Groups::upkeep_group` out of `Session::group_look`):
+    /// pass over the groups after the walk (`Session::look_group_life` out of `Session::group_look`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
     #[test]

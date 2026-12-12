@@ -4924,10 +4924,63 @@ fn build_answered_join<
     slot: &mut RowRead<L, C, Abi>,
 ) -> Option<GroupTxOf<L, C>> {
     let group = group_at_mut(&state.faces, &mut state.engine.groups, face.at())?;
-    let (opened, tx) = slot.rx_mut().column.group_mut()?.seat()?;
-    group.seated(opened);
+    let tx = slot.rx_mut().column.group_mut()?.seat()?;
+    group.note_waiting(None);
     group.seat_row(face);
     Some(tx)
+}
+
+/// The dial of the life of the group's row `face` (`DirectIo::dial`), `slot` its read slot:
+/// the join the row's pump column holds unbuilt, which the open made before the life was opened,
+/// answered as the stack stands (`GroupFace::join_answer`), or, where it holds none, a join of
+/// the group made again once the life's wait is over (`Groups::join_group_again`).
+#[cfg(feature = "group")]
+#[inline(never)]
+fn join_group_row<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    state: &mut EngineState<L, C, Abi>,
+    face: &DirectFace<L, C, Abi>,
+    slot: &mut RowRead<L, C, Abi>,
+) -> LinkInput {
+    let at = face.at();
+    let answer = |state: &EngineState<L, C, Abi>| {
+        group_at(&state.faces, &state.engine.groups, at).and_then(GroupFace::join_answer)
+    };
+    if let Some(answer) = answer(state) {
+        return answer;
+    }
+    if !state.join_group_again(at, &mut slot.rx_mut().group_column(face)) {
+        return LinkInput::DialRefused;
+    }
+    note_group_waiting(state, at, slot);
+    answer(state).unwrap_or(LinkInput::DialRefused)
+}
+
+/// Give up the join of the group at `place` that its stack did not answer by the deadline of the
+/// row's life (`DirectIo::give_up_dial`): the join the row's pump column, which `slot` holds,
+/// holds unbuilt goes (`group::GroupPump::give_up`), and the group reads no answer and no end of
+/// it (`GroupFace::give_up`).
+#[cfg(feature = "group")]
+#[cold]
+#[inline(never)]
+fn give_up_group_join<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    state: &mut EngineState<L, C, Abi>,
+    place: usize,
+    slot: &mut RowRead<L, C, Abi>,
+) {
+    if let Some(pump) = slot.rx_mut().column.group_mut() {
+        pump.give_up();
+    }
+    if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) {
+        group.give_up();
+    }
 }
 
 /// A word of a face row's read half (`ReadHalf`): the atomic word where the read task and the
@@ -5893,6 +5946,17 @@ struct DirectIo<
     lost_joined: &'a mut bool,
 }
 
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    DirectIo<'_, '_, L, C, Abi>
+{
+    /// Whether the look is at a group's row, whose life's duties are the group's
+    /// (`Session::look_group_life`).
+    fn group(&self) -> bool {
+        self.face.read.marks.kind() == RowKind::Group
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
@@ -5910,6 +5974,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         row: usize,
     ) -> Option<EndpointAt> {
+        #[cfg(feature = "group")]
+        if self.group() {
+            give_up_group_join(state, at, self.slot);
+            return None;
+        }
         // A lookup given up found no node in time: its row is kept refused as such, not as a dial
         // the network did not answer.
         #[cfg(feature = "lookup-walk")]
@@ -5941,6 +6010,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         _row: usize,
     ) -> Refusal {
+        // The end of a group's join is read before its life is told it (`Groups::read_group_end`),
+        // and the row holds no link of a face's.
+        #[cfg(feature = "group")]
+        if self.group() {
+            // A join whose session did not go past its first step by the deadline is stopped,
+            // and its end read as every end is.
+            if let Some(group) = group_at(&state.faces, &state.engine.groups, at) {
+                if !group.has_ended() {
+                    group.stop();
+                }
+            }
+            return Refusal::GroupLinkDidNotOpen;
+        }
         let why = state.engine.transport.end_handshake(&state.faces, at);
         state
             .engine
@@ -5959,6 +6041,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, now_us: u64) {
+        // A group whose join's session went past its first step is joined.
+        #[cfg(feature = "group")]
+        if self.group() {
+            if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, at) {
+                group.went_up();
+            }
+            return;
+        }
         // A link to a peer another face is up to joins that face, or is closed, and is no face of
         // its own either way.
         #[cfg(wz_face_joins)]
@@ -6022,6 +6112,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn begin_handshake(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize) -> LinkInput {
+        // The session of a group's join is built by the look that told the life the stack's answer
+        // (`build_answered_join`), its first step the handshake the life waits on.
+        #[cfg(feature = "group")]
+        if self.group() {
+            return LinkInput::HandshakeBegun;
+        }
         self.engine.begin_handshake(
             self.face,
             state,
@@ -6032,6 +6128,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn dial(&mut self, state: &mut EngineState<L, C, Abi>, _at: usize, row: usize) -> LinkInput {
+        #[cfg(feature = "group")]
+        if self.group() {
+            return join_group_row(state, self.face, self.slot);
+        }
         self.face.dial_row(state, row)
     }
 
@@ -6047,6 +6147,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     LoseIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
     fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
+        // A group's end was read before its life was told it (`Groups::read_group_end`), and a
+        // close leaves the group by the row's let-go (`DirectFace::let_go`).
+        #[cfg(feature = "group")]
+        if self.group() {
+            return;
+        }
         #[cfg(test)]
         self.engine
             .takes
@@ -6169,6 +6275,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     LetGoIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
     fn let_go(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) {
+        // A group's row holds no link of a face's: the row's let-go leaves the group.
+        #[cfg(feature = "group")]
+        if self.group() {
+            return;
+        }
         state
             .engine
             .transport
@@ -9347,16 +9458,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// clock or one of its own where the walk took none. `after`: `None` for the turn's first look,
     /// else whether the step it follows ended the group's session.
     ///
-    /// The first look moves the group on under the session's lock (`Groups::upkeep_group`: the end
-    /// of its last session read, a join again whose time came given the row's pump column,
-    /// `LinkRx::group_column`), then has the column build the session of a join the stack
-    /// answered, its send part placed in the row's send place once the session is let go of
-    /// (`group::GroupPump::seat`). A look
-    /// after a step that ended the session closes its link under the row's send place, lets the
-    /// session go, its place kept in the row for the group's next join, and reads its end; a look
-    /// after a step that ran on reads nothing of the upkeep. Every look writes the row's due, and a
-    /// look after a step asks for the members' keyexprs once the join's first JOIN has left, so no
-    /// ask leaves ahead of the JOIN. A look that finds the session closed leaves the group, as the
+    /// A look tells the row's life what the group brings it (`GroupFace::life_input`), under the
+    /// session's lock, where that moves the life or its time came (`Self::look_group_life`): the
+    /// row's first look opens it, the end of the group's last session is read before the life is
+    /// told it (`Groups::read_group_end`), and the life's dial joins the group again given the
+    /// row's pump column (`LinkRx::group_column`). The look then has the column build the session
+    /// of a join the stack answered, its send part placed in the row's send place once the session
+    /// is let go of (`group::GroupPump::seat`). A look after a step that ended the session closes
+    /// its link under the row's send place and lets the session go, its place kept in the row for
+    /// the group's next join; a look after a step that ran on tells the life the join went past
+    /// its first step. Every look writes the row's due, the life's wake among it, and a look after
+    /// a step asks for the members' keyexprs once the join's first JOIN has left, so no ask leaves
+    /// ahead of the JOIN. A look that finds the session closed leaves the group, as the
     /// close leaves each row no read holds (`Session::leave_group_rows`): `None`, which ends
     /// the read as a face's look that finds it closed ends it.
     // Out of line: a row's turn looks at a group twice, and the open turns each group's row too.
@@ -9414,7 +9527,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = super::group::GroupRowPlace::try_tx(face, key, &mut |tx| tx.close_link());
             }
             // The ended session's transport goes before the group is joined again
-            // (`Groups::upkeep_group`), a join that takes what the transport held of the stack's.
+            // (`Groups::join_group_again`), a join that takes what the transport held of the
+            // stack's.
             // What the row shares with the group's face is let go of under the session's lock,
             // closed or not: a close let go of the face's handles under it.
             if let Some(pump) = slot.rx_mut().column.group_mut() {
@@ -9431,11 +9545,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let state = &mut held.0;
         let read_us = walk.read_us.unwrap_or_else(|| state.engine.clock.now_us());
         // One reading of the join the column holds unbuilt serves the look's judgment of its send
-        // half and the upkeep after it.
+        // half and what the group brings its row's life.
         note_group_waiting(state, place, slot);
-        let took_row = ended
-            || group_at(&state.faces, &state.engine.groups, place)
-                .is_some_and(|group| group.changes_send_half(read_us));
+        let life = state.faces.get(place).map(|place| &place.row.life);
+        let (input, over) = group_at(&state.faces, &state.engine.groups, place).map_or(
+            (LinkInput::Tick, true),
+            |group| {
+                let phase = life.map_or(LinkPhase::Closed, |life| life.phase());
+                (
+                    group.life_input(phase, after == Some(false)),
+                    group.passed_over(),
+                )
+            },
+        );
+        let life_due = life
+            .and_then(|life| life.wake_at(read_us))
+            .is_some_and(|wake_us| wake_us <= read_us);
+        // A group passed over has a life that rests or was never opened; its last session's end
+        // is read all the same, and a join the stack answered for it is built to end at its open.
+        let moves_life = !over && (input != LinkInput::Tick || life_due);
+        let took_row =
+            ended || moves_life || (over && !matches!(input, LinkInput::Tick | LinkInput::Open));
         #[cfg(wz_place_waits)]
         if took_row && !placed {
             face.places_first.store(true, Ordering::Relaxed);
@@ -9445,32 +9575,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if took_row && !ended {
             row = self.group_row_place(face);
         }
-        if after != Some(false) {
-            let redial_ms = state.engine.config.redial_ms;
-            state.upkeep_group(
-                place,
-                read_us,
-                redial_ms,
-                &mut slot.rx_mut().group_column(face),
-            );
-            note_group_waiting(state, place, slot);
-            // A first join the stack refused after the open returned is judged before its
-            // session is built, and a join of a group none of whose joins was joined whose link
-            // did not open is judged as one the stack refused: a refusal that ends the session
-            // ends it here, the group's row left as a closed session leaves it.
-            let judged = if ended {
-                state.group_link_judged(place, read_us)
-            } else {
-                state.group_join_judged(place, read_us)
-            };
-            if !judged {
-                drop(held);
-                #[cfg(not(wz_one_lock))]
-                drop(row);
-                self.end_with_links();
-                self.leave_group_row(face, slot);
-                return None;
-            }
+        // The ended session's end is read before its life is told it, as its transport went
+        // before the group is joined again, a join that takes what the transport held of the
+        // stack's.
+        if input == LinkInput::Ended {
+            state.read_group_end(place, read_us);
+        }
+        if moves_life && !self.look_group_life(face, slot, state, input, read_us) {
+            drop(held);
+            #[cfg(not(wz_one_lock))]
+            drop(row);
+            self.end_with_links();
+            self.leave_group_row(face, slot);
+            return None;
         }
         // A group keeps its place across its joins. The join's send part holds what it leaves
         // its row due by, as a link's parts are lent their row's due word as they are placed.
@@ -9478,15 +9595,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(tx) = joined.as_mut() {
             tx.wake_row(self.row_wake(face));
         }
-        // A join is joined once its session went past its first step, which a look after a step
-        // that did not end it reads.
-        let went_on = after == Some(false)
-            && group_at_mut(&state.faces, &mut state.engine.groups, place)
-                .is_some_and(GroupFace::went_on);
         // Whether a group is joined changes only with what this look changes under the row's
-        // send place, or with a join that went on: kept where the session's transport is read
-        // with no take of its lock (`Session::has_transport`).
-        if took_row || went_on {
+        // send place, or with a join whose session went past its first step: kept where the
+        // session's transport is read with no take of its lock (`Session::has_transport`).
+        if took_row || input == LinkInput::Established {
             let joined = state.engine.groups.joins().any(|group| group.joined());
             self.groups_joined.store(joined, Ordering::Release);
         }
@@ -9494,8 +9606,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk.most = core::num::NonZeroUsize::new(state.engine.config.limits.group_reads_per_move())
             .unwrap_or(core::num::NonZeroUsize::MIN);
         let group = group_at(&state.faces, &state.engine.groups, place);
+        // When the row's life is next looked at: a join under way given up, or joined again.
+        let life_wake = state
+            .faces
+            .get(place)
+            .and_then(|place| place.row.life.wake_at(read_us));
         // The group's due is the row's, which a read's wait reads as every face's: the next
-        // step of its session, or, once the look read its end, when the group is joined again.
+        // step of its session, or, once the look read its end, when its life looks again.
         // A first look that a step follows arms none: the look after the step arms what the
         // step left, and an arm lowers the timers' bound for good until a walk settles it, so a
         // due of the step about to be made would end the next wait at once.
@@ -9504,7 +9621,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !steps {
             let owes_answer = pump.is_some_and(super::group::GroupPump::owes_answer);
             let due_us = group.and_then(|group| group.due_us(owes_answer));
-            self.arm_pump(face, due_us.unwrap_or(u64::MAX));
+            self.arm_pump(
+                face,
+                due_us
+                    .unwrap_or(u64::MAX)
+                    .min(life_wake.unwrap_or(u64::MAX)),
+            );
         }
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(wz_one_lock)]
@@ -9544,6 +9666,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // step hands out anything it reads.
         self.tell_faces();
         Some(())
+    }
+
+    /// Tell the life of the group's row `face` `input` at `now_us` under the session's lock
+    /// (`state`), `slot` the row's read slot, whose pump column the life's dial joins the group
+    /// again with: the group judged first (`Groups::judge_group`), then the life's look with the
+    /// read's I/O (`DirectIo`, whose duties have a group's arms), and a rest it came to read as
+    /// the group passed over (`Groups::group_rested`). `false` where the life ends the session.
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn look_group_life(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        state: &mut EngineState<L, C, Abi>,
+        input: LinkInput,
+        now_us: u64,
+    ) -> bool {
+        let at = face.at();
+        state.judge_group(at);
+        let looked = state.look(
+            at,
+            input,
+            now_us,
+            &mut DirectIo {
+                engine: self,
+                face,
+                slot,
+                #[cfg(wz_place_waits)]
+                placing: &mut None,
+                #[cfg(wz_joins_apart)]
+                lost_joined: &mut false,
+            },
+        );
+        if looked.is_err() {
+            return false;
+        }
+        state.group_rested(at);
+        true
     }
 
     /// The step of a group's row `face` in its turn (`Self::row_turn`), `slot` the row's read
@@ -9968,10 +10128,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The open's first turn of each group's row (`Self::row_turn`), which sends the group's
     /// first JOIN, made while the open holds the dial role's slot, so no read of the rows can make
-    /// it. A group whose session ended at it (its link did not open) is judged as a join the stack
-    /// refused (`Groups::group_link_judged`), and so is one whose join the stack refused before its
-    /// turn (`Groups::group_join_judged`): [`OpenError::Group`] for the first whose judgment ends
-    /// the session.
+    /// it, and opens the row's life. A group whose session ended at it (its link did not open) is
+    /// judged by its life as a join the stack refused, and so is one whose join the stack refused
+    /// before its turn (`Session::look_group_life`): [`OpenError::Group`] for the first whose
+    /// judgment ends the session.
     #[cfg(feature = "group")]
     fn first_group_steps(&self) -> Result<(), OpenError> {
         if !self.joins_groups {
@@ -14266,9 +14426,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn group_row_and_rejoin_due_us(&self) -> Option<(u64, Option<u64>)> {
         let (at, face) = self.direct.group_rows().next()?;
         let row = face.read.due.earliest_us();
-        let rejoin = self.live().and_then(|held| {
-            super::group_at(&held.0.faces, &held.0.engine.groups, at)?.rejoin_at_us()
-        });
+        let rejoin = self
+            .live()
+            .and_then(|held| match held.0.faces.get(at)?.row.life.phase() {
+                LinkPhase::Backoff { until_us } => Some(until_us),
+                _ => None,
+            });
         Some((row, rejoin))
     }
 
