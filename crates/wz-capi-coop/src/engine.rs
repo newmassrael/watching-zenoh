@@ -15397,6 +15397,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.holds._state.image_holds::<Self>(at)
     }
 
+    /// The namespace the open drew its keys for, as the session holds it.
+    #[cfg(all(test, feature = "routing-namespace"))]
+    pub(crate) fn drawn_namespace(&self) -> Option<wz_session_core::namespace::Namespace> {
+        self.lock().0.engine.namespace.clone()
+    }
+
+    /// The keys the open drew for the session's router.
+    #[cfg(all(test, feature = "router"))]
+    pub(crate) fn drawn_router_keys(&self) -> wz_router_core::hash::RemoteKeyHasher {
+        self.lock().0.engine.router_keys
+    }
+
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
     /// region the build fixes the session's shape in, the head of the block its arena is the tail
     /// of, or the session's own state where its tables take their memory on use.

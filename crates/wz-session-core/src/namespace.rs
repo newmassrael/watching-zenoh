@@ -386,6 +386,11 @@ impl Namespace {
         &self.prefix
     }
 
+    /// The keys the ingress's tables hash a remote's ids under.
+    pub fn keys(&self) -> &TableHasher {
+        &self.keys
+    }
+
     /// The prefix, the keys let go of.
     pub fn into_prefix(self) -> OwnedNonWildKeyExpr {
         self.prefix
@@ -967,6 +972,8 @@ mod tests {
         let drawn = Namespace::draw(ns("myns"), &mut source).expect("the source gives");
         assert_eq!(source.0, 16, "two words of the source");
         assert_eq!(drawn.prefix(), &ns("myns"));
+        let words = TableHasher::from_seeds(0x5a5a_5a5a_5a5a_5a5a, 0x5a5a_5a5a_5a5a_5a5a);
+        assert_eq!(drawn.keys().hash_one(7u64), words.hash_one(7u64));
 
         let namespace = keyed("myns");
         let keys = TableHasher::from_seeds(0x6e5_0001, 0x6e5_0002);

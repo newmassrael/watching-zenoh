@@ -35109,6 +35109,31 @@ mod tests {
         );
     }
 
+    /// A router whose engine hands it its keys, a node's as a session's, hashes every remote's
+    /// key under them and its stores under the same, so it reads no source but its engine's.
+    /// Turned red by a keyed constructor that draws keys of the OS's anyway (`draw_table_keys`).
+    #[test]
+    fn a_router_handed_its_keys_hashes_under_them() {
+        use std::hash::BuildHasher;
+        let key = "demo/**";
+        let keys = RemoteKeyHasher::new(0x6b65_7930, 0x6b65_7931);
+        let session = RouterForwarder::with_clock_keyed(zid(0x01), test_engine::host_clock(), keys);
+        let node = RouterForwarder::for_node_with_clock_keyed(
+            WhatAmI::Router,
+            zid(0x02),
+            test_engine::host_clock(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+            keys,
+        );
+        for router in [&session, &node] {
+            let held = router.on_tables();
+            assert_eq!(held.tables.keys.hash_one(key), keys.hash_one(key));
+            assert_eq!(held.tables.mesh_ids.keys.hash_one(key), keys.hash_one(key));
+        }
+    }
+
     #[test]
     fn a_timed_out_query_synthesizes_err_and_final_to_the_querier() {
         // The C5c timeout sweep (zenoh QueryCleanup): a routed Query whose

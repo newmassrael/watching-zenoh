@@ -567,6 +567,42 @@ fn a_session_that_states_a_node_routes_from_its_open() {
     });
 }
 
+/// The router's keys are the two words the session's source gives once the open drew the keys
+/// before them (its groups' member index where its groups keep one, its namespace's where it
+/// states one), none drawn for the zid its config states: the router a node makes at its open
+/// hashes alike in every run of one seed. Turned red by keys drawn of another source or at another
+/// place among the open's draws (`Session::assemble`).
+#[test]
+fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
+    use std::hash::BuildHasher as _;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = CoopConfig {
+            #[cfg(feature = "routing-namespace")]
+            namespace: Some(
+                wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ns")
+                    .expect("a namespace"),
+            ),
+            ..node_config()
+        };
+        let engine = sim.open_ip_on(hub_host(), config);
+        let mut source = sim.entropy_on(hub_host());
+        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
+        <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+            &mut source,
+        )
+        .expect("the seed gives");
+        #[cfg(feature = "routing-namespace")]
+        wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
+        let expected =
+            wz_router_core::hash::RemoteKeyHasher::draw(&mut source).expect("the seed gives");
+        let drawn = engine.drawn_router_keys();
+        for key in ["demo/**", KEY] {
+            assert_eq!(drawn.hash_one(key), expected.hash_one(key));
+        }
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
