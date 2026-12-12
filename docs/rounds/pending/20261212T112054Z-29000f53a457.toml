@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Keep a held put only for a face it is owed on, so a put no face owes is told held.
+'''
+changes = '''
+- fix(capi-coop): Keep a held put only for a face it is owed on.
+'''
+verification = '''
+- size verdict nostd/pdef/api 0/0/0; clippy wz-capi-coop one-lock and group forms rc0; the boundary test of places 0, 1 and 2 passes; the pico red seen on main first
+'''
+carry = '''
+- none
+'''
