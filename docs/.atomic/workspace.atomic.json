@@ -5556,6 +5556,21 @@
       "carry_forward_bullets": [
         "rodata jitter of the nostd image (204727/204735, 0 symbol lines) to be made reproducible"
       ]
+    },
+    "Round 5552": {
+      "decision_summary": "Check and write a config document in frames of their own, so applying a document no longer holds the judged copy, the keys and the written values in one frame.",
+      "changes_bullets": [
+        "refactor(config): Check and write a config document in own frames."
+      ],
+      "verification_bullets": [
+        "pico config-e2e+session-groups config_policy 48; clippy two forms; static gates 14; agent size-verdict vs 4b53a7bdd0 pdef 0, api 0, nostd -8 (path-dependent rodata placement, root cause found)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "peak frame to read on the pico-peer-all image"
+      ]
     }
   },
   "inventory_entries": {
