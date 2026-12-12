@@ -528,6 +528,14 @@ def read_runs(src: Source, d: Declared, workflows: list[str], since: str, on_mai
         if r.workflow:
             by_wf.setdefault(r.workflow, []).append(r)
     total = listed = 0
+    legs_at: dict[str, Legs] = {}
+
+    def legs_then(sha: str) -> Legs:
+        # A log's lines name the legs of the table its run checked out: a label is read by that
+        # table, never by today's, which may give it to a leg added since.
+        if sha not in legs_at:
+            legs_at[sha] = legs_of(src.show(sha, LEGS_TOML)) if sha else d.legs
+        return legs_at[sha]
 
     def legs_pending() -> bool:
         return any(r not in have for r in leg_rows)
@@ -576,7 +584,7 @@ def read_runs(src: Source, d: Declared, workflows: list[str], since: str, on_mai
             record = src.kept_run(key)
             if record is None:
                 try:
-                    record = read_run(src, run, wf, kind or "", doc, d.legs)
+                    record = read_run(src, run, wf, kind or "", doc, legs_then(str(run.get("head_sha") or "")))
                 except commit_verdict.Unreadable as err:
                     unread.append(f"{wf} run {run_id}: {err}")
                     continue
@@ -1231,7 +1239,12 @@ def selftest() -> int:
     ])
     files = {".github/workflows/ci.yml": wf_text, LEGS_TOML: table}
 
-    def show(_rev: str, path: str) -> str | None:
+    #: the legs table each run's head checked out, where it is not today's
+    tables_at: dict[str, str] = {}
+
+    def show(rev: str, path: str) -> str | None:
+        if path == LEGS_TOML and rev in tables_at:
+            return tables_at[rev]
         return files.get(path)
 
     d = declared(show, "rev", ["ci.yml"], None)
@@ -1317,6 +1330,18 @@ def selftest() -> int:
           rows["leg:a:*:00000002"]["state"] == PASS and rows["leg:a:*:00000002"]["sha"] == "m2",
           rows["leg:a:*:00000002"])
     check("a leg failed by its label alone", rows["leg:b:t:::00000003"]["state"] == FAIL, rows["leg:b:t:::00000003"])
+    # The run of m2 checked out a table where that label was another leg's, since taken out: its
+    # FAIL line is that leg's, and today's leg of the label has no verdict of that run.
+    tables_at["m2"] = table.replace('"b:t:::00000003 g" = ""', '"b:t:::00000003 h" = ""').replace(
+        "b:t:::00000003", "b:t:::0000000f")
+    asked_before = list(asked)
+    then = {r["id"]: r for r in ledger(d, read_runs(src, d, ["ci.yml"], "2026-12-01", on_main, {}, 50, docs).obs,
+                                       "2026-12-01", {})}
+    del tables_at["m2"]
+    asked[:] = asked_before
+    check("a FAIL line's label is read by the table its run checked out, not today's",
+          then["leg:b:t:::00000003"]["state"] != FAIL and then["leg:a:*:00000002"]["state"] == PASS,
+          then["leg:b:t:::00000003"])
     check("a leg its cancelled shard planned and never ran is said so, after its last verdict",
           rows["leg:b:t:::00000003"]["after"] == 1 and rows["leg:b:t:::00000003"]["newest_unjudged"].startswith(
               "planned in legs (shard 0/2), not run: its job ended cancelled"), rows["leg:b:t:::00000003"])
