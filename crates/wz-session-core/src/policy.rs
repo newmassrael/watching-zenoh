@@ -741,6 +741,13 @@ mod tests {
             Some("keep-each")
         );
         assert_eq!(original_default("crossing-links", Original::Zenoh), None);
+        // zenoh-pico's peers share one transmit lock, so a droppable put that finds it held is
+        // dropped for every face; zenoh queues it on each transport's own queue.
+        assert_eq!(
+            original_default("held-publish-drop", Original::ZenohPico),
+            Some("every-face")
+        );
+        assert_eq!(original_default("held-publish-drop", Original::Zenoh), None);
         assert_eq!(original_default("link-refusal", Original::ZenohC), None);
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
@@ -862,6 +869,9 @@ mod tests {
             build
                 .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
                 .expect("inside the domain");
+            build
+                .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -897,6 +907,7 @@ mod tests {
                     "link-refusal",
                     "handshake-sieve",
                     "crossing-links",
+                    "held-publish-drop",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
