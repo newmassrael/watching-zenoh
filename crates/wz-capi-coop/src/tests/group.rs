@@ -1087,15 +1087,19 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
-/// Every write of the groups' tables a put kept for the groups reads makes it stale: the hold that
-/// wrote forgets it as it lets go, and the next bare put is not sent as kept but takes the session.
-/// One row a kind of write, each made as a program and a member make it, each member stepped by
-/// its read task. Turned red by a kind whose write moves none of the counts a plan stands on
-/// (`PlanInputs`: a member's declarations, a member joined, the session's own subscribers), or by
-/// a let-go of such a hold that leaves the put kept (`Declarations::publish_verdicts_at`).
+/// A put kept for the groups stands on what the session states of it, and on nothing a member
+/// writes: each write of the session's own tables it reads forgets it as the hold that wrote lets
+/// go, and the next bare put takes the session; a member's declaration and a member that joins
+/// leave it kept, as its key, its way and the groups it goes to are the session's alone and its
+/// filter's word is read at each put; a filter a member's retraction shuts holds the put back
+/// though it is kept. Each member is stepped by its read task. Turned red by a write of the
+/// session's tables that moves none of the counts (`VerdictInputs`: the session's declarations,
+/// its own subscribers), by a let-go that leaves the put kept after one
+/// (`Declarations::publish_verdicts_at`), by a member's write that forgets it, or by a kept put
+/// sent past its filter's word (`Session::put_on_links`).
 #[cfg(all(wz_face_places, feature = "std"))]
 #[test]
-fn every_write_a_put_kept_for_the_groups_stands_on_makes_it_stale() {
+fn a_put_kept_for_the_groups_stands_on_the_sessions_writes_alone() {
     use wz_capi_port::FilteredPut;
 
     let network = Arc::new(Network::default());
@@ -1118,18 +1122,23 @@ fn every_write_a_put_kept_for_the_groups_stands_on_makes_it_stale() {
             .expect("a session with ids left declares")
             .id
     };
-    let filter = first
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/group/x",
-            &WireKey::literal(),
-            None,
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    let _wanted = subscriber(&second, "demo/group/**");
+    let write_filter = |key: &str| {
+        first
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let filter = write_filter("demo/group/x");
+    // What shows the first read a member's declaration elsewhere: its filter on that key opens.
+    let elsewhere = write_filter("other/group/x");
+    let wanted = subscriber(&second, "demo/group/**");
     eventually("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
@@ -1143,60 +1152,85 @@ fn every_write_a_put_kept_for_the_groups_stands_on_makes_it_stale() {
     );
     first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
     let prepared = || first.takes.prepared.load(Ordering::SeqCst);
-    let bare_put = || {
-        assert_eq!(
-            first.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+    let bare_put = || first.publish_filtered(filter, b"v", super::bare());
+    let kept_now = |what: &str| {
+        for _ in 0..3 {
+            assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
+        }
+        assert!(
+            first.prepared_stands(filter),
+            "CONTROL: {what}: a put is kept before the write"
         );
     };
+    let sent_as_kept = |what: &str| {
+        let ready = prepared();
+        assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
+        prepared() - ready == 1
+    };
 
-    let other = std::cell::Cell::new(None);
-    let third = std::cell::RefCell::new(None);
-    let writes: &[(&str, &dyn Fn())] = &[
-        ("the other member declared a subscriber", &|| {
-            other.set(Some(subscriber(&second, "other/group/**")));
-        }),
-        ("the other member undeclared it", &|| {
-            second.undeclare_entity(other.take().expect("declared by the row before"));
-        }),
+    let forgetting: &[(&str, &dyn Fn())] = &[
         ("a subscriber of the session declared", &|| {
             let _ = subscriber(&first, "other/own/**");
+        }),
+        ("a write filter of the session declared", &|| {
+            let _ = write_filter("other/own/x");
+        }),
+    ];
+    for &(what, write) in forgetting {
+        kept_now(what);
+        write();
+        assert!(
+            !first.prepared_stands(filter),
+            "{what}: the hold that wrote forgot the put as it let go"
+        );
+        assert!(
+            !sent_as_kept(what),
+            "{what}: the put after the write takes the session"
+        );
+    }
+
+    let third = std::cell::RefCell::new(None);
+    let keeping: &[(&str, &dyn Fn())] = &[
+        ("the other member declared a subscriber elsewhere", &|| {
+            let _ = subscriber(&second, "other/group/**");
+            eventually(
+                "the declaration elsewhere to open the first's filter",
+                || !first.write_filter_active(elsewhere),
+            );
         }),
         ("a third member joined", &|| {
             let member =
                 open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
             SessionDrive::start_read_task(&*member).expect("the third's read task starts");
             *third.borrow_mut() = Some(member);
+            eventually("the first to list the third", || {
+                first.group_member_zids().len() == 2
+            });
         }),
     ];
-    for &(what, write) in writes {
-        for _ in 0..3 {
-            bare_put();
-        }
-        assert!(
-            first.prepared_stands(filter),
-            "CONTROL: {what}: a put is kept before the write"
-        );
-        let ready = prepared();
-        bare_put();
-        assert_eq!(
-            prepared() - ready,
-            1,
-            "CONTROL: {what}: a put before the write is sent as kept"
-        );
+    for &(what, write) in keeping {
+        kept_now(what);
         write();
-        eventually(
-            &format!("{what}: the hold that wrote to forget the put"),
-            || !first.prepared_stands(filter),
-        );
-        let ready = prepared();
-        bare_put();
-        assert_eq!(
-            prepared(),
-            ready,
-            "{what}: the put after the write takes the session"
+        assert!(first.prepared_stands(filter), "{what}: the put stays kept");
+        assert!(
+            sent_as_kept(what),
+            "{what}: the put after it is sent as kept"
         );
     }
+
+    kept_now("the filter shut");
+    second.undeclare_entity(wanted);
+    eventually("the retraction to shut the first's filter", || {
+        first.write_filter_active(filter)
+    });
+    let ready = prepared();
+    assert_eq!(
+        bare_put(),
+        FilteredPut::Suppressed,
+        "the filter shut holds the put back"
+    );
+    assert_eq!(prepared(), ready, "and nothing is sent as kept");
+
     if let Some(member) = third.into_inner() {
         SessionDrive::close(&*member);
     }
