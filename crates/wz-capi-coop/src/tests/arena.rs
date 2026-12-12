@@ -3693,12 +3693,15 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
     let at_open = plan_over::<SimLinks, SetClock>(&config).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
+    // The tables of the region's own shape, a client of datagrams alone: a shape that may open a
+    // stream lays out the Requests its reader keeps too, which the region holds none of.
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
             1024,
             &SessionPolicy::defaults(),
-        ),
+        )
+        .datagrams_only(),
         &SessionLimits::BUILD,
     )
     .expect("the build lays a client out");
