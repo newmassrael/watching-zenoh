@@ -12945,6 +12945,21 @@
       "carry_forward_bullets": [
         "Hidden-red: the one lane leg that builds this form (C1l reassembly) runs after landing."
       ]
+    },
+    "Round 5452": {
+      "decision_summary": "Write GK5 into the group face kind design: the group row takes the link life, pico open read from source, the join deadline rule and the S1R-8b agreement.",
+      "changes_bullets": [
+        "docs(size): Design GK5, a group's upkeep as its row's life."
+      ],
+      "verification_bullets": [
+        "docs and size register only; size_register_gate and 16 other static gates rc0; mgroup clippy wz-capi-pico object-pool all-targets rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GK5 code starts on S1R-8b."
+      ]
     }
   },
   "inventory_entries": {
