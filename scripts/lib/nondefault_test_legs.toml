@@ -1750,6 +1750,19 @@
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-held-wait" = ""
 
+# The same module where one send lock takes every face's sends (`threads` without
+# `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
+# there reads its groups through its wait and none through a fan-out, so a body only a fan-out
+# calls is left out of the build, which this row compiles.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested:::cdabcb8c" = "wz-capi-coop|hook|tests::group_congested::|"
+"wz-capi-coop:tests::group_congested:::cdabcb8c -default" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c app-transport" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c group" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
+
 # A reply a group's full socket had no room for is dropped and charged to the transport's
 # `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
 # (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not

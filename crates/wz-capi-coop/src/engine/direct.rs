@@ -1102,16 +1102,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(wz_pushes_apart)]
     fn reads_apart(&self) -> bool {
         #[cfg(feature = "group")]
-        if self.group.is_some() {
-            return false;
-        }
+        let of_link = self.group.is_none();
+        #[cfg(not(feature = "group"))]
+        let of_link = true;
         #[cfg(wz_face_joins)]
         {
-            self.one_link()
+            of_link && self.one_link()
         }
         #[cfg(not(wz_face_joins))]
         {
-            true
+            of_link
         }
     }
 
@@ -13400,7 +13400,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         wz_one_send_place,
         feature = "group",
-        feature = "multicast-beside-unicast"
+        feature = "multicast-beside-unicast",
+        any(
+            not(wz_send_lock),
+            all(feature = "admission-retry", feature = "listen")
+        )
     ))]
     pub(super) fn put_on_group_rows_held(
         &self,
@@ -13451,7 +13455,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         wz_one_send_place,
         feature = "group",
-        any(not(wz_send_lock), feature = "multicast-beside-unicast")
+        any(
+            not(wz_send_lock),
+            all(
+                feature = "multicast-beside-unicast",
+                feature = "admission-retry",
+                feature = "listen"
+            )
+        )
     ))]
     fn group_row_held(
         &self,
@@ -14006,8 +14017,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The due of the first group's row as a read's wait reads it (`Self::timers_due_us`), on the
     /// session's clock in microseconds, in either form of the engine's calls: what a test of a
-    /// send that leaves the row due reads. `None` with no group's row.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    /// send that leaves the row due reads, a send the socket refused with its frame held
+    /// (`multicast-send-hold`). `None` with no group's row.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "multicast-send-hold"
+    ))]
     pub(crate) fn group_row_due_us(&self) -> Option<u64> {
         let (_, face) = self.direct.group_rows().next()?;
         Some(face.read.due.earliest_us())
