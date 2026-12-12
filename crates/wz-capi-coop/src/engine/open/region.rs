@@ -395,7 +395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn group_table(
         &mut self,
         rows: usize,
-        member_keys: &group::MemberKeys,
+        member_keys: group::MemberKeys,
     ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
         let (arena, chains) = self.arena_and_chains();
         group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(

@@ -232,7 +232,7 @@ impl<
     fn init_in(
         slot: &mut core::mem::MaybeUninit<Self>,
         chains: &super::ChainSource,
-        member_keys: &MemberKeys,
+        member_keys: MemberKeys,
     ) {
         let at = slot.as_mut_ptr();
         // SAFETY: `at` is storage for one row, each field written once here; the member table's
@@ -247,7 +247,7 @@ impl<
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
-                member_keys.clone(),
+                member_keys,
             );
             // An `UnsafeCell` lies as the value it holds.
             MemberRejoin::init_in(
@@ -467,7 +467,7 @@ impl<
         arena: &mut Arena,
         rows: usize,
         chains: &super::ChainSource,
-        member_keys: &MemberKeys,
+        member_keys: MemberKeys,
     ) -> Result<Self, LendRefused> {
         let table = arena.lend(rows)?;
         Ok(Self::filled(table, rows, chains, member_keys))
@@ -479,7 +479,7 @@ impl<
     pub(super) fn counted(
         rows: usize,
         chains: &super::ChainSource,
-        member_keys: &MemberKeys,
+        member_keys: MemberKeys,
     ) -> Result<Self, ArenaRefused> {
         let table = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
         if table.rows.len() < rows {
@@ -497,11 +497,12 @@ impl<
         mut table: GroupSlots<K, C, G, Abi>,
         rows: usize,
         chains: &super::ChainSource,
-        member_keys: &MemberKeys,
+        member_keys: MemberKeys,
     ) -> Self {
         for _ in 0..rows.min(crate::arena::GROUP_FACES) {
+            let keys = member_keys.clone();
             let made = |slot: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
-                GroupSlot::init_in(slot, chains, member_keys);
+                GroupSlot::init_in(slot, chains, keys);
             };
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
@@ -6668,7 +6669,7 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            Table::lent_in(&mut arena, 2, &chains, &member_keys())
+            Table::lent_in(&mut arena, 2, &chains, member_keys())
                 .expect("the arena holds both rows")
         };
         #[cfg(wz_on_use)]
@@ -6676,7 +6677,7 @@ mod place_tests {
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
         let mut table =
-            Table::counted(2, &chains, &member_keys()).expect("the allocator holds both rows");
+            Table::counted(2, &chains, member_keys()).expect("the allocator holds both rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");
