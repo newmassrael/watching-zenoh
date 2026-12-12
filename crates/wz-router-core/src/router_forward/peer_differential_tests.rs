@@ -1932,6 +1932,86 @@ fn a_peer_with_a_subscriber_that_echoes(
     (fwd, log)
 }
 
+/// Every order of `steps`, each order once.
+fn orders_of(steps: &[Step]) -> Vec<Vec<Step>> {
+    if steps.is_empty() {
+        return vec![Vec::new()];
+    }
+    (0..steps.len())
+        .flat_map(|first| {
+            let mut rest = steps.to_vec();
+            let head = rest.remove(first);
+            orders_of(&rest).into_iter().map(move |mut tail| {
+                tail.insert(0, head.clone());
+                tail
+            })
+        })
+        .collect()
+}
+
+/// A query of a queryable the node hosts is ended with exactly one final, whatever the order in
+/// which its Request, the link-state its face advertises and the node's tick reach the node: the
+/// querier's face has just come up and is not yet a node of the graph, or has just become one,
+/// as a session that asks the moment its link is up finds it.
+#[test]
+fn a_query_of_a_hosted_queryable_is_ended_once_in_every_order_of_its_face_joining() {
+    const RID: wz_session_core::wire_id::RequestId = 9;
+    const KEY: &str = "demo/snapshot";
+    for mode in [Mode::LinkState, Mode::Gossip] {
+        for wire in [Wire::Peer, Wire::Client] {
+            // A client advertises no link-state; a peer may not have yet.
+            let joins: &[&[Step]] = match wire {
+                Wire::Client => &[&[], &[Step::Tick]],
+                _ => &[
+                    &[],
+                    &[Step::Tick],
+                    &[Step::LinkBack(0, 0xAA, 5)],
+                    &[Step::LinkBack(0, 0xAA, 5), Step::Tick],
+                ],
+            };
+            for join in joins {
+                let mut steps = join.to_vec();
+                steps.push(Step::Query(0, RID, KEY));
+                for order in orders_of(&steps) {
+                    let mut node = peer_node(0x01, mode);
+                    let mut finals = 0;
+                    let mut asked = 0;
+                    let script = [
+                        Step::NodeHostQueryable(KEY, true, "snap"),
+                        Step::Up(0, 0xAA, wire),
+                    ]
+                    .into_iter()
+                    .chain(order.iter().cloned())
+                    .chain([Step::Tick, Step::Tick]);
+                    for step in script {
+                        let sent = node.apply(&step);
+                        finals += sent
+                            .get(&0)
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| **s == Seen::ResponseFinal { request_id: RID })
+                            .count();
+                        asked += node
+                            .heard_by_hosts()
+                            .values()
+                            .flatten()
+                            .filter(|s| matches!(s, Seen::Hosted(h) if h.starts_with("asked")))
+                            .count();
+                    }
+                    assert_eq!(
+                        asked, 1,
+                        "CONTROL: the hosted queryable is asked once ({mode:?}, {wire:?}, {order:?})"
+                    );
+                    assert_eq!(
+                        finals, 1,
+                        "the query is ended once ({mode:?}, {wire:?}, {order:?})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A hosted subscriber that publishes into its own pattern is given what it published once
 /// the delivery it is in is done: not dropped, as it was until step 6, and not delivered
 /// inside itself, which an `FnMut` cannot take. The peer plane's
