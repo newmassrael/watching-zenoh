@@ -3862,6 +3862,9 @@ impl<
 
     /// Give the face at `at` the link `link`, in place of the one it holds, which is let go of
     /// with the dial its place's row held. A dial is given with [`Self::put_dial`].
+    // Never inlined: a look's handshake end, its loss, its take-out and its close each put a link
+    // through this one body.
+    #[inline(never)]
     pub fn put_link<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
