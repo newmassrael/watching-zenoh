@@ -275,6 +275,11 @@
 "wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
 "wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
 
+# A put over a link that shares key ids and over one that does not (`tests/it/files/key_ids_put.rs`,
+# `shared-key-ids` beside the default `peer`).
+"wz-capi-c:files::key_ids_put:::821ad718" = "wz-capi-c|hook|files::key_ids_put::|"
+"wz-capi-c:files::key_ids_put:::821ad718 shared-key-ids" = ""
+
 # The router on the cooperative engine: a router asked to aggregate its session's declarations
 # opens through the C ABI and keeps them, as a peer does.
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202" = "wz-capi-c|hook|files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does|"
@@ -331,6 +336,10 @@
 # a test added beside it is covered without touching this row.
 "wz-capi-c:publisher::congestion_tests:::dcea5959" = "wz-capi-c|hook|publisher::congestion_tests::|"
 "wz-capi-c:publisher::congestion_tests:::dcea5959 zenoh-c-no-unstable-api" = ""
+
+# The serializer's write quota (`serialize-quota`): a write past it is refused whole.
+"wz-capi-c:serde::tests:::7a87c73a" = "wz-capi-c|hook|serde::tests::|"
+"wz-capi-c:serde::tests:::7a87c73a serialize-quota" = ""
 
 # The zenoh-c ABI on the cooperative engine built without `transport_compression`: a peer told to
 # join a group whose batches are compressed is refused by the key before it joins.
@@ -2478,6 +2487,21 @@
 "wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
 
+# Two multicast groups over the program's transport (`app-transport` beside the default `peer`
+# and `multicast-transport`).
+"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused|"
+"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 app-transport" = ""
+
+# The same build as the leg of `two_groups_on_one_port_over_the_programs_transport_are_refused`, for its sibling test.
+"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_over_the_programs_stack|"
+"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15 app-transport" = ""
+
+# A declared key put to a face whose link lacks the declaration, over key ids (`shared-key-ids`)
+# and over shared memory (`transport-shm`, Linux).
+"wz-capi-core:faces::declared_key_put_tests:::ae7c9025" = "wz-capi-core|hook|faces::declared_key_put_tests::|"
+"wz-capi-core:faces::declared_key_put_tests:::ae7c9025 shared-key-ids" = ""
+"wz-capi-core:faces::declared_key_put_tests:::ae7c9025 transport-shm" = ""
+
 # What an accepted face hears of a node that holds a dictionary, and the subscriptions it is
 # told by their dictionary ids (`faces::face_reception_tests::`, those tests behind
 # `shared-key-ids`), over the build of the row above.
@@ -3202,6 +3226,26 @@
 "wz-capi-pico:additional_view_tests:::fc6e5d0e" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::fc6e5d0e transfer-receiver" = ""
 
+# The message catalog's supervision rows (`message-catalog` with `e2e-supervision`), each added
+# by the core's own function.
+"wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac" = "wz-capi-pico|hook|additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s|"
+"wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac e2e-supervision" = ""
+"wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac message-catalog" = ""
+
+# An advanced publisher and its parts on a session of the simulated world whose table names link
+# sets (`entity-link-table`, `link-set-reads`).
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989" = "wz-capi-pico|hook|advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key|"
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 advanced" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 app-transport" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 config-drive" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 config-limits" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 config-policy" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 connectivity" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 entity-link-table" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 link-set-reads" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 session-step" = ""
+"wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989 time-base" = ""
+
 # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
 # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
 # sample takes the system clock's time. NOT YET MEASURED.
@@ -3261,6 +3305,10 @@
 "wz-capi-pico:app_transport::tests:::50997a15" = "wz-capi-pico|hook|app_transport::tests::|"
 "wz-capi-pico:app_transport::tests:::50997a15 app-transport" = ""
 
+# A payload of parts holds a copy of each (`segment-sender`).
+"wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
+"wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
+
 # Whether the library was built with a capability, asked by its stable id
 # (`zext_capability_present`): the unit tests of the module, which hold its table to the ids
 # `zext/version.h` declares and each id to its own feature. Off by default, as the MCU presets
@@ -3272,6 +3320,10 @@
 "wz-capi-pico:cause_tests:::cebf30f0" = "wz-capi-pico|hook|cause_tests::|"
 "wz-capi-pico:cause_tests:::cebf30f0 app-transport" = ""
 "wz-capi-pico:cause_tests:::cebf30f0 link-event-cause" = ""
+
+# The transfer closure's family (`transfer-receiver`).
+"wz-capi-pico:closures::transfer_tests:::fc6e5d0e" = "wz-capi-pico|hook|closures::transfer_tests::|"
+"wz-capi-pico:closures::transfer_tests:::fc6e5d0e transfer-receiver" = ""
 
 # The config's write of several keys at once (`ConfigEntries::insert_each`), which a document
 # makes, and its refusal of the limits key, a test of `config-limits` too.
@@ -3361,6 +3413,12 @@
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8 config-e2e" = ""
 
+# The document door's entity links (`config-document` with `entity-link-table`).
+"wz-capi-pico:config_policy::tests::the_document_door_reads_entity_links_as_the_lent_rows_are_judged:6693e228" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_entity_links_as_the_lent_rows_are_judged|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_entity_links_as_the_lent_rows_are_judged:6693e228 config-document" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_entity_links_as_the_lent_rows_are_judged:6693e228 config-policy" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_entity_links_as_the_lent_rows_are_judged:6693e228 entity-link-table" = ""
+
 # The document door's group rows and the groups of the listen list beside the key's, read in
 # the build that has them; the same door without them is the `config-document` leg's.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
@@ -3389,6 +3447,11 @@
 "wz-capi-pico:connectivity::history_tests:::50997a15 connectivity" = ""
 "wz-capi-pico:connectivity::history_tests:::50997a15 session-step" = ""
 "wz-capi-pico:connectivity::history_tests:::50997a15 time-base" = ""
+
+# A row's link as the hub tells it, with the link's facts (`connectivity`, `link-facts`).
+"wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba" = "wz-capi-pico|hook|connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told|"
+"wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba connectivity" = ""
+"wz-capi-pico:connectivity::told_tests::a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told:139005ba link-facts" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
@@ -3409,6 +3472,10 @@
 "wz-capi-pico:device_requires:::ee3ced12 scout" = ""
 "wz-capi-pico:device_requires:::ee3ced12 transport-link-tls" = ""
 "wz-capi-pico:device_requires:::ee3ced12 unstable-api" = ""
+
+# A kind that writes its own handle, handed its door's node (`switch-doors`).
+"wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
+"wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 switch-doors" = ""
 "wz-capi-pico:door_links:::e51edeb8" = "wz-capi-pico|hook|door_links::|"
 "wz-capi-pico:door_links:::e51edeb8 publish-retry" = ""
 "wz-capi-pico:door_links:::e51edeb8 switch-doors" = ""
@@ -3426,6 +3493,10 @@
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 connectivity" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 session-step" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 time-base" = ""
+
+# The end-to-end receiver's door (`e2e-receiver`).
+"wz-capi-pico:e2e_receiver::tests:::0a0584b7" = "wz-capi-pico|hook|e2e_receiver::tests::|"
+"wz-capi-pico:e2e_receiver::tests:::0a0584b7 e2e-receiver" = ""
 "wz-capi-pico:e2e_sender:::9c88c362" = "wz-capi-pico|hook|e2e_sender::|"
 "wz-capi-pico:e2e_sender:::9c88c362 e2e-sender" = ""
 "wz-capi-pico:e2e_sender:::9c88c362 e2e-sender-demux" = ""
@@ -3468,6 +3539,11 @@
 "wz-capi-pico:entropy::tests:::7e19f3c7 entropy-source" = ""
 "wz-capi-pico:entropy::tests:::7e19f3c7 session-step" = ""
 "wz-capi-pico:entropy::tests:::7e19f3c7 time-base" = ""
+
+# The extension interface's hold of the time base (`e2e-sender` with `time-base`).
+"wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
+"wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
+"wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f time-base" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db" = "wz-capi-pico|lane|ffi::tests::|"
 "wz-capi-pico:ffi::tests:::9ec8c2db -default" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db advanced" = ""
@@ -3655,6 +3731,12 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 shared-key-ids" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
+
+# The lease a document states (`tests/it/files/lease_door.rs`, `config-document`; `it` needs
+# `object-pool`).
+"wz-capi-pico:files::lease_door:::6775da02" = "wz-capi-pico|hook|files::lease_door::|"
+"wz-capi-pico:files::lease_door:::6775da02 config-document" = ""
+"wz-capi-pico:files::lease_door:::6775da02 object-pool" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b" = "wz-capi-pico|hook|files::link_facts_doors::|"
 "wz-capi-pico:files::link_facts_doors:::37120f9b app-transport" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b config-drive" = ""
@@ -3697,6 +3779,14 @@
 "wz-capi-pico:files::matching_listener_refused:::6775da02 object-pool" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 session-step" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 time-base" = ""
+
+# The supervision rows a catalog adds (`tests/it/files/message_catalog_doors.rs`, with
+# `e2e-supervision` and `time-base`; `it` needs `object-pool`).
+"wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e" = "wz-capi-pico|hook|files::message_catalog_doors::supervision::|"
+"wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e e2e-supervision" = ""
+"wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e message-catalog" = ""
+"wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e object-pool" = ""
+"wz-capi-pico:files::message_catalog_doors::supervision:::8d58921e time-base" = ""
 
 # The files of `it` that drive the doors in the same build without the outbound key gate, with
 # the pools' door the target requires: each reads the switch and holds the form the build has.
@@ -3799,6 +3889,18 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de unstable-api" = ""
 
+# A replay subscriber dropped after a step ended its session
+# (`tests/it/files/replay_subscriber_ended_session.rs`, over the simulated world's drive).
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79" = "wz-capi-pico|hook|files::replay_subscriber_ended_session::|"
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 app-transport" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 config-drive" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 config-policy" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 e2e-receiver" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 object-pool" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 replay-cache" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 session-step" = ""
+"wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79 time-base" = ""
+
 # A scout through `zext_scout_in` over storage the test lends (`scout-storage`): the Hellos
 # `z_scout` finds, the same again over the storage zeroed, and a scout on another thread over
 # its own storage that does not wait; the file's `z_scout` tests ride along.
@@ -3845,6 +3947,30 @@
 "wz-capi-pico:files::session_task_door::start_later:::16961652 open-declared" = ""
 "wz-capi-pico:files::session_task_door::start_later:::16961652 session-step" = ""
 
+# A stream's supervision on the time base (`tests/it/files/stream_supervision_doors.rs`,
+# `e2e-supervision`, `time-base`; `it` needs `object-pool`).
+"wz-capi-pico:files::stream_supervision_doors::a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll:6a0114ae" = "wz-capi-pico|hook|files::stream_supervision_doors::a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll|"
+"wz-capi-pico:files::stream_supervision_doors::a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll:6a0114ae e2e-supervision" = ""
+"wz-capi-pico:files::stream_supervision_doors::a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll:6a0114ae object-pool" = ""
+"wz-capi-pico:files::stream_supervision_doors::a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll:6a0114ae time-base" = ""
+
+# A stream's supervision of an absent sender, on the time base (the file of the row above).
+"wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae" = "wz-capi-pico|hook|files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing|"
+"wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae e2e-supervision" = ""
+"wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae object-pool" = ""
+"wz-capi-pico:files::stream_supervision_doors::an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing:6a0114ae time-base" = ""
+
+# The certificate names a TLS link reads (`tests/it/files/tls_link_auth_identifier.rs`, Mbed TLS
+# with `link-accessors`), built as lane C1co builds its Mbed TLS legs, with no default feature.
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d" = "wz-capi-pico|hook|files::tls_link_auth_identifier::|"
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d -default" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d link-accessors" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d link-udp" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d multi-thread" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d object-pool" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d peer" = ""
+"wz-capi-pico:files::tls_link_auth_identifier:::6780813d tls-mbedtls" = ""
+
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a
 # dial reserved and the listener confirmed. Nothing leaves the host.
@@ -3861,6 +3987,10 @@
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 object-pool" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 peer" = ""
 "wz-capi-pico:files::ws_link_roundtrip:::4914b4f3 transport-link-ws" = ""
+
+# A sample, a query and a reply, and each kept copy, name the link's peer (`link-peer`).
+"wz-capi-pico:get::tests::a_reply_and_its_kept_copy_name_the_link_peer:59875b29" = "wz-capi-pico|hook|get::tests::a_reply_and_its_kept_copy_name_the_link_peer|"
+"wz-capi-pico:get::tests::a_reply_and_its_kept_copy_name_the_link_peer:59875b29 link-peer" = ""
 "wz-capi-pico:get_end:::a774c1f4" = "wz-capi-pico|hook|get_end::|"
 "wz-capi-pico:get_end:::a774c1f4 get-options" = ""
 
@@ -3920,6 +4050,17 @@
 "wz-capi-pico:key_set:::86cab9f8" = "wz-capi-pico|hook|key_set::|"
 "wz-capi-pico:key_set:::86cab9f8 key-set-closed" = ""
 
+# A closed key set on sessions of the simulated world (`key-set-closed`).
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4" = "wz-capi-pico|hook|key_set::tests::sessions::|"
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 app-transport" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 config-drive" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 config-limits" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 config-policy" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 connectivity" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 key-set-closed" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 session-step" = ""
+"wz-capi-pico:key_set::tests::sessions:::e80b5dd4 time-base" = ""
+
 # The cause's own module in the same build (`link_cause::tests::`, compiled with
 # `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
 # header states it.
@@ -3935,12 +4076,34 @@
 "wz-capi-pico:link_facts:::37120f9b app-transport" = ""
 "wz-capi-pico:link_facts:::37120f9b link-facts" = ""
 "wz-capi-pico:link_facts:::37120f9b object-pool" = ""
+
+# The side each end of a link opened, on sessions of the simulated world (`link-facts`).
+"wz-capi-pico:link_facts::world_tests:::d1afda0c" = "wz-capi-pico|hook|link_facts::world_tests::|"
+"wz-capi-pico:link_facts::world_tests:::d1afda0c app-transport" = ""
+"wz-capi-pico:link_facts::world_tests:::d1afda0c config-drive" = ""
+"wz-capi-pico:link_facts::world_tests:::d1afda0c link-facts" = ""
+"wz-capi-pico:link_facts::world_tests:::d1afda0c session-step" = ""
+"wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 "wz-capi-pico:link_reads:::381637ad" = "wz-capi-pico|hook|link_reads::|"
 "wz-capi-pico:link_reads:::381637ad keyexpr-on-links" = ""
 "wz-capi-pico:link_reads:::381637ad link-set-reads" = ""
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
+
+# The link reads on sessions of the simulated world (`matching-links`, `link-set-reads`,
+# `keyexpr-on-links`).
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042" = "wz-capi-pico|hook|link_reads::tests::sessions::|"
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 app-transport" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-drive" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-limits" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-policy" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 connectivity" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-on-links" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 link-set-reads" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 matching-links" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 session-step" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 time-base" = ""
 
 # The C door of a get's report (`link-report`): the program's entries filled, refused and
 # counted (`link_report::tests::`), and a get the dialling session of the simulated world asks
@@ -3987,6 +4150,20 @@
 "wz-capi-pico:link_table:::24185845" = "wz-capi-pico|hook|link_table::|"
 "wz-capi-pico:link_table:::24185845 entity-link-table" = ""
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
+
+# The entity link table on sessions of the simulated world (`entity-link-table`, with the
+# document's rows).
+"wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::sessions::|"
+"wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 config-drive" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 config-limits" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 config-policy" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 connectivity" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 entity-link-table" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 session-step" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 time-base" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"
 "wz-capi-pico:locality:::988f9d12 locality-check" = ""
 
@@ -4131,6 +4308,19 @@
 "wz-capi-pico:publisher_metadata:::31722f2c time-base" = ""
 "wz-capi-pico:publisher_record:::3d7ebc6a" = "wz-capi-pico|hook|publisher_record::|"
 "wz-capi-pico:publisher_record:::3d7ebc6a publisher-metadata" = ""
+
+# A publisher's settings changed while it lives (`publisher-settings`, `publish-retry`), on
+# sessions of the simulated world.
+"wz-capi-pico:publisher_settings:::0ff0533a" = "wz-capi-pico|hook|publisher_settings::|"
+"wz-capi-pico:publisher_settings:::0ff0533a app-transport" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a config-drive" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a config-limits" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a config-policy" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a connectivity" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a publish-retry" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a publisher-settings" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a session-step" = ""
+"wz-capi-pico:publisher_settings:::0ff0533a time-base" = ""
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
 
@@ -4139,10 +4329,29 @@
 "wz-capi-pico:pubsub::tests:::15fa7959" = "wz-capi-pico|hook|pubsub::tests::|"
 "wz-capi-pico:pubsub::tests:::15fa7959 publication-targets" = ""
 
+# A publisher's retry and timestamp bits lie apart from its other settings (`publish-retry`,
+# `publisher-settings`).
+"wz-capi-pico:pubsub::tests::a_publishers_retry_bit_lies_apart_from_its_encoding:46bb95b2" = "wz-capi-pico|hook|pubsub::tests::a_publishers_retry_bit_lies_apart_from_its_encoding|"
+"wz-capi-pico:pubsub::tests::a_publishers_retry_bit_lies_apart_from_its_encoding:46bb95b2 publish-retry" = ""
+"wz-capi-pico:pubsub::tests::a_publishers_retry_bit_lies_apart_from_its_encoding:46bb95b2 publisher-settings" = ""
+
+# The same build as the leg of `a_publishers_retry_bit_lies_apart_from_its_encoding`, for its sibling test.
+"wz-capi-pico:pubsub::tests::a_publishers_timestamp_bit_lies_apart_from_its_other_settings:46bb95b2" = "wz-capi-pico|hook|pubsub::tests::a_publishers_timestamp_bit_lies_apart_from_its_other_settings|"
+"wz-capi-pico:pubsub::tests::a_publishers_timestamp_bit_lies_apart_from_its_other_settings:46bb95b2 publish-retry" = ""
+"wz-capi-pico:pubsub::tests::a_publishers_timestamp_bit_lies_apart_from_its_other_settings:46bb95b2 publisher-settings" = ""
+
+# The same build as the leg of `a_reply_and_its_kept_copy_name_the_link_peer`, for its sibling test.
+"wz-capi-pico:pubsub::tests::a_sample_and_its_clone_name_the_link_peer:59875b29" = "wz-capi-pico|hook|pubsub::tests::a_sample_and_its_clone_name_the_link_peer|"
+"wz-capi-pico:pubsub::tests::a_sample_and_its_clone_name_the_link_peer:59875b29 link-peer" = ""
+
 # Two threads asking one sample marshal for a view at once (`pubsub::tests::`), under the model
 # checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
+# The same build as the leg of `a_reply_and_its_kept_copy_name_the_link_peer`, for its sibling test.
+"wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29" = "wz-capi-pico|hook|query::tests::a_query_and_its_kept_copy_name_the_link_peer|"
+"wz-capi-pico:query::tests::a_query_and_its_kept_copy_name_the_link_peer:59875b29 link-peer" = ""
 
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
@@ -4170,6 +4379,11 @@
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
 "wz-capi-pico:session::preset_open_tests:::50997a15 app-transport" = ""
+
+# An open over both stacks reads a region of its own (`app-transport`, `link-settings`).
+"wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a" = "wz-capi-pico|hook|session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own|"
+"wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a app-transport" = ""
+"wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a link-settings" = ""
 
 # The cooperative engine's dispatch in a build with the program's transport: the host's links
 # and the program's are one type of links, so the engine is built once
@@ -4213,12 +4427,21 @@
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-memory" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e time-base" = ""
+
+# A session's region of the process pool (`object-pool-region`).
+"wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
+"wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
 "wz-capi-pico:sim_world:::e4da4c78" = "wz-capi-pico|lane|sim_world::|"
 "wz-capi-pico:sim_world:::e4da4c78 app-transport" = ""
 "wz-capi-pico:sim_world:::e4da4c78 config-drive" = ""
 "wz-capi-pico:sim_world:::e4da4c78 connectivity" = ""
 "wz-capi-pico:sim_world:::e4da4c78 session-step" = ""
 "wz-capi-pico:sim_world:::e4da4c78 time-base" = ""
+
+# A stream supervisor judges by the time base it holds (`e2e-supervision`, `time-base`).
+"wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02" = "wz-capi-pico|hook|stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds|"
+"wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02 e2e-supervision" = ""
+"wz-capi-pico:stream_supervision::tests::a_supervisor_judges_by_the_time_base_it_holds:2ea68d02 time-base" = ""
 
 # A time base the program supplies (`zext_time_base_*`): the doors' refusals and ownership
 # and a listening session that runs on the program's time with its control on the system's
@@ -4251,16 +4474,53 @@
 "wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 app-transport" = ""
 "wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 time-base" = ""
 
+# The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
+# that names the link's certificate names).
+"wz-capi-pico:tls_memory::tests:::6780813d" = "wz-capi-pico|hook|tls_memory::tests::|"
+"wz-capi-pico:tls_memory::tests:::6780813d -default" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d link-accessors" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d link-udp" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d multi-thread" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d object-pool" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d peer" = ""
+"wz-capi-pico:tls_memory::tests:::6780813d tls-mbedtls" = ""
+
 # Where a liveliness token stands with the peers of its links (`token-state`): with
 # `switch-doors`, the sets the sessions of `token_state::tests::sessions` declare on.
 "wz-capi-pico:token_state:::f5cfddca" = "wz-capi-pico|hook|token_state::|"
 "wz-capi-pico:token_state:::f5cfddca switch-doors" = ""
 "wz-capi-pico:token_state:::f5cfddca token-state" = ""
 
+# A token's state on sessions of the simulated world (`token-state` with `switch-doors`).
+"wz-capi-pico:token_state::tests::sessions:::b21f7880" = "wz-capi-pico|hook|token_state::tests::sessions::|"
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 app-transport" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 config-drive" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 config-limits" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 config-policy" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 connectivity" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 session-step" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 switch-doors" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 time-base" = ""
+"wz-capi-pico:token_state::tests::sessions:::b21f7880 token-state" = ""
+
 # The transfer endpoint driven from C (`zext_transfer_endpoint_*`): the module's unit tests, two
 # endpoints over the doors on a loopback the test carries, and every door's refusals.
 "wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
 "wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
+
+# Bound transfer endpoints over sessions of the simulated world (`transfer-endpoint` with the
+# publication options, the link's peer and connectivity its binding needs).
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding::tests::|"
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 publication-options" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding::tests:::e7e87092 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
@@ -4400,6 +4660,12 @@
 "wz-ext-pubsub:*:a910869d pubsub-qos" = ""
 "wz-ext-pubsub:*:a910869d transport-shm" = ""
 
+# The advanced publisher hosted on an engine (`publisher-host`, `engine-host`): the order its parts
+# go up and down in, its beacon and its cache's replies.
+"wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12" = "wz-ext-pubsub|hook|advanced_publisher::host::tests::|"
+"wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 engine-host" = ""
+"wz-ext-pubsub:advanced_publisher::host::tests:::1a15bf12 publisher-host" = ""
+
 # The same crate without the sweep, as the zenoh-pico preset builds it (its
 # `advanced-source-retention` off): the hosted subscriber starts no retention job and keeps a
 # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
@@ -4448,6 +4714,11 @@
 # holds them (`tests::one_thread::`); the tests that start threads are left out of the build.
 "wz-host-sync:tests::one_thread:::064cf814" = "wz-host-sync|hook|tests::one_thread::|"
 "wz-host-sync:tests::one_thread:::064cf814 one-thread" = ""
+
+# The fixed backing in a build with an allocator (`bounded-heapless`): a key deeper than its chunks
+# is refused by every relation.
+"wz-keyexpr-match:tests::over_depth_key_is_refused_on_the_fixed_backing:856e9da6" = "wz-keyexpr-match|hook|tests::over_depth_key_is_refused_on_the_fixed_backing|"
+"wz-keyexpr-match:tests::over_depth_key_is_refused_on_the_fixed_backing:856e9da6 bounded-heapless" = ""
 
 # A link's cause read off an `io::Error` (`wz-link-cause`'s `std`): by the host's number it
 # carries, and by its kind without one, the one test only that feature compiles. The whole
@@ -4889,6 +5160,13 @@
 "wz-runtime-coop:faces::tests:::233372a0 listen-in-background" = ""
 "wz-runtime-coop:faces::tests:::233372a0 session-unicast" = ""
 
+# The link admission on the unicast faces (`link-admission`): a crossing link beside one that is up
+# is refused and the up one kept, and one in its handshake ends no link that came up.
+"wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe" = "wz-runtime-coop|hook|faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept|"
+"wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe alloc" = ""
+"wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe link-admission" = ""
+"wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe session-unicast" = ""
+
 # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
 # as the zenoh-pico preset builds the cooperative engine): the IP stack's
 # stream dial connects and waits where it begins and places its link there, a dial past the
@@ -4925,6 +5203,17 @@
 "wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b ws" = ""
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0" = "wz-runtime-coop|hook|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 quic" = ""
+
+# A listening QUIC port's own timer bounds the read's wait (`listen`, `quic`).
+"wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24" = "wz-runtime-coop|hook|faces::tests::a_port_s_own_timer_bounds_the_read_s_wait|"
+"wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 listen" = ""
+"wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 quic" = ""
+
+# The same build as the leg of `a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept`, for its sibling test.
+"wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe" = "wz-runtime-coop|hook|faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up|"
+"wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe alloc" = ""
+"wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe link-admission" = ""
+"wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe session-unicast" = ""
 
 # Two links to one node that both ran the multilink extension are no rivals of each other,
 # with the link admission too (`link-admission`).
@@ -5162,6 +5451,14 @@
 "wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 room-promises" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 switchboard" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 transport-keepalive" = ""
+
+# A lean message behind an answered keep-alive in a held session's room (`transport-lowlatency`
+# beside `transport-keepalive`).
+"wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost|"
+"wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 switchboard" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 transport-keepalive" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_lean_message_behind_an_answered_keep_alive_is_not_lost:1c88c736 transport-lowlatency" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -5665,6 +5962,11 @@
 # workspace's unified features and every other row adds one, so its owed work without `group`,
 # `interest-answer`, `key-wire-forms` and `liveliness` ran in no lane.
 "wz-session-control:*:ffffffff" = "wz-session-control|lane||"
+
+# The group plane's reads of a change (`group`): a filter's ask of the groups and a retraction's
+# rest, read off their keys.
+"wz-session-control:change::tests:::fc6af907" = "wz-session-control|hook|change::tests::|"
+"wz-session-control:change::tests:::fc6af907 group" = ""
 
 # A group member's session with no unicast session: its link halves keep no batch their link
 # refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
@@ -6194,6 +6496,15 @@
 "wz-session-core:lent_response:::eba6f4e1" = "wz-session-core|hook|lent_response::|"
 "wz-session-core:lent_response:::eba6f4e1 codec-response" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
+
+# A cached reply whose parts lie across chunks is written whole (`advanced-cache` with the
+# encoding and attachment parts).
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9" = "wz-session-core|hook|lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole|"
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 advanced-cache" = ""
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 codec-response" = ""
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-attachment" = ""
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-encoding" = ""
+"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 storage-profile" = ""
 
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
 # through a link that proved only a router no grant names (the heap queries and the fixed
@@ -7093,6 +7404,15 @@
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-held-wait" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-lend-only" = ""
 
+# A compressed batch read in place (`session-extcompression`, `rx-in-place`): the read stops and
+# reads on where it stopped.
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904" = "wz-session-core|hook|session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped|"
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 codec-keep-alive" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 session-extcompression" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped:31901904 session-unicast" = ""
+
 # A Request its sink leaves where it lies is read again from its datagram: the in-place receive of
 # a build that hands a Push and a Request to one sink.
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d" = "wz-session-core|hook|session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram|"
@@ -7237,6 +7557,12 @@
 # carries none (`sink::tests::`).
 "wz-session-core:sink::tests:::22f5aa7d" = "wz-session-core|hook|sink::tests::|"
 "wz-session-core:sink::tests:::22f5aa7d sample-verdict" = ""
+
+# The build that refuses tables of the growable policy (`heap-tables-refused`): the doc examples of
+# its column, one of which the compiler refuses, and the module's tests in that build.
+"wz-session-core:slot_map:::fb0f64a2" = "wz-session-core|hook|slot_map::|"
+"wz-session-core:slot_map:::fb0f64a2 bounded-heapless" = ""
+"wz-session-core:slot_map:::fb0f64a2 heap-tables-refused" = ""
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
 # the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
@@ -7725,6 +8051,12 @@
 "wz-session-mcu:group_drive::stage::tests:::55fb922a link-loss-count" = ""
 "wz-session-mcu:group_drive::stage::tests:::55fb922a transport-multicast" = ""
 
+# A reply its codec refuses, staged on a group drive with the client core (`client-core`).
+"wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4" = "wz-session-mcu|hook|group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place|"
+"wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 client-core" = ""
+"wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 codec-push" = ""
+"wz-session-mcu:group_drive::stage::tests::a_reply_its_codec_refuses_leaves_as_the_err_in_its_place:1e7749e4 transport-multicast" = ""
+
 # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
 # a session at once is noted as each is reserved, and stays when they are let go
 # (`slot_listener::tests::the_lanes_mark_the_most_held_at_once`). `session-slot` builds it.
@@ -7927,10 +8259,12 @@
 "zenoh:*:bd4b4d4f admission-retry" = ""
 "zenoh:*:bd4b4d4f atomic-publish" = ""
 "zenoh:*:bd4b4d4f declaration-watch" = ""
+"zenoh:*:bd4b4d4f internal" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
 "zenoh:*:bd4b4d4f storage-placement" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
+"zenoh:*:bd4b4d4f unstable" = ""
 
 # The configuration's tests on the cooperative engine, in the build of the session's tests on it
 # (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the

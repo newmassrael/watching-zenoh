@@ -1923,6 +1923,14 @@ pub struct SessionPolicy {
     /// `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states
     /// none stays without a node.
     lookup_after_loss: LookupAfterLossBound,
+    /// `no-redial`. Upstream: A session whose link to an endpoint its config connects to is
+    /// lost dials that endpoint again on the `connect/retry` schedule, a peer and a router
+    /// as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's
+    /// lease task drops a lost peer, and its reopen task is spawned for a client's
+    /// transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `f._fut_fn = _z_client_reopen_task_fn;`).
+    no_redial: NoRedialBound,
     /// `listen-in-background`. Upstream: zenoh-pico's open retries a listen locator in the
     /// call and fails when it is left with nothing to open
     /// (`vendor/zenoh-pico/src/net/session.c` @
@@ -2094,6 +2102,7 @@ impl SessionPolicy {
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
             lookup_after_loss: Bound::build_default(),
+            no_redial: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
             concurrent_reads: Bound::build_default(),
@@ -2938,6 +2947,17 @@ impl SessionPolicy {
         value: LookupAfterLoss,
     ) -> Result<(), OutsideDomain<LookupAfterLoss>> {
         self.lookup_after_loss = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `no-redial` as this snapshot holds it: `true` for `on`.
+    pub const fn no_redial(&self) -> bool {
+        self.no_redial.get().is_on()
+    }
+
+    /// Selects `no-redial`, when the build's domain holds `value`.
+    pub fn select_no_redial(&mut self, value: NoRedial) -> Result<(), OutsideDomain<NoRedial>> {
+        self.no_redial = Bound::select(value)?;
         Ok(())
     }
 
@@ -8728,6 +8748,113 @@ impl PolicyField for LookupAfterLoss {
     }
 }
 
+/// `no-redial` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRedial {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl NoRedial {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_NO_REDIAL");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for NoRedial {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<NoRedial> for bool {
+    fn from(value: NoRedial) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for NoRedial {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `no-redial` is held: in no byte when its domain is one value.
+type NoRedialBound = Bound<NoRedial, { NoRedial::HELD }>;
+
+impl PolicyValue for NoRedial {
+    const POLICY: &'static str = "no-redial";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "no-redial\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_NO_REDIAL_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    NoRedial::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<NoRedial>(NoRedial::DEFAULT as usize),
+    "the default of no-redial is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for NoRedial {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_no_redial(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.no_redial.get()
+    }
+}
+
 /// `listen-in-background` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenInBackground {
@@ -11278,7 +11405,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 48 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 49 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -11356,6 +11483,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
     PolicyEntry::of::<LookupAfterLoss>(),
+    PolicyEntry::of::<NoRedial>(),
     #[cfg(feature = "carries-listen-in-background")]
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
@@ -11473,6 +11601,7 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -11511,7 +11640,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 47 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 48 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -11596,6 +11725,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
         Statement::new("lookup-after-loss", "off"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -11634,7 +11764,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 47 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 48 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -11715,6 +11845,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
         Statement::new("lookup-after-loss", "on"),
+        Statement::new("no-redial", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -11753,7 +11884,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 47 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 48 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

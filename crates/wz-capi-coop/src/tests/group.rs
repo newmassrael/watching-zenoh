@@ -218,7 +218,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
     let config = CoopConfig {
-        redial_ms: Some(60_000),
+        redial_ms: core::num::NonZeroU64::new(60_000),
         ..member_config(1, GROUP)
     };
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -743,7 +743,7 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -784,7 +784,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -1505,7 +1505,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     // nothing before it reads.
     // A session that redials nothing joins nothing again: this one redials every 100 ms.
     let mut config = CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(1, GROUP)
     };
     config.groups[0].profile.lease_ms = 180_000;
@@ -1824,7 +1824,7 @@ fn a_group_is_not_counted_among_max_faces() {
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -2953,7 +2953,7 @@ mod watched {
     fn each_members_departure_is_told_once() {
         let network = Arc::new(Network::default());
         let redialling = |member: u8| CoopConfig {
-            redial_ms: Some(100),
+            redial_ms: core::num::NonZeroU64::new(100),
             ..member_config(member, GROUP)
         };
         let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -3107,7 +3107,7 @@ mod alive {
         const KEY: &str = "demo/alive/again/**";
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.redial_ms = Some(0);
+        config.redial_ms = Some(core::num::NonZeroU64::MIN);
         let member = open_member(&network, 1, config).expect("the member joins");
         let asked = || {
             network
@@ -3626,7 +3626,7 @@ mod mapped {
         let redialling = |member: u8| {
             let mut config: CoopConfig = member_config(member, GROUP);
             config.groups[0].declarations = GroupDeclarations::Mapped;
-            config.redial_ms = Some(100);
+            config.redial_ms = core::num::NonZeroU64::new(100);
             config
         };
         let network = Arc::new(Network::default());
@@ -3702,7 +3702,7 @@ mod mapped {
             config.groups[0].declarations = GroupDeclarations::Mapped;
             // Long enough that the keys change while the join has ended, well before it is
             // joined again.
-            config.redial_ms = Some(1_000);
+            config.redial_ms = core::num::NonZeroU64::new(1_000);
             config
         };
         let network = Arc::new(Network::default());
@@ -5747,7 +5747,7 @@ mod in_place {
     fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.redial_ms = Some(0);
+        config.redial_ms = Some(core::num::NonZeroU64::MIN);
         let member = open_member(&network, 1, config).expect("the member joins");
         network.cut(1);
         SessionDrive::read(&*member, false).expect("the session reads");

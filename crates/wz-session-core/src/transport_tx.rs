@@ -1936,6 +1936,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
+        feature = "codec-push",
+        feature = "alloc",
         wz_data_send
     ))]
     pub(crate) fn join(

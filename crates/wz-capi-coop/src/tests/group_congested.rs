@@ -501,7 +501,7 @@ fn lose_the_link(stack: &Filling, transport: &AppTransport) {
 #[test]
 fn a_lost_groups_end_is_read_by_looks_that_take_the_session_once() {
     let (member, stack, transport) = open_filling_with(false, |config| {
-        config.redial_ms = Some(60_000);
+        config.redial_ms = core::num::NonZeroU64::new(60_000);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
     })
@@ -525,7 +525,7 @@ fn a_lost_groups_end_is_read_by_looks_that_take_the_session_once() {
 #[test]
 fn a_lost_group_is_joined_again_by_looks_that_take_the_session_once() {
     let (member, stack, transport) = open_filling_with(false, |config| {
-        config.redial_ms = Some(100);
+        config.redial_ms = core::num::NonZeroU64::new(100);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
     })
