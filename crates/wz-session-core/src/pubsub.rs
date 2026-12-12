@@ -4467,6 +4467,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
     /// `(interest id, key, aggregate)`, in no stated order.
     #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
         feature = "storage-profile",
         feature = "declare-subscriber",
         feature = "interest-future"
