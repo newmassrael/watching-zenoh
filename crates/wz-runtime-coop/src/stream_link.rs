@@ -3534,23 +3534,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
+        // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
+        // from the turn that takes the last byte, or from the first on a closer's clock.
         let wait_us = self.tx.close_wait_us();
-        let untimed = due_us == CLOSE_UNTIMED;
-        let mut due_us = if wrote.took || untimed {
-            now_us.saturating_add(wait_us)
+        let shaped = wait_us != 0;
+        let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(if shaped && wrote.done {
+                wait_us.max(CLOSE_LINGER_US)
+            } else {
+                wait_us
+            })
         } else {
             due_us
         };
         // The one place the sending half ends: behind all that is written, or behind what the
         // stream took once the close gives up on the rest, which ends the close in this turn.
-        let shuts = (wrote.done || now_us >= due_us) && tx.begin_shutdown();
-        if shuts {
+        if (wrote.done || now_us >= due_us) && tx.begin_shutdown() {
             self.socket.shutdown();
-        }
-        // A link shaped by no session waits for nothing, and gives up on nothing.
-        let shaped = wait_us != 0;
-        if shaped && wrote.done && (shuts || untimed) {
-            due_us = due_us.max(now_us.saturating_add(CLOSE_LINGER_US));
         }
         let owes = !wrote.done || !self.socket.delivered();
         let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
@@ -8911,6 +8911,39 @@ mod tests {
             assert!(
                 pipe(&link).writes.borrow().is_empty(),
                 "nothing written past the end"
+            );
+        }
+
+        /// A close whose stream fails a write before it took the last byte starts no linger: the
+        /// failure ends the stream's sending half, and the close lets go of the link at the due
+        /// its last take set, the link's loss told as the failure. The CONTROL is the turn that
+        /// took nothing, which owes. Turned red by a close that lingers over a stream that failed
+        /// (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_stream_fails_starts_no_linger() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(0));
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(
+                link.close_turn(5),
+                CloseTurn::Owes { due_us },
+                "CONTROL: nothing taken, the close owes"
+            );
+            pipe(&link).write_fails.set(true);
+            assert_eq!(link.close_turn(6), CloseTurn::Reads { due_us });
+            assert!(pipe(&link).shut.get(), "the failure ended the sending half");
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::OsError(
+                    super::BROKEN_NUMBER
+                ))
             );
         }
 
