@@ -42,6 +42,7 @@ use wz_session_core::bounded::ARENA_ALIGN;
 use wz_session_core::byte_cells::{ByteBuf, CellFlag, LentByteCells};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::placed::PlacedRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::link_storage::{BufferSource, HeapBuffers, LentBuffers, LinkTables};
 use crate::session_drive::SessionDatagramLink;
@@ -725,6 +726,16 @@ fn head_of<F: CellFlag, S: CellSource<F>>(
     }
 }
 
+/// Why a claim through `cells` made no cell: the heap had no room where the cell was to be one
+/// of its blocks, and otherwise the table had no cell left that fits.
+fn claim_refused<F: CellFlag, S: CellSource<F>>(cells: &S) -> LinkOpenError {
+    match S::ORIGIN {
+        CellOrigin::Heap => LinkOpenError::NoMemory,
+        CellOrigin::TableOrHeap if cells.table().is_none() => LinkOpenError::NoMemory,
+        CellOrigin::TableOrHeap | CellOrigin::Table => LinkOpenError::Exhausted,
+    }
+}
+
 /// A claimed cell of `cells` for a slot of `layout`, its head written with `whole` and `place`:
 /// `None` while no table is lent, and otherwise as `table_head` answers. Out of line, as
 /// [`head_in`] is, so a source of a table alone names no maker of the heap.
@@ -916,6 +927,16 @@ impl<K, N: CountKind> CellRc<K, N> {
             Some(bytes) => bytes,
             None => usize::MAX,
         }
+    }
+
+    /// [`Self::claim_of`], refused as a link's open is when no cell was made: for want of memory
+    /// where the cell was to be a block of the heap ([`LinkOpenError::NoMemory`]), which the open
+    /// does not dial again, and as one past a table's cells ([`LinkOpenError::Exhausted`]),
+    /// which a later dial may find a cell of freed.
+    pub fn try_claim_of<S: CellSource<N::Flag>>(
+        cells: &S,
+    ) -> Result<CellClaim<K, N>, LinkOpenError> {
+        Self::claim_of(cells).ok_or_else(|| claim_refused::<N::Flag, S>(cells))
     }
 
     /// [`CellRc::claim`] for handles counted by `N`, its cell made through `cells`
@@ -2442,6 +2463,46 @@ mod tests {
         assert_eq!(cells.in_use(), 1, "claimed of the table");
         drop(claimed);
         assert_eq!(cells.in_use(), 0, "the cell is back in the table");
+    }
+
+    /// A claim that made no cell is refused for want of memory where the cell was to be a block of
+    /// the heap, and as one past a table's cells where it was to be a table's, lent or not, so the
+    /// open dials no more an endpoint the heap had no room for and dials again one whose table
+    /// had no cell free. Turned red by `claim_refused` reading a table's source as the heap's, or
+    /// the heap's as a table's, or by `try_claim_of` refusing a claim that made a cell.
+    #[test]
+    fn a_claim_that_made_no_cell_is_refused_by_where_the_cell_was_to_come_from() {
+        let none: Option<LentByteCells<Cell<bool>>> = None;
+        assert_eq!(
+            claim_refused::<Cell<bool>, _>(&HeapCells),
+            LinkOpenError::NoMemory
+        );
+        assert_eq!(claim_refused(&none), LinkOpenError::NoMemory);
+        let cells = table_of::<Cell<bool>>(CellRc::<u32>::cell_bytes());
+        assert_eq!(claim_refused(&Some(cells)), LinkOpenError::Exhausted);
+        assert_eq!(
+            claim_refused(&LentCells::<Cell<bool>>::default()),
+            LinkOpenError::Exhausted
+        );
+        let lent = LentCells::from(Some(cells));
+        assert_eq!(claim_refused(&lent), LinkOpenError::Exhausted);
+
+        let first = CellRc::<u32, OnLent<OneTask>>::try_claim_of(&lent);
+        let second = CellRc::<u32, OnLent<OneTask>>::try_claim_of(&lent);
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "CONTROL: the table's two cells"
+        );
+        assert!(matches!(
+            CellRc::<u32, OnLent<OneTask>>::try_claim_of(&lent),
+            Err(LinkOpenError::Exhausted)
+        ));
+        drop((first, second));
+        assert_eq!(cells.in_use(), 0, "a claim let go of unwritten goes back");
+        assert!(matches!(
+            CellRc::<u32, OnLent<OneTask>>::try_claim_of(&LentCells::<Cell<bool>>::default()),
+            Err(LinkOpenError::Exhausted)
+        ));
     }
 
     /// The two halves one maker writes lie each in a cell of its own on the heap, where the maker

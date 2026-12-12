@@ -1195,7 +1195,7 @@ impl ReadFacts {
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_close: (word & READ_PEER_CLOSED != 0)
-                .then(|| (word >> READ_PEER_CLOSE_SHIFT) as u8),
+                .then_some((word >> READ_PEER_CLOSE_SHIFT) as u8),
         }
     }
 }

@@ -788,8 +788,7 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
         O: Clone,
         O::Device: 'static,
     {
-        let cell = CellRc::<DialCell<O::Device, N>, N>::claim_of(&self.shape.cells)
-            .ok_or(LinkOpenError::Exhausted)?;
+        let cell = CellRc::<DialCell<O::Device, N>, N>::try_claim_of(&self.shape.cells)?;
         let line = LineLease::owned(self.opener.open(&at)?);
         line.discard_queued().map_err(|_| LinkOpenError::Refused)?;
         let (rx, tx) = self.shape.buffers()?;
