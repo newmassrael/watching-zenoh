@@ -9236,7 +9236,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = self.lock();
         #[cfg(test)]
         self.takes.group_look_locks.fetch_add(1, Ordering::Relaxed);
-        let mut took_row = ended;
         if ended {
             #[cfg(wz_one_lock)]
             {
@@ -9250,21 +9249,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(pump) = slot.rx_mut().column.group_mut() {
                 pump.let_go();
             }
-        } else if !self.closed.load(Ordering::Acquire) {
-            let state = &mut held.0;
-            note_group_waiting(state, place, slot);
-            let read_us = walk.read_us.unwrap_or_else(|| state.engine.clock.now_us());
-            took_row = group_at(&state.faces, &state.engine.groups, place)
-                .is_some_and(|group| group.changes_send_half(read_us));
-            #[cfg(wz_place_waits)]
-            if took_row && !placed {
-                face.places_first.store(true, Ordering::Relaxed);
-                return Some(());
-            }
-            #[cfg(not(any(wz_one_lock, wz_place_waits)))]
-            if took_row {
-                row = self.group_row_place(face);
-            }
         }
         if self.closed.load(Ordering::Acquire) {
             drop(held);
@@ -9275,7 +9259,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let state = &mut held.0;
         let read_us = walk.read_us.unwrap_or_else(|| state.engine.clock.now_us());
+        // One reading of the join the column holds unbuilt serves the look's judgment of its send
+        // half and the upkeep after it.
         note_group_waiting(state, place, slot);
+        let took_row = ended
+            || group_at(&state.faces, &state.engine.groups, place)
+                .is_some_and(|group| group.changes_send_half(read_us));
+        #[cfg(wz_place_waits)]
+        if took_row && !placed {
+            face.places_first.store(true, Ordering::Relaxed);
+            return Some(());
+        }
+        #[cfg(not(any(wz_one_lock, wz_place_waits)))]
+        if took_row && !ended {
+            row = self.group_row_place(face);
+        }
         if after != Some(false) {
             let redial_ms = state.engine.config.redial_ms;
             state.upkeep_group(
