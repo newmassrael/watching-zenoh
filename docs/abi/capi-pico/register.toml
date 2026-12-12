@@ -1245,6 +1245,17 @@ task's start and stop start and stop them. A session runs a receive task only wh
 concurrent-reads policy is on.
 '''
 
+[[revision]]
+revision = 76
+major = 1
+records = ["static-key-ids"]
+summary = '''
+The capability static-key-ids: a library built with a table of key ids every node of the deployment
+holds (the list WZ_STATIC_KEY_IDS names, placed by wz_config.py --static-key-ids) sends a key the
+table lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2449,3 +2460,8 @@ since = 75
 id = 140
 name = "link-tasks"
 since = 75
+
+[[capability]]
+id = 141
+name = "static-key-ids"
+since = 76

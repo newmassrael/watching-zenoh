@@ -5429,6 +5429,32 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5545": {
+      "decision_summary": "Tell every reader of a link how it reads the key table from the one agreement verdict, gate that event with the table, and run the key table test in the simulated world.",
+      "changes_bullets": [
+        "test(capi-coop): Run the key table test in the simulated world.",
+        "build(test-sets): Give the C1cn census job 42 shards.",
+        "fix(hooks): Let a merge through the test-sets check with its debt named.",
+        "fix(session-core): Gate the key table event with the table.",
+        "fix(capi-coop): Lend no answer for the key table's reading alone.",
+        "test(capi-coop): Read a table id through the stand-in and the router.",
+        "feat(session-core): Tell every reader how a link reads the key table.",
+        "docs: Say the key table's agreement rides the accept cookie.",
+        "docs: Place the engine's key table test in the logic census.",
+        "test(capi-coop): Hold the fixture leg to a build given the table.",
+        "test(capi-coop): Hold a put's key to the table id on an agreed link.",
+        "build(session-core): Read a key table path from the crate directory."
+      ],
+      "verification_bullets": [
+        "coop key_table with and without env (sim), router_role (sim); session-core 2 new tests; clippy five forms on the merged tip plus coop static-key-ids; static gates 16; agent size-verdict 0/0/0 before the merge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
