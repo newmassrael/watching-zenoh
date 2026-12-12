@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "StandingDeliveries",
+      "decision": "the read task's hand-outs standing, crates/wz-capi-coop/src/engine/deliveries.rs (Deliveries::hand, unpark, park, defer, pay_owed), docs/design/receive-one-reader.md section 8.10",
+      "parts": {
+        "ParkStoresFirst": "TRUE",
+        "ParkReadsOwed": "TRUE",
+        "DeferCountsFirst": "TRUE",
+        "InFlightReadsOwner": "TRUE",
+        "TakeWhole": "TRUE",
+        "RunOutsideLock": "TRUE"
+      },
+      "progress": [
+        "Paid"
+      ],
+      "runs": [
+        {
+          "config": "StandingDeliveries.cfg",
+          "expect": "holds",
+          "states": 29765
+        },
+        {
+          "config": "StandingDeliveries_live.cfg",
+          "expect": "holds",
+          "states": 29765
+        },
+        {
+          "config": "StandingDeliveries_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Paid",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "StandingDeliveries_without_park_stores_first.cfg",
+          "expect": "violates",
+          "invariant": "Bounded",
+          "without": "ParkStoresFirst"
+        },
+        {
+          "config": "StandingDeliveries_without_park_reads_owed.cfg",
+          "expect": "violates",
+          "invariant": "Bounded",
+          "without": "ParkReadsOwed"
+        },
+        {
+          "config": "StandingDeliveries_without_defer_counts_first.cfg",
+          "expect": "violates",
+          "invariant": "Bounded",
+          "without": "DeferCountsFirst"
+        },
+        {
+          "config": "StandingDeliveries_without_in_flight_reads_owner.cfg",
+          "expect": "violates",
+          "invariant": "Protected",
+          "without": "InFlightReadsOwner"
+        },
+        {
+          "config": "StandingDeliveries_without_take_whole.cfg",
+          "expect": "violates",
+          "invariant": "RunOnce",
+          "without": "TakeWhole"
+        },
+        {
+          "config": "StandingDeliveries_without_run_outside_lock.cfg",
+          "expect": "violates",
+          "invariant": "NoPayUnderLock",
+          "without": "RunOutsideLock"
+        }
+      ]
+    }
+  ]
+}

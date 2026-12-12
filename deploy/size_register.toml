@@ -2390,6 +2390,10 @@ path = "docs/size/steps/s3-5-one-walk-of-a-put.md"
 about = "S3-5: a put as one walk of its links, against zenoh-pico's line by line"
 
 [[document]]
+path = "docs/size/steps/s3-6-put-lane.md"
+about = "S3-6: the put lane, a put that writes what its take decided"
+
+[[document]]
 path = "docs/size/steps/session-row.md"
 about = "Migration lane session-row: one session, one row"
 

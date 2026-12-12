@@ -35,9 +35,10 @@ use wz_session_core::session_actions::WrittenReply;
 type HeldBytes = [u8; {
     // The bounds named in the length's own block, where a reader of limits sees them size the
     // array and nothing else.
+    let pending = caps::MAX_PENDING_REPLIES;
     let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
     let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-    held_bytes(caps::MAX_PENDING_REPLIES, payload + head)
+    held_bytes(pending, payload + head)
 }];
 
 /// The bytes the replies held share where `pending` replies may be held at once, each at most

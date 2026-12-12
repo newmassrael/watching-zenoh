@@ -1531,3 +1531,17 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["event-ring", "time-base"]
+one-of = ["std"]
+says = "take the host's lock: name"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["timestamping"]
+one-of = ["std"]
+says = "`time-hlc` reads the wall clock and takes a lock"

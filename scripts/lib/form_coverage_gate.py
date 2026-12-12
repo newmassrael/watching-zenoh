@@ -509,9 +509,6 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE if exit_.code else EXIT_PASS
     if args.selftest:
         return selftest()
-    import tool_memory
-
-    tool_memory.hold(__file__)
     root = args.root.resolve()
     found, unread, stats = read(root, args.rev)
     if args.gaps:
@@ -538,4 +535,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

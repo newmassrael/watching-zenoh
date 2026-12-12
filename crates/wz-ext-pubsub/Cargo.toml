@@ -230,3 +230,12 @@ wz-node-time = { path = "../wz-node-time", features = ["time-hlc"] }
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["advanced-publisher", "advanced-subscriber"]
+one-of = ["std", "host-sync"]
+says = "the advanced publisher and subscriber take a lock"

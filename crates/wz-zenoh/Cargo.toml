@@ -561,3 +561,22 @@ libc = "0.2"
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["admission-retry", "advanced-host", "atomic-publish", "declaration-watch", "link-restriction", "open-policies", "shared-key-ids", "targeted-query"]
+one-of = ["engine-tokio", "engine-coop"]
+says = "is a door of an engine, and this build has none"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["plugins"]
+one-of = ["unstable"]
+says = "Plugin support is internal and unstable"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["plugins"]
+one-of = ["internal"]
+says = "Plugin support is internal and unstable"

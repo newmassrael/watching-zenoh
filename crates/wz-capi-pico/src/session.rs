@@ -1735,6 +1735,9 @@ unsafe fn open_request(
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
+    // The entropy source the config names, which the session draws from from here on.
+    #[cfg(feature = "entropy-source")]
+    let entropy = cfg.entropy.clone();
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "entity-link-table")]
@@ -1780,6 +1783,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "entropy-source")]
+        entropy,
         #[cfg(feature = "entity-link-table")]
         entity_links,
         #[cfg(feature = "key-set-closed")]
@@ -3021,6 +3026,10 @@ pub(crate) struct OpenRequest {
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The entropy source the program supplies, when the config names one: what every random draw
+    /// of the session reads.
+    #[cfg(feature = "entropy-source")]
+    entropy: Option<crate::entropy::EntropyHold>,
     /// The rows that give an entity declared with no set of links its set, which the session keeps
     /// with its handle.
     #[cfg(feature = "entity-link-table")]
@@ -5002,10 +5011,16 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multi-thread"))]
     let idle_wait_ms = pico_socket_timeout(&limits);
+    // Every random byte of the session is drawn from the one source it is handed here: the one the
+    // config names, or the system's generator.
+    #[cfg(feature = "entropy-source")]
+    let entropy = crate::entropy::session_entropy(request.entropy.clone());
+    #[cfg(not(feature = "entropy-source"))]
+    let entropy = crate::coop_host::entropy();
     let assembled = wz_capi_coop::Session::assemble(
         links,
         clock,
-        crate::coop_host::entropy(),
+        entropy,
         wz_capi_coop::open_source::OpenInput {
             // The engine's config, built where the input holds it, which the open moves into the
             // session.

@@ -780,6 +780,14 @@ config WZ_CAP_TIME_BASE
 	  A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors).
 	  Exported by: pico, c.
 
+config WZ_CAP_ENTROPY_SOURCE
+	bool "entropy-source"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  An entropy source the program supplies in place of the system's generator: every random byte of a session opened from a config that names it (its zid, its cookie key, its handshake nonces and its first sequence numbers) is drawn from the program's fill (zext_entropy_* and zext_config_set_entropy, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_OBJECT_POOL
 	bool "object-pool"
 	default n
