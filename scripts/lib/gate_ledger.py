@@ -36,7 +36,8 @@ judged different trees write different keys; two that judged the same inputs wri
 two receipts of one key. A receipt whose bytes do not hash to its name, or whose
 digest or lane is not its directory's, is ignored and reported. A pass is a verdict only when
 the log of its run shows the tests its layer ran (`record`, `unread_at`); a pass of a receipt
-schema before `RECEIPT_SCHEMA` was not read so and is read as no verdict (`tests_unread`).
+schema before `RECEIPT_SCHEMA` was not read so and is read as no verdict (`tests_unread`), marked
+`stale_schema` so a reader that compares two commits judges it again rather than count it.
 
 Author receipts are advisory: they let an author skip a run whose inputs were
 already judged here, and nothing that admits a candidate to main reads them.
@@ -540,7 +541,7 @@ def tests_unread(rec: dict) -> dict:
     if (rec.get("verdict") != "pass" or rec.get("class") == "S"
             or (isinstance(schema, int) and schema >= RECEIPT_SCHEMA)):
         return rec
-    return {**rec, "verdict": "unmeasured",
+    return {**rec, "verdict": "unmeasured", "stale_schema": schema,
             "unmeasured_why": f"a pass of receipt schema {schema}, written before a pass's tests were read from its log"}
 
 
@@ -1363,6 +1364,7 @@ def selftest() -> int:
         old = {"schema": 1, "verdict": "pass", "class": "E"}
         expect("a pass of an earlier receipt schema is no verdict, and nothing else is changed",
                tests_unread(old)["verdict"] == "unmeasured" and "schema 1" in tests_unread(old)["unmeasured_why"]
+               and tests_unread(old)["stale_schema"] == 1
                and tests_unread({**old, "schema": None})["verdict"] == "unmeasured"
                and [tests_unread(r)["verdict"] for r in ({**old, "verdict": "fail"}, {**old, "class": "S"},
                                                          {**old, "schema": RECEIPT_SCHEMA})]
