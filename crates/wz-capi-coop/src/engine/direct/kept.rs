@@ -162,8 +162,22 @@ impl KeptWaits {
     }
 
     /// The faces' own entries the last whole pass stepped with no look, each with its face's row.
+    #[cfg(wz_leaders)]
     pub(super) fn owns(&self) -> &[(WaitOn, usize)] {
         &self.owns
+    }
+
+    /// A pass the held set served steps each face owned, by its entry and row (`turn`), with no
+    /// walk of the rows; a step that answers `true` turned its face whole (`Self::whole`). The
+    /// faces are read and the flag written as two fields, so a step leaves the flag set as it
+    /// answers, with no second walk.
+    #[cfg(any(test, not(wz_leaders)))]
+    pub(super) fn turn_owned(&mut self, mut turn: impl FnMut(WaitOn, usize) -> bool) {
+        for &(on, at) in self.owns.iter() {
+            if turn(on, at) {
+                self.turned_whole = true;
+            }
+        }
     }
 
     /// Whether a set is held for the next pass.
@@ -536,7 +550,7 @@ mod tests {
     /// # Control
     ///
     /// The marks hold while no face is written. A `begin_wait` that read no face turned whole
-    /// reds the second assertion; a `begin_pass` or `own` that left the mark reds the ones after
+    /// reds the second assertion, a `turn_owned` that dropped a step's answer the fourth; a `begin_pass` or `own` that left the mark reds the ones after
     /// it.
     #[test]
     fn a_write_of_the_owned_faces_voids_the_marks() {
@@ -553,6 +567,24 @@ mod tests {
         assert!(
             turned.begin_wait().is_none(),
             "a face turned whole since voids the mark"
+        );
+        let mut stepped = owning();
+        assert!(stepped.keep(Some(1), Some(set(&on, 0)), true).is_none());
+        let mut steps = 0;
+        stepped.turn_owned(|on, at| {
+            steps += 1;
+            assert!(on == FACE && at == 0, "the face owned, by its row");
+            false
+        });
+        assert_eq!(steps, 1, "each face owned is stepped once");
+        assert!(
+            stepped.begin_wait().is_some(),
+            "CONTROL: steps that turned nothing whole leave the mark"
+        );
+        stepped.turn_owned(|_, _| true);
+        assert!(
+            stepped.begin_wait().is_none(),
+            "a step that turned its face whole voids the mark"
         );
         kept.own(Some(OTHER), 1);
         assert!(
