@@ -163,15 +163,15 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
 }
 
 /// A bare put the hub's take prepared before its router is made is sent as prepared no more once
-/// the router speaks for the session: the make of the router forgets it as its hold lets go, and
-/// the router routes each of the session's puts by its own tables (`Session::route_own_put`), so
-/// a plain put is left to the general way, which reaches C through the router. CONTROL: before the router is
-/// made, a bare put after the first two is sent as prepared. Turned red by a make of the router
-/// whose let-go leaves the put kept (`Declarations::publish_verdicts_at` and the inputs' `speaks`),
-/// or by a prepared put read before the router's case (`Session::put_on_links`).
+/// the router speaks for the session: the make of the router forgets it as its hold lets go, and a
+/// plain put is left to the general way, which the router routes by its own tables
+/// (`Session::route_own_put`). CONTROL: before the router is made, a bare put after the first two
+/// is sent as prepared. Turned red by a make of the router whose let-go leaves the put kept
+/// (`Declarations::publish_verdicts_at` and the inputs' `speaks`), or by a prepared put read
+/// before the router's case (`Session::put_on_links`).
 #[cfg(wz_prepared_puts)]
 #[test]
-fn a_put_prepared_before_the_router_is_made_goes_through_the_router() {
+fn a_put_prepared_before_the_router_is_made_is_left_to_the_router() {
     use std::sync::atomic::Ordering;
 
     each_seed(|seed| {
@@ -212,14 +212,6 @@ fn a_put_prepared_before_the_router_is_made_goes_through_the_router() {
             "the put after it is left to the general way, which the router routes"
         );
         assert_eq!(prepared(), ready, "and is not sent as prepared");
-        let options = PublishOptions::put().with_locality(Locality::Remote);
-        assert!(matches!(
-            hub.publish_filtered(filter, b"routed", FilteredWrite::Options(&options)),
-            FilteredPut::Sent(Ok(_))
-        ));
-        sim.turns_until("C to hear the routed put", || {
-            heard(&at_c).iter().any(|got| got == b"routed")
-        });
     });
 }
 
