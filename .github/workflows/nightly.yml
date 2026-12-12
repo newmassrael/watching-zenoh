@@ -3841,6 +3841,7 @@ jobs:
         # compiler here also removes a lint-drift class this job was exposed to:
         # a floating `stable` can newly fail `-D warnings` on a lint the new
         # rustc introduced, on a commit that changed nothing. See the `ci` job.
+        shell: bash
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
       - name: Cache Cargo registry + build artifacts

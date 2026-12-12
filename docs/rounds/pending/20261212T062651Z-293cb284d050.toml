@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge a job that runs no lane by what its steps read, and read an uncalled wrapper as running nothing.
+'''
+changes = '''
+- feat(verify): judge a job that runs no lane by what its steps read.
+- fix(lanes): read a wrapper no text of a part calls as running nothing.
+'''
+verification = '''
+- lane_digest --check OK; python_selftest_layer_gate --selftest and --check rc0; verdict_ledger --check 0 findings over 1364 rows; lane_digest --selftest 488 pass; C1ay opaque parts 0 of 51
+'''
+carry = '''
+- 2(f): build every member default form with its test targets.
+'''
