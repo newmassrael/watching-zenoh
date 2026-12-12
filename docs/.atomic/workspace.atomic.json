@@ -5230,6 +5230,25 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5534": {
+      "decision_summary": "Bring the tokio exit's client and peer swap steps up to main, ahead of the router swap.",
+      "changes_bullets": [
+        "test(perf): Hold the router's five cells not read to the swap.",
+        "fix(perf): Hold every swap cell to a figure or a reason.",
+        "test(capi-c): Hold the alone router's row to listen-in-background.",
+        "docs(design): State what the router swap's reading asks of a host.",
+        "docs(design): Record T6 of the tokio engine's exit as in."
+      ],
+      "verification_bullets": [
+        "clippy and named tests by the lane; ratchet check; size -8/+16/0, rodata only and text 0 (the build path moves the crate hashes, attributed)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The router swap stays held until its six cells are read."
+      ]
     }
   },
   "inventory_entries": {
