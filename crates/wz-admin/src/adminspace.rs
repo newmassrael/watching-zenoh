@@ -3190,6 +3190,8 @@ where
     let _ = declarations;
     #[cfg(not(feature = "adminspace-metrics"))]
     let _ = (stats, version);
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "adminspace-stats")))]
+    let _ = stats;
 
     // `local_data` (root key `@/<zid>/<whatami>`).
     run.serve(
@@ -3232,28 +3234,33 @@ where
                     wz_session_core::selector_params::param_value_bytes(parameters, key)
                 };
                 // R2843 — the two bodies upstream serves, chosen by the VALUE the
-                // host passed, not by a `#[cfg]` (the same shape `ctx.read` uses).
+                // host passed (the same shape `ctx.read` uses).
                 // With a registry the body IS its document, build info first and
                 // `# EOF` last, under the four partition parameters upstream reads
                 // (`zenoh/src/net/runtime/adminspace.rs` @ `.encode_metrics(`).
                 // Without one it is the build-info block alone, upstream's
                 // `not(feature = "stats")` arm. Both are whole documents, so the
                 // terminator is part of each rather than appended after it.
-                let doc = match stats {
-                    Some(registry) => {
-                        let mut doc = String::new();
-                        registry.encode_metrics(
-                            &mut doc,
-                            wz_session_core::stats_registry::MetricsQuery::from_parameters(param),
-                        );
-                        doc
-                    }
-                    None => {
-                        let mut doc = metrics_text(zid_hex, whatami, version);
-                        doc.push_str(metrics_eof());
-                        doc
-                    }
-                };
+                //
+                // The registry's encoder is linked only where a host can hand one in
+                // (`adminspace-stats`): upstream's body without `stats` is the build-info
+                // block whatever the node holds, and the encoder is most of the leg's code.
+                #[cfg(feature = "adminspace-stats")]
+                let registry_doc = stats.map(|registry| {
+                    let mut doc = String::new();
+                    registry.encode_metrics(
+                        &mut doc,
+                        wz_session_core::stats_registry::MetricsQuery::from_parameters(param),
+                    );
+                    doc
+                });
+                #[cfg(not(feature = "adminspace-stats"))]
+                let registry_doc: Option<String> = None;
+                let doc = registry_doc.unwrap_or_else(|| {
+                    let mut doc = metrics_text(zid_hex, whatami, version);
+                    doc.push_str(metrics_eof());
+                    doc
+                });
                 // R2494 (open-debt item 677) — upstream's `descriptors` parameter.
                 // Upstream's own arm drops every `#` line and re-appends the
                 // terminator it dropped with them:
@@ -7237,7 +7244,7 @@ mod tests {
     /// The encoding graded is the one put on the reply, read back off the recorder, and the leg
     /// is first shown to answer as OpenMetrics at all, so a build that drops the encoding cannot
     /// pass by emitting less.
-    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
+    #[cfg(all(feature = "adminspace-stats", not(feature = "metrics-gzip")))]
     #[test]
     fn metrics_encoding_never_claims_a_content_encoding() {
         let out = metrics_answer(&registry_with_traffic(), None);
@@ -7258,7 +7265,7 @@ mod tests {
     /// encoding that says so, and the stream inflates to the very document the uncompressed reply
     /// carries. Turned red by a leg that compresses without claiming it, claims it without
     /// compressing, or compresses another document.
-    #[cfg(feature = "metrics-gzip")]
+    #[cfg(all(feature = "metrics-gzip", feature = "adminspace-stats"))]
     #[test]
     fn metrics_reply_is_gzipped_and_its_encoding_says_so() {
         let registry = registry_with_traffic();
@@ -7280,7 +7287,7 @@ mod tests {
     /// `compression=false` is answered with the document as written, under the OpenMetrics
     /// encoding alone, in every build: the plain path a client that reads no content encoding
     /// asks for. Turned red, in a build that compresses, by a leg that ignores the parameter.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     #[test]
     fn metrics_compression_false_answers_the_document_uncompressed() {
         let registry = registry_with_traffic();
@@ -7321,7 +7328,7 @@ mod tests {
     /// INSIDE the filtered text; wz appends `metrics_eof()` after the filter's
     /// subject, so copying that re-append here would be cargo-culting a step
     /// wz's assembly already gives for free. The assertion below pins that.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     #[test]
     fn metrics_descriptors_false_strips_help_and_type_but_not_eof() {
         let body = metrics_body(&registry_with_traffic(), Some("descriptors=false"));
@@ -7346,7 +7353,7 @@ mod tests {
     /// byte: build info first (the registry writes it), counters, terminator.
     /// Before this round the leg appended the flat per-session counter block
     /// after its own build-info block, a shape the pin no longer writes.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     #[test]
     fn metrics_reply_is_the_registry_document() {
         let registry = registry_with_traffic();
@@ -7383,7 +7390,7 @@ mod tests {
     /// compared against the registry answering that query directly, and each
     /// must DIFFER from the default body — otherwise a parameter the answerer
     /// dropped would pass by the default document happening to match.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     #[test]
     fn metrics_parameters_reach_the_registry() {
         use wz_session_core::stats_registry::MetricsQuery;
@@ -7465,6 +7472,30 @@ mod tests {
         let _ = answer_admin_query(&view, &mut out, &admin_ctx(true), &[], &[], &[], "{}");
         let body = metrics_reply_text(&out);
         assert_eq!(body, metrics_text("a1b2", "peer", "0.1.0") + metrics_eof());
+    }
+
+    /// A build without `adminspace-stats` links no registry encoder, so the leg serves the
+    /// build-info block alone even for a context that names a registry: upstream's body without
+    /// its `stats` feature. Turned red by a leg that renders a registry in that build.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "adminspace-stats")))]
+    #[test]
+    fn metrics_without_the_registry_encoder_serves_build_info_alone() {
+        let registry = wz_session_core::stats_registry::StatsRegistry::new(
+            "a1b2",
+            wz_session_core::WhatAmI::Peer,
+            "0.1.0",
+        );
+        let ctx = AdminAnswerCtx {
+            stats: Some(&registry),
+            ..admin_ctx(true)
+        };
+        let mut out = RecordingReply::default();
+        let view = admin_view("@/a1b2/peer/metrics");
+        let _ = answer_admin_query(&view, &mut out, &ctx, &[], &[], &[], "{}");
+        assert_eq!(
+            metrics_reply_text(&out),
+            metrics_text("a1b2", "peer", "0.1.0") + metrics_eof()
+        );
     }
 
     /// R2691 — the manifest lists a leg for EVERY entity kind the answerer can
@@ -8426,7 +8457,7 @@ mod tests {
     /// R311y810 — the same context carrying a stats registry, for the tests
     /// that pin the metrics body. Separate from [`admin_ctx`] so every OTHER
     /// admin test keeps asserting the no-stats body unchanged.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     fn admin_ctx_with_stats(
         stats: &wz_session_core::stats_registry::StatsRegistry,
     ) -> AdminAnswerCtx<'_> {
@@ -8439,7 +8470,7 @@ mod tests {
     /// R2843 — a registry for the node [`admin_ctx`] names, holding one
     /// transport with one open tcp link that has sent 140 bytes, so every
     /// partition a metrics parameter can switch off has a series in it.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     fn registry_with_traffic() -> wz_session_core::stats_registry::StatsRegistry {
         use wz_session_core::stats_registry::{LinkLabels, StatsDirection, StatsRegistry};
         let mut registry = StatsRegistry::new("a1b2", wz_session_core::WhatAmI::Peer, "0.1.0");
@@ -8477,7 +8508,7 @@ mod tests {
     }
 
     /// The metrics leg's document for `parameters`, answered against `registry`.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     fn metrics_body(
         registry: &wz_session_core::stats_registry::StatsRegistry,
         parameters: Option<&str>,
@@ -8527,7 +8558,7 @@ mod tests {
     }
 
     /// The metrics leg answered for `parameters` against `registry`.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     fn metrics_answer(
         registry: &wz_session_core::stats_registry::StatsRegistry,
         parameters: Option<&str>,
@@ -8569,7 +8600,7 @@ mod tests {
     /// `dead_code` into a compile error — which the default-feature lane
     /// (pre-push gate 3) cannot see, so seven `run-ci.sh` adminspace legs
     /// were what caught it.
-    #[cfg(feature = "adminspace-metrics")]
+    #[cfg(feature = "adminspace-stats")]
     fn admin_view_with_params<'a>(
         keyexpr: &'a str,
         parameters: &'a str,
