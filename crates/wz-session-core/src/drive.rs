@@ -954,10 +954,7 @@ struct HeadGates {
 /// received, then the gates of [`refuse_frame`], a refusal reported to `on_event` as the copying
 /// path reports it. The path holds no decoded message, so the engine takes the event of a link
 /// that ends at once, before the report.
-// Hinted inline: its two callers hold the head and the frame in registers, and out of line the
-// calls' spills cost more than its body does (pico-default, measured).
 #[cfg(feature = "codec-frame")]
-#[inline]
 fn admit_head_in_place<
     R: SessionRuntime,
     T: TimeSource,
@@ -2822,8 +2819,10 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::LinkLost);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
-    // A judgment that keeps the link counts its lease anew (`SessionLinkActions::lease_kept_at`).
-    if now_ms >= deadlines.expiry && !actions.lease_kept_at(now_ms) {
+    // Only the watch asks the actions anything here.
+    #[cfg(not(feature = "declaration-sync-watch"))]
+    let _ = actions;
+    if now_ms >= deadlines.expiry {
         step_session(engine, E::LeaseExpired);
         LeaseCheckOutcome::Expired
     } else {
@@ -3283,8 +3282,8 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// The end of the millisecond of the later of the establishment and the last receipt (the
-    /// last judgment that kept the link, under `once-a-lease`), plus the adopted lease.
+    /// When the adopted lease is lost, as the session's `lease-expiry` reads the later of the
+    /// establishment and the last receipt (`LeaseExpiry::lost_at`).
     expiry: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
@@ -3326,10 +3325,12 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
-    // the keep-alive and the declaration watch count from too, and a receipt costs no more.
-    let expiry = max_stamp(stamps.established_at, actions.lease_counted_from(&stamps))?
-        .saturating_add(1)
-        .saturating_add(actions.adopted_lease_ms());
+    // the keep-alive and the declaration watch count from too, and a receipt costs no more. The
+    // session's `lease-expiry` reads it here too, so the receive path reads no rule.
+    let expiry = actions.params.policy.lease_expiry().lost_at(
+        max_stamp(stamps.established_at, stamps.last_inbound_at)?,
+        actions.adopted_lease_ms(),
+    );
     Some(LeaseDeadlines {
         expiry,
         #[cfg(feature = "declaration-sync-watch")]

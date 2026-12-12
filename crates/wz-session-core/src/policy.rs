@@ -93,6 +93,34 @@ impl SnResolution {
     }
 }
 
+impl LeaseExpiry {
+    /// The first millisecond at which a peer last heard in the millisecond `heard_ms`, held to
+    /// `lease_ms`, is lost under this rule.
+    ///
+    /// Under `after-last-receipt` a whole lease after the end of that millisecond, as zenoh's
+    /// tracker expires a link it has read nothing on for the lease.
+    ///
+    /// Under `once-a-lease` the lease is judged once a lease, at each multiple of it on the
+    /// session's clock, and a judgment keeps a peer heard since the one before, as zenoh-pico's
+    /// lease task wakes a lease after the last and lets go of a peer it has not marked received
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;`):
+    /// the judgment after the receipt keeps the peer and the next, finding nothing since, loses
+    /// it. A receipt in the lease of the last moves nothing, and the peer is lost between one and
+    /// two leases after it was last heard, never before `after-last-receipt` would lose it. The
+    /// judgments that keep the peer change nothing anyone reads, so the one instant here is all a
+    /// driver wakes for, and a receipt stamps its time under either rule.
+    #[inline]
+    pub const fn lost_at(self, heard_ms: u64, lease_ms: u64) -> u64 {
+        match self {
+            Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
+            Self::OnceALease => match heard_ms.checked_div(lease_ms) {
+                Some(leases) => leases.saturating_add(2).saturating_mul(lease_ms),
+                None => heard_ms.saturating_add(1),
+            },
+        }
+    }
+}
+
 impl LivelinessInterestKeyexprs {
     /// Whether a session may open under this value, `every_link_shared` saying whether its
     /// `key-wire-form` and the value stated for each of its endpoints are all `shared`: `ask`

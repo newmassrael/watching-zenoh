@@ -13,8 +13,8 @@
 //! data frame.
 //!
 //! The lease is judged here, once, for both kinds of peer ([`PeerRx::lapsed`]): a peer is lost once
-//! its lease, capped by the transport's own, has wholly passed since the millisecond it was last
-//! heard in.
+//! its lease, capped by the transport's own, has run out since the millisecond it was last heard
+//! in, as the session's `lease-expiry` reads it (`LeaseExpiry::lost_at`).
 
 use core::sync::atomic::Ordering;
 
@@ -139,12 +139,6 @@ impl<W: WordCell> PeerRx<W> {
         Some(self.lease_ms.load(Ordering::Relaxed))
     }
 
-    /// The millisecond the peer was last heard in; `None` for a row that holds no peer.
-    pub fn heard_ms(&self) -> Option<u64> {
-        self.zid?;
-        Some(self.heard_ms.load(Ordering::Relaxed))
-    }
-
     /// Read the peer's fragment chains under the patch level `patch` from now on.
     pub fn read_chains_at(&self, patch: u8) {
         self.patch.store(u64::from(patch), Ordering::Relaxed);
@@ -158,39 +152,29 @@ impl<W: WordCell> PeerRx<W> {
     }
 
     /// The first millisecond at which [`Self::lapsed`] answers `true` as the peer was last heard,
-    /// its lease capped at `cap_ms`; `None` for a row that holds no peer. A host holds it as the
-    /// peer's lease due and reads it anew when that due comes: a receipt since only moves it later.
-    pub fn lapse_due_ms(&self, cap_ms: u64) -> Option<u64> {
+    /// its lease capped at `cap_ms`, under `rule` (`LeaseExpiry::lost_at`); `None` for a row
+    /// that holds no peer. A host holds it as the peer's lease due and reads it anew when that due
+    /// comes: a receipt since only moves it later.
+    pub fn lapse_due_ms(&self, rule: crate::policy::LeaseExpiry, cap_ms: u64) -> Option<u64> {
         self.zid?;
         let lease_ms = self.lease_ms.load(Ordering::Relaxed).min(cap_ms);
-        Some(
-            self.heard_ms
-                .load(Ordering::Relaxed)
-                .saturating_add(lease_ms)
-                .saturating_add(1),
-        )
+        Some(rule.lost_at(self.heard_ms.load(Ordering::Relaxed), lease_ms))
     }
 
-    /// Whether the peer's lease, capped at `cap_ms`, has wholly passed at `now_ms` since the
-    /// millisecond it was last heard in: a reading names the millisecond that has begun, so the
+    /// Whether the peer's lease, capped at `cap_ms`, has run out at `now_ms` under `rule` since
+    /// the millisecond it was last heard in: a reading names the millisecond that has begun, so the
     /// window runs from its end, and a peer is never lost before a whole lease has passed. A row
     /// that holds no peer has none to lose.
-    pub fn lapsed(&self, now_ms: u64, cap_ms: u64) -> bool {
-        if self.zid.is_none() {
-            return false;
-        }
-        let lease_ms = self.lease_ms.load(Ordering::Relaxed).min(cap_ms);
-        now_ms
-            > self
-                .heard_ms
-                .load(Ordering::Relaxed)
-                .saturating_add(lease_ms)
+    pub fn lapsed(&self, now_ms: u64, rule: crate::policy::LeaseExpiry, cap_ms: u64) -> bool {
+        self.lapse_due_ms(rule, cap_ms)
+            .is_some_and(|due_ms| now_ms >= due_ms)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{PeerRx, RxHead};
+    use crate::policy::LeaseExpiry;
     use crate::qos::Priority;
     use crate::sn::{from_wire, mask_from_res, RxAdmit};
     use wz_codecs::whatami::WhatAmI;
@@ -203,6 +187,9 @@ mod tests {
             sn,
         }
     }
+
+    /// zenoh's rule, which every test here but the once-a-lease one judges by.
+    const ZENOH: LeaseExpiry = LeaseExpiry::AfterLastReceipt;
 
     fn row() -> PeerRx {
         PeerRx::new(mask_from_res(2))
@@ -220,11 +207,17 @@ mod tests {
     #[test]
     fn a_peer_lapses_a_whole_lease_after_it_was_last_heard() {
         let peer = admitted(100, 10);
-        assert!(!peer.lapsed(110, u64::MAX), "a whole lease has not passed");
-        assert!(peer.lapsed(111, u64::MAX));
+        assert!(
+            !peer.lapsed(110, ZENOH, u64::MAX),
+            "a whole lease has not passed"
+        );
+        assert!(peer.lapsed(111, ZENOH, u64::MAX));
         peer.heard(50);
-        assert!(!peer.lapsed(150, u64::MAX), "the receipt started it again");
-        assert!(peer.lapsed(151, u64::MAX));
+        assert!(
+            !peer.lapsed(150, ZENOH, u64::MAX),
+            "the receipt started it again"
+        );
+        assert!(peer.lapsed(151, ZENOH, u64::MAX));
     }
 
     /// The lease due is the first millisecond the peer is judged lapsed, read as it was last heard:
@@ -233,24 +226,24 @@ mod tests {
     #[test]
     fn the_lease_due_is_the_first_millisecond_the_peer_has_lapsed() {
         let peer = admitted(100, 10);
-        let due = peer.lapse_due_ms(u64::MAX).expect("a peer is held");
+        let due = peer.lapse_due_ms(ZENOH, u64::MAX).expect("a peer is held");
         assert!(
-            !peer.lapsed(due - 1, u64::MAX),
+            !peer.lapsed(due - 1, ZENOH, u64::MAX),
             "CONTROL: the peer stands before it"
         );
-        assert!(peer.lapsed(due, u64::MAX));
+        assert!(peer.lapsed(due, ZENOH, u64::MAX));
         assert_eq!(
-            peer.lapse_due_ms(40),
+            peer.lapse_due_ms(ZENOH, 40),
             Some(10 + 40 + 1),
             "the cap is the shorter"
         );
         peer.heard(50);
         assert_eq!(
-            peer.lapse_due_ms(u64::MAX),
+            peer.lapse_due_ms(ZENOH, u64::MAX),
             Some(151),
             "a receipt moves it later"
         );
-        assert_eq!(row().lapse_due_ms(u64::MAX), None);
+        assert_eq!(row().lapse_due_ms(ZENOH, u64::MAX), None);
     }
 
     /// The lease a peer states is held to the transport's own when that is shorter, and a row that
@@ -259,13 +252,16 @@ mod tests {
     #[test]
     fn a_lease_is_capped_by_the_transports_and_an_empty_row_never_lapses() {
         let mut peer = admitted(100, 10);
-        assert!(peer.lapsed(51, 40), "the cap is the shorter");
-        assert!(!peer.lapsed(50, 40));
+        assert!(peer.lapsed(51, ZENOH, 40), "the cap is the shorter");
+        assert!(!peer.lapsed(50, ZENOH, 40));
         peer.hold_to(20);
-        assert!(peer.lapsed(31, 40), "the adopted lease is the shorter now");
+        assert!(
+            peer.lapsed(31, ZENOH, 40),
+            "the adopted lease is the shorter now"
+        );
         peer.clear();
-        assert!(!peer.lapsed(u64::MAX, 0));
-        assert!(!row().lapsed(u64::MAX, 0));
+        assert!(!peer.lapsed(u64::MAX, ZENOH, 0));
+        assert!(!row().lapsed(u64::MAX, ZENOH, 0));
         assert!(peer.zid().is_none() && peer.whatami().is_none());
     }
 
@@ -308,5 +304,57 @@ mod tests {
         assert!(peer.honours_fragment_markers());
         peer.clear();
         assert!(!peer.honours_fragment_markers());
+    }
+
+    /// Under `once-a-lease` the peer is judged at each multiple of its lease: one heard in a lease
+    /// is kept by the judgment that ends it and lost at the next, a receipt in the same lease moves
+    /// nothing and one in a later lease moves the loss by whole leases, and it is never lost
+    /// before zenoh's rule would lose it. The CONTROL is zenoh's rule over the same receipts.
+    /// Turned red by a loss off the multiples of the lease, by one a receipt in the same lease
+    /// moves, or by one before zenoh's.
+    #[test]
+    fn under_once_a_lease_a_peer_is_lost_at_the_second_judgment_after_it_was_heard() {
+        const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
+        let peer = admitted(100, 10);
+        assert_eq!(peer.lapse_due_ms(ZENOH, u64::MAX), Some(111), "CONTROL");
+        assert_eq!(peer.lapse_due_ms(PICO, u64::MAX), Some(200));
+        assert!(
+            !peer.lapsed(199, PICO, u64::MAX),
+            "the judgment at 100 kept it"
+        );
+        assert!(
+            peer.lapsed(200, PICO, u64::MAX),
+            "the one at 200 heard nothing since"
+        );
+        peer.heard(99);
+        assert_eq!(
+            peer.lapse_due_ms(PICO, u64::MAX),
+            Some(200),
+            "a receipt in the same lease moves nothing"
+        );
+        peer.heard(100);
+        assert_eq!(
+            peer.lapse_due_ms(PICO, u64::MAX),
+            Some(300),
+            "one in the next moves it a lease"
+        );
+        assert_eq!(peer.lapse_due_ms(ZENOH, u64::MAX), Some(201), "CONTROL");
+        assert_eq!(
+            peer.lapse_due_ms(PICO, 40),
+            Some(160),
+            "the cap is the lease judged by"
+        );
+        for heard_ms in [0, 1, 39, 40, 41, 99, 1_000] {
+            assert!(
+                PICO.lost_at(heard_ms, 40) >= ZENOH.lost_at(heard_ms, 40)
+                    && PICO.lost_at(heard_ms, 40) <= heard_ms + 2 * 40,
+                "between zenoh's loss and two leases after {heard_ms}"
+            );
+        }
+        assert_eq!(
+            PICO.lost_at(7, 0),
+            ZENOH.lost_at(7, 0),
+            "no lease, no lease to judge"
+        );
     }
 }

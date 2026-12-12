@@ -7254,15 +7254,13 @@ mod link_stamps {
         assert_eq!(deadline, stamp_ms + 1 + lease, "and no later than it must");
     }
 
-    /// A message read 8 s after the establishment stamps its time under either rule: under zenoh's
-    /// the lease counts from it and its expiry keeps nothing; under zenoh-pico's it moves nothing,
-    /// the judgment a lease after the establishment finds it, keeps the link and counts the lease
-    /// from itself, the next, one lease later, finds no receipt since and keeps nothing, and a
-    /// message after a judgment is heard by the next. The CONTROL is zenoh's rule over the same
-    /// receipt. Turned red by a lease that reads no rule, or reads it off the build and not the
-    /// session, by a receipt that moves the lease under `once-a-lease`, by a judgment under
-    /// zenoh's rule that keeps the link, by one that keeps a link heard nothing since the last or
-    /// leaves the count where it was, or by a next judgment anywhere but one lease after the last.
+    /// A message read 8 s after the establishment, under a 10 s lease: under zenoh's rule the lease
+    /// runs out a lease after it, and a later receipt moves that; under zenoh-pico's the lease is
+    /// judged at each multiple of it, so the link is lost at the judgment after the one that ends
+    /// the receipt's lease, a receipt in the same lease moves nothing and one in the next moves it
+    /// a lease. The CONTROL is zenoh's rule over the same receipts. Turned red by a lease that reads
+    /// no rule, or reads it off the build and not the session, or by a deadline under
+    /// `once-a-lease` off the multiples of the lease or moved by a receipt in the same lease.
     #[cfg(feature = "original-zenoh-pico")]
     #[test]
     fn a_receipt_moves_the_lease_or_keeps_the_link_by_the_rule_the_session_states() {
@@ -7287,24 +7285,31 @@ mod link_stamps {
         let wake = |actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>| {
             crate::drive::lease_deadlines(actions).map(crate::drive::LeaseDeadlines::wake)
         };
-        let expiry = 9_000 + 1 + lease;
         assert_eq!(
             wake(&zenoh),
-            Some(expiry),
+            Some(9_000 + 1 + lease),
             "CONTROL: a lease after the receipt"
         );
-        assert!(!zenoh.lease_kept_at(expiry), "CONTROL: where it ends");
-
-        let judged = 1_000 + 1 + lease;
-        assert_eq!(wake(&pico), Some(judged), "a lease after the establishment");
-        assert!(pico.lease_kept_at(judged), "the receipt keeps the link");
-        let next = judged + lease;
-        assert_eq!(wake(&pico), Some(next), "judged again one lease later");
-        assert!(!pico.lease_kept_at(next), "nothing received since: the end");
-        pico.stamp_rx_activity_at(next + 5);
-        assert_eq!(wake(&pico), Some(next), "a receipt moves nothing");
-        assert!(pico.lease_kept_at(next), "and marks the link for the next");
-        assert_eq!(wake(&pico), Some(next + lease));
+        assert_eq!(
+            wake(&pico),
+            Some(2 * lease),
+            "the judgment after the one that ends the receipt's lease"
+        );
+        for actions in [&zenoh, &pico] {
+            actions.stamp_rx_activity_at(9_500);
+        }
+        assert_eq!(wake(&zenoh), Some(9_500 + 1 + lease), "CONTROL: moved");
+        assert_eq!(
+            wake(&pico),
+            Some(2 * lease),
+            "a receipt in the same lease moves nothing"
+        );
+        pico.stamp_rx_activity_at(lease);
+        assert_eq!(
+            wake(&pico),
+            Some(3 * lease),
+            "one in the next lease moves it a lease"
+        );
     }
 
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease
