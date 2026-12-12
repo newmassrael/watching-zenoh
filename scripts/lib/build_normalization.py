@@ -153,7 +153,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
-from artifact_root import artifact_root  # noqa: E402
+from artifact_root import artifact_dir, artifact_root  # noqa: E402
 
 #: The checkout this file belongs to.
 CHECKOUT = pathlib.Path(__file__).resolve().parents[2]
@@ -833,15 +833,23 @@ def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
     return sysroot, commit if commit and commit != "unknown" else None
 
 
+def ship_config_dir(metadata: Mapping, env: Mapping[str, str], checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
+    """Where `ship_remap` writes the rule's files when its caller names no directory: `wz-ship` in
+    the workspace's target directory at that directory's product location (`artifact_root`), so
+    under `WZ_ARTIFACT_ROOT` nothing is written into the checkout, which a consumer may mount
+    read-only."""
+    return artifact_dir(pathlib.Path(metadata["target_directory"]), dict(env), checkout) / "wz-ship"
+
+
 def ship_remap(manifest: pathlib.Path, package: str, target: str,
                directory: pathlib.Path | None = None, env: Mapping[str, str] | None = None,
                target_dir: pathlib.Path | None = None
                ) -> tuple[pathlib.Path, list[tuple[str, str]], dict]:
     """The ship rule for the library `package` of the workspace of `manifest` built for
-    `target` in `target_dir` (the workspace's target directory when not given): the
-    configuration file a build names with `--config` (written into `directory`, the workspace's
-    target directory's `wz-ship` when not given), the mappings it gives, and the metadata they
-    were read from."""
+    `target` in `target_dir` (the workspace's target directory at its product location when not
+    given, where a build under an artifact root writes): the configuration file a build names with
+    `--config` (written into `directory`, `ship_config_dir` when not given), the mappings it
+    gives, and the metadata they were read from."""
     env = os.environ if env is None else env
     proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
                            "--filter-platform", target, "--manifest-path", str(manifest)],
@@ -851,10 +859,11 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
                                  f"{proc.stderr.strip()[-400:]}")
     metadata = json.loads(proc.stdout)
     sysroot, commit = rustc_facts(manifest.parent)
+    built_in = artifact_dir(pathlib.Path(metadata["target_directory"]), dict(env), CHECKOUT) \
+        if target_dir is None else target_dir
     maps = ship_mappings(ship_sources(metadata, package),
-                         ship_prefixes(metadata, env, sysroot, commit,
-                                       None if target_dir is None else str(target_dir)))
-    where = pathlib.Path(metadata["target_directory"]) / "wz-ship" if directory is None else directory
+                         ship_prefixes(metadata, env, sysroot, commit, str(built_in)))
+    where = ship_config_dir(metadata, env) if directory is None else directory
     return write_ship_config(maps, where, target), maps, metadata
 
 
@@ -1282,6 +1291,17 @@ def selftest() -> int:
         expect("a build made in a target directory of its own names that one as the target's",
                own_target.get("target") == str(crates / "target" / "case")
                and str(crates / "target") not in own_target.values())
+        # A tree under an artifact root writes the rule's files under the root, and only there.
+        fake = top / "checkout"
+        fake_meta = {"target_directory": str(fake / "crates" / "target")}
+        expect("the rule's files of a build with no artifact root are in the workspace's target directory",
+               ship_config_dir(fake_meta, {}, fake) == fake / "crates" / "target" / "wz-ship")
+        expect("under an artifact root the rule's files are at the target directory's place under it",
+               ship_config_dir(fake_meta, {ARTIFACT_ROOT_ENV: str(top / "out")}, fake)
+               == top / "out" / "crates" / "target" / "wz-ship")
+        expect("a target directory outside the checkout keeps the rule's files where it is",
+               ship_config_dir({"target_directory": str(top / "elsewhere")},
+                               {ARTIFACT_ROOT_ENV: str(top / "out")}, fake) == top / "elsewhere" / "wz-ship")
         expect("a toolchain that states no commit adds no virtual root",
                not any(p.startswith("/rustc/") for _, p in ship_prefixes(metadata, {"CARGO_HOME": "/c"},
                                                                         None, None)))
