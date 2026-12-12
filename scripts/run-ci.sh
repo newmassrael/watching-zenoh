@@ -13454,6 +13454,11 @@ layer_c1cf_reduced_features() {
 # `scripts/lib/each_feature.py` reads the members, their features and the forms a build of each
 # takes from the manifests and the sources, and folds the features that compile the same code.
 #
+# A build a member's code refuses by design is declared in its manifest with the words of the
+# refusal (each_feature.py's docstring): its forms are completed to builds, and each declared refusal
+# is built as well and must fail with those words, so a declaration and the code that makes it are
+# held to each other both ways.
+#
 # A part (`runci_plan.py` CRATE_PARTED, `<crate>`) checks one member's forms; its key reads the
 # member's closure, so a change checks the members it reaches. Run whole, it checks every member
 # (`WZ_C1EF_SHARD` of `WZ_C1EF_SHARDS` takes every N-th).
@@ -13471,6 +13476,25 @@ _c1ef_member() {
             fail=1
         fi
     done < <(python3 scripts/lib/each_feature.py forms "$pkg" || echo "")
+    local refused says
+    if ! refused="$(python3 scripts/lib/each_feature.py refusals "$pkg")"; then
+        echo "  C1ef FAIL: $pkg's declared refusals do not read; each_feature.py refusals failed" >&2
+        fail=1
+        refused=""
+    fi
+    while IFS=$'\t' read -r args says; do
+        [[ -n "$args" ]] || continue
+        count=$((count + 1))
+        read -r -a words <<<"$args"
+        if cargo check --manifest-path crates/Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
+            echo "  C1ef FAIL: $pkg compiles with $args, a build its manifest declares refused (\"$says\")" >&2
+            fail=1
+        elif ! grep -qF -- "$says" "$log"; then
+            echo "  C1ef FAIL: $pkg fails with $args, but not with the words its manifest declares (\"$says\")" >&2
+            wz_build_evidence "$log" 20 >&2
+            fail=1
+        fi
+    done <<<"$refused"
     rm -f "$log"
     if ((count == 0)); then
         echo "  C1ef FAIL: $pkg has no form to check; each_feature.py forms listed none" >&2
