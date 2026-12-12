@@ -319,7 +319,7 @@ declare-interest = ["wz-runtime-tokio?/declare-interest"]
 declare-keyexpr = ["keyexpr-mapping", "wz-runtime-tokio?/declare-keyexpr"]
 declare-queryable = ["wz-runtime-tokio?/declare-queryable", "wz-capi-coop?/queryable"]
 declare-subscriber = ["wz-runtime-tokio?/declare-subscriber"]
-declare-token = ["wz-runtime-tokio?/declare-token"]
+declare-token = ["wz-runtime-tokio?/declare-token", "wz-capi-coop?/liveliness"]
 declare-undeclare = ["wz-runtime-tokio?/declare-undeclare"]
 
 # ----- domain: encoding (7 atomic, 0 active / 7 reserved) -----
@@ -407,22 +407,29 @@ link-tx-cache = []
 # Declare(DeclToken) replies -> Declare(DeclFinal)), so pulling
 # query-get / codec-request was both dead weight and interop-wrong. The
 # reply-delivery surface reuses the un-gated reply_sink::ReplySink seam.
-liveliness-get = ["wz-runtime-tokio?/liveliness-get"]
+#
+# On the cooperative engine the liveliness domain is two parts: its `liveliness` (tokens, the
+# subscriber and the current state a subscriber with history asks) and its `liveliness-get`.
+liveliness-get = ["wz-runtime-tokio?/liveliness-get", "wz-capi-coop?/liveliness-get"]
 liveliness-historical-samples = ["liveliness-history"]
 # R311xy — liveliness-history is now a real cfg gate (the subscriber-side
 # CURRENT-state-replay request), forwarded into the runtime crate; was a
 # no-op `= []` facade. liveliness-historical-samples stays FOUNDATIONAL
 # (the responder current-token replay is shared with the active
 # liveliness-get path) and just composes the request prerequisite here.
-liveliness-history = ["wz-runtime-tokio?/liveliness-history"]
+liveliness-history = ["wz-runtime-tokio?/liveliness-history", "wz-capi-coop?/liveliness"]
 # R302b — first source-gated atomic features. Forward into
 # wz-runtime-tokio iff the runtime-tokio feature is also enabled
 # (cargo's `?` syntax: forward only if the optional crate is active).
-liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber"]
+liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber", "wz-capi-coop?/liveliness"]
 # R311mc — liveliness-token additionally weak-forwards to wz-session-lwip: the
 # MCU multicast loop's DeclareReplySink (MulticastReplyQueue) auto-replies to an
 # inbound liveliness Interest over the group, gated on this same-named feature.
-liveliness-token = ["wz-runtime-tokio?/liveliness-token", "wz-session-lwip?/liveliness-token"]
+liveliness-token = [
+    "wz-runtime-tokio?/liveliness-token",
+    "wz-session-lwip?/liveliness-token",
+    "wz-capi-coop?/liveliness",
+]
 
 # ----- domain: locator (9 atomic, 0 active / 9 reserved) -----
 # R311ce — audit-only ratify. Locator URI parser (scheme://host:port)
