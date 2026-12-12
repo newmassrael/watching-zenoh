@@ -3572,12 +3572,19 @@ mod lent_handshake {
             batch_size: actions.own_batch_advertisement(),
             ..InitCaps::of(&params)
         };
-        let patch = [crate::extpatch::encode_patch_ext()];
-        let init_syn = encode_init_with_caps(&params, caps, false, patch.as_slice().into(), None)
+        // The patch level, and the digest of the build's key table where it has one.
+        #[cfg(feature = "static-key-ids")]
+        let table = crate::extkeytable::OWN_DIGEST.map(crate::extkeytable::encode_key_table_ext);
+        #[cfg(not(feature = "static-key-ids"))]
+        let table = None;
+        let seeded: Vec<_> = core::iter::once(crate::extpatch::encode_patch_ext())
+            .chain(table)
+            .collect();
+        let init_syn = encode_init_with_caps(&params, caps, false, seeded.as_slice().into(), None)
             .expect("the InitSyn the heap encoder writes");
         assert_eq!(
             sent[0], init_syn,
-            "the InitSyn carries the patch level alone"
+            "the InitSyn carries the patch level and the build's key table alone"
         );
         // A build that stages no handshake extension and has no `handshake-regions` writes no
         // bound, so its OpenSyn has no chain.
@@ -6618,6 +6625,135 @@ mod facts_lock {
         {
             actions.reset_for_reopen();
             assert_eq!(actions.open_initial_sn().map(crate::sn::to_wire), Some(9));
+        }
+    }
+
+    /// A crossing rule stated for the link is read back as stated, none read as the session's,
+    /// and a reopen keeps it, as it keeps a stated origin. Turned red by a reader of another slot,
+    /// or a reopen that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-settings"
+    ))]
+    #[test]
+    fn a_stated_crossing_is_read_back_and_kept_by_a_reopen() {
+        use crate::policy::CrossingLinks;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_crossing(), None, "the session's");
+        actions.state_crossing(CrossingLinks::KeepEach);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::KeepEach));
+        actions.state_crossing(CrossingLinks::TieByZid);
+        assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_crossing(), Some(CrossingLinks::TieByZid));
+        }
+    }
+
+    /// A link taken on a listener answers the node its InitSyn names by the statement made for
+    /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
+    /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
+    /// read in place of the link's own; a node no statement is made for is answered as the
+    /// session's parameters say. A release of the cookie's head lets go of the node with the zid,
+    /// and the head restored names it again. Turned red by a statement looked up by a zid other
+    /// than the InitSyn's, caps not bounded before the InitAck, a lease read off the session's
+    /// parameters alone, or a restore that answers the node no more.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_taken_link_answers_the_node_its_init_syn_names_by_its_statement() {
+        use crate::inbound::{ControlFacts, InitFacts};
+        use crate::link_settings::{LinkSettings, LinkStatements};
+        use crate::policy::CrossingLinks;
+        use crate::policy_binding::PolicyValue;
+        use crate::session_init_params::KeepAliveConf;
+        use crate::session_zid::SessionZid;
+        const NODE: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
+        const OTHER: [u8; 4] = [0xC0, 0xC1, 0xC2, 0xC3];
+        fn init_syn(zid: [u8; 4]) -> InitFacts<'static> {
+            InitFacts {
+                is_ack: false,
+                version: wz_codecs::wire_const::PROTOCOL_VERSION,
+                whatami: 1,
+                zid: Some(SessionZid::from_array(zid)),
+                // A 32-bit ring and a batch wider than the session's.
+                s: Some(wz_codecs::init_body::InitBodyS {
+                    sn_res: 0x0A,
+                    batch_size: 4096,
+                }),
+                cookie: None,
+            }
+        }
+        let crossing = [CrossingLinks::KeepEach, CrossingLinks::TieByZid]
+            .into_iter()
+            .find(|rule| <CrossingLinks as PolicyValue>::DOMAIN.contains(*rule));
+        let node = LinkSettings {
+            batch_size: Some(512),
+            lease_ms: Some(4_000),
+            keep_alive: Some(2),
+            initial_sn: Some(9),
+            crossing,
+            ..LinkSettings::default()
+        };
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let session = super::params();
+
+        let (actions, _link) = bundle();
+        actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        assert_eq!(actions.answered_node(), None, "no node named yet");
+        actions.admit_init(&ControlFacts::Init(init_syn(NODE)));
+        assert_eq!(actions.answered_node(), Some(node));
+        assert_eq!(
+            actions.init_ack_params().batch_size,
+            512,
+            "the node's batch bounds the InitAck"
+        );
+        assert_eq!(actions.adopted_lease_ms(), 4_000, "the node's lease");
+        let paced = KeepAliveConf {
+            per_lease: 2,
+            ..session.keep_alive
+        };
+        assert_eq!(
+            actions.keepalive_interval_ms(),
+            paced.interval_ms(4_000, 4_000)
+        );
+        assert_ne!(
+            actions.keepalive_interval_ms(),
+            session
+                .keep_alive
+                .interval_ms(session.lease_ms, session.lease_ms),
+            "CONTROL: the session's pace is another"
+        );
+        assert_eq!(actions.with_facts(|f| f.handshake.stated_origin()), Some(9));
+        assert_eq!(actions.stated_crossing(), crossing);
+
+        let (other, _link) = bundle();
+        other.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        other.admit_init(&ControlFacts::Init(init_syn(OTHER)));
+        assert_eq!(other.answered_node(), None, "no statement for that node");
+        assert_eq!(
+            other.init_ack_params().batch_size,
+            session.batch_size,
+            "the session's batch, under the peer's"
+        );
+        assert_eq!(other.adopted_lease_ms(), session.lease_ms);
+        assert_eq!(other.with_facts(|f| f.handshake.stated_origin()), None);
+
+        #[cfg(all(feature = "accept-cookie", not(feature = "tx-lend-only")))]
+        {
+            let carried = actions.accept_cookie_state(SessionZid::from_array(NODE), 1);
+            actions.install_accept_head(None);
+            assert_eq!(actions.answered_node(), None, "let go of with the zid");
+            assert_eq!(actions.adopted_lease_ms(), session.lease_ms);
+            actions.install_accept_head(Some(&carried));
+            assert_eq!(actions.answered_node(), Some(node), "named again");
+            assert_eq!(actions.init_ack_params().batch_size, 512);
         }
     }
 
@@ -12378,6 +12514,259 @@ mod stray_init {
         for (capability, held) in still_negotiated(&actions) {
             assert!(held, "the session keeps the {capability} it negotiated");
         }
+    }
+}
+
+/// The build's key table negotiated on a dialled session's handshake (`crate::extkeytable`): its
+/// InitSyn announces the build's digest, and the InitAck its step awaits decides whether a put
+/// names a key of the table by its id on the link.
+#[cfg(all(
+    feature = "static-key-ids",
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    not(feature = "tx-lend-only")
+))]
+mod key_table_negotiation {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{params, BoxedLinkDriver, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::IterationEvent;
+    use crate::extkeytable::{encode_key_table_ext, OWN_DIGEST};
+    use crate::inbound::ExtChainRead;
+    use crate::named_key::NamedKey;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// A dialled session that sent its InitSyn and awaits the InitAck, and its link.
+    fn awaiting_init_ack() -> (Arc<Actions>, Machine, Arc<CountingLink>) {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        step_session(&mut engine, E::OutboundStart);
+        step_session(&mut engine, E::LinkOpened);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        (actions, engine, link)
+    }
+
+    /// The InitAck of a peer that announces `digest`, or no table at all (a stock peer, or a wz
+    /// node built without one), answering `actions`' InitSyn with the sizes it advertised.
+    fn init_ack(actions: &Actions, digest: Option<u64>) -> Vec<u8> {
+        use crate::handshake_encode::{encode_init_with_caps, InitCaps};
+        let mut peer = params();
+        peer.zid = crate::session_zid::SessionZid::from_array([0x0C; 4]);
+        let caps = InitCaps {
+            batch_size: actions.own_batch_advertisement(),
+            ..InitCaps::of(&peer)
+        };
+        let chain: Vec<_> = digest.map(encode_key_table_ext).into_iter().collect();
+        encode_init_with_caps(&peer, caps, true, chain.as_slice().into(), Some(&[1, 2, 3]))
+            .expect("the InitAck encodes")
+    }
+
+    /// The datagram `wire` delivered to the session.
+    fn deliver(actions: &Actions, engine: &mut Machine, wire: &[u8]) {
+        let mut reader = DatagramReader::default();
+        dispatch_datagram(
+            wire,
+            actions,
+            engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+    }
+
+    /// The InitSyn announces the build's digest; an InitAck announcing the same table agrees it,
+    /// and a put's key the session names whole is then named by its id in the table on the link.
+    /// An InitAck announcing another table, and one announcing none, agree nothing, and the key is
+    /// sent whole as without the table; a key the session names by a declaration keeps it on
+    /// every link. The CONTROL is the InitAck's admission, read off the patch level it caps.
+    /// Turned red by an agreement read off the announcement's presence, by a table id named on a
+    /// link whose peer did not announce the table, or by an InitSyn that announces none.
+    #[test]
+    fn a_put_names_the_tables_id_only_on_a_link_whose_peer_announced_the_same_table() {
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        let whole = NamedKey::literal("built/rig").expect("a key");
+        let by_id = NamedKey::by_key_table("built/rig").expect("the fixture lists it");
+        assert_ne!(whole.wire(), by_id.wire(), "CONTROL: two names of the key");
+        let declared = crate::wire_key::MappedId::new(7)
+            .and_then(|id| NamedKey::under("built/rig", crate::named_key::Prefix::of(id, "built/")))
+            .expect("a declared key");
+        for (announced, agreed, case) in [
+            (Some(own), true, "the same table"),
+            (Some(own.wrapping_add(1)), false, "another table"),
+            (None, false, "no table"),
+        ] {
+            let (actions, mut engine, link) = awaiting_init_ack();
+            let init_syn = link.frames.lock().expect("no write panicked")[0].clone();
+            let (sent, _) = crate::inbound::parse_inbound_consuming(&init_syn).expect("decodes");
+            assert_eq!(
+                sent.control_chain().key_table_digest(),
+                Some(own),
+                "{case}: the InitSyn announces the build's table"
+            );
+            assert!(!actions.key_table_agreed(), "{case}: nothing agreed yet");
+            assert_eq!(actions.named_by_key_table(whole), whole, "{case}");
+            deliver(&actions, &mut engine, &init_ack(&actions, announced));
+            assert_eq!(
+                actions.fact_negotiated_patch(|slot| *slot),
+                Some(crate::extpatch::NO_PATCH),
+                "{case}: CONTROL: the InitAck its step awaits was admitted"
+            );
+            assert_eq!(actions.key_table_agreed(), agreed, "{case}");
+            assert_eq!(
+                actions.named_by_key_table(whole),
+                if agreed { by_id } else { whole },
+                "{case}"
+            );
+            assert_eq!(actions.named_by_key_table(declared), declared, "{case}");
+            assert_eq!(
+                actions.named_by_key_table(NamedKey::literal("demo/x").expect("a key")),
+                NamedKey::literal("demo/x").expect("a key"),
+                "{case}: a key the table does not list goes whole"
+            );
+        }
+    }
+
+    /// What the receive tells the session's readers after each message: once the InitAck's step is
+    /// reported, how the link reads the table as the step left it, agreed for an InitAck that
+    /// announced the build's own table and not for one that announced another or none. The CONTROL
+    /// is the step's own report before it. Turned red by a receive that tells the readers nothing
+    /// (`drive::control_unit`), or tells them before the step's report or other than the session
+    /// holds it.
+    #[test]
+    fn the_receive_tells_its_readers_how_the_handshake_left_the_link_reading_the_table() {
+        use crate::driver_loop::{DriverLoopOutcome, KeyTableReading};
+
+        /// What the readers were told, as far as the table is concerned.
+        #[derive(Debug, PartialEq)]
+        enum Told {
+            Stepped,
+            Reading(KeyTableReading),
+            Other,
+        }
+
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        for (announced, agreed, case) in [
+            (Some(own), true, "the same table"),
+            (Some(own.wrapping_add(1)), false, "another table"),
+            (None, false, "no table"),
+        ] {
+            let (actions, mut engine, _link) = awaiting_init_ack();
+            let mut told = Vec::new();
+            let mut reader = DatagramReader::default();
+            dispatch_datagram(
+                &init_ack(&actions, announced),
+                &actions,
+                &mut engine,
+                &mut reader,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    told.push(match event {
+                        IterationEvent::Poll(DriverLoopOutcome::AdvancedFsm) => Told::Stepped,
+                        IterationEvent::KeyTable(reading) => Told::Reading(reading),
+                        _ => Told::Other,
+                    })
+                },
+            );
+            told.retain(|told| *told != Told::Other);
+            assert_eq!(
+                told,
+                [
+                    Told::Stepped,
+                    Told::Reading(KeyTableReading::of_agreement(agreed))
+                ],
+                "{case}"
+            );
+            assert_eq!(actions.key_table_agreed(), agreed, "{case}");
+        }
+    }
+
+    /// An acceptor holds nothing of the table between its InitAck and the OpenSyn: the agreement
+    /// its InitSyn made rides the cookie it mints, the InitAck lets it go, and the OpenSyn's
+    /// echo of that cookie puts it back. A cookie minted where the peer did not agree, its
+    /// agreement's byte turned to say it did, is refused under the cookie's tag, and the table
+    /// stays unagreed. The CONTROL is the agreement's byte in each cookie. Turned red by a
+    /// cookie that does not carry the agreement (`negotiated_extensions`), by a release that
+    /// keeps it (`offered_extensions`), or by a rebuild that does not restore it
+    /// (`install_negotiated`).
+    #[cfg(all(
+        feature = "session-unicast-accept",
+        feature = "accept-cookie",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn an_acceptor_carries_the_tables_agreement_in_its_cookie_and_refuses_a_forged_one() {
+        use crate::accept_cookie::{encode_accept_cookie, COOKIE_TAG_BYTES};
+        use crate::accept_state::KeyTableAcceptState;
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        let (actions, _link) = super::bundle();
+        let peer = crate::session_zid::SessionZid::from_array([0x0C; 4]);
+        let mint = |actions: &Actions| {
+            let state = actions.accept_cookie_state(peer, 7);
+            let cookie =
+                encode_accept_cookie(actions.params.cookie_signing_key.signing_key(), &state)
+                    .expect("the cookie mints");
+            (state.negotiated.key_table, cookie)
+        };
+        // The agreement is the last byte of the extension states, before the one byte of an
+        // absent multilink member and the tag.
+        let agreement_at = |cookie: &[u8]| cookie.len() - COOKIE_TAG_BYTES - 2;
+        let echo = |actions: &Actions, cookie: Vec<u8>| {
+            actions.fact_inbound_opensyn_cookie(|slot| *slot = Some(cookie));
+            actions.restore_accept_state_from_cookie()
+        };
+
+        actions.admit_peer_key_table(Some(own.wrapping_add(1)));
+        let (carried, cookie) = mint(&actions);
+        assert_eq!(carried, KeyTableAcceptState(false));
+        let at = agreement_at(&cookie);
+        assert_eq!(cookie[at], 0, "CONTROL: the byte of an agreement not made");
+        let mut forged = cookie;
+        forged[at] = 1;
+        assert!(!echo(&actions, forged), "a forged cookie is refused");
+        assert!(!actions.key_table_agreed(), "and agrees nothing");
+
+        actions.admit_peer_key_table(OWN_DIGEST);
+        let (carried, cookie) = mint(&actions);
+        assert_eq!(carried, KeyTableAcceptState(true));
+        assert_eq!(
+            cookie[agreement_at(&cookie)],
+            1,
+            "CONTROL: the byte of the agreement"
+        );
+        actions.install_negotiated(actions.offered_extensions());
+        assert!(
+            !actions.key_table_agreed(),
+            "the InitAck lets the agreement go"
+        );
+        assert!(echo(&actions, cookie), "the cookie it minted is admitted");
+        assert!(actions.key_table_agreed(), "and puts the agreement back");
+    }
+
+    /// A reopen forgets the table the last peer agreed: the next peer has announced nothing yet,
+    /// so a put names its key whole until that peer's handshake agrees the table again. The
+    /// CONTROL is the agreement before the reopen. Turned red by a `reset_for_reopen` that keeps
+    /// `key_table_agreed`, which names a table id to a peer whose table is unknown.
+    #[cfg(feature = "session-reconnect")]
+    #[test]
+    fn a_reopen_forgets_the_table_its_last_peer_agreed() {
+        let (actions, _engine, _link) = awaiting_init_ack();
+        actions.admit_peer_key_table(OWN_DIGEST);
+        assert!(actions.key_table_agreed(), "CONTROL: the peer agreed");
+        actions.reset_for_reopen();
+        assert!(!actions.key_table_agreed());
+        let whole = NamedKey::literal("built/rig").expect("a key");
+        assert_eq!(actions.named_by_key_table(whole), whole);
     }
 }
 

@@ -398,10 +398,10 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held (`pinned`'s `hand_push_apart`).
     #[cfg(wz_pushes_apart)]
-    pub(super) apart: super::pinned::PushApart,
+    pub(super) apart: super::push::receive::PushApart,
     /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
     #[cfg(wz_push_runs)]
-    pub(super) repeats: super::repeats::PushRepeats<Abi>,
+    pub(super) repeats: super::push::repeats::PushRepeats<Abi>,
     /// What is left of the answer to a peer's Interest the link had no room for, which the read
     /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
     /// made anew with it.
@@ -499,10 +499,10 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held.
     #[cfg(wz_pushes_apart)]
-    apart: &'a mut super::pinned::PushApart,
+    apart: &'a mut super::push::receive::PushApart,
     /// The Pushes the read keeps, known again by their bytes and handed as a run.
     #[cfg(wz_push_runs)]
-    repeats: &'a mut super::repeats::PushRepeats<Abi>,
+    repeats: &'a mut super::push::repeats::PushRepeats<Abi>,
     /// The Final of the Request the step refused for want of a row, on the reader's own stack
     /// until the session's lock is let go of and the face's send place can be held for it
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
@@ -540,6 +540,13 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
             if let Some(stamp) = self.answer.shm_stamp() {
                 hand.stamp_shm(face, stamp);
             }
+        }
+        // What the link's receive told its readers of the build's key table is the face's tables'
+        // to read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
+        // receive tells none: it negotiates nothing with its members.
+        #[cfg(feature = "static-key-ids")]
+        if matches!(event, IterationEvent::KeyTable(_)) {
+            hand.follow_link(face, event);
         }
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
@@ -588,7 +595,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// once the session's lock is let go of, as [`Self::end_arrivals`] leaves one
     /// (`keep_final`).
     #[cfg(feature = "queryable")]
-    pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+    pub(super) fn owe_final(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
         keep_final(
             self.plane,
             self.generation,
@@ -627,7 +638,7 @@ fn keep_final<Abi: EngineCallbacks>(
     generation: u64,
     at: usize,
     rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
 ) {
     let (held, due) = plane.with_holds(|holds| {
@@ -652,7 +663,7 @@ fn leave_unheld_final(
     generation: u64,
     rid: wz_session_core::wire_id::RequestId,
     at: usize,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
 ) {
     left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
@@ -703,7 +714,7 @@ struct DirectSink<
     /// The call of the run of Pushes the step hands now, and how many more of its frame's records
     /// are read alone to be kept (`Self::asks_repeats`).
     #[cfg(wz_push_runs)]
-    run: super::repeats::PushRun<'a, L, C, Abi>,
+    run: super::push::repeats::PushRun<'a, L, C, Abi>,
     #[cfg(wz_push_runs)]
     kept_left: usize,
 }
@@ -737,9 +748,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            run: super::repeats::PushRun::none(engine),
+            run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
-            kept_left: super::repeats::KEPT_A_FRAME,
+            kept_left: super::push::repeats::KEPT_A_FRAME,
         }
     }
 
@@ -759,7 +770,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
             #[cfg(wz_push_runs)]
-            run: super::repeats::PushRun::none(engine),
+            run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
             kept_left: 0,
         }
@@ -1187,9 +1198,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = self.engine.live() else {
             return AfterRecord::NOTHING;
         };
-        let face = self.records.face;
         match kind {
-            // Handed to its subscribers one row at a time (`pinned`).
+            // Handed to its subscribers one row at a time (`push::receive`).
             RecordKind::Push => {
                 #[cfg(test)]
                 self.engine
@@ -1202,7 +1212,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
                 self.engine.hand_lent_push_held(
                     held,
-                    face,
+                    self.records.face,
                     record,
                     #[cfg(wz_pushes_apart)]
                     apart,
@@ -1264,7 +1274,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let mut held = held;
                 self.engine.time_out_due_gets(&mut held.0);
                 held.0.hand().dispatch_reply(
-                    face,
+                    self.records.face,
                     #[cfg(wz_group_senders)]
                     self.sender(),
                     record,
@@ -1306,7 +1316,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "gossip")]
             RecordKind::Oam => {
                 let mut held = held;
-                held.0.engine.hear_gossip(face.id(), record);
+                held.0.engine.hear_gossip(self.records.face.id(), record);
                 AfterRecord::NOTHING
             }
             #[cfg(not(feature = "queryable"))]
@@ -1763,7 +1773,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         {
             self.run.end();
-            self.kept_left = super::repeats::KEPT_A_FRAME;
+            self.kept_left = super::push::repeats::KEPT_A_FRAME;
         }
     }
 
@@ -2304,7 +2314,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
 ) -> bool {
     let ask = actions.set_room_ask(ask);
@@ -4220,6 +4230,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
                 .or_else(|| actions.link_admission_node())
             {
                 facts.tell_node(&node, !actions.link_accepted());
+                // Told with the node, before the link is told established: the judge of a second
+                // link to the node reads both.
+                #[cfg(feature = "link-settings")]
+                facts.tell_crossing(actions.stated_crossing());
             }
         }
         let mut told = ReadFacts::of_link(
@@ -4403,12 +4417,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
         // SAFETY: the session outlives the parts that hold this (the `Send` above).
         let session = unsafe { self.session.as_ref() };
-        match session.owners.owner_of(self.at) {
-            Some(member) => session.pool().wake(member),
-            None => {
-                if let Some(waker) = &session.reader_wake {
-                    waker.wake_by_ref();
-                }
+        if !session.wake_owner(self.at) {
+            if let Some(waker) = &session.reader_wake {
+                waker.wake_by_ref();
             }
         }
     }
@@ -6068,6 +6079,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             }
             state.bring_up_with(at, now_us, records.up_facts());
+            // The lease task of the link's path owes it a turn before its first tick ends.
+            #[cfg(feature = "link-tasks")]
+            self.engine.ring_path_leases(at);
         }
     }
 
@@ -6138,6 +6152,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return answer(state).unwrap_or(LinkInput::DialRefused);
         }
         self.face.dial_row(state, row)
+    }
+
+    #[cfg(feature = "link-settings")]
+    fn dial_bound_ms(
+        &mut self,
+        state: &EngineState<L, C, Abi>,
+        _at: usize,
+        row: usize,
+    ) -> Option<u64> {
+        let transport = &state.engine.transport;
+        // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
+        let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
+        transport.handshake_bound_ms(transport.endpoints.dial_text(row), node.as_ref())
     }
 
     #[cfg(feature = "connectivity")]
@@ -7693,6 +7720,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reader = super::lock(&self.reader);
         let run = self.reader_run.load(Ordering::Acquire);
+        // A face of a path that runs a task goes to that task alone, never to the pool, whoever
+        // reads the seat.
+        #[cfg(feature = "link-tasks")]
+        if let Some(given) = self.give_path(at, on, run) {
+            return given;
+        }
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
@@ -7831,12 +7864,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the owner of row `at`, where one owns it: what was armed for the face from another
-    /// thread is read by its owner once its wait ends.
+    /// thread is read by its owner once its wait ends. Whether one owns it; where none does the
+    /// face is the seat's to read.
     #[cfg(wz_owners)]
-    pub(super) fn wake_owner(&self, at: usize) {
-        if let Some(member) = self.owners.owner_of(at) {
-            self.pool().wake(member);
+    pub(super) fn wake_owner(&self, at: usize) -> bool {
+        let Some(member) = self.owners.owner_of(at) else {
+            return false;
+        };
+        #[cfg(feature = "link-tasks")]
+        if self.wake_path_task(member) {
+            return true;
         }
+        self.pool().wake(member);
+        true
     }
 
     /// Wake every owner holding a face of the session: what ends their turns of it (the session's
@@ -7850,6 +7890,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read task from it is refused, as one from the seat's thread is.
     #[cfg(wz_owners)]
     pub(super) fn owner_turns_here(&self) -> bool {
+        // A path's task is an owner of the session's faces as a thread of the pool is.
+        #[cfg(feature = "link-tasks")]
+        if self.paths.runs_here() {
+            return true;
+        }
         self.pool().turns_here(self.pooled_at())
     }
 
@@ -10138,6 +10183,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The row is the group's from its join on, which its read walks to.
             self.direct.hold_group(at_place);
+            // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
+            // does. The endpoint is read from the group's plan, the session's one copy of its
+            // text: the config's was let go of when the plan took it.
+            #[cfg(feature = "link-tasks")]
+            self.paths.place(
+                at_place,
+                core.engine
+                    .groups
+                    .plan(at)
+                    .map(|plan| plan.locator().endpoint()),
+            );
             note_group_waiting(core, at_place, &held.0);
         }
         Ok(())
@@ -12444,6 +12500,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
         }
         face.end.ready();
+        // The link's face goes to the tasks of the path its endpoint belongs to, where it asks them.
+        #[cfg(feature = "link-tasks")]
+        self.paths.place(
+            face.at(),
+            endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),
+        );
         let params = state.engine.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.
         let face_id = face.face_id(state).ok_or(TransportRefusal::NoEndpoint)?;
@@ -15673,7 +15735,6 @@ mod keep_final_tests {
     use super::keep_final;
     use core::cell::Cell;
     use wz_session_core::query_plane::UnsentFinal;
-    use wz_session_core::sample::QosLevel;
 
     type Abi = wz_capi_port::PortCallbacks;
 
@@ -15685,8 +15746,16 @@ mod keep_final_tests {
     fn a_final_no_row_holds_is_left_for_the_faces_send_place() {
         let plane = crate::engine::query::leaked_plane::<Abi>(1);
         let left = Cell::new(None);
-        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
-        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        keep_final(
+            &plane,
+            5,
+            3,
+            7,
+            wz_session_core::sample::QosLevel::DEFAULT,
+            &left,
+        );
+        let qos =
+            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
         assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
         assert!(
             !plane.with_holds(|holds| holds.has_unsent()),
@@ -15705,9 +15774,17 @@ mod keep_final_tests {
             "CONTROL: the query takes the row"
         );
         let left = Cell::new(None);
-        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
+        keep_final(
+            &plane,
+            5,
+            3,
+            7,
+            wz_session_core::sample::QosLevel::DEFAULT,
+            &left,
+        );
         assert_eq!(left.get(), None, "nothing is left for the place");
-        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        let qos =
+            plane.with_holds(|holds| holds.final_qos(wz_session_core::sample::QosLevel::DEFAULT));
         assert_eq!(
             plane.with_holds(|holds| holds.owed_at(3)),
             Some(UnsentFinal::of(5, 7, 3, qos)),

@@ -103,6 +103,7 @@ use crate::slot_map::{
 };
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
+use row_fact::RowFact;
 use told::{Quota, ToldTable};
 
 /// The markers that keep one table's handles from being taken by another.
@@ -1543,9 +1544,10 @@ pub struct SubscriberRow<Key, Cb> {
     /// What [`KeyFacts`] reads of the key, read once at the declaration so that a sample or a
     /// query matched against it does not scan the key again.
     facts: KeyFacts,
-    origin: Locality,
+    /// The origins of what it hears, or of the queries it answers.
+    origin: RowFact<Locality>,
     /// A queryable's: whether it answers for its whole key.
-    complete: bool,
+    complete: RowFact<bool>,
     /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared. A
     /// queryable's: whether it answers for a history cache, which the rows kept for caches count.
     history: bool,
@@ -1561,7 +1563,7 @@ pub struct SubscriberRow<Key, Cb> {
     /// Whether its entity is told to no peer: a subscriber's under an aggregate, which the
     /// aggregate's row is told for ([`EntityAsk::untold`]).
     #[cfg(feature = "declaration-aggregation")]
-    untold: bool,
+    untold: RowFact<bool>,
     callback: Cb,
 }
 
@@ -1583,19 +1585,19 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
 
     /// The origins of the samples it hears, or of the queries it answers.
     pub fn origin(&self) -> Locality {
-        self.origin
+        self.origin.get()
     }
 
     /// Whether it answers for its whole key: a queryable's that said so, no other kind's.
     pub fn complete(&self) -> bool {
-        self.complete
+        self.complete.get()
     }
 
     /// Whether its entity is told to no peer: a subscriber's under an aggregate
     /// ([`EntityAsk::untold`]).
     #[cfg(feature = "declaration-aggregation")]
     pub fn untold(&self) -> bool {
-        self.untold
+        self.untold.get()
     }
 
     /// Its callback.
@@ -4200,7 +4202,7 @@ where
         self.callback.kind()
     }
     fn entity_origin(&self) -> Locality {
-        self.origin
+        self.origin.get()
     }
     fn entity_links(&self) -> RowLinks {
         self.links
@@ -4860,14 +4862,14 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             facts: KeyFacts::of(key.as_str()),
             id,
             key,
-            origin,
-            complete,
+            origin: RowFact::new(origin),
+            complete: RowFact::new(complete),
             history,
             history_complete: Cell::new(false),
             loan: KeyLoan::zero(),
             links,
             #[cfg(feature = "declaration-aggregation")]
-            untold,
+            untold: RowFact::new(untold),
             callback: Latched::new(callback),
         });
         if kind == ListenerKind::Samples {
@@ -5631,12 +5633,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next key expression id: from 1, past any still declared and any `usable` refuses;
-    /// `None` when every id is one or the other.
+    /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
+    /// of the build's table, which every node holds declared already; `None` when every id is one
+    /// of those.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
+            #[cfg(feature = "static-key-ids")]
+            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
+                continue;
+            }
             if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
@@ -6250,7 +6257,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let what = match found.callback.kind() {
             ListenerKind::Samples => GroupDeclaration::Subscriber,
             ListenerKind::Queries => GroupDeclaration::Queryable {
-                complete: found.complete,
+                complete: found.complete.get(),
             },
             ListenerKind::Token => GroupDeclaration::Token,
             #[cfg(feature = "declaration-aggregation")]
@@ -6260,7 +6267,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(EntityDeclaration {
             id: found.id,
             key: &found.key,
-            origin: found.origin,
+            origin: found.origin.get(),
             what,
         })
     }
@@ -6803,7 +6810,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         self.entity_rows().any(|(_, row)| {
-            (!local_only || row.origin.allows_local())
+            (!local_only || row.origin.get().allows_local())
                 && match plane {
                     Plane::Subscribers => {
                         row.callback.samples().is_some()
@@ -6811,7 +6818,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                     Plane::Queryables { complete_required } => {
                         row.callback.queries().is_some()
-                            && answers(text(&row.key.key), row.complete, key, complete_required)
+                            && answers(
+                                text(&row.key.key),
+                                row.complete.get(),
+                                key,
+                                complete_required,
+                            )
                     }
                 }
         })
@@ -7170,6 +7182,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
+        // A key named by no declaration is named by its id in the build's key table on a link
+        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
+        // written for that id here, once, so a put planned for links that all name it so reads the
+        // table no more. The key whole has no head, so a link that names it whole is sent the
+        // plain Put, as without the table.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
+        let plain = plain.map(|(params, key)| match key.id {
+            0 => (
+                params,
+                KeyexprRef::by_id(
+                    crate::static_key_ids::BUILT
+                        .id_of(row.key.as_str())
+                        .unwrap_or(0),
+                ),
+            ),
+            _ => (params, key),
+        });
         row.plain.set(plain.map(|(params, key)| {
             // A build with no Push codec writes no head, and reads nothing of the declaration.
             #[cfg(not(feature = "codec-push"))]
@@ -7849,7 +7878,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> impl Iterator<Item = (SubscriberHandle, &'a Subscriber<F, P>)> + 'a {
         self.entity_rows().filter(move |(_, row)| {
             row.callback.samples().is_some()
-                && admits(row.origin, local)
+                && admits(row.origin.get(), local)
                 && keyexpr_intersects(text(&row.key.key), key)
         })
     }
@@ -7862,7 +7891,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         local: bool,
     ) -> impl Iterator<Item = (QueryableHandle, &'a Subscriber<F, P>)> + 'a {
         self.queryables().iter().filter(move |(_, row)| {
-            admits(row.origin, local) && keyexpr_intersects(text(&row.key.key), key)
+            admits(row.origin.get(), local) && keyexpr_intersects(text(&row.key.key), key)
         })
     }
 
@@ -8672,7 +8701,7 @@ impl<
                 && f(RowRef {
                     pattern: text(&row.key.key),
                     facts: row.facts,
-                    origin: row.origin,
+                    origin: row.origin.get(),
                     links: row.links,
                 })
         })
@@ -8733,7 +8762,7 @@ impl<
                     let found = RowRef {
                         pattern: text(&row.key.key),
                         facts: row.facts,
-                        origin: row.origin,
+                        origin: row.origin.get(),
                         links: row.links,
                     };
                     f(
@@ -8750,7 +8779,7 @@ impl<
                 let found = RowRef {
                     pattern: text(&row.key.key),
                     facts: row.facts,
-                    origin: row.origin,
+                    origin: row.origin.get(),
                     links: row.links,
                 };
                 if let Some(callback) = row.callback.samples_mut() {
@@ -8802,7 +8831,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     fn for_each_subscription(&self, to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
         for (_, row) in self.entity_rows() {
             if row.callback.samples().is_some() && row.links.admits(to) {
-                f(u64::from(row.id), text(&row.key.key), row.origin);
+                f(u64::from(row.id), text(&row.key.key), row.origin.get());
             }
         }
     }
@@ -8815,7 +8844,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         self.entity_rows().any(|(_, row)| {
             row.callback.samples().is_some()
                 && row.links.admits(to)
-                && f(u64::from(row.id), text(&row.key.key), row.origin)
+                && f(u64::from(row.id), text(&row.key.key), row.origin.get())
         })
     }
 
@@ -9056,7 +9085,7 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
                     &RowRef {
                         pattern: text(&row.key.key),
                         facts: row.facts,
-                        origin: row.origin,
+                        origin: row.origin.get(),
                         links: row.links,
                     },
                     fan.key,
@@ -9274,9 +9303,9 @@ fn queryable_ref<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>) -> Queryable
         id: u64::from(row.id),
         pattern: text(&row.key.key),
         facts: row.facts,
-        origin: row.origin,
+        origin: row.origin.get(),
         links: row.links,
-        complete: row.complete,
+        complete: row.complete.get(),
     }
 }
 
@@ -9314,9 +9343,9 @@ where
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,
-                origin: row.origin,
+                origin: row.origin.get(),
                 links: row.links,
-                complete: row.complete,
+                complete: row.complete.get(),
             };
             if let Some(callback) = row.callback.queries_mut() {
                 f(found, handle.tag(), RowAccess::Held(callback));
@@ -9648,7 +9677,10 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     }
 }
 
+#[cfg(feature = "entity-change")]
+pub mod change;
 pub mod own_key;
+mod row_fact;
 pub mod told;
 
 #[cfg(test)]

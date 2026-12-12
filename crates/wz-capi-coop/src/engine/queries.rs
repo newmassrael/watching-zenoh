@@ -49,7 +49,11 @@ pub(super) trait QueryFace {
     /// Let go of the queries of the face whose Finals their dispatch owes (`QueryPlane::end_arrivals`).
     fn end_arrivals(&self);
     /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
-    fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel);
+    fn owe_query_final(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    );
     /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
     /// raised the hold.
     fn hold_answers(&self) -> bool;
@@ -79,7 +83,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         RecordsLent::end_arrivals(self);
     }
 
-    fn owe_query_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+    fn owe_query_final(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
         self.owe_final(rid, qos);
     }
 
@@ -106,7 +114,10 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
 /// carries, for the engine to answer once the dispatch is over (`Session::answer_refused`).
 pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
     arrivals: wz_session_core::query_plane::Arrivals<'a, crate::calls::CoopCalls<Abi>>,
-    refused: Option<(wz_session_core::wire_id::RequestId, QosLevel)>,
+    refused: Option<(
+        wz_session_core::wire_id::RequestId,
+        wz_session_core::sample::QosLevel,
+    )>,
 }
 
 impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
@@ -124,7 +135,11 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
         self.arrivals.arrive(rid)
     }
 
-    fn owe_final(&mut self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+    fn owe_final(
+        &mut self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
         self.arrivals.owe_final(rid, qos);
     }
 
@@ -136,7 +151,11 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
         self.arrivals.forget(rid);
     }
 
-    fn refused(&mut self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+    fn refused(
+        &mut self,
+        rid: wz_session_core::wire_id::RequestId,
+        qos: wz_session_core::sample::QosLevel,
+    ) {
         self.refused = Some((rid, qos));
     }
 }

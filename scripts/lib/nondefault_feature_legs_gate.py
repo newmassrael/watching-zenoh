@@ -114,6 +114,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "named beside the groups beside the unicast links it implies; the engine's leg with it "
         "runs the host groups' tests",
     ),
+    ("wz-capi-pico", "static-key-ids"): Exemption(
+        "forward",
+        "the key ids the build is made with, the cooperative engine's feature of the same name; it "
+        "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
+        "link stamps, and the session core's legs with it run the table and its negotiation",
+    ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",
         "the host's interface list read from Linux's routing socket, the host runtime's feature of "

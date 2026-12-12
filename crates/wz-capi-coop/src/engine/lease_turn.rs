@@ -41,9 +41,8 @@ use alloc::sync::Arc;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
-use wz_session_core::lease::KeepAliveCheckOutcome;
 
+use super::keep_alive_judge::OnLease;
 use super::replay::SendTo;
 use super::{CoopLinks, DynSink, FaceWires, LinkActions, Session, Timing};
 
@@ -74,32 +73,6 @@ pub enum LeaseTurnRefused {
     InRead,
     /// The session is closed.
     Closed,
-}
-
-/// The judge of each face's keep-alive at one reading of the session's clock, as the operation's
-/// own message: the faces it sent on and the earliest tick it read.
-struct OnLease {
-    now_ms: Cell<u64>,
-    sent: Cell<usize>,
-    due_ms: Cell<u64>,
-}
-
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
-    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        let now_ms = self.now_ms.get();
-        if matches!(
-            check_keepalive_deadline(actions, now_ms),
-            KeepAliveCheckOutcome::Emitted
-        ) {
-            self.sent.set(self.sent.get().saturating_add(1));
-        }
-        // A deadline this turn did not end (a link whose transmission has closed) is the read's to
-        // answer, and a turn owed at it would come round at once.
-        if let Some(at) = keepalive_wake_deadline(actions).filter(|&at| at > now_ms) {
-            self.due_ms.set(self.due_ms.get().min(at));
-        }
-        true
-    }
 }
 
 /// What a turn of the windows the session's senders pace does at each face it reaches
@@ -145,11 +118,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sends its keep-alives beside the read, again after [`LeaseTurn::next_in_ms`]. Refused for a
     /// session whose config leaves them to the read, and once the session is closed.
     pub fn lease_turn(&self) -> Result<LeaseTurn, LeaseTurnRefused> {
-        let lease = OnLease {
-            now_ms: Cell::new(0),
-            sent: Cell::new(0),
-            due_ms: Cell::new(u64::MAX),
-        };
+        let lease = OnLease::new();
         let decided = self
             .planned_with(Some(&lease), |core, legs| {
                 let config = &core.engine.config;
@@ -161,7 +130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .interval_ms(config.lease_ms, config.lease_ms);
                 let now_us = core.now_us();
                 let now_ms = core.engine.session_time.ms_at(now_us);
-                lease.now_ms.set(now_ms);
+                lease.judge_at(now_ms);
                 let mut entry = None;
                 for (at, wire) in core.established_wires_at() {
                     let _ = legs.own(at, &wire, &mut entry);
@@ -187,18 +156,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ended: false,
                     due_in_ms: u64::MAX,
                 };
-                Ok((now_ms, tick_ms, gets))
+                Ok((tick_ms, gets))
             })
             .ok_or(LeaseTurnRefused::Closed)?;
-        let (now_ms, tick_ms, gets) = decided?;
+        let (tick_ms, gets) = decided?;
         self.end_gets(gets.ended);
-        let next_in_ms = match lease.due_ms.get() {
-            u64::MAX => tick_ms,
-            due_ms => due_ms.saturating_sub(now_ms).min(tick_ms),
-        }
-        .min(gets.due_in_ms);
+        let next_in_ms = lease.next_in_ms(tick_ms).min(gets.due_in_ms);
         Ok(LeaseTurn {
-            sent: lease.sent.get(),
+            sent: lease.sent(),
             next_in_ms,
         })
     }

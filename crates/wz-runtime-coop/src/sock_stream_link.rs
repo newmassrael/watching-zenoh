@@ -380,6 +380,20 @@ where
         self.links.lend_cells(cells);
     }
 
+    // The table of queues, where the stack it wraps keeps one.
+    #[cfg(feature = "app-link")]
+    const PROGRAM_QUEUES: bool = S::PROGRAM_QUEUES;
+
+    #[cfg(feature = "app-link")]
+    fn program_queues(&self) -> bool {
+        self.links.program_queues()
+    }
+
+    #[cfg(feature = "app-link")]
+    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+        self.links.lend_program_queues(queues);
+    }
+
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.links.dial_in_flight(in_flight);

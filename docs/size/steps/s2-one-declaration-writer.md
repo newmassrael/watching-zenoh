@@ -151,7 +151,7 @@ request in, the answer out) and the driver of the sends the core asks for.
 | the holds a refused or failed declaration gives back | L4, three loops over L3 `let_go_of_keyexpr` | L3, one give-back inside `declare` and `undeclare` |
 | which aggregate stands on which rows (`open-plan`) | L4 (`engine/aggregation.rs`, `stand_on_aggregate`, `take_back_row`) | L3: the aggregate's row and its holders in the tables (`declaration-aggregation` is the core's feature already) |
 | what a face is owed of a declaration and a retraction | L3 told sets, owed by L4 (`owe_every_face`, `name_retraction` after the core's undeclaration) | L3, marked by `declare` and `undeclare` themselves |
-| a write filter's verdict (holds back, shut own, shut peers, wanted here) | L4 (`publish_verdicts_at` reading L3 rows, `write_filter_row_answer`) | L3, `SessionTables::judge_filters`; the engine keeps the list a put reads without the lock (`engine/published.rs`), the view |
+| a write filter's verdict (holds back, shut own, shut peers, wanted here) | L4 (`publish_verdicts_at` reading L3 rows, `write_filter_row_answer`) | L3, `SessionTables::judge_filters`; the engine keeps the list a put reads without the lock (`engine/push/published.rs`), the view |
 | sending a declaration where a build tells at once, telling the groups, a client's one link failing it whole, router hosting, matching listeners and the own token told after the lock | L4 | L4, unchanged: the driver of what the core answers |
 
 ### 3.3 The one writer

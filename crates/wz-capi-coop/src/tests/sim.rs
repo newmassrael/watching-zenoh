@@ -2410,6 +2410,28 @@ fn world_rests() -> bool {
     restless() == Restless::default()
 }
 
+/// An open's input of `config` whose links read the statements `statements`: the source a
+/// session of a path's tasks opens from, in this world or on the host's links.
+#[cfg(feature = "link-tasks")]
+pub(super) struct Stated {
+    pub(super) config: CoopConfig,
+    pub(super) statements: wz_session_core::link_settings::LinkStatements,
+}
+
+#[cfg(feature = "link-tasks")]
+impl crate::open_source::OpenSource for Stated {
+    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
+        let Self { config, statements } = self;
+        crate::open_source::OpenSource::open_with(
+            || config,
+            |mut input: crate::open_source::OpenInput<'_>| {
+                input.link_settings = statements;
+                open(input)
+            },
+        )
+    }
+}
+
 /// One simulation: its network, its clock and its seed. Made at the start of a test, on the
 /// test's thread, which its world is.
 pub(super) struct Sim {
@@ -2478,6 +2500,31 @@ impl Sim {
         let engine =
             Session::open_with_policy(self.links(), self.clock(), self.entropy(), config, policy)
                 .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
+    /// [`Self::open`] of `config` whose links read the statements `statements`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating(
+        &self,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = Session::open_made_in(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }

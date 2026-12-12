@@ -74,10 +74,10 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LentQueues, LinkHandle,
+    LinkInterest, OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, RowsLease, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -505,14 +505,19 @@ fn begin_link(
     waits: &AppWaits,
     kind: AppLinkKind,
     locator: &str,
-) -> Held {
-    Held {
+) -> Result<Held, LinkOpenError> {
+    // A session that lent the table its rows has a link in each: the link is refused as one a
+    // stack has no buffer left for, and asked again once one of them closes.
+    let handle = session
+        .begin_open(kind, locator)
+        .ok_or(LinkOpenError::Exhausted)?;
+    Ok(Held {
         transport: Arc::clone(&session.transport),
-        handle: session.begin_open(kind, locator),
+        handle,
         // The transport's one wake, so the open's wait and every wait after it, on this link or
         // on several of the transport's at once, hand the table the same waker.
         waits: waits.wake.clone(),
-    }
+    })
 }
 
 /// Open a link of `kind` for `locator`, held to the session's queue bound, and wait until the
@@ -525,7 +530,7 @@ fn open_link(
     locator: &str,
     bound: Option<&OpenBound>,
 ) -> Result<Held, LinkOpenError> {
-    let held = begin_link(session, waits, kind, locator);
+    let held = begin_link(session, waits, kind, locator)?;
     let (transport, handle) = (&held.transport, held.handle);
     let mut progress = OpenProgress::Opening;
     let opening = |waker: Option<&core::task::Waker>| {
@@ -563,7 +568,7 @@ fn open_port(
     if !session.transport.waits_are_looks() {
         return open_link(session, waits, kind, locator, bound).map(Port::listening);
     }
-    let held = begin_link(session, waits, kind, locator);
+    let held = begin_link(session, waits, kind, locator)?;
     match held.open_answer() {
         Some(Err(refused)) => Err(refused),
         Some(Ok(())) => Ok(Port::listening(held)),
@@ -1811,6 +1816,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
+    /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
+    /// given back as the links are dropped, before the storage the rows lie in.
+    rows: Option<RowsLease>,
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -1927,6 +1935,7 @@ impl AppLinks {
             group_rx: None,
             joined: JoinedPorts::default(),
             place: PhantomData,
+            rows: None,
         }
     }
 }
@@ -1953,6 +1962,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             group_rx: Default::default(),
             joined: self.joined,
             place: PhantomData,
+            rows: self.rows,
         }
     }
 
@@ -1979,6 +1989,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             group_rx: self.group_rx,
             joined: self.joined,
             place: PhantomData,
+            rows: self.rows,
         }
     }
 
@@ -2097,7 +2108,7 @@ where
         let text = to.text();
         let locator = handed_text(kind, &text)?;
         let buffers = self.lent.buffers(rx, 0, 0)?;
-        let held = begin_link(&self.transport, &self.waits, kind, locator);
+        let held = begin_link(&self.transport, &self.waits, kind, locator)?;
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
             held: Some(held),
             buffers: Some(buffers),
@@ -2148,19 +2159,33 @@ where
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
     /// which is what the table opens as a group. Any other endpoint is no group the program's
     /// transport carries, and is refused before the program is asked.
-    // The room of the program's table for every row the session takes, taken once at its open.
+    // The room of the program's table for every row the session takes, taken once at its open:
+    // none of the heap where the session lent the rows themselves.
     fn count_rows(&mut self, links: usize, ports: usize) {
-        self.transport.count_rows(links, ports);
+        if self.rows.is_none() {
+            self.transport.count_rows(links, ports);
+        }
     }
 
     /// Every link opened from now on, and every one a listener opened after this takes, claims its
     /// buffers from `tables`, and its row of the program's transport is taken now, one for each
     /// link the tables hold.
     fn lend_buffers(&mut self, tables: N::Buffers) {
-        if let Some(lent) = tables.tables() {
-            self.transport.provision(lent.links());
-        }
         self.lent = tables;
+    }
+
+    // The program's transport keeps a row of queues for each link, the one stack that does.
+    const PROGRAM_QUEUES: bool = true;
+
+    /// Every link opened from now on, its stream dial's among them, and every one the program
+    /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
+    /// heap; the rows go back as the links are dropped.
+    fn lend_program_queues(&mut self, queues: LentQueues) {
+        // The rows a lend before took go back first: the table holds one lend of the session's.
+        self.rows = None;
+        self.transport.rows = None;
+        self.rows = self.transport.lend_rows(queues);
+        self.dial.transport.rows = self.transport.rows;
     }
 
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
@@ -2555,6 +2580,7 @@ mod tests {
         SessionTransport {
             transport: Arc::clone(transport),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
+            rows: None,
         }
     }
 

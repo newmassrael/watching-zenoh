@@ -227,6 +227,36 @@ impl WindowsNetError {
     }
 }
 
+impl crate::group::CallFailure for WindowsNetError {
+    fn call(&self) -> &'static str {
+        match self {
+            Self::Startup(_) => "Startup",
+            Self::Socket(_) => "Socket",
+            Self::ResetReport(_) => "ResetReport",
+            Self::Bind(_) => "Bind",
+            Self::NonBlocking(_) => "NonBlocking",
+            Self::ReuseAddr(_) => "ReuseAddr",
+            Self::Membership(_) => "Membership",
+            Self::InterfaceFamily => "InterfaceFamily",
+            Self::MulticastOption(_) => "MulticastOption",
+            Self::Listen(_) => "Listen",
+            Self::SockName(_) => "SockName",
+            Self::NoPortChosen => "NoPortChosen",
+            Self::Send(..) => "Send",
+            Self::Recv(_) => "Recv",
+            Self::Connect(_) => "Connect",
+            Self::NoDelay(_) => "NoDelay",
+            Self::PeerName(_) => "PeerName",
+            Self::Write(_) => "Write",
+            Self::Buffer(_) => "Buffer",
+        }
+    }
+
+    fn code(&self) -> Option<i32> {
+        WindowsNetError::code(self)
+    }
+}
+
 /// Whether this process has started Winsock. Set once the start succeeded; two threads that
 /// both find it unset both start it, which Winsock counts and which is harmless.
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -947,6 +977,63 @@ mod tests {
     use super::*;
     use wz_session_core::entropy::EntropySource;
     use wz_session_core::epoch::EpochSource;
+
+    /// A socket call's failure is written by its call and its code, the text the derived `Debug`
+    /// writes of an error of one code, and by its call alone where it left none: every variant's
+    /// call is the name `Debug` gives it. Turned red by a call named otherwise than its variant,
+    /// a code dropped or one written of a variant that left none.
+    #[test]
+    fn a_failed_call_is_written_by_its_call_and_its_code() {
+        use crate::group::{CallFailure, CallText};
+        let every = [
+            WindowsNetError::Startup(1),
+            WindowsNetError::Socket(1),
+            WindowsNetError::ResetReport(1),
+            WindowsNetError::Bind(1),
+            WindowsNetError::NonBlocking(1),
+            WindowsNetError::ReuseAddr(1),
+            WindowsNetError::Membership(1),
+            WindowsNetError::InterfaceFamily,
+            WindowsNetError::MulticastOption(1),
+            WindowsNetError::Listen(1),
+            WindowsNetError::SockName(1),
+            WindowsNetError::NoPortChosen,
+            WindowsNetError::Send(-1, 2),
+            WindowsNetError::Recv(1),
+            WindowsNetError::Connect(1),
+            WindowsNetError::NoDelay(1),
+            WindowsNetError::PeerName(1),
+            WindowsNetError::Write(1),
+            WindowsNetError::Buffer(1),
+        ];
+        for failure in every {
+            let debug = std::format!("{failure:?}");
+            let text = std::format!("{}", CallText(failure));
+            assert!(
+                debug.starts_with(failure.call()),
+                "{debug} named {}",
+                failure.call()
+            );
+            let rest = &debug[failure.call().len()..];
+            assert!(rest.is_empty() || rest.starts_with('('), "{debug}");
+            match failure.code() {
+                Some(code) => assert_eq!(text, std::format!("{}({code})", failure.call())),
+                None => assert_eq!(text, failure.call()),
+            }
+        }
+        assert_eq!(
+            std::format!("{}", CallText(WindowsNetError::Bind(10048))),
+            "Bind(10048)"
+        );
+        assert_eq!(
+            std::format!("{}", CallText(WindowsNetError::Send(-1, 7))),
+            "Send(7)"
+        );
+        assert_eq!(
+            std::format!("{}", CallText(WindowsNetError::NoPortChosen)),
+            "NoPortChosen"
+        );
+    }
 
     #[test]
     fn the_clock_does_not_step_back_and_moves() {

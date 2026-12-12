@@ -3,9 +3,17 @@
 
 //! What one link of a session is opened with apart from the session's (`link-settings`): the
 //! width of the sequence numbers it offers, its first sequence number, the stack that carries it,
-//! its batch, its lease and its keep-alive, and of a group its beacon interval and its member
-//! capacity, each stated for an endpoint the configuration dials, listens on or joins
-//! (`docs/design/zext-link-settings.md`, `docs/design/link-settings-pace.md`).
+//! its batch, its lease, its keep-alive and how long its handshake may take, what is made of a
+//! link to the same node that crossed it, and of a group its beacon interval and its member
+//! capacity (`docs/design/zext-link-settings.md`, `docs/design/link-settings-pace.md`,
+//! `docs/design/link-paths.md`).
+//!
+//! A link reads four layers, each member from the innermost layer that states it: the session's
+//! own, its path's (a named bundle of endpoints, [`LinkPath`]), its endpoint's (one the
+//! configuration dials, listens on or joins) and its node's, once the link names the node it
+//! reached ([`LinkStatements::of_node`]). One rule resolves them ([`LinkSettings::within`]), so a
+//! member an inner layer leaves unstated is never read as the session's while an outer one states
+//! it.
 //!
 //! The rules every engine and every ABI reads here, so a statement is judged once and alike:
 //!
@@ -19,8 +27,11 @@
 //! * A value that sizes memory or the wire (a batch, a group's member capacity) is at most the
 //!   layer outside it ([`OuterLayer`]), whose buffers and tables the open sized; a value of time
 //!   (a lease, a keep-alive count, a beacon interval) is any but zero, as the session's own is.
-//! * A member of a group's kind is stated for a group, and a keep-alive for a link: a group has no
-//!   keep-alive and a link no beacon.
+//! * A member of a group's kind is stated for a group, and one of a link's kind for a link: a group
+//!   has no keep-alive, no handshake and no crossing link, and a link no beacon and no members.
+//! * A node's statement is a link's and names no carrier: the stack a link rides is chosen before
+//!   the link names its node.
+//! * An endpoint belongs to one path at most, and a path names one endpoint at least.
 //! * The origin a link announces is the stated one projected onto the ring its handshake
 //!   negotiated, as zenoh projects its derived one (`SessionLinkActions::state_initial_sn`): a
 //!   peer may narrow the ring the statement was judged against.
@@ -30,8 +41,11 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
-use crate::policy::SnResolution;
+use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
+use crate::policy::{CrossingLinks, SnResolution};
+use crate::policy_binding::PolicyValue;
 
 /// The stack a link rides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +96,14 @@ pub struct LinkSettings {
     /// How many members the session holds on a group, at most the group's own cap; `None` for
     /// the group's. A group's alone.
     pub max_members: Option<usize>,
+    /// How long the link's handshake may take, in milliseconds: a dialled link's dial and
+    /// handshake, a link taken on a listener its handshake; `None` for the session's. A link's
+    /// alone.
+    pub handshake_ms: Option<u64>,
+    /// What is made of a link to the node this link reaches that went the other way, the two
+    /// nodes having dialled each other at once; `None` for the session's `crossing-links`. A
+    /// link's alone.
+    pub crossing: Option<CrossingLinks>,
 }
 
 /// A member of a statement, as a refusal names it.
@@ -97,6 +119,12 @@ pub enum LinkMember {
     JoinInterval,
     /// [`LinkSettings::max_members`].
     Members,
+    /// [`LinkSettings::handshake_ms`].
+    Handshake,
+    /// [`LinkSettings::crossing`].
+    Crossing,
+    /// [`LinkSettings::carrier`].
+    Carrier,
 }
 
 /// What an endpoint's statement is judged against at the open: the layer outside it, a session's
@@ -128,12 +156,20 @@ pub enum LinkSettingsRefused {
         /// The largest number of the ring.
         ring: u64,
     },
+    /// A crossing the build's `crossing-links` domain leaves out.
+    CrossingOutsideDomain {
+        /// The crossing stated.
+        crossing: CrossingLinks,
+    },
     /// The heap had no room to keep the statement.
     NoRoom,
+    /// A zid that names no node: no byte, more than 16, or every byte zero.
+    NoNode,
     /// A member stated as zero, which names no value: a lease, a keep-alive count, a beacon
-    /// interval, a batch and a member cap are each at least 1.
+    /// interval, a handshake, a batch and a member cap are each at least 1.
     Zero(LinkMember),
-    /// A member of a group's kind stated for a link, or a keep-alive for a group.
+    /// A member of a group's kind stated for a link, one of a link's kind for a group, or a
+    /// carrier for a node.
     NotOfItsKind(LinkMember),
     /// A batch or a member cap past the outer layer's, whose memory the open sized.
     PastOuter {
@@ -160,9 +196,9 @@ impl LinkSettings {
         }
     }
 
-    /// The statement, judged on its own: no member stated as zero, a width the build's domain
-    /// holds, and an origin on the ring of the width it states. What it is judged by against the
-    /// layer outside it is judged at the open ([`Self::admit_under`]).
+    /// The statement, judged on its own: no member stated as zero, a width and a crossing the
+    /// build's domains hold, and an origin on the ring of the width it states. What it is judged
+    /// by against the layer outside it is judged at the open ([`Self::admit_under`]).
     pub fn judged(self) -> Result<Self, LinkSettingsRefused> {
         let zero = [
             (LinkMember::Batch, self.batch_size.map(u64::from)),
@@ -173,11 +209,18 @@ impl LinkSettings {
                 LinkMember::Members,
                 self.max_members.map(|members| members as u64),
             ),
+            (LinkMember::Handshake, self.handshake_ms),
         ]
         .into_iter()
         .find(|(_, value)| *value == Some(0));
         if let Some((member, _)) = zero {
             return Err(LinkSettingsRefused::Zero(member));
+        }
+        if let Some(crossing) = self
+            .crossing
+            .filter(|crossing| !CrossingLinks::DOMAIN.contains(*crossing))
+        {
+            return Err(LinkSettingsRefused::CrossingOutsideDomain { crossing });
         }
         if let Some(width) = self.sn_resolution {
             if crate::sn::sn_resolution_admitted(width).is_err() {
@@ -197,15 +240,18 @@ impl LinkSettings {
     /// its endpoint's kind, its origin on the ring of the width the link offers, and its batch and
     /// member cap within the outer layer's.
     pub fn admit_under(&self, outer: OuterLayer) -> Result<(), LinkSettingsRefused> {
-        let foreign = if outer.group {
-            self.keep_alive.is_some().then_some(LinkMember::KeepAlive)
-        } else if self.join_interval_ms.is_some() {
-            Some(LinkMember::JoinInterval)
-        } else if self.max_members.is_some() {
-            Some(LinkMember::Members)
-        } else {
-            None
-        };
+        let group = [
+            (LinkMember::KeepAlive, self.keep_alive.is_some()),
+            (LinkMember::Handshake, self.handshake_ms.is_some()),
+            (LinkMember::Crossing, self.crossing.is_some()),
+        ];
+        let link = [
+            (LinkMember::JoinInterval, self.join_interval_ms.is_some()),
+            (LinkMember::Members, self.max_members.is_some()),
+        ];
+        let foreign = if outer.group { &group[..] } else { &link[..] }
+            .iter()
+            .find_map(|&(member, stated)| stated.then_some(member));
         if let Some(member) = foreign {
             return Err(LinkSettingsRefused::NotOfItsKind(member));
         }
@@ -243,21 +289,253 @@ impl LinkSettings {
     pub fn lease(&self, outer: u64) -> u64 {
         self.lease_ms.unwrap_or(outer)
     }
+
+    /// How long the link's handshake may take under an outer layer that gives it `outer`
+    /// milliseconds.
+    pub fn handshake(&self, outer: u64) -> u64 {
+        self.handshake_ms.unwrap_or(outer)
+    }
+
+    /// This statement read inside `outer`, the layer around it: each member this one states, and
+    /// `outer`'s where this one leaves it to the layer around. A carrier is stated when it is not
+    /// [`LinkCarrier::Config`].
+    pub fn within(self, outer: Self) -> Self {
+        Self {
+            sn_resolution: self.sn_resolution.or(outer.sn_resolution),
+            initial_sn: self.initial_sn.or(outer.initial_sn),
+            carrier: match self.carrier {
+                LinkCarrier::Config => outer.carrier,
+                stated => stated,
+            },
+            batch_size: self.batch_size.or(outer.batch_size),
+            lease_ms: self.lease_ms.or(outer.lease_ms),
+            keep_alive: self.keep_alive.or(outer.keep_alive),
+            join_interval_ms: self.join_interval_ms.or(outer.join_interval_ms),
+            max_members: self.max_members.or(outer.max_members),
+            handshake_ms: self.handshake_ms.or(outer.handshake_ms),
+            crossing: self.crossing.or(outer.crossing),
+        }
+    }
+
+    /// This statement read inside `outer` ([`Self::within`]), its width and its batch the narrower
+    /// of the two where both state one: a node's statement is judged against the session's layer
+    /// alone, a node being reached through any endpoint, so read inside an endpoint's it offers no
+    /// more than the endpoint's layer sized.
+    fn narrowed_within(self, outer: Self) -> Self {
+        let sn_resolution = match (self.sn_resolution, outer.sn_resolution) {
+            (Some(own), Some(outer)) if outer.wire_code() < own.wire_code() => Some(outer),
+            (own, outer) => own.or(outer),
+        };
+        let batch_size = match (self.batch_size, outer.batch_size) {
+            (Some(own), Some(outer)) => Some(own.min(outer)),
+            (own, outer) => own.or(outer),
+        };
+        Self {
+            sn_resolution,
+            batch_size,
+            ..self.within(outer)
+        }
+    }
+
+    /// The statement judged as a node's: a link's, with no carrier, since the stack a link rides is
+    /// chosen before the link names its node.
+    fn judged_for_node(self) -> Result<Self, LinkSettingsRefused> {
+        let settings = self.judged()?;
+        let foreign = [
+            (LinkMember::Carrier, settings.carrier != LinkCarrier::Config),
+            (
+                LinkMember::JoinInterval,
+                settings.join_interval_ms.is_some(),
+            ),
+            (LinkMember::Members, settings.max_members.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(member, stated)| stated.then_some(member));
+        match foreign {
+            Some(member) => Err(LinkSettingsRefused::NotOfItsKind(member)),
+            None => Ok(settings),
+        }
+    }
 }
 
-/// The statements of a session's links, each named by its endpoint as the configuration writes it:
-/// the locator a link is dialled to, listened for or joined on. The peer's zid is not known before
-/// the handshake, so a link is named by its endpoint; a link accepted on a listener takes its
-/// listener's statement.
+/// The statement made for the node whose zid on the wire is `node` among `nodes`.
+fn stated_for_node(
+    nodes: &[([u8; CREDENTIAL_ZID_BYTES], LinkSettings)],
+    node: &[u8],
+) -> Option<LinkSettings> {
+    let node = zid_from_wire(node)?;
+    nodes
+        .iter()
+        .find(|(stated, _)| *stated == node)
+        .map(|(_, settings)| *settings)
+}
+
+/// The statements made for nodes, as a link taken on a listener holds them while its handshake
+/// runs (`SessionLinkActions::answer_nodes_with`): once its InitSyn names a node one is made for,
+/// the link answers that node by it, over what its listener's statement opened it with. A
+/// handshake that names its node again from the cookie its OpenSyn echoes reads it again, so the
+/// link holds the copy until it is established.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeAnswers {
+    nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
+}
+
+impl NodeAnswers {
+    /// The statement made for the node whose zid on the wire is `node`, alone.
+    pub fn of(&self, node: &[u8]) -> Option<LinkSettings> {
+        stated_for_node(&self.nodes, node)
+    }
+
+    /// Whether a statement is made for any node.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// The longest name of a path, in bytes: a task of the path is named by it and a suffix
+/// (`<path>/lease`), which a C program reads into a buffer of its own.
+pub const PATH_NAME_MAX: usize = 32;
+
+/// The tasks a path runs apart from the session's read (`docs/design/link-paths.md`). None is the
+/// default: a path that runs none is a name and a layer of statements, its links read by the
+/// session's read as every other link is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PathTasks {
+    /// The path's links are read by a task of the path's own, named as the path is, and no other
+    /// reader of the session reads them.
+    pub receive: bool,
+    /// The keep-alives of the path's links are sent by a task of the path's own (`<path>/lease`),
+    /// apart from the reads, so a callback that blocks the path's read does not cost the path its
+    /// links; their peers' leases stay the read's to judge.
+    pub lease_apart: bool,
+    /// What the path's links deliver is handed to a task of the path's own (`<path>/dispatch`)
+    /// that runs the callbacks, at most this many bytes waiting for it; past them the path's
+    /// links are not read until it caught up. A path that asks it asks `receive` too, whose read
+    /// is the one held back. `None` runs the callbacks where the links are read.
+    pub dispatch_bytes: Option<NonZeroUsize>,
+}
+
+impl PathTasks {
+    /// Whether the path runs any task apart from the session's read.
+    pub const fn any(&self) -> bool {
+        self.receive || self.lease_apart || self.dispatch_bytes.is_some()
+    }
+}
+
+/// A named bundle of a session's endpoints (`docs/design/link-paths.md`): its links read the
+/// path's statement as the layer between the session's and their endpoint's, a set of links may
+/// name the path, and the path may run tasks of its own for them ([`PathTasks`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPath {
+    name: String,
+    members: Vec<String>,
+    settings: LinkSettings,
+    tasks: PathTasks,
+}
+
+impl LinkPath {
+    /// The path's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The endpoints the path bundles, in the order they were named.
+    pub fn members(&self) -> impl Iterator<Item = &str> {
+        self.members.iter().map(String::as_str)
+    }
+
+    /// Whether the path bundles `locator`.
+    pub fn holds(&self, locator: &str) -> bool {
+        self.members.iter().any(|member| member == locator)
+    }
+
+    /// The statement the path's links read between the session's and their endpoint's.
+    pub fn settings(&self) -> LinkSettings {
+        self.settings
+    }
+
+    /// The tasks the path runs.
+    pub fn tasks(&self) -> PathTasks {
+        self.tasks
+    }
+
+    /// A copy, taken fallibly.
+    fn try_clone(&self) -> Result<Self, PathRefused> {
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(self.members.len())
+            .map_err(|_| PathRefused::NoRoom)?;
+        for member in &self.members {
+            members.push(owned(member).ok_or(PathRefused::NoRoom)?);
+        }
+        Ok(Self {
+            name: owned(&self.name).ok_or(PathRefused::NoRoom)?,
+            members,
+            settings: self.settings,
+            tasks: self.tasks,
+        })
+    }
+}
+
+/// Why a path was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathRefused {
+    /// A name that is empty, longer than [`PATH_NAME_MAX`], holds a `/` or a NUL, or is `read`,
+    /// the name of the session's own read: a task of the path is named by it.
+    Name,
+    /// A path with no endpoint.
+    NoMembers,
+    /// An endpoint that is empty, or named twice by the path.
+    Member,
+    /// An endpoint another path bundles.
+    MemberOfAnother,
+    /// The path's statement, refused on its own.
+    Settings(LinkSettingsRefused),
+    /// A dispatch task (`dispatch_bytes`) on a path whose links no task of its own reads
+    /// (`receive`): its bound holds back the read of the path's links, which only the path's own
+    /// read may wait on, the session's reading every other link too.
+    UnreadDispatch,
+    /// The heap had no room to keep the path.
+    NoRoom,
+}
+
+/// What a refusal of the statements at the open names: the endpoint, or the node, whose statement
+/// it judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatedFor<'s> {
+    /// An endpoint's statement, read inside its path's.
+    Endpoint(&'s str),
+    /// A node's statement, in the sixteen-byte form of its zid.
+    Node([u8; CREDENTIAL_ZID_BYTES]),
+}
+
+/// `text`, copied onto the heap, or `None` when the heap has no room for it.
+fn owned(text: &str) -> Option<String> {
+    let mut copy = String::new();
+    copy.try_reserve_exact(text.len()).ok()?;
+    copy.push_str(text);
+    Some(copy)
+}
+
+/// The statements of a session's links: each endpoint's, named as the configuration writes it (the
+/// locator a link is dialled to, listened for or joined on), each node's, named by its zid, and the
+/// paths that bundle endpoints under one name. A link accepted on a listener takes its listener's
+/// statement until its handshake names its node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkStatements {
     links: Vec<(String, LinkSettings)>,
+    nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
+    paths: Vec<LinkPath>,
 }
 
 impl LinkStatements {
     /// No link stated apart.
     pub const fn new() -> Self {
-        Self { links: Vec::new() }
+        Self {
+            links: Vec::new(),
+            nodes: Vec::new(),
+            paths: Vec::new(),
+        }
     }
 
     /// State `settings` for the link to `locator`, in place of whatever was stated for it before,
@@ -276,15 +554,93 @@ impl LinkStatements {
         }
         // Taken fallibly: a door of a C library answers a full heap rather than ending the
         // program.
-        let mut named = String::new();
-        named
-            .try_reserve_exact(locator.len())
-            .map_err(|_| LinkSettingsRefused::NoRoom)?;
-        named.push_str(locator);
+        let named = owned(locator).ok_or(LinkSettingsRefused::NoRoom)?;
         self.links
             .try_reserve(1)
             .map_err(|_| LinkSettingsRefused::NoRoom)?;
         self.links.push((named, settings));
+        Ok(())
+    }
+
+    /// State `settings` for every link to the node whose zid is `zid` (its bytes on the wire), in
+    /// place of whatever was stated for it before, judged as a node's
+    /// ([`LinkSettingsRefused::NotOfItsKind`] for a carrier, a beacon interval or a member cap). A
+    /// refused statement leaves the statements as they were.
+    pub fn state_node(
+        &mut self,
+        zid: &[u8],
+        settings: LinkSettings,
+    ) -> Result<(), LinkSettingsRefused> {
+        let node = zid_from_wire(zid).ok_or(LinkSettingsRefused::NoNode)?;
+        let settings = settings.judged_for_node()?;
+        if let Some((_, held)) = self.nodes.iter_mut().find(|(stated, _)| *stated == node) {
+            *held = settings;
+            return Ok(());
+        }
+        self.nodes
+            .try_reserve(1)
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        self.nodes.push((node, settings));
+        Ok(())
+    }
+
+    /// Bundle `members` under the path `name` with the statement `settings` and the tasks `tasks`,
+    /// in place of the path stated under `name` before. Every member is an endpoint no other path
+    /// bundles. A refused path leaves the statements as they were, the earlier path of the name
+    /// included.
+    pub fn state_path(
+        &mut self,
+        name: &str,
+        members: &[&str],
+        settings: LinkSettings,
+        tasks: PathTasks,
+    ) -> Result<(), PathRefused> {
+        if name.is_empty()
+            || name.len() > PATH_NAME_MAX
+            || name.contains(['/', '\0'])
+            || name == "read"
+        {
+            return Err(PathRefused::Name);
+        }
+        if members.is_empty() {
+            return Err(PathRefused::NoMembers);
+        }
+        if tasks.dispatch_bytes.is_some() && !tasks.receive {
+            return Err(PathRefused::UnreadDispatch);
+        }
+        for (at, member) in members.iter().enumerate() {
+            if member.is_empty() || members.iter().take(at).any(|other| other == member) {
+                return Err(PathRefused::Member);
+            }
+            if self
+                .paths
+                .iter()
+                .any(|path| path.name != name && path.holds(member))
+            {
+                return Err(PathRefused::MemberOfAnother);
+            }
+        }
+        let settings = settings.judged().map_err(PathRefused::Settings)?;
+        let mut held = Vec::new();
+        held.try_reserve_exact(members.len())
+            .map_err(|_| PathRefused::NoRoom)?;
+        for member in members {
+            held.push(owned(member).ok_or(PathRefused::NoRoom)?);
+        }
+        if let Some(path) = self.paths.iter_mut().find(|path| path.name == name) {
+            path.members = held;
+            path.settings = settings;
+            path.tasks = tasks;
+            return Ok(());
+        }
+        let path = LinkPath {
+            name: owned(name).ok_or(PathRefused::NoRoom)?,
+            members: held,
+            settings,
+            tasks,
+        };
+        self.paths.try_reserve(1).map_err(|_| PathRefused::NoRoom)?;
+        self.paths.push(path);
         Ok(())
     }
 
@@ -298,16 +654,83 @@ impl LinkStatements {
         for (locator, settings) in self.iter() {
             copy.state(locator, *settings)?;
         }
+        copy.nodes
+            .try_reserve_exact(self.nodes.len())
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        copy.nodes.extend_from_slice(&self.nodes);
+        copy.paths
+            .try_reserve_exact(self.paths.len())
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        for path in &self.paths {
+            copy.paths
+                .push(path.try_clone().map_err(|_| LinkSettingsRefused::NoRoom)?);
+        }
         Ok(copy)
     }
 
-    /// The statement of the link to `locator`, when one was made for it.
+    /// The statement the link to `locator` opens with: its endpoint's, read inside the path's that
+    /// bundles the endpoint; `None` when neither states anything for it.
     pub fn of(&self, locator: Option<&str>) -> Option<LinkSettings> {
         let locator = locator?;
-        self.links
+        let endpoint = self
+            .links
             .iter()
             .find(|(stated, _)| stated == locator)
-            .map(|(_, settings)| *settings)
+            .map(|(_, settings)| *settings);
+        let path = self.path_of(locator).map(LinkPath::settings);
+        match (endpoint, path) {
+            (Some(endpoint), Some(path)) => Some(endpoint.within(path)),
+            (endpoint, path) => endpoint.or(path),
+        }
+    }
+
+    /// The statement a link to `locator` reads once it names its node `node` (its zid on the
+    /// wire): the node's, read inside the endpoint's ([`Self::of`]), its width and its batch no
+    /// wider than the endpoint's; `None` when no layer states anything for it.
+    pub fn of_node(&self, locator: Option<&str>, node: &[u8]) -> Option<LinkSettings> {
+        let outer = self.of(locator);
+        match (self.node(node), outer) {
+            (Some(node), Some(outer)) => Some(node.narrowed_within(outer)),
+            (node, outer) => node.or(outer),
+        }
+    }
+
+    /// The statement made for the node whose zid on the wire is `node`, alone.
+    pub fn node(&self, node: &[u8]) -> Option<LinkSettings> {
+        stated_for_node(&self.nodes, node)
+    }
+
+    /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
+    /// empty when none is made, and [`LinkSettingsRefused::NoRoom`] when the heap has no room for
+    /// the copy.
+    pub fn node_answers(&self) -> Result<NodeAnswers, LinkSettingsRefused> {
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(self.nodes.len())
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        nodes.extend_from_slice(&self.nodes);
+        Ok(NodeAnswers { nodes })
+    }
+
+    /// Whether a statement is made for any node: what a link taken on a listener reads its node's
+    /// statement for once its handshake names it.
+    pub fn states_nodes(&self) -> bool {
+        !self.nodes.is_empty()
+    }
+
+    /// The path that bundles `locator`, when one does.
+    pub fn path_of(&self, locator: &str) -> Option<&LinkPath> {
+        self.paths.iter().find(|path| path.holds(locator))
+    }
+
+    /// The path named `name`, when one is.
+    pub fn path(&self, name: &str) -> Option<&LinkPath> {
+        self.paths.iter().find(|path| path.name == name)
+    }
+
+    /// Each path, in the order they were first stated.
+    pub fn paths(&self) -> impl Iterator<Item = &LinkPath> {
+        self.paths.iter()
     }
 
     /// Each endpoint stated, with its statement, in the order they were first stated.
@@ -317,31 +740,54 @@ impl LinkStatements {
             .map(|(locator, settings)| (locator.as_str(), settings))
     }
 
-    /// Whether no link is stated apart.
+    /// Whether no link, node or path is stated apart.
     pub fn is_empty(&self) -> bool {
-        self.links.is_empty()
+        self.links.is_empty() && self.nodes.is_empty() && self.paths.is_empty()
     }
 
-    /// Whether a session may open its links under these statements, each judged against the
-    /// layer `outer_of` gives its endpoint ([`LinkSettings::admit_under`]). The refusal names the
-    /// endpoint whose statement it judged.
+    /// Every endpoint a statement or a path names, each once.
+    fn endpoints(&self) -> impl Iterator<Item = &str> {
+        let stated = self.links.iter().map(|(locator, _)| locator.as_str());
+        let bundled = self
+            .paths
+            .iter()
+            .flat_map(LinkPath::members)
+            .filter(|member| {
+                !self
+                    .links
+                    .iter()
+                    .any(|(locator, _)| locator.as_str() == *member)
+            });
+        stated.chain(bundled)
+    }
+
+    /// Whether a session may open its links under these statements: each endpoint's, read inside
+    /// its path's ([`Self::of`]), judged against the layer `outer_of` gives the endpoint, and
+    /// each node's against the layer `outer_of` gives `None`, the session's links' own
+    /// ([`LinkSettings::admit_under`]). The refusal names the endpoint or the node whose statement
+    /// it judged.
     pub fn admit_under(
         &self,
-        outer_of: impl Fn(&str) -> OuterLayer,
-    ) -> Result<(), (&str, LinkSettingsRefused)> {
-        self.iter().try_for_each(|(locator, settings)| {
+        outer_of: impl Fn(Option<&str>) -> OuterLayer,
+    ) -> Result<(), (StatedFor<'_>, LinkSettingsRefused)> {
+        self.endpoints().try_for_each(|locator| {
+            self.of(Some(locator))
+                .unwrap_or_default()
+                .admit_under(outer_of(Some(locator)))
+                .map_err(|refused| (StatedFor::Endpoint(locator), refused))
+        })?;
+        let session = outer_of(None);
+        self.nodes.iter().try_for_each(|(node, settings)| {
             settings
-                .admit_under(outer_of(locator))
-                .map_err(|refused| (locator, refused))
+                .admit_under(session)
+                .map_err(|refused| (StatedFor::Node(*node), refused))
         })
     }
 
-    /// The first endpoint stated that `names` does not hold: a statement no link of the session
-    /// would read.
+    /// The first endpoint stated or bundled that `names` does not hold: a statement no link of the
+    /// session would read.
     pub fn first_unnamed(&self, names: impl Fn(&str) -> bool) -> Option<&str> {
-        self.iter()
-            .map(|(locator, _)| locator)
-            .find(|locator| !names(locator))
+        self.endpoints().find(|locator| !names(locator))
     }
 }
 
@@ -527,7 +973,7 @@ mod tests {
         assert_eq!(
             statements.admit_under(|_| link_under(SnResolution::Bits8)),
             Err((
-                LISTEN,
+                StatedFor::Endpoint(LISTEN),
                 LinkSettingsRefused::OriginPastRing {
                     origin: 0x200,
                     ring: 0x7F
@@ -550,7 +996,7 @@ mod tests {
     /// from the zero check, or by a check of `>= 1` read as `> 1`.
     #[test]
     fn a_member_stated_as_zero_is_refused() {
-        let cases: [(LinkMember, StatedAs); 5] = [
+        let cases: [(LinkMember, StatedAs); 6] = [
             (LinkMember::Batch, |n| LinkSettings {
                 batch_size: Some(u16::from(n)),
                 ..LinkSettings::default()
@@ -569,6 +1015,10 @@ mod tests {
             }),
             (LinkMember::Members, |n| LinkSettings {
                 max_members: Some(usize::from(n)),
+                ..LinkSettings::default()
+            }),
+            (LinkMember::Handshake, |n| LinkSettings {
+                handshake_ms: Some(u64::from(n)),
                 ..LinkSettings::default()
             }),
         ];
@@ -698,8 +1148,8 @@ mod tests {
             ..LinkSettings::default()
         };
         assert_eq!(statements.state(LISTEN, join), Ok(()));
-        let outer_of = |locator: &str| {
-            if locator == LISTEN {
+        let outer_of = |locator: Option<&str>| {
+            if locator == Some(LISTEN) {
                 group_under(None)
             } else {
                 link_under(SnResolution::Bits32)
@@ -709,8 +1159,486 @@ mod tests {
         assert_eq!(
             statements.admit_under(|_| link_under(SnResolution::Bits32)),
             Err((
-                LISTEN,
+                StatedFor::Endpoint(LISTEN),
                 LinkSettingsRefused::NotOfItsKind(LinkMember::JoinInterval)
+            ))
+        );
+    }
+    /// A handshake and a crossing are a link's: a group has neither. Turned red by a kind check
+    /// that leaves either out of the group's list.
+    #[test]
+    fn a_handshake_and_a_crossing_are_a_links_alone() {
+        let handshake = LinkSettings {
+            handshake_ms: Some(2_000),
+            ..LinkSettings::default()
+        };
+        let crossing = LinkSettings {
+            crossing: Some(CrossingLinks::DEFAULT),
+            ..LinkSettings::default()
+        };
+        let link = link_under(SnResolution::Bits32);
+        let group = group_under(None);
+        assert_eq!(handshake.admit_under(link), Ok(()));
+        assert_eq!(crossing.admit_under(link), Ok(()));
+        assert_eq!(
+            handshake.admit_under(group),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Handshake))
+        );
+        assert_eq!(
+            crossing.admit_under(group),
+            Err(LinkSettingsRefused::NotOfItsKind(LinkMember::Crossing))
+        );
+        assert_eq!(handshake.handshake(10_000), 2_000);
+        assert_eq!(LinkSettings::default().handshake(10_000), 10_000);
+    }
+
+    /// A crossing is one the build's `crossing-links` domain holds, as the session's own is.
+    /// Turned red by a judge that admits every value.
+    #[test]
+    fn a_crossing_the_domain_leaves_out_is_refused() {
+        for crossing in [CrossingLinks::TieByZid, CrossingLinks::KeepEach] {
+            let stated = LinkSettings {
+                crossing: Some(crossing),
+                ..LinkSettings::default()
+            };
+            if CrossingLinks::DOMAIN.contains(crossing) {
+                assert_eq!(stated.judged(), Ok(stated));
+            } else {
+                assert_eq!(
+                    stated.judged(),
+                    Err(LinkSettingsRefused::CrossingOutsideDomain { crossing })
+                );
+            }
+        }
+    }
+
+    /// An inner layer's member is read where it states one, the outer's where it does not, and a
+    /// carrier left to the config is the outer's. Turned red by a member the merge forgets, or
+    /// read from the wrong side.
+    #[test]
+    fn an_inner_layer_states_its_members_and_leaves_the_rest_to_the_outer() {
+        let outer = LinkSettings {
+            sn_resolution: Some(SnResolution::Bits16),
+            initial_sn: Some(5),
+            carrier: LinkCarrier::System,
+            batch_size: Some(512),
+            lease_ms: Some(3_000),
+            keep_alive: Some(3),
+            join_interval_ms: Some(700),
+            max_members: Some(4),
+            handshake_ms: Some(1_000),
+            crossing: Some(CrossingLinks::TieByZid),
+        };
+        assert_eq!(LinkSettings::default().within(outer), outer);
+        assert_eq!(outer.within(LinkSettings::default()), outer);
+        let inner = LinkSettings {
+            sn_resolution: Some(SnResolution::Bits8),
+            initial_sn: Some(9),
+            carrier: LinkCarrier::Program,
+            batch_size: Some(256),
+            lease_ms: Some(1_500),
+            keep_alive: Some(5),
+            join_interval_ms: Some(300),
+            max_members: Some(2),
+            handshake_ms: Some(400),
+            crossing: Some(CrossingLinks::KeepEach),
+        };
+        assert_eq!(
+            inner.within(outer),
+            inner,
+            "every member the inner states wins"
+        );
+        let config_carrier = LinkSettings {
+            lease_ms: Some(1_500),
+            ..LinkSettings::default()
+        };
+        assert_eq!(
+            config_carrier.within(outer),
+            LinkSettings {
+                lease_ms: Some(1_500),
+                ..outer
+            }
+        );
+    }
+
+    const PATH: &str = "fast";
+    const OTHER: &str = "tcp/192.0.2.9:7447";
+
+    fn lease_of(ms: u64) -> LinkSettings {
+        LinkSettings {
+            lease_ms: Some(ms),
+            ..LinkSettings::default()
+        }
+    }
+
+    /// A path is the layer between the session's and its endpoints': a member with no statement of
+    /// its own reads the path's, one with its own reads it inside the path's, and an endpoint of
+    /// no path reads its own alone. Turned red by an endpoint's statement read without its path,
+    /// or the path's read for an endpoint it does not bundle.
+    #[test]
+    fn a_path_is_the_layer_between_the_session_and_its_endpoints() {
+        let mut statements = LinkStatements::new();
+        let path = LinkSettings {
+            batch_size: Some(1024),
+            ..lease_of(2_000)
+        };
+        assert_eq!(
+            statements.state_path(PATH, &[DIAL, LISTEN], path, PathTasks::default()),
+            Ok(())
+        );
+        assert!(!statements.is_empty());
+        assert_eq!(statements.state(LISTEN, lease_of(900)), Ok(()));
+        assert_eq!(statements.state(OTHER, lease_of(800)), Ok(()));
+        assert_eq!(statements.of(Some(DIAL)), Some(path));
+        assert_eq!(
+            statements.of(Some(LISTEN)),
+            Some(LinkSettings {
+                batch_size: Some(1024),
+                ..lease_of(900)
+            })
+        );
+        assert_eq!(statements.of(Some(OTHER)), Some(lease_of(800)));
+        assert_eq!(statements.of(Some("udp/192.0.2.3:1")), None);
+        assert_eq!(statements.path_of(DIAL).map(LinkPath::name), Some(PATH));
+        assert_eq!(statements.path_of(OTHER), None);
+        let held = statements.path(PATH).expect("the path stated");
+        assert_eq!(held.members().collect::<Vec<_>>(), [DIAL, LISTEN]);
+        assert_eq!(held.settings(), path);
+        assert_eq!(statements.paths().count(), 1);
+        assert_eq!(
+            statements.first_unnamed(|locator| locator == LISTEN || locator == OTHER),
+            Some(DIAL),
+            "a member the config does not name is a statement no link reads"
+        );
+        // The path's batch is judged for each member it reaches, the refusal naming the member.
+        let narrow = |locator: Option<&str>| OuterLayer {
+            batch_size: if locator == Some(DIAL) { 512 } else { BATCH },
+            ..link_under(SnResolution::Bits32)
+        };
+        assert_eq!(
+            statements.admit_under(narrow),
+            Err((
+                StatedFor::Endpoint(DIAL),
+                LinkSettingsRefused::PastOuter {
+                    member: LinkMember::Batch,
+                    stated: 1024,
+                    outer: 512,
+                }
+            ))
+        );
+        assert_eq!(
+            statements.admit_under(|_| link_under(SnResolution::Bits32)),
+            Ok(())
+        );
+        assert_eq!(statements.try_clone(), Ok(statements.clone()));
+    }
+
+    /// Each fault of a path is refused by its reason and leaves the statements as they were; a
+    /// path stated again under its name replaces it whole. Turned red by a check dropped, or a
+    /// refused path that changes what is held.
+    #[test]
+    fn a_path_is_refused_for_each_fault_and_replaced_whole() {
+        let mut statements = LinkStatements::new();
+        let tasks = PathTasks {
+            receive: true,
+            ..PathTasks::default()
+        };
+        assert_eq!(
+            statements.state_path(PATH, &[DIAL], lease_of(2_000), tasks),
+            Ok(())
+        );
+        let before = statements.clone();
+        let long = "p".repeat(PATH_NAME_MAX + 1);
+        let at_most = "p".repeat(PATH_NAME_MAX);
+        let refusals: [(&str, &[&str], LinkSettings, PathRefused); 9] = [
+            ("", &[LISTEN], LinkSettings::default(), PathRefused::Name),
+            (&long, &[LISTEN], LinkSettings::default(), PathRefused::Name),
+            ("a/b", &[LISTEN], LinkSettings::default(), PathRefused::Name),
+            (
+                "a\0b",
+                &[LISTEN],
+                LinkSettings::default(),
+                PathRefused::Name,
+            ),
+            (
+                "read",
+                &[LISTEN],
+                LinkSettings::default(),
+                PathRefused::Name,
+            ),
+            ("slow", &[], LinkSettings::default(), PathRefused::NoMembers),
+            (
+                "slow",
+                &[LISTEN, LISTEN],
+                LinkSettings::default(),
+                PathRefused::Member,
+            ),
+            ("slow", &[""], LinkSettings::default(), PathRefused::Member),
+            (
+                "slow",
+                &[LISTEN, DIAL],
+                LinkSettings::default(),
+                PathRefused::MemberOfAnother,
+            ),
+        ];
+        for (name, members, settings, refused) in refusals {
+            assert_eq!(
+                statements.state_path(name, members, settings, PathTasks::default()),
+                Err(refused),
+                "{name:?} of {members:?}"
+            );
+            assert_eq!(statements, before, "{name:?} left the statements");
+        }
+        assert_eq!(
+            statements.state_path("slow", &[LISTEN], lease_of(0), PathTasks::default()),
+            Err(PathRefused::Settings(LinkSettingsRefused::Zero(
+                LinkMember::Lease
+            )))
+        );
+        assert_eq!(statements, before);
+        // A dispatch task holds back the path's own read, so the path asks one.
+        let dispatch = PathTasks {
+            dispatch_bytes: NonZeroUsize::new(4096),
+            ..PathTasks::default()
+        };
+        assert_eq!(
+            statements.state_path("slow", &[LISTEN], LinkSettings::default(), dispatch),
+            Err(PathRefused::UnreadDispatch)
+        );
+        assert_eq!(statements, before);
+        assert_eq!(
+            statements.state_path(
+                "slow",
+                &[LISTEN],
+                LinkSettings::default(),
+                PathTasks {
+                    receive: true,
+                    ..dispatch
+                }
+            ),
+            Ok(()),
+            "a dispatch task beside the path's receive task"
+        );
+        statements = before.clone();
+        assert_eq!(
+            statements.state_path(&at_most, &[LISTEN], LinkSettings::default(), tasks),
+            Ok(()),
+            "a name of the longest length is a name"
+        );
+        // Stated again, the path keeps its place and takes the new members, statement and tasks.
+        assert_eq!(
+            statements.state_path(PATH, &[DIAL, OTHER], lease_of(700), PathTasks::default()),
+            Ok(())
+        );
+        let held = statements.path(PATH).expect("still stated");
+        assert_eq!(held.members().collect::<Vec<_>>(), [DIAL, OTHER]);
+        assert_eq!(held.settings(), lease_of(700));
+        assert_eq!(held.tasks(), PathTasks::default());
+        assert_eq!(statements.paths().next().map(LinkPath::name), Some(PATH));
+    }
+
+    /// A path runs a task apart when it states any. Turned red by a task the check forgets.
+    #[test]
+    fn a_path_runs_tasks_only_where_it_states_one() {
+        assert!(!PathTasks::default().any());
+        for tasks in [
+            PathTasks {
+                receive: true,
+                ..PathTasks::default()
+            },
+            PathTasks {
+                lease_apart: true,
+                ..PathTasks::default()
+            },
+            PathTasks {
+                dispatch_bytes: NonZeroUsize::new(4096),
+                ..PathTasks::default()
+            },
+        ] {
+            assert!(tasks.any(), "{tasks:?}");
+        }
+    }
+
+    /// A node's width and batch, judged against the session's alone, are read no wider than the
+    /// endpoint's a link to it is dialled to, while its other members win as an inner layer's do;
+    /// the answers a taken link holds read each node's statement by its zid. Turned red by a node's
+    /// batch read past its endpoint's, or a narrower node's read as the endpoint's.
+    #[test]
+    fn a_nodes_width_and_batch_are_no_wider_than_its_endpoints() {
+        let node = LinkSettings {
+            batch_size: Some(1024),
+            lease_ms: Some(700),
+            ..width_of(SnResolution::Bits32)
+        };
+        let narrow = LinkSettings {
+            batch_size: Some(512),
+            lease_ms: Some(5_000),
+            ..width_of(SnResolution::Bits16)
+        };
+        assert_eq!(
+            node.narrowed_within(narrow),
+            LinkSettings {
+                batch_size: Some(512),
+                lease_ms: Some(700),
+                ..width_of(SnResolution::Bits16)
+            }
+        );
+        let wide = LinkSettings {
+            batch_size: Some(2048),
+            ..width_of(SnResolution::Bits64)
+        };
+        assert_eq!(node.narrowed_within(wide), node, "the narrower node's");
+        assert_eq!(
+            node.narrowed_within(LinkSettings::default()),
+            node,
+            "an endpoint that states neither"
+        );
+        let mut statements = LinkStatements::new();
+        let paced = LinkSettings {
+            batch_size: Some(1024),
+            ..lease_of(700)
+        };
+        assert_eq!(statements.state_node(&NODE, paced), Ok(()));
+        assert_eq!(
+            statements.state(
+                DIAL,
+                LinkSettings {
+                    batch_size: Some(256),
+                    ..LinkSettings::default()
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            statements.of_node(Some(DIAL), &NODE),
+            Some(LinkSettings {
+                batch_size: Some(256),
+                ..lease_of(700)
+            })
+        );
+        let answers = statements.node_answers().expect("the heap has room");
+        assert!(!answers.is_empty());
+        assert_eq!(
+            answers.of(&NODE_PADDED),
+            Some(paced),
+            "one node, two spellings"
+        );
+        assert_eq!(answers.of(&[0xa2]), None);
+        assert!(LinkStatements::new()
+            .node_answers()
+            .expect("nothing to copy")
+            .is_empty());
+    }
+
+    /// The zid of the node the tests state for, and the same node spelt to sixteen bytes.
+    const NODE: [u8; 2] = [0xa1, 0x07];
+    const NODE_PADDED: [u8; 16] = [0xa1, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// A node's statement is a link's with no carrier, named by a zid however it is spelt, and read
+    /// inside the endpoint's; a zid that names no node is refused. Turned red by a carrier or a
+    /// group's member admitted for a node, by a lookup that compares the bytes as spelt, or by a
+    /// node's statement read outside its endpoint's.
+    #[test]
+    fn a_nodes_statement_is_a_links_read_inside_its_endpoints() {
+        let mut statements = LinkStatements::new();
+        assert!(!statements.states_nodes());
+        for (settings, member) in [
+            (
+                LinkSettings {
+                    carrier: LinkCarrier::System,
+                    ..LinkSettings::default()
+                },
+                LinkMember::Carrier,
+            ),
+            (
+                LinkSettings {
+                    join_interval_ms: Some(500),
+                    ..LinkSettings::default()
+                },
+                LinkMember::JoinInterval,
+            ),
+            (
+                LinkSettings {
+                    max_members: Some(3),
+                    ..LinkSettings::default()
+                },
+                LinkMember::Members,
+            ),
+        ] {
+            assert_eq!(
+                statements.state_node(&NODE, settings),
+                Err(LinkSettingsRefused::NotOfItsKind(member))
+            );
+        }
+        for zid in [&[][..], &[0, 0][..], &[1; 17][..]] {
+            assert_eq!(
+                statements.state_node(zid, LinkSettings::default()),
+                Err(LinkSettingsRefused::NoNode),
+                "{zid:?}"
+            );
+        }
+        assert!(statements.is_empty(), "every refusal left nothing");
+        let node = LinkSettings {
+            keep_alive: Some(2),
+            ..lease_of(1_200)
+        };
+        assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        assert!(statements.states_nodes());
+        assert_eq!(
+            statements.node(&NODE_PADDED),
+            Some(node),
+            "one node, two spellings"
+        );
+        assert_eq!(statements.node(&[0xa2]), None);
+        assert_eq!(statements.state(DIAL, lease_of(5_000)), Ok(()));
+        assert_eq!(
+            statements.state(
+                DIAL,
+                LinkSettings {
+                    handshake_ms: Some(700),
+                    ..lease_of(5_000)
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            statements.of_node(Some(DIAL), &NODE),
+            Some(LinkSettings {
+                handshake_ms: Some(700),
+                ..node
+            })
+        );
+        assert_eq!(statements.of_node(Some(LISTEN), &NODE), Some(node));
+        assert_eq!(
+            statements.of_node(Some(DIAL), &[0xa2]),
+            statements.of(Some(DIAL))
+        );
+        assert_eq!(statements.of_node(None, &[0xa2]), None);
+        // Stated again, the node's statement is replaced whole.
+        assert_eq!(statements.state_node(&NODE_PADDED, lease_of(900)), Ok(()));
+        assert_eq!(statements.node(&NODE), Some(lease_of(900)));
+        assert_eq!(statements.try_clone(), Ok(statements.clone()));
+    }
+
+    /// A node's statement is judged against the session's links' layer at the open, the refusal
+    /// naming the node. Turned red by nodes left unjudged.
+    #[test]
+    fn the_open_judges_a_nodes_statement_against_the_sessions_links() {
+        let mut statements = LinkStatements::new();
+        let wide = LinkSettings {
+            batch_size: Some(BATCH + 1),
+            ..LinkSettings::default()
+        };
+        assert_eq!(statements.state_node(&NODE, wide), Ok(()));
+        assert_eq!(
+            statements.admit_under(|_| link_under(SnResolution::Bits32)),
+            Err((
+                StatedFor::Node(NODE_PADDED),
+                LinkSettingsRefused::PastOuter {
+                    member: LinkMember::Batch,
+                    stated: u64::from(BATCH + 1),
+                    outer: u64::from(BATCH),
+                }
             ))
         );
     }

@@ -135,12 +135,37 @@ fn kept_text<'a>(
 ) -> Result<&'a str, crate::result::ZResult> {
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
-    // (`crate::tls_config`), so the engine is handed the locator alone.
+    // (`crate::tls_config`), so the engine is handed the locator alone, and with
+    // `link-settings` the two buffers of its socket the material's reading passed over.
     #[cfg(feature = "link-tls")]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
             return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        }
+        #[cfg(feature = "link-settings")]
+        if read.buffers.iter().any(Option::is_some) {
+            use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
+            let text = EndpointText {
+                scheme: "",
+                address: AddressText::Text(read.locator),
+                metadata: "",
+                config: ConfigText::Pairs {
+                    separator: "#",
+                    keys: &STREAM_BUFFER_KEYS,
+                    values: &read.buffers,
+                },
+            };
+            let mut sink = PieceSink::Kept {
+                kept: &mut *kept,
+                fits: true,
+            };
+            text.write(&mut sink);
+            return if matches!(sink, PieceSink::Kept { fits: true, .. }) {
+                Ok(kept.as_str())
+            } else {
+                Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+            };
         }
         return if read.locator.len() <= kept.capacity() {
             Ok(read.locator)
@@ -148,7 +173,7 @@ fn kept_text<'a>(
             Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         };
     }
-    let Some(keys) = view.scheme.pico_config_keys() else {
+    let Some(keys) = link_keys(view.scheme) else {
         return Ok(endpoint);
     };
     let read = view.link_config(keys);
@@ -175,6 +200,36 @@ fn kept_text<'a>(
         Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
 }
+
+/// The config keys this ABI's link for `scheme` reads: pico's link's
+/// ([`Scheme::pico_config_keys`]), and with `link-settings` a `tcp/` link's two socket buffers
+/// after its timeout, the keys zenoh's tcp link sizes its socket by
+/// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
+/// which the engine reads as zenoh's link does. `None` for a scheme whose config this ABI does
+/// not read.
+pub(crate) fn link_keys(scheme: Scheme) -> Option<&'static [&'static str]> {
+    #[cfg(feature = "link-settings")]
+    if scheme == Scheme::Tcp {
+        return Some(&TCP_KEYS);
+    }
+    scheme.pico_config_keys()
+}
+
+/// The two buffers of a stream socket an endpoint states (`so_sndbuf`, `so_rcvbuf`), which a
+/// `tls/` endpoint keeps for the engine with `link-settings`, read apart from its TLS material.
+#[cfg(all(feature = "link-settings", feature = "link-tls"))]
+pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
+    wz_session_core::locator_grammar::SO_SNDBUF_KEY,
+    wz_session_core::locator_grammar::SO_RCVBUF_KEY,
+];
+
+/// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers.
+#[cfg(feature = "link-settings")]
+const TCP_KEYS: [&str; 3] = [
+    "tout",
+    wz_session_core::locator_grammar::SO_SNDBUF_KEY,
+    wz_session_core::locator_grammar::SO_RCVBUF_KEY,
+];
 
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
 /// for it. Out of line: the text is written a piece at a time, and each piece of each pair would
@@ -211,7 +266,7 @@ mod tests {
     fn kept_len(written: &str) -> usize {
         let view = read_endpoint(written);
         let mut sink = PieceSink::Counted(0);
-        view.link_config(view.scheme.pico_config_keys().unwrap())
+        view.link_config(link_keys(view.scheme).unwrap())
             .text("#")
             .write(&mut sink);
         match sink {
@@ -328,6 +383,66 @@ mod tests {
             dialled("tls/127.0.0.1:9000#enable_mtls=1;garbage"),
             Err(Z_ERR_CONFIG_INVALID_VALUE)
         );
+    }
+
+    /// With `link-settings` a `tcp/` endpoint keeps the two buffers of its socket after its
+    /// timeout, in that order, for the engine to size the socket by, a key past them still ending
+    /// the reading; without it they end the reading as any key pico's TCP link does not know.
+    /// Turned red by the buffers left out of the `tcp/` keys (`TCP_KEYS`), or kept in a build
+    /// that states no link.
+    #[test]
+    fn a_tcp_endpoint_keeps_its_socket_buffers_where_links_are_stated() {
+        let cases: [(&str, &str, &str); 3] = [
+            (
+                "tcp/127.0.0.1:9000#so_rcvbuf=65536",
+                "tcp/127.0.0.1:9000#so_rcvbuf=65536",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "tcp/127.0.0.1:9000#so_rcvbuf=65536;tout=5;so_sndbuf=8192",
+                "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192;so_rcvbuf=65536",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192;iface=lo;so_rcvbuf=1",
+                "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192",
+                "tcp/127.0.0.1:9000#tout=5",
+            ),
+        ];
+        for (written, stated, unstated) in cases {
+            let expected = if cfg!(feature = "link-settings") {
+                stated
+            } else {
+                unstated
+            };
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(kept_len(written), expected.len(), "{written}");
+        }
+    }
+
+    /// With `link-settings` a `tls/` endpoint is handed over as its locator and the buffers of
+    /// its socket, its TLS material left out, and as its locator alone when it states none.
+    /// Turned red by the buffers left out of the text the engine is handed, or by material kept
+    /// in it.
+    #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+    #[test]
+    fn a_tls_endpoint_keeps_its_socket_buffers_where_links_are_stated() {
+        for (written, expected) in [
+            (
+                "tls/127.0.0.1:9000#so_rcvbuf=65536",
+                "tls/127.0.0.1:9000#so_rcvbuf=65536",
+            ),
+            (
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;so_rcvbuf=1;so_sndbuf=2;enable_mtls=1",
+                "tls/127.0.0.1:9000#so_sndbuf=2;so_rcvbuf=1",
+            ),
+            (
+                "tls/127.0.0.1:9000#enable_mtls=1",
+                "tls/127.0.0.1:9000",
+            ),
+        ] {
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+        }
     }
 
     /// The kept text is made at its own length; the engine's endpoint is held to the build's

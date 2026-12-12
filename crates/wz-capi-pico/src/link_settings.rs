@@ -20,19 +20,20 @@ use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
 use wz_session_core::link_settings::{
-    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements,
+    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
-use wz_session_core::policy::SnResolution;
+use wz_session_core::policy::{CrossingLinks, SnResolution};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
-#[cfg(not(feature = "app-transport"))]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
+// Refused for what a build leaves out: the program's transport, a dispatch task, or the tasks.
+#[cfg(any(not(feature = "app-transport"), not(feature = "link-dispatch")))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -56,6 +57,16 @@ pub const ZEXT_LINK_CARRIER_CONFIG: zext_link_carrier_t = 0;
 pub const ZEXT_LINK_CARRIER_SYSTEM: zext_link_carrier_t = 1;
 /// The program's transport (`zext_config_set_transport`).
 pub const ZEXT_LINK_CARRIER_PROGRAM: zext_link_carrier_t = 2;
+
+/// How a second link to a link's node, gone the other way, is judged against it
+/// (`ZEXT_LINK_CROSSING_*`).
+pub type zext_link_crossing_t = u8;
+/// The session's: its `crossing-links` policy.
+pub const ZEXT_LINK_CROSSING_SESSION: zext_link_crossing_t = 0;
+/// The link the lower zid dialled is kept, as zenoh's transport keeps one link to a node.
+pub const ZEXT_LINK_CROSSING_TIE_BY_ZID: zext_link_crossing_t = 1;
+/// Each link is a face of its own, as each link zenoh-pico's peer is dialled over is a peer.
+pub const ZEXT_LINK_CROSSING_KEEP_EACH: zext_link_crossing_t = 2;
 
 /// What one link is opened with apart from the session's, sized by the program
 /// (`crate::sized_in`). Zero is every member's default: the session's width, the config's
@@ -94,6 +105,14 @@ pub struct zext_link_settings_t {
     pub max_members: u32,
     /// Zero.
     pub reserved_group: u32,
+    /// The bound of the link's dial and handshake, or of the handshake of a link taken on the
+    /// endpoint, in milliseconds; 0 for the session's. A link's alone.
+    pub handshake_ms: u64,
+    /// How a second link to the link's node, gone the other way, is judged against it
+    /// (`ZEXT_LINK_CROSSING_*`). A link's alone.
+    pub crossing: zext_link_crossing_t,
+    /// Zero.
+    pub reserved_link: [u8; 7],
 }
 
 // The tests' statements start from it; the door writes its defaults row by row.
@@ -115,6 +134,9 @@ impl zext_link_settings_t {
         join_interval_ms: 0,
         max_members: 0,
         reserved_group: 0,
+        handshake_ms: 0,
+        crossing: ZEXT_LINK_CROSSING_SESSION,
+        reserved_link: [0; 7],
     };
 }
 
@@ -132,7 +154,10 @@ const _: () = {
     assert!(core::mem::offset_of!(zext_link_settings_t, join_interval_ms) == 40);
     assert!(core::mem::offset_of!(zext_link_settings_t, max_members) == 48);
     assert!(core::mem::offset_of!(zext_link_settings_t, reserved_group) == 52);
-    assert!(size_of::<zext_link_settings_t>() == 56);
+    assert!(core::mem::offset_of!(zext_link_settings_t, handshake_ms) == 56);
+    assert!(core::mem::offset_of!(zext_link_settings_t, crossing) == 64);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved_link) == 65);
+    assert!(size_of::<zext_link_settings_t>() == 72);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
@@ -167,6 +192,16 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
     }
 }
 
+/// The crossing a code names: `None` for the session's, an `Err` for a code no constant names.
+fn crossing_of(code: zext_link_crossing_t) -> Result<Option<CrossingLinks>, ZResult> {
+    match code {
+        ZEXT_LINK_CROSSING_SESSION => Ok(None),
+        ZEXT_LINK_CROSSING_TIE_BY_ZID => Ok(Some(CrossingLinks::TieByZid)),
+        ZEXT_LINK_CROSSING_KEEP_EACH => Ok(Some(CrossingLinks::KeepEach)),
+        _ => Err(Z_EINVAL),
+    }
+}
+
 /// The statement the program's struct makes, every member checked: the codes the constants name,
 /// a stated flag of 0 or 1, the reserved bytes zero, a count or a span of 0 the session's. What
 /// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
@@ -177,6 +212,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         || raw.reserved_size.iter().any(|byte| *byte != 0)
         || raw.reserved_pace != [0; 2]
         || raw.reserved_group != 0
+        || raw.reserved_link != [0; 7]
     {
         return Err(Z_EINVAL);
     }
@@ -199,18 +235,22 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         keep_alive: (raw.keep_alive != 0).then_some(raw.keep_alive),
         join_interval_ms: (raw.join_interval_ms != 0).then_some(raw.join_interval_ms),
         max_members,
+        handshake_ms: (raw.handshake_ms != 0).then_some(raw.handshake_ms),
+        crossing: crossing_of(raw.crossing)?,
     })
 }
 
 /// The code the door answers a refusal of the session core's with.
 fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
     match refused {
-        LinkSettingsRefused::WidthOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
+        LinkSettingsRefused::WidthOutsideDomain { .. }
+        | LinkSettingsRefused::CrossingOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
         LinkSettingsRefused::OriginPastRing { .. } => Z_EINVAL,
         LinkSettingsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         LinkSettingsRefused::Zero(_)
         | LinkSettingsRefused::NotOfItsKind(_)
-        | LinkSettingsRefused::PastOuter { .. } => Z_EINVAL,
+        | LinkSettingsRefused::PastOuter { .. }
+        | LinkSettingsRefused::NoNode => Z_EINVAL,
     }
 }
 
@@ -242,11 +282,12 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
 /// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
 /// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
-/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no constant
-/// names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin past the
-/// ring of the width the same statement states; a batch, lease, keep-alive, beacon interval or
-/// member cap of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a width the build's
-/// `sn-resolution` domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier or crossing code no
+/// constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
+/// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
+/// interval, member cap or handshake bound of 0 is the session's; `ZEXT_ERR_POLICY_OFF` for a
+/// width the build's `sn-resolution` domain leaves out, and a crossing its `crossing-links`
+/// domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
 /// for a new endpoint. A refused call leaves the config as it was, the earlier statement included.
 ///
 /// # Safety
@@ -280,6 +321,213 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
         match state.link_settings.state(locator, settings) {
             Ok(()) => Z_OK,
             Err(refused) => refusal_code(refused),
+        }
+    })
+}
+
+/// State what every link to the node `zid` reads once it names that node, in place of whatever was
+/// stated for the node before, whole: a link dialled for the node reads it before its handshake,
+/// inside its endpoint's statement, and a link taken on a listener answers the node its InitSyn
+/// names by it, over its listener's (`docs/design/link-paths.md`, section 2). A node's statement
+/// is a link's and names no carrier, no beacon interval and no member cap.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config, zid or settings; `Z_EINVAL` for a zid of zeros, a
+/// carrier, beacon interval or member cap stated, and every refusal
+/// [`zext_config_set_link_settings`] answers for the statement itself; `ZEXT_ERR_POLICY_OFF` as
+/// it answers; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new node. A refused
+/// call leaves the config as it was, the earlier statement of the node included.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `zid` is null or points to a `z_id_t`; `settings`
+/// is null or holds `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_set_node_settings(
+    config: *mut z_loaned_config_t,
+    zid: *const crate::zid::z_id_t,
+    settings: *const zext_link_settings_t,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null() || (*config).handle.is_null() || zid.is_null() {
+            return Z_ERR_NULL;
+        }
+        let raw = match crate::sized_in::read_in(settings) {
+            Ok(raw) => raw,
+            Err(code) => return code,
+        };
+        let settings = match settings_of(&raw) {
+            Ok(settings) => settings,
+            Err(code) => return code,
+        };
+        let state = &mut *((*config).handle as *mut ConfigState);
+        match state.link_settings.state_node(&(*zid).id, settings) {
+            Ok(()) => Z_OK,
+            Err(refused) => refusal_code(refused),
+        }
+    })
+}
+
+/// The tasks a path asks to run apart from the session's read, sized by the program
+/// (`crate::sized_in`). Zero is every member's default: no task of the path's own, its links read
+/// by the session's read as every other link is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_path_tasks_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// 1: the path's links are read by a task of the path's own, named as the path is.
+    pub receive: u8,
+    /// 1: the keep-alives of the path's links are sent, and their peers' leases judged, by a task
+    /// `<path>/lease` apart from the reads.
+    pub lease_apart: u8,
+    /// Zero.
+    pub reserved: [u8; 6],
+    /// What the path's links deliver may wait this many bytes for a task `<path>/dispatch` that
+    /// runs the callbacks; 0 runs them where the links are read.
+    pub dispatch_bytes: u64,
+}
+
+// The layout `zext.h` declares, the same on every target.
+const _: () = {
+    assert!(core::mem::offset_of!(zext_path_tasks_t, receive) == 8);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, lease_apart) == 9);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, reserved) == 10);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_bytes) == 16);
+    assert!(size_of::<zext_path_tasks_t>() == 24);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
+unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
+    const BASE: usize = size_of::<zext_path_tasks_t>();
+}
+
+/// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
+/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
+/// dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
+/// without `link-tasks`. A path that asks one is refused rather than read by the session's read
+/// as though it had asked none.
+fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
+    let flag = |byte: u8| match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Z_EINVAL),
+    };
+    if raw.reserved != [0; 6] || raw.reserved_size.iter().any(|byte| *byte != 0) {
+        return Err(Z_EINVAL);
+    }
+    let tasks = PathTasks {
+        receive: flag(raw.receive)?,
+        lease_apart: flag(raw.lease_apart)?,
+        dispatch_bytes: usize::try_from(raw.dispatch_bytes)
+            .map_err(|_| Z_EINVAL)?
+            .try_into()
+            .ok(),
+    };
+    #[cfg(not(feature = "link-dispatch"))]
+    if tasks.dispatch_bytes.is_some() {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    #[cfg(not(feature = "link-tasks"))]
+    if tasks.receive || tasks.lease_apart {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(tasks)
+}
+
+/// The code the path door answers a refusal of the session core's with.
+fn path_refusal_code(refused: PathRefused) -> ZResult {
+    match refused {
+        PathRefused::Name
+        | PathRefused::NoMembers
+        | PathRefused::Member
+        | PathRefused::MemberOfAnother
+        | PathRefused::UnreadDispatch => Z_EINVAL,
+        PathRefused::Settings(refused) => refusal_code(refused),
+        PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
+}
+
+/// Bundle the `count` endpoints `endpoints` names under the path `name`, in place of the path
+/// stated under `name` before, whole: the path's links read `settings` as the layer between the
+/// session's statement and their endpoint's, and `tasks` names the tasks the path runs apart
+/// from the session's read (`docs/design/link-paths.md`, section 4). A NULL `settings` states
+/// nothing of the path's own, a NULL `tasks` asks none.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config or name, a NULL `endpoints` with a count, or a NULL
+/// endpoint among them; `Z_EINVAL` for a name that is empty, longer than 32 bytes, not UTF-8,
+/// holds a `/` or is `read`, a count of 0, an endpoint that is empty, not UTF-8, named twice or
+/// bundled by another path, a `struct_size` under either struct, a flag of `tasks` other than 0
+/// or 1, a reserved byte set, and every refusal [`zext_config_set_link_settings`] answers for
+/// `settings`; `ZEXT_ERR_POLICY_OFF` as it answers; `ZEXT_ERR_UNSUPPORTED` for a task asked;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the path. A refused call leaves
+/// the config as it was, the earlier path of the name included.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `name` is null or a NUL-terminated string;
+/// `endpoints` is null or holds `count` pointers, each null or a NUL-terminated string;
+/// `settings` and `tasks` are each null or hold their `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_set_path(
+    config: *mut z_loaned_config_t,
+    name: *const c_char,
+    endpoints: *const *const c_char,
+    count: usize,
+    settings: *const zext_link_settings_t,
+    tasks: *const zext_path_tasks_t,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null()
+            || (*config).handle.is_null()
+            || name.is_null()
+            || (endpoints.is_null() && count != 0)
+        {
+            return Z_ERR_NULL;
+        }
+        let settings = if settings.is_null() {
+            LinkSettings::default()
+        } else {
+            match crate::sized_in::read_in(settings).and_then(|raw| settings_of(&raw)) {
+                Ok(settings) => settings,
+                Err(code) => return code,
+            }
+        };
+        let tasks = if tasks.is_null() {
+            PathTasks::default()
+        } else {
+            match crate::sized_in::read_in(tasks).and_then(|raw| tasks_of(&raw)) {
+                Ok(tasks) => tasks,
+                Err(code) => return code,
+            }
+        };
+        let Ok(name) = CStr::from_ptr(name).to_str() else {
+            return Z_EINVAL;
+        };
+        let named: &[*const c_char] = if count == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(endpoints, count)
+        };
+        let mut members = alloc::vec::Vec::new();
+        if members.try_reserve_exact(named.len()).is_err() {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
+        for endpoint in named {
+            if endpoint.is_null() {
+                return Z_ERR_NULL;
+            }
+            let Ok(member) = CStr::from_ptr(*endpoint).to_str() else {
+                return Z_EINVAL;
+            };
+            members.push(member);
+        }
+        let state = &mut *((*config).handle as *mut ConfigState);
+        match state
+            .link_settings
+            .state_path(name, &members, settings, tasks)
+        {
+            Ok(()) => Z_OK,
+            Err(refused) => path_refusal_code(refused),
         }
     })
 }
@@ -371,11 +619,15 @@ pub(crate) fn admit_at_open(
     if statements.first_unnamed(named).is_some() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
+    // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_none()
         && statements
             .iter()
-            .any(|(_, settings)| settings.carrier == LinkCarrier::Program)
+            .map(|(_, settings)| settings)
+            .copied()
+            .chain(statements.paths().map(|path| path.settings()))
+            .any(|settings| settings.carrier == LinkCarrier::Program)
     {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -812,6 +1064,436 @@ mod tests {
                 wz_session_core::link_settings::LinkMember::Lease
             )),
             Z_EINVAL
+        );
+    }
+
+    /// A path bundles endpoints under a name: its statement is the layer its endpoints read
+    /// between the session's and their own, a path stated again under its name is replaced whole,
+    /// and the open refuses a path that bundles an endpoint the config neither dials nor listens
+    /// on. A name the tasks could not be named by, no endpoint, an endpoint twice or another
+    /// path's, a task the build does not run and a missing argument are refused and leave the
+    /// config as it was; a receive or a lease task is held where the build runs it (`link-tasks`).
+    /// Turned red by a door that keeps the path's statement as an endpoint's, a path that asks a
+    /// task the build does not run and is read as one that asks none, or a receive or a lease task
+    /// the build runs and the door drops.
+    #[test]
+    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_the_tasks_built() {
+        let stated = |cfg: &mut ConfigState,
+                      name: &CStr,
+                      endpoints: &[&CStr],
+                      settings: *const zext_link_settings_t,
+                      tasks: *const zext_path_tasks_t| {
+            let pointers: Vec<*const c_char> =
+                endpoints.iter().map(|endpoint| endpoint.as_ptr()).collect();
+            let mut config = loaned(cfg);
+            // SAFETY: a live config, NUL-terminated strings, and statements null or whole.
+            unsafe {
+                zext_config_set_path(
+                    &mut config,
+                    name.as_ptr(),
+                    pointers.as_ptr(),
+                    pointers.len(),
+                    settings,
+                    tasks,
+                )
+            }
+        };
+        let lease = zext_link_settings_t {
+            lease_ms: 2_000,
+            batch_size: 1024,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let mut cfg = config(true);
+        assert_eq!(
+            stated(
+                &mut cfg,
+                c"pair",
+                &[DIAL, LISTEN],
+                &lease,
+                core::ptr::null()
+            ),
+            Z_OK
+        );
+        let read = LinkSettings {
+            lease_ms: Some(2_000),
+            batch_size: Some(1024),
+            ..LinkSettings::default()
+        };
+        assert_eq!(held(&cfg, DIAL), Some(read), "the path's layer");
+        assert_eq!(held(&cfg, LISTEN), Some(read));
+        assert_eq!(
+            cfg.link_settings.iter().count(),
+            0,
+            "no endpoint's statement"
+        );
+        let own = zext_link_settings_t {
+            batch_size: 512,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &own), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                batch_size: Some(512),
+                ..read
+            }),
+            "the endpoint's inside the path's"
+        );
+        assert!(admitted(&cfg).is_ok());
+        // Stated again with no statement, the path is a name alone.
+        assert_eq!(
+            stated(
+                &mut cfg,
+                c"pair",
+                &[LISTEN],
+                core::ptr::null(),
+                core::ptr::null()
+            ),
+            Z_OK
+        );
+        assert_eq!(held(&cfg, LISTEN), Some(LinkSettings::default()));
+        let path = cfg.link_settings.path("pair").expect("the path");
+        assert_eq!(
+            path.members().collect::<Vec<_>>(),
+            [LISTEN.to_str().unwrap()]
+        );
+        assert_eq!(path.tasks(), PathTasks::default());
+
+        let before = cfg.link_settings.clone();
+        // A dispatch task holds back its path's own read: alone it asks a read the path does not.
+        #[cfg(feature = "link-dispatch")]
+        const DISPATCH_ALONE: ZResult = Z_EINVAL;
+        #[cfg(not(feature = "link-dispatch"))]
+        const DISPATCH_ALONE: ZResult = ZEXT_ERR_UNSUPPORTED;
+        let tasks = |receive, lease_apart, dispatch_bytes| zext_path_tasks_t {
+            struct_size: size_of::<zext_path_tasks_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            receive,
+            lease_apart,
+            reserved: [0; 6],
+            dispatch_bytes,
+        };
+        let none = tasks(0, 0, 0);
+        let mut reserved = none;
+        reserved.reserved[0] = 1;
+        let null = core::ptr::null::<zext_link_settings_t>();
+        let no_width = zext_link_settings_t {
+            sn_resolution: 9,
+            ..zext_link_settings_t::DEFAULT
+        };
+        for (name, endpoints, settings, asked, refused) in [
+            (c"", &[DIAL][..], null, &none, Z_EINVAL),
+            (c"read", &[DIAL][..], null, &none, Z_EINVAL),
+            (c"a/b", &[DIAL][..], null, &none, Z_EINVAL),
+            (
+                c"a-name-of-thirty-three-bytes-long",
+                &[DIAL][..],
+                null,
+                &none,
+                Z_EINVAL,
+            ),
+            (c"other", &[][..], null, &none, Z_EINVAL),
+            (c"other", &[DIAL, DIAL][..], null, &none, Z_EINVAL),
+            (c"other", &[c""][..], null, &none, Z_EINVAL),
+            (c"other", &[LISTEN][..], null, &none, Z_EINVAL),
+            (c"other", &[DIAL][..], null, &reserved, Z_EINVAL),
+            (c"other", &[DIAL][..], null, &tasks(2, 0, 0), Z_EINVAL),
+            (
+                c"other",
+                &[DIAL][..],
+                null,
+                &tasks(0, 0, 4096),
+                DISPATCH_ALONE,
+            ),
+            (
+                c"other",
+                &[DIAL][..],
+                core::ptr::from_ref(&no_width),
+                &none,
+                Z_EINVAL,
+            ),
+        ] {
+            assert_eq!(
+                stated(&mut cfg, name, endpoints, settings, asked),
+                refused,
+                "{name:?} {endpoints:?}"
+            );
+            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+        }
+        {
+            let mut config = loaned(&mut cfg);
+            // SAFETY: a live config; the NULL arguments are the ones refused.
+            unsafe {
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        core::ptr::null(),
+                        [DIAL.as_ptr()].as_ptr(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        c"other".as_ptr(),
+                        core::ptr::null(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        c"other".as_ptr(),
+                        [core::ptr::null()].as_ptr(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+            }
+        }
+        assert_eq!(cfg.link_settings, before);
+
+        // A receive or a lease task is a task the build runs or one it refuses whole.
+        for (receive, lease_apart) in [(1, 0), (0, 1), (1, 1)] {
+            let asked = stated(
+                &mut cfg,
+                c"other",
+                &[DIAL],
+                null,
+                &tasks(receive, lease_apart, 0),
+            );
+            #[cfg(not(feature = "link-tasks"))]
+            {
+                assert_eq!(asked, ZEXT_ERR_UNSUPPORTED, "{receive} {lease_apart}");
+                assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+            }
+            #[cfg(feature = "link-tasks")]
+            {
+                assert_eq!(asked, Z_OK, "{receive} {lease_apart}");
+                let path = cfg.link_settings.path("other").expect("the path");
+                assert_eq!(
+                    path.tasks(),
+                    PathTasks {
+                        receive: receive == 1,
+                        lease_apart: lease_apart == 1,
+                        ..PathTasks::default()
+                    }
+                );
+            }
+        }
+
+        // A dispatch task beside the path's receive task is a task the build runs or refuses whole.
+        let asked = stated(&mut cfg, c"other", &[DIAL], null, &tasks(1, 0, 4096));
+        #[cfg(not(feature = "link-dispatch"))]
+        assert_eq!(asked, ZEXT_ERR_UNSUPPORTED);
+        #[cfg(feature = "link-dispatch")]
+        {
+            assert_eq!(asked, Z_OK);
+            let path = cfg.link_settings.path("other").expect("the path");
+            assert_eq!(
+                path.tasks(),
+                PathTasks {
+                    receive: true,
+                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
+                    ..PathTasks::default()
+                }
+            );
+        }
+
+        // A path that bundles an endpoint the config names nowhere is a statement no link reads.
+        let mut unnamed = config(false);
+        assert_eq!(
+            stated(&mut unnamed, c"pair", &[DIAL, LISTEN], null, &none),
+            Z_OK
+        );
+        assert_eq!(admitted(&unnamed).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
+    }
+
+    /// A node's statement is held by its zid, as zenoh writes a zid with its trailing zeros
+    /// dropped, and replaced whole when stated again; a zid of zeros, a missing argument and a
+    /// carrier, beacon interval or member cap, members no node's statement has, are refused and
+    /// leave the config as it was. Turned red by a door that stores the statement under the
+    /// endpoints, or one that takes a carrier for a node.
+    #[test]
+    fn a_nodes_statement_is_held_by_its_zid_and_refused_with_a_member_of_another_kind() {
+        let node = crate::zid::z_id_t {
+            id: [0xa1, 0xa2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let paced = zext_link_settings_t {
+            lease_ms: 1_500,
+            keep_alive: 3,
+            batch_size: 512,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let stated = |cfg: &mut ConfigState,
+                      zid: *const crate::zid::z_id_t,
+                      raw: *const zext_link_settings_t| {
+            let mut config = loaned(cfg);
+            // SAFETY: a live config, a zid that is null or a whole one, and a whole statement.
+            unsafe { zext_config_set_node_settings(&mut config, zid, raw) }
+        };
+        let mut cfg = config(false);
+        assert_eq!(stated(&mut cfg, &node, &paced), Z_OK);
+        let read = LinkSettings {
+            lease_ms: Some(1_500),
+            keep_alive: Some(3),
+            batch_size: Some(512),
+            ..LinkSettings::default()
+        };
+        assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(read));
+        assert_eq!(cfg.link_settings.node(&[0xa1]), None, "another node");
+        assert_eq!(held(&cfg, DIAL), None, "no endpoint's statement");
+        // Stated again, the node's statement is replaced whole.
+        let lease = zext_link_settings_t {
+            lease_ms: 900,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(stated(&mut cfg, &node, &lease), Z_OK);
+        assert_eq!(
+            cfg.link_settings.node(&node.id),
+            Some(LinkSettings {
+                lease_ms: Some(900),
+                ..LinkSettings::default()
+            })
+        );
+        let before = cfg.link_settings.clone();
+        let zero = crate::zid::z_id_t { id: [0; 16] };
+        for (zid, raw, refused) in [
+            (&zero as *const _, &paced, Z_EINVAL),
+            (core::ptr::null(), &paced, Z_ERR_NULL),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    carrier: ZEXT_LINK_CARRIER_SYSTEM,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    join_interval_ms: 100,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    max_members: 2,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+        ] {
+            assert_eq!(stated(&mut cfg, zid, raw), refused);
+            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+        }
+        assert_eq!(stated(&mut cfg, &node, core::ptr::null()), Z_ERR_NULL);
+    }
+
+    /// The handshake bound and the crossing are read as stated, 0 and `ZEXT_LINK_CROSSING_SESSION`
+    /// as the session's; a crossing code no constant names and a reserved byte set are refused, a
+    /// crossing the build's `crossing-links` domain leaves out is refused as a width outside the
+    /// domain is, and a program built before them hands a struct that ends at the group's members,
+    /// which states neither. Turned red by a member read off another's bytes, a 0 read as a bound,
+    /// a code read as another, or a base past the group's members.
+    #[test]
+    fn the_handshake_bound_and_the_crossing_are_read_and_zero_is_the_sessions() {
+        use wz_session_core::policy_binding::PolicyValue;
+        let mut cfg = config(false);
+        let raw = zext_link_settings_t {
+            handshake_ms: 250,
+            crossing: ZEXT_LINK_CROSSING_TIE_BY_ZID,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let tie_allowed = <CrossingLinks as PolicyValue>::DOMAIN.contains(CrossingLinks::TieByZid);
+        assert_eq!(
+            state(&mut cfg, DIAL, &raw),
+            if tie_allowed {
+                Z_OK
+            } else {
+                ZEXT_ERR_POLICY_OFF
+            }
+        );
+        if tie_allowed {
+            assert_eq!(
+                held(&cfg, DIAL),
+                Some(LinkSettings {
+                    handshake_ms: Some(250),
+                    crossing: Some(CrossingLinks::TieByZid),
+                    ..LinkSettings::default()
+                })
+            );
+        }
+        let keep = zext_link_settings_t {
+            crossing: ZEXT_LINK_CROSSING_KEEP_EACH,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let keep_allowed = <CrossingLinks as PolicyValue>::DOMAIN.contains(CrossingLinks::KeepEach);
+        let mut cfg = config(false);
+        assert_eq!(
+            state(&mut cfg, DIAL, &keep),
+            if keep_allowed {
+                Z_OK
+            } else {
+                ZEXT_ERR_POLICY_OFF
+            }
+        );
+        assert_eq!(
+            held(&cfg, DIAL).map(|held| held.crossing),
+            keep_allowed.then_some(Some(CrossingLinks::KeepEach))
+        );
+        let mut cfg = config(false);
+        assert_eq!(state(&mut cfg, DIAL, &zext_link_settings_t::DEFAULT), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings::default()),
+            "0 is the session's"
+        );
+        for raw in [
+            zext_link_settings_t {
+                crossing: 3,
+                ..zext_link_settings_t::DEFAULT
+            },
+            zext_link_settings_t {
+                reserved_link: [0, 0, 0, 0, 0, 0, 1],
+                ..zext_link_settings_t::DEFAULT
+            },
+        ] {
+            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
+        }
+        assert_eq!(held(&cfg, DIAL), Some(LinkSettings::default()));
+        // The struct of a program built before them: it ends at the group's members.
+        let earlier = zext_link_settings_t {
+            struct_size: core::mem::offset_of!(zext_link_settings_t, handshake_ms),
+            handshake_ms: 9,
+            crossing: 7,
+            lease_ms: 1_500,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &earlier), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                lease_ms: Some(1_500),
+                ..LinkSettings::default()
+            }),
+            "no byte past its size is read"
+        );
+        assert_eq!(
+            refusal_code(LinkSettingsRefused::CrossingOutsideDomain {
+                crossing: CrossingLinks::KeepEach
+            }),
+            ZEXT_ERR_POLICY_OFF
         );
     }
 

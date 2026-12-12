@@ -140,6 +140,10 @@ capabilities! {
     135 "publisher-metadata"
     136 "publication-targets"
     137 "entropy-source"
+    138 "entity-settings"
+    139 "link-dispatch"
+    140 "link-tasks"
+    141 "static-key-ids"
 }
 
 retired_capabilities! {

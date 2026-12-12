@@ -1,0 +1,274 @@
+# The size steps that landed, each named by the Change-Id of the change that carries it: written
+# whole by `size_register_gate.py --file-landed` alone, the landing's derive `size-file` of
+# bx.toml, from the pending records an item commits under deploy/size-steps/pending/ (the gate's
+# module doc, "Landing"). Never edited by hand. A row that also names a commit was filed before the
+# derive, from the commit that landed it.
+
+[[landed]]
+step = "get-G1"
+change = "I4c4933cbc3bfdd711a199b8975939158f581ada3"
+commit = "f476c03ca1"
+
+[[landed]]
+step = "rem-P1"
+change = "I3e9d742e0828116385e9861211bcc7b0094e85be"
+commit = "1254e6cc66"
+
+[[landed]]
+step = "rem-P2"
+change = "I1f0cd45378268dcad470aef04eb7dc28423f8093"
+commit = "ca92585465"
+
+[[landed]]
+step = "D1.5c"
+change = "I92ed4e627e6f52775b46c629adb2bd37f7067e00"
+commit = "9758b5408a"
+
+[[landed]]
+step = "D7-G1a"
+change = "I15029066285c4a4b33474e7850655dbb4c74139c"
+commit = "42265c66dc"
+
+[[landed]]
+step = "D7-G1c"
+change = "Ifd53bcaeac40b133dbe9e9ebf374faeb11523820"
+commit = "37cdc37bfc"
+
+[[landed]]
+step = "D7-G1b"
+change = "I7168eb4f3392cb97ebabd475e91bec1a3363f174"
+commit = "c88bec1f0c"
+
+[[landed]]
+step = "D7-R1"
+change = "I6ca3cc05736748759a77d244b642f61c7dcfecb0"
+commit = "fa6074742a"
+
+[[landed]]
+step = "get-G2"
+change = "Iec27d233810c0ced3dcceb2e24c6864fb83aeb85"
+commit = "1851639c68"
+
+[[landed]]
+step = "get-G3"
+change = "If45459485b4f2ae8405a5ffcbedd384484ea6f97"
+commit = "9fec812107"
+
+[[landed]]
+step = "codec-C10"
+change = "Ia87fb8affa9cebb4b87ae863986a6681d67abd44"
+commit = "08a844299f"
+
+[[landed]]
+step = "codec-C11"
+change = "I79e0ef96b2f166a0fbd9f2363259ff26744ac78f"
+commit = "0ad8741b6b"
+
+[[landed]]
+step = "S3-1e"
+change = "If742cd1ea742c8e49b3b20d2c33c70af12135a7a"
+commit = "69c9991abb"
+
+[[landed]]
+step = "e2d-T2-3"
+change = "I9558d20e61a0a8fdeda81e124c2ea7fabbbca09b"
+commit = "07002efb90"
+
+[[landed]]
+step = "e2d-T2-5"
+change = "I88037eb09681c1e2b82dc9d1a3acc27cb13b50aa"
+commit = "6da36ff621"
+
+[[landed]]
+step = "pp-F2"
+change = "Ia72c79fe6ebd76f040e2b26a03bac91e4e681dae"
+commit = "0e7e3d1518"
+
+[[landed]]
+step = "GK4"
+change = "I65b905113f51e7c7fb09be73250e666491ddb96e"
+commit = "9a33d7965b"
+
+[[landed]]
+step = "GK2"
+change = "I97f668f24abb1792828c70022438266ddfa13ade"
+commit = "a1604596ef"
+
+[[landed]]
+step = "GK3"
+change = "I4e7ef20d67f839b07dc372442dce791e4d658b11"
+commit = "b4b90114be"
+
+[[landed]]
+step = "D7-G3"
+change = "Icc16115efb31f0471b3b9555f59f3fb61b02f823"
+commit = "19b52e9732"
+
+[[landed]]
+step = "heap-J1"
+change = "Ia702667c58a4242f34a7a4918540fe0368ad481e"
+commit = "ef2ebdbc9a"
+
+[[landed]]
+step = "heap-J2"
+change = "Ia702667c58a4242f34a7a4918540fe0368ad481e"
+commit = "ef2ebdbc9a"
+
+[[landed]]
+step = "heap-J3"
+change = "I9e28ccc4a8e2120205b95fb0a59aa2d11bdc4878"
+commit = "47dc99720f"
+
+[[landed]]
+step = "AX-2a"
+change = "Ib83ce1ca74aaeb07e8804334cb6f731bf6bec10d"
+commit = "9ee63bccc2"
+
+[[landed]]
+step = "rem-P1r"
+change = "Ib7d6b3626b3af3e565566e6eb36a173785edaa16"
+commit = "ae78dd62fd"
+
+[[landed]]
+step = "rem-fold"
+change = "I9bfd6e800ce13faca33edf6500252128e1dd3c35"
+commit = "794b3ae193"
+
+[[landed]]
+step = "rem-U1"
+change = "I451fe7134d410f2259db63f10d5be4e075955ee6"
+commit = "39ed15788d"
+
+[[landed]]
+step = "close-D1"
+change = "I054fcd50425b8438ba9a271d50a83338a3daeb1f"
+commit = "b55447ee5a"
+
+[[landed]]
+step = "site-W1"
+change = "If98c1df96ff6361c397628a661a7c1b0171b93cb"
+commit = "68e748e864"
+
+[[landed]]
+step = "S1R-4"
+change = "I11a0aa50e9d0350e2c7355638b5a92740a49ecac"
+commit = "6f784c65fd"
+
+[[landed]]
+step = "S1R-5"
+change = "I3476db68171e9399803dd42f393311c87aa28a22"
+commit = "0c68c9e083"
+
+[[landed]]
+step = "GK2c"
+change = "Ibc40aafcebbf26bb86710d0269c23224e14f59dd"
+commit = "364e8205ac"
+
+[[landed]]
+step = "GK3c"
+change = "I37823053622c4ba2788107cbe46f3cb20e6a1cdc"
+commit = "5914e8f26d"
+
+[[landed]]
+step = "GKN-3"
+change = "I77f2452aaa9ea6390e78f7b5d69fab81e2f403a2"
+commit = "f3b5703905"
+
+[[landed]]
+step = "abi-6a-1"
+change = "If379e7546a4533b87de1e794dabfc2d589810c1e"
+commit = "cdb33353a0"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "rem-U2"
+change = "I3649e43a05d86dd01d0d4718274319e8881fff72"
+commit = "c7e0dd9d13"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "S1-4"
+change = "Iafb0399492c6e03a0117089e4d47a0502e67c0d0"
+commit = "7d23c1ac22"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "S1R-2"
+change = "I48e8dadb665804d026f808af57aa0dd9308f70cf"
+commit = "8fa2d7438b"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "S1R-3"
+change = "I48e8dadb665804d026f808af57aa0dd9308f70cf"
+commit = "8fa2d7438b"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "S1R-7"
+change = "I53e343c358999eff886812dac453f0eba304913b"
+commit = "a85a972a5f"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "S3-5"
+change = "Id717251a6126208cd2f528566462515aff5ccb1d"
+commit = "ac00d513fe"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "edge-LK3"
+change = "I8c69d3f1b69716eb18dd97c5531ee3879dbd5559"
+commit = "d46970bc0b"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "drv-F1"
+change = "I44a80625255781d97fc79ba39de86a390f08a7b8"
+commit = "ff844ae29d"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "GKN-1"
+change = "I8497375901fa185be969d2b80a1886bef1f16069"
+commit = "7a1596e898"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "GKN-2"
+change = "Ic1797dc83177754281039fb12b3b4efbd1cf385e"
+commit = "05f546ee24"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "heap-H4"
+change = "Ic756d5866b05660bb43238019c94b665f8e3d390"
+commit = "b8137fa8d9"
+unmeasured = "a RAM step, not judged by image bytes"
+
+[[landed]]
+step = "heap-H5"
+change = "Idbed2a618829fa3a45d36035a09f0b707741ac68"
+commit = "7cab21edcb"
+unmeasured = "a RAM step, not judged by image bytes"
+
+[[landed]]
+step = "heap-P1"
+change = "Ifa4d2cbb4c653c2097969ddf69e8e15f648ec08c"
+commit = "f67b952aed"
+unmeasured = "a RAM step, not judged by image bytes"
+
+[[landed]]
+step = "D8-left"
+change = "I13afc514b0e2fb70ff76b80101f73cd90b19a8dd"
+commit = "187eb0f363"
+
+[[landed]]
+step = "irb-R1"
+change = "I2c9b29114824444131fc6c7afd710e0c440cb97a"
+commit = "7c35501cf6"
+unmeasured = "landed before the filing of 2026-12-12, no measurement recorded"
+
+[[landed]]
+step = "scout-R1"
+change = "I9e0165744e89f632e9afeb4ecb8703fa479b5f0a"

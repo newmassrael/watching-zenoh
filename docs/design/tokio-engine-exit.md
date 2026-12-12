@@ -424,6 +424,8 @@ T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` depe
 
 T3 is in: every door family of `wz-capi-c` (open, put and subscribe, get and query, liveliness, matching, advanced, scouting, the configuration doors, and the group) reaches its session through the port on `os-host`, and each `wz_runtime_tokio` or `wz_capi_core` name left in `crates/wz-capi-c/src` (53 at `e306507458`, from 281 and 172 at the base) is a comment, a test, or sits behind `engine-tokio`, which T6 deletes, or behind `wz_tokio_node`, the tokio router node, which the router's swap deletes. The families moved in `18fd28852e` (open), `681ebb2f01` (put and subscribe), `fcefdfc485` and `9343c0013b` (get, querier and queryable), `06a6cbd08e` and `749e928a1f` (liveliness), `6df59f7cd1` (matching), `d4e2af2d23` (advanced), `5295aa7a86` (scouting) and `4133ec5ca1` (configuration). The open plan's cooperative factory is `CoopBuild` (`wz-capi-coop/src/open_plan.rs`), and each tokio size case of the zenoh-c ABI has its cooperative twin beside it (`capic-client-coop`, `capic-client-small-coop`, `capic-scout-coop`, `capic-peer-coop`, `capic-default-lean-coop`, `capic-router-node-coop`). The 43 features of `wz-capi-c` on the exit ratchet's `forward` list reach the tokio engine by the weak form alone and go with its dependency at T6; its `activate` list holds `default` and `engine-tokio`, no capability.
 
+T6 is in for the client and peer builds: a zenoh-c build without `router-node` runs on `os-host`, and `wz-capi-c` refuses `engine-tokio` without `router-node` by name (`src/lib.rs`). `wz_config.py` chooses a zenoh-c build's engine by its router node (`[engine]` in `deploy/wz-config.toml`); the size cases `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean` are the cooperative builds under their old names, and `capic-router-node` is the one tokio case of the zenoh-c ABI left, with `capic-router-node-coop` beside it until the router's swap. The swap's cells were all won on the measuring host before the move, and the engine pair (`parity c-engines`) and its board went with the tokio client build. A library without `router-node` refuses `mode: "router"` (`Z_EINVAL`) by the open plan's `refuse_unrouted_router`, the rule `wz-zenoh` applies on both engines. What T6 leaves is the router's (`docs/design/t5-router-on-coop.md`, "What the router's swap still owes").
+
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
 **The link driver's slot seam at T9.** The cooperative drivers lend through `BoxedLinkDriver::tx_lend` alone (D4a-3d, `docs/design/d4a-one-send-place.md`); what the trait keeps of the older slot seam is for the tokio engine's drivers, and T9 removes or renames it with them, one line each:
@@ -1029,19 +1031,22 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
   move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
   beside `capic-router-node` until then (a build marked `beside` in the router's swap).
 - `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
-  name `engine-tokio` themselves, as every size case of the zenoh-c ABI on the tokio engine does
-  now that no capability turns it on. Each has its cooperative twin (`capic-client-coop`, ...,
-  `capic-default-lean-coop`, the same capabilities on `os-host`), marked `beside` it in the
-  client and peer swap: the size of each is read before that swap's cells are, and the tokio cases
-  move only when the cells do (`engine_swap_perf_gate.py` holds decision 5 to each build).
+  are built on `os-host`: their tokio forms went at T6 and their cooperative twins took their
+  names. A build of `wz-capi-c` with `engine-tokio` and without `router-node` is refused by name
+  (`src/lib.rs`), and `wz_config.py` chooses a zenoh-c build's engine by its router node (the
+  `[engine]` rule of `deploy/wz-config.toml`). A library without `router-node` refuses
+  `mode: "router"` (`Z_EINVAL`) by the open plan's `refuse_unrouted_router`, as `wz-zenoh`
+  does on both engines.
 - The zenoh-ext families (`crates/wz-capi-c/src/zenoh_ext.rs`, `fetching.rs`) build on either
   engine. C1cc runs their three legs on the cooperative build against the published archive
   (`unstable-shm`); C1ce runs them on the tokio build of the `unstable` arm until its build
   moves with the default.
-- The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
-  `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
-  `peer`, `interest-answer` and `concurrent-reads`, zenoh-c's reads of its links each on a task of
-  its own, which the cooperative engine makes only with that capability), before the case move of T6.
+- The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) were read
+  by `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
+  `peer`, `interest-answer` and `concurrent-reads`) on the measuring host, round trips timed in
+  nanoseconds, before the case move of T6: every cell won (run
+  `host-c-engines-20261212T005330-25`). The arm and its board went with the tokio client build,
+  which no longer builds.
 
 ### 3.7 T9, the REST bridge, the storage host and configuration hot reload
 
@@ -1206,7 +1211,7 @@ every get whose deadline has passed (`lease_turn`, as upstream's
 keep-alives beside the read.
 
 **Row 19, the all-or-none promise through the egress gate.** Upstream has no all-or-none
-publish (`crates/wz-capi-coop/src/engine/atomic.rs`: the form is wz's, under the policy
+publish (`crates/wz-capi-coop/src/engine/push/atomic.rs`: the form is wz's, under the policy
 `multi-route-atomic-tx`), so no upstream line counts a face an interceptor refused inside such a
 promise. What upstream fixes is how a refusal stands beside the other faces. Each face's egress
 interceptors are asked before its transport takes the message, and a face they refuse is not

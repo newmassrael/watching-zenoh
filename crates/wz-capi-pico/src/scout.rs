@@ -109,8 +109,8 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// Each window is handed the ask, which carries what the session's policies say of the window (its
 /// group socket, its verdicts and how it reads a Hello's chain), and the two snapshots of the
 /// scout's config. The tokio engine opens its sockets under its policies; the cooperative engine's
-/// windows read each datagram into a buffer of the multicast batch its limits hold
-/// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh-pico reads a scout.
+/// windows read each datagram into the bytes of their table, where the Hello it carries is kept
+/// (`SCOUT_RECORD_BYTES`, by default the multicast batch zenoh-pico reads a scout into).
 mod window {
     use wz_capi_port::ScoutAsk;
 
@@ -119,63 +119,28 @@ mod window {
 
     use crate::config::ConfigState;
 
-    /// Where a window's parts lie in the storage a scout is lent for its call: its table of Hellos
-    /// first, then the buffer it reads each datagram into, as long as the multicast batch its
-    /// limits hold, at most the build's. Nothing of either outlives the call: the library keeps no
-    /// table of its own, so no image carries a scout's memory past a scout, and two scouts, on two
-    /// threads or one asked from another's callback, run over two storages and wait for nothing.
+    /// Where a window's table lies in the storage a scout is lent for its call: its marks, and the
+    /// bytes it reads each datagram into and keeps the Hellos it takes in, the build's
+    /// `SCOUT_RECORD_BYTES`.
+    /// Nothing of them outlives the call: the library keeps no table of its own, so no image
+    /// carries a scout's memory past a scout, and two scouts, on two threads or one asked from
+    /// another's callback, run over two storages and wait for nothing.
     pub(crate) mod storage {
-        use core::mem::{align_of, size_of};
-        use core::ptr::NonNull;
-
         use crate::lent::Lent;
         use wz_session_core::caps;
-        use wz_session_core::limits::SessionLimits;
-        use wz_session_core::scouting_host::hello_table::HelloTable;
+        use wz_session_core::scouting_host::hello_table::MARKS_BYTES;
 
-        /// The alignment the storage is held to, as a placed channel's is.
+        /// The alignment the storage is held to, as a placed channel's is: the door's contract, so
+        /// a later layout of the window may place aligned parts in it.
         pub(crate) const ALIGN: usize = 16;
 
-        /// The room of the table, whose size leaves the read buffer after it on [`ALIGN`].
-        #[repr(C, align(16))]
-        struct Head(HelloTable);
+        /// The bytes a window takes: its table's marks and the bytes it records in.
+        pub(crate) const BYTES: usize = MARKS_BYTES.saturating_add(caps::SCOUT_RECORD_BYTES);
 
-        /// Where the read buffer starts.
-        const BUFFER_AT: usize = size_of::<Head>();
-
-        /// The most a window of this build takes, its buffer the build's whole multicast batch.
-        pub(crate) const MOST: usize = BUFFER_AT.saturating_add(caps::PICO_MULTICAST_BATCH_BYTES);
-
-        const _: () = assert!(align_of::<Head>() == ALIGN);
-
-        /// The bytes of the buffer a window under `limits` reads into.
-        fn buffer_bytes(limits: &SessionLimits) -> usize {
-            limits
-                .pico_multicast_batch_bytes()
-                .min(caps::PICO_MULTICAST_BATCH_BYTES)
-        }
-
-        /// The bytes a window under `limits` takes.
-        pub(crate) fn bytes(limits: &SessionLimits) -> usize {
-            BUFFER_AT.saturating_add(buffer_bytes(limits))
-        }
-
-        /// The table and the buffer laid over `storage`: an empty table and a buffer of zeroes,
-        /// written there and nowhere else. `None` for storage that does not hold [`bytes`] under
-        /// `limits` from [`ALIGN`] on.
-        pub(crate) fn lay<'a>(
-            mut storage: Lent<'a>,
-            limits: &SessionLimits,
-        ) -> Option<(&'a mut HelloTable, &'a mut [u8])> {
-            let table = NonNull::from(storage.place::<Head>()?).cast::<HelloTable>();
-            let buffer = storage.carve(buffer_bytes(limits), || 0)?;
-            // SAFETY: the table is at the start of its room, which is this call's for `'a`, and is
-            // written before it is lent.
-            let table = unsafe {
-                HelloTable::empty_in(table);
-                &mut *table.as_ptr()
-            };
-            Some((table, buffer))
+        /// The [`BYTES`] of `storage` a table is laid over, zeroed there and nowhere else. `None`
+        /// for storage that does not hold them.
+        pub(crate) fn lay(mut storage: Lent<'_>) -> Option<&mut [u8]> {
+            storage.carve(BYTES, || 0)
         }
     }
 
@@ -234,11 +199,10 @@ mod window {
         clock: &Clock,
         ask: ScoutAsk,
         leaving: Leaving<'_>,
-        table: &mut HelloTable,
-        buffer: &mut [u8],
+        table: &mut HelloTable<'_>,
     ) {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
-            clock, ask, leaving, table, buffer,
+            clock, ask, leaving, table,
         );
     }
 
@@ -248,10 +212,9 @@ mod window {
         clock: &Clock,
         ask: ScoutAsk,
         _leaving: Leaving<'_>,
-        table: &mut HelloTable,
-        buffer: &mut [u8],
+        table: &mut HelloTable<'_>,
     ) {
-        crate::coop_host::scout_window(clock, ask, table, buffer);
+        crate::coop_host::scout_window(clock, ask, table);
     }
 }
 
@@ -398,7 +361,7 @@ struct HelloCall {
 ///
 /// # Safety
 /// `closure` is a live closure's, whose callback may be called with its context.
-unsafe fn deliver(table: &HelloTable, closure: &HelloCall) {
+unsafe fn deliver(table: &HelloTable<'_>, closure: &HelloCall) {
     let Some(call) = closure.call else {
         return;
     };
@@ -922,7 +885,10 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
 fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
     parse_multicast_locator(locator).map_err(|refused| {
-        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {refused:?}");
+        // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
+        let (why, at) = refused.cause();
+        let gap = if at.is_empty() { "" } else { " " };
+        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
         crate::result::Z_EINVAL
     })
 }
@@ -976,10 +942,10 @@ pub(crate) fn look_ask(
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`.
 ///
-/// The window's table of Hellos and its read buffer lie in this call's frame
-/// (`WindowFrame`), where zenoh-pico keeps its Hellos on the heap: nothing of
-/// the scout outlives the call, and a scout asked on another thread or from
-/// inside this one's callback runs a window of its own.
+/// The window's table of Hellos, which it reads each datagram into, lies in
+/// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
+/// heap: nothing of the scout outlives the call, and a scout asked on another
+/// thread or from inside this one's callback runs a window of its own.
 ///
 /// # Safety
 /// `config` and `callback` must be live moved values; both are consumed.
@@ -989,7 +955,7 @@ pub unsafe extern "C" fn z_scout(
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
 ) -> ZResult {
-    let mut frame = WindowFrame([core::mem::MaybeUninit::uninit(); window::storage::MOST]);
+    let mut frame = WindowFrame([core::mem::MaybeUninit::uninit(); window::storage::BYTES]);
     // SAFETY: the caller's; the frame outlives the call it is lent for.
     unsafe { scout_lent(config, callback, options, Some(Lent::over(&mut frame.0))) }
 }
@@ -998,15 +964,16 @@ pub unsafe extern "C" fn z_scout(
 /// table of its own and takes nothing from a heap, and a program that lends memory of its own
 /// scouts through `zext_scout_in`.
 #[repr(C, align(16))]
-struct WindowFrame([core::mem::MaybeUninit<u8>; window::storage::MOST]);
+struct WindowFrame([core::mem::MaybeUninit<u8>; window::storage::BYTES]);
 
 const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::ALIGN);
 
 /// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
-/// Hellos and the buffer it reads each datagram into, under the limits `config`'s policies
-/// resolve to, as `z_open` resolves them. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`;
-/// the open's code for a config whose policies or limits the build refuses. `out` is 0 on each
-/// error. The config is read, not consumed.
+/// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES` and the table's
+/// marks. `Z_OK`;
+/// `Z_ERR_NULL` for a null `out` or `config`; the open's code for a config whose policies or
+/// limits the build refuses, resolved as `z_open` resolves them, as the scout refuses it. `out`
+/// is 0 on each error. The config is read, not consumed.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `out` is null or writable.
@@ -1029,8 +996,8 @@ pub unsafe extern "C" fn zext_scout_storage_size(
                 return crate::result::Z_ERR_NULL;
             };
             match crate::session::resolve_snapshots(&cfg.policies) {
-                Ok((_, limits)) => {
-                    out.write(window::storage::bytes(&limits));
+                Ok(_) => {
+                    out.write(window::storage::BYTES);
                     crate::result::Z_OK
                 }
                 Err(code) => code,
@@ -1129,15 +1096,15 @@ unsafe fn scout_for(
     // handed no config reads pico's defaults, the empty config, and one whose policies or limits
     // the build refuses is refused with the open's code.
     let unstated = PolicyStatements::none();
-    let (policy, limits) =
-        match crate::session::resolve_snapshots(cfg.map_or(&unstated, |cfg| &cfg.policies)) {
-            Ok(snapshots) => snapshots,
-            Err(code) => return code,
-        };
+    let policy = match crate::session::resolve_snapshots(cfg.map_or(&unstated, |cfg| &cfg.policies))
+    {
+        Ok((policy, _)) => policy,
+        Err(code) => return code,
+    };
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
-    match storage.fits(window::storage::ALIGN, window::storage::bytes(&limits)) {
+    match storage.fits(window::storage::ALIGN, window::storage::BYTES) {
         Ok(()) => {}
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -1160,12 +1127,15 @@ unsafe fn scout_for(
     };
     let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface, &policy);
-    let Some((table, buffer)) = window::storage::lay(storage, &limits) else {
+    let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    window::host_window(&clock, ask, leaving, table, buffer);
+    let Some(mut table) = HelloTable::over(bytes) else {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    window::host_window(&clock, ask, leaving, &mut table);
     // SAFETY: the caller's.
-    unsafe { deliver(table, closure) };
+    unsafe { deliver(&table, closure) };
     crate::result::Z_OK
 }
 
@@ -1198,7 +1168,8 @@ mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
     use wz_session_core::ext_admit::ScoutingExtRule;
-    use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
+    use wz_session_core::scouting_host::hello_table::{HelloTable, MARKS_BYTES};
+    use wz_session_core::scouting_host::window::HelloRecord;
 
     /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
     /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
@@ -1674,17 +1645,23 @@ mod tests {
         (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect()
     }
 
-    /// A table that recorded one Hello of `count` locators from a peer whose id is all `7`s, as
-    /// the cooperative engine's window records it.
-    fn recorded(count: usize) -> Box<HelloTable> {
-        let mut table = Box::new(HelloTable::new());
+    /// Room for the Hellos a test records: three, each of at most one locator past what a delivery
+    /// lends, a Hello's head 20 bytes and each locator of [`locators`] at most 20 with its length.
+    fn table_bytes() -> Vec<u8> {
+        vec![0; MARKS_BYTES + 3 * (20 + 20 * (caps::SCOUT_HELLO_LOCATORS + 1))]
+    }
+
+    /// A table over `bytes` that recorded one Hello of `count` locators from a peer whose id is
+    /// all `7`s, as the cooperative engine's window records it.
+    fn recorded(bytes: &mut [u8], count: usize) -> HelloTable<'_> {
+        let mut table = HelloTable::over(bytes).expect("the bytes hold the marks");
         record(&mut table, 7, count);
         assert_eq!(table.len(), 1, "the test's own Hello is recorded");
         table
     }
 
     /// Record in `table` a Hello of `count` locators from a peer whose id is all `id`s.
-    fn record(table: &mut HelloTable, id: u8, count: usize) {
+    fn record(table: &mut HelloTable<'_>, id: u8, count: usize) {
         let locators = locators(count);
         // [S_MID_HELLO | L][version][cbyte: peer, a zid of 16 bytes][zid][n]([len][locator])*
         let mut bytes = vec![0x02 | 0x20, 0x09, 0x01 | (15 << 4)];
@@ -1714,7 +1691,8 @@ mod tests {
     fn a_scout_hands_its_hellos_newest_first() {
         let count = caps::MAX_SCOUT_HELLOS.min(3);
         let most = caps::SCOUT_HELLO_LOCATORS.min(2);
-        let mut table = Box::new(HelloTable::new());
+        let mut bytes = table_bytes();
+        let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
         let mut expected = Vec::new();
         for k in 0..count {
             let id = u8::try_from(k + 1).expect("a few Hellos");
@@ -1758,7 +1736,8 @@ mod tests {
             caps::SCOUT_HELLO_LOCATORS.min(2),
             caps::SCOUT_HELLO_LOCATORS,
         ] {
-            let table = recorded(count);
+            let mut bytes = table_bytes();
+            let table = recorded(&mut bytes, count);
             let hello = table.first().expect("a recorded Hello");
             let span = hello.bytes().as_ptr_range();
             let wanted = locators(count);
@@ -1790,7 +1769,8 @@ mod tests {
             caps::SCOUT_HELLO_LOCATORS + 1,
         ] {
             let lent = count.min(caps::SCOUT_HELLO_LOCATORS);
-            let mut table = recorded(count);
+            let mut bytes = table_bytes();
+            let mut table = recorded(&mut bytes, count);
             let mut cloned = z_owned_hello_t::null_value();
             let mut seen = 0;
             lend_hello(
@@ -1807,7 +1787,8 @@ mod tests {
             );
             assert_eq!(seen, 1, "a Hello of {count} locators is delivered");
             table.clear();
-            drop(table);
+            // The bytes the Hello arrived in are written over: the clone reads none of them.
+            bytes.fill(0xA5);
             // SAFETY: the clone is a live owned hello, dropped once.
             unsafe { assert_the_clone_holds(&mut cloned, lent) };
         }
@@ -1864,25 +1845,15 @@ mod tests {
         }
     }
 
-    /// The bytes a window takes under the defaults' limits.
-    fn default_window_bytes() -> usize {
-        let unstated = PolicyStatements::none();
-        let (_, limits) =
-            crate::session::resolve_snapshots(&unstated).expect("the defaults are resolved");
-        window::storage::bytes(&limits)
-    }
-
     /// A window lent no storage, storage off its alignment or a byte short of what it takes is
     /// refused before anything is sent, writes nothing in the storage, and consumes the config and
-    /// the closure as every refusal of a scout does; what `z_scout` lends from its frame holds the
-    /// most a window takes. Turned red by a window laid over storage it was not lent whole, or a
-    /// refusal that keeps the closure.
+    /// the closure as every refusal of a scout does. Turned red by a window laid over storage it
+    /// was not lent whole, or a refusal that keeps the closure.
     #[test]
     fn a_window_lent_no_short_or_misplaced_storage_is_refused_and_writes_nothing_there() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
-        let need = default_window_bytes();
-        assert!(need <= window::storage::MOST, "the frame holds a window");
+        let need = window::storage::BYTES;
         let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(2)];
         let base = held.as_mut_ptr().cast::<u8>();
         let cases = [
@@ -1926,7 +1897,7 @@ mod tests {
     fn a_window_writes_nothing_outside_the_storage_it_is_lent() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
-        let need = default_window_bytes();
+        let need = window::storage::BYTES;
         let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(2)];
         let drops = AtomicUsize::new(0);
         let mut config = quiet_config("100");
@@ -1959,10 +1930,10 @@ mod tests {
         }
     }
 
-    /// `zext_scout_storage_size` answers the bytes a window of the config's limits takes, at most
-    /// what `z_scout`'s frame holds, and `Z_ERR_NULL` with 0 in `out` for no config or a null
-    /// one, and for no `out`. Turned red by an answer that is not the window's bytes, or an error
-    /// that leaves `out` as it was.
+    /// `zext_scout_storage_size` answers the bytes a window takes, the build's
+    /// `SCOUT_RECORD_BYTES` and its table's marks, and `Z_ERR_NULL` with 0 in `out` for no config or a null one, and
+    /// for no `out`. Turned red by an answer that is not the window's bytes, or an error that
+    /// leaves `out` as it was.
     #[cfg(feature = "scout-storage")]
     #[test]
     fn the_storage_size_is_what_a_window_of_the_configs_limits_takes() {
@@ -1972,11 +1943,7 @@ mod tests {
         // SAFETY: the loaned config and `out` are live locals.
         let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
         assert_eq!(answered, crate::result::Z_OK);
-        assert_eq!(out, default_window_bytes());
-        assert!(
-            out <= window::storage::MOST,
-            "the frame of z_scout holds it"
-        );
+        assert_eq!(out, MARKS_BYTES + caps::SCOUT_RECORD_BYTES);
         // SAFETY: as above; a null `out` is refused before anything is read.
         let answered = unsafe { zext_scout_storage_size(&config, core::ptr::null_mut()) };
         assert_eq!(answered, crate::result::Z_ERR_NULL);
@@ -1991,6 +1958,18 @@ mod tests {
             assert_eq!(answered, crate::result::Z_ERR_NULL, "{config:?}");
             assert_eq!(out, 0, "an error writes 0 in out");
         }
+    }
+
+    /// `z_scout`'s frame is the window's bytes and no more: the table it reads each datagram into,
+    /// its marks at its head, with no read buffer or Hello's row beside it. Turned red by a frame
+    /// sized by anything but `SCOUT_RECORD_BYTES` and the marks.
+    #[test]
+    fn the_frame_of_z_scout_is_the_record_bytes() {
+        assert_eq!(
+            core::mem::size_of::<WindowFrame>(),
+            (MARKS_BYTES + caps::SCOUT_RECORD_BYTES).div_ceil(window::storage::ALIGN)
+                * window::storage::ALIGN
+        );
     }
 
     /// `zext_scout_storage_size` of a config whose policies the build refuses answers the open's
