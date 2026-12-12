@@ -222,39 +222,60 @@ fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
             .expect("a build carrying interest-answer admits it on");
-        let (hub, hub_at) = handed_hub(
+        let hub = handed_hub(
             &sim,
             sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
                 .expect("the hub opens"),
         );
-        let c = client(&sim, 4, 0xc3, &hub_at);
-        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
-        let filter = c
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                KEY,
-                &WireKey::literal(),
-                Some(InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some(KEY),
-                    aggregate: false,
-                }),
-                Locality::Remote,
-                None,
-            )
-            .expect("C declares the filter")
-            .id;
-        sim.turns_to_rest();
-        assert!(
-            c.write_filter_active(filter),
-            "CONTROL: no subscriber is on the key, so C's filter stays shut"
-        );
-        assert_eq!(hub.route_faces(), 1, "the router holds the face");
-        sim.turns_to_rest();
-        hearing(&hub, KEY);
-        sim.turns_until("the hub's subscriber to open C's filter", || {
-            !c.write_filter_active(filter)
-        });
+        an_interest_asked_before_the_router_is_made(&sim, hub);
+    });
+}
+
+/// [`an_interest_asked_before_the_router_is_made_is_answered_by_the_router`] of a hub under the
+/// policies its configuration resolves to, which answer no peer's Interest (`interest-answer`
+/// off): the session that routes kept the FUTURE half of C's Interest all the same, unanswered,
+/// and the router answers it. Turned red by a build that routes and drops a client's Interest
+/// unread under the policy off (`keeps-client-interests`, `Dispatch::keep_client_interest`).
+#[test]
+fn a_clients_interest_unanswered_before_the_router_is_made_is_kept_for_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let hub = hub(&sim);
+        an_interest_asked_before_the_router_is_made(&sim, hub);
+    });
+}
+
+/// C, a client of `hub`, declares a write filter on [`KEY`] that asks the hub's subscribers
+/// before the hub's router is made; once the router holds C's face, the subscriber the hub
+/// declares opens the filter. CONTROL: before the router is made the filter stays shut.
+fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (HandedSession, String)) {
+    let c = client(sim, 4, 0xc3, &hub_at);
+    sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+    let filter = c
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("C declares the filter")
+        .id;
+    sim.turns_to_rest();
+    assert!(
+        c.write_filter_active(filter),
+        "CONTROL: no subscriber is on the key, so C's filter stays shut"
+    );
+    assert_eq!(hub.route_faces(), 1, "the router holds the face");
+    sim.turns_to_rest();
+    hearing(&hub, KEY);
+    sim.turns_until("the hub's subscriber to open C's filter", || {
+        !c.write_filter_active(filter)
     });
 }
 
