@@ -871,8 +871,8 @@ def units(text: str) -> list[tuple[str | None, str]]:
 def call_sites(texts: Iterable[str], name: str) -> list[tuple[str | None, list[str]]] | None:
     """Each call of function `name` in `texts`: the function whose code holds it (None outside
     any) and the words after the name to the end of its command, quotes taken off. Every mention
-    outside a string is read as a call, a name handed to a command that runs it too; its own
-    definition is none. None where the words of one do not split (a quote left open)."""
+    outside a string (`_stringed`) is read as a call, a name handed to a command that runs it too,
+    and one in a substitution a string holds (`"$(f ...)"`) as well; its own definition is none. None where the words of one do not split (a quote left open)."""
     pattern = re.compile(rf"(?<![\w:.-]){re.escape(name)}(?![\w:.-])")
     sites: list[tuple[str | None, list[str]]] = []
     for text in texts:
@@ -880,15 +880,20 @@ def call_sites(texts: Iterable[str], name: str) -> list[tuple[str | None, list[s
         if not pattern.search(body):
             continue
         defs = inner_defs(body)
+        strings = _stringed(body)
         at = 0
         for line in body.split("\n"):
             for m in pattern.finditer(line):
                 before, after = line[:m.start()], line[m.end():]
                 if re.match(r"[ \t]*\([ \t]*\)", after) or re.search(r"(?:^|[ \t])function[ \t]+$", before):
                     continue
-                if before.count('"') % 2 == 1:
+                if strings[at + m.start()]:
                     continue
-                words = _shell_words(re.match(r"[^;&|)<>]*", after).group(0))
+                said = re.match(r"[^;&|)<>]*", after).group(0)
+                if after[len(said):len(said) + 1] in ("<", ">") and after[len(said):]:
+                    # `f a 2>&1`: the digit is the redirection's descriptor, no word of the call.
+                    said = re.sub(r"(?:^|(?<=\s))\d+$", "", said)
+                words = _shell_words(said)
                 if words is None:
                     return None
                 where = at + m.start()
@@ -1135,6 +1140,63 @@ def _quoted(body: str) -> bytes:
 _SAYS = re.compile(r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
 #: What a line holds before a word that starts a command.
 _SAYS_AT = re.compile(r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+
+
+def _stringed(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 inside a string of the level it is read in
+    ('...', "...", $'...'), where a mention of a name runs nothing. A substitution in a string
+    (`"$(...)"`, a backquoted one) is code again, as bash reads it, and quotes anew."""
+    mask = bytearray(len(body))
+    # Each open level: its kind (as `_substituted` keeps them) and the quote open in it.
+    kinds = [""]
+    quotes = [""]
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        quote = quotes[-1]
+        mask[i] = 1 if quote else 0
+        if quote == "'":
+            if c == "'":
+                quotes[-1] = ""
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n:
+                mask[i + 1] = mask[i]
+            i += 2
+            continue
+        if c == "`" and kinds[-1] == "T":
+            kinds.pop()
+            quotes.pop()
+        elif c == "$" and body[i + 1:i + 2] == "(":
+            kinds.append("S")
+            quotes.append("")
+            i += 2
+            continue
+        elif c == "`":
+            kinds.append("T")
+            quotes.append("")
+        elif quote == '"':
+            if c == '"':
+                quotes[-1] = ""
+        elif c == "$" and body[i + 1:i + 2] == "'":
+            quotes[-1] = "'"
+            mask[i] = 1
+        elif c in "'\"":
+            quotes[-1] = c
+            mask[i] = 1
+        elif c == "#" and (i == 0 or body[i - 1] in " \t\n;|&("):
+            nl = body.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        elif c == "(":
+            kinds.append("P")
+            quotes.append("")
+        elif c == ")" and len(kinds) > 1 and kinds[-1] in ("S", "P"):
+            kinds.pop()
+            quotes.pop()
+        i += 1
+    return bytes(mask)
 
 
 def _substituted(body: str) -> bytes:
@@ -11400,13 +11462,16 @@ def selftest() -> int:
         # a computed one is, a name handed to a command that runs it is not read as a call, words
         # that do not split are read, a forward is not read as its function's calls or one into
         # cargo's own wrapper is, forwarded words are not put in place, or a definition that moves
-        # its parameters is read with its calls' words.
+        # its parameters is read with its calls' words, or a call in a substitution a string holds
+        # is not read while a mention in the string itself is.
         expect("a call gives its words to the positional parameters",
                sites == [["leaf", "$dir"], ["core"]] and not covered
                and given_sites(["retry b leaf"], "b") == ([["leaf"]], False)
                and given_sites(['b "leaf'], "b") == (None, False)
                and given_sites(['g() {\n    b "$@"\n}\ng core'], "b") == ([["core"]], False)
                and given_sites(['cargo() {\n    command cargo "$@"\n    b "$@"\n}'], "b") == ([], True)
+               and given_sites(['out="$(b leaf 2>&1)"\necho "b core"\nx="$(echo "$(b deep)")"'], "b")
+               == ([["leaf"], ["deep"]], False)
                and given_texts(wrapper, [["test", "-p", "leaf"]]) == ['w() {\n    (cd crates && cargo test -p leaf)\n}']
                and given_texts(definition, sites) == [definition.replace('"$1"', '"core"'),
                                                       definition.replace('"$1"', '"leaf"')]
