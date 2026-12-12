@@ -170,11 +170,13 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// the ports go for the next. A client's ports are held for its whole life: its listener is
     /// bound and serves nobody, as zenoh's client routes over the one face it dialled
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
-    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
+    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). A session that holds no port
+    /// has nothing a hold changes (`LinkSupervisor::holds_ports`), so its handshakes are not
+    /// counted: a session that only dials walks no face for it.
     ///
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
     /// of the faces.
-    fn hold_ports_while_handshaking(&mut self) -> bool;
+    fn hold_ports_while_handshaking(&mut self);
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
     /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
@@ -395,11 +397,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(never)]
-    fn hold_ports_while_handshaking(&mut self) -> bool {
+    fn hold_ports_while_handshaking(&mut self) {
+        if !self.engine.transport.links.holds_ports() {
+            return;
+        }
         let held = self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);
-        held
     }
 
     fn faces_full(&mut self) -> bool {

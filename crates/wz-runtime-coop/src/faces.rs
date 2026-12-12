@@ -3518,6 +3518,13 @@ impl<
         self.ports.rows().iter().filter_map(PortRow::held)
     }
 
+    /// Whether the session holds a port: one whose hold ([`Self::hold_ports`]) changes what is
+    /// taken and waited on. A session with none has nothing to hold, whatever its handshakes.
+    #[cfg(feature = "listen")]
+    pub fn holds_ports(&self) -> bool {
+        self.held_ports().next().is_some()
+    }
+
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
     #[cfg(feature = "listen")]
     /// A port listened on again takes the place of the one refused in its row, which keeps its
@@ -3755,7 +3762,7 @@ impl<
     /// otherwise be sent round again for.
     #[cfg(feature = "listen")]
     pub fn hold_ports(&mut self, held: bool) {
-        if self.held_ports().next().is_none() {
+        if !self.holds_ports() {
             return;
         }
         if self.ports.held() != held {
@@ -11936,6 +11943,36 @@ mod tests {
             faces.end_faces(&mut (), |_| {});
             assert_eq!(faces.links.ports_again_at(), None, "the rows cleared");
         }
+    }
+
+    /// Whether the session holds a port reads its rows: none before it listens, the one it listens
+    /// on after, and a hold of no port changes nothing. Turned red by a reading that finds a port
+    /// in an empty row, or misses the one listened on (`LinkSupervisor::holds_ports`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_session_holds_a_port_once_it_listens_on_one() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        assert!(!faces.links.holds_ports(), "no port before the listen");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "with no port, a hold changes nothing");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        assert!(faces.links.holds_ports(), "the port listened on is held");
     }
 
     /// Held ports have no connection taken off them, give the read no wait and ask it for no look
