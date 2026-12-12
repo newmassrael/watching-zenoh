@@ -156,6 +156,16 @@ publisher-host = [
     "wz-capi-port/queryable",
     "wz-capi-port/liveliness",
 ]
+# The gate of each link a hosted subscriber's live samples come over
+# (`AdvancedSubscriberOptions::link_history`): a link that comes up asks the history of its node
+# alone, and its live samples are dropped until that get ends. Upstream holds a new source's live
+# samples while a history get is out instead. It reads the link each sample came over and closes
+# a gate as a face comes up. The pico ABI's `link-history-gate` capability turns it on.
+link-history-gate = [
+    "engine-host",
+    "wz-session-core/link-history-gate",
+    "wz-session-core/link-peer",
+]
 # zenoh-ext's group membership (`group`): the publish options of a group's events, which every
 # host of a group sends them with. The tokio runtime's `ext-pubsub-group-membership` forwards here.
 group-events = ["wz-session-core/ext-pubsub-group-membership"]
