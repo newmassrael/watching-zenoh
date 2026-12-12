@@ -13373,6 +13373,21 @@
       "carry_forward_bullets": [
         "Group 3: stale-plan proofs for group and router writes."
       ]
+    },
+    "Round 5474": {
+      "decision_summary": "Test the exclusion beside a joined link: reachable when a get leg spends its wait without room under the expiry-keeps-session policy.",
+      "changes_bullets": [
+        "test(capi-coop): Tell a joined link went before a face a get excludes."
+      ],
+      "verification_bullets": [
+        "named test in the new multilink leg 1 passed; mutations of the notice line and the exclusion each red; clippy capi-coop that form rc0; nondefault_legs --check and lane_digest --check rc0; test and lane rows only, no image change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "other engine forms (team, one-lock) not run for this test."
+      ]
     }
   },
   "inventory_entries": {
