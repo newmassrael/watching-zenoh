@@ -74,10 +74,11 @@
 //! nothing a second time.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+use wz_session_core::sorted_vec::SortedVecMap;
 
 use crate::segment_profile::{self, CrcReading, Misplaced, Piece, SegmentProfile};
 
@@ -454,7 +455,7 @@ fn merge_ranges(have: &[(u64, u64)], fresh: &[(u64, u64)]) -> Vec<(u64, u64)> {
 /// value).
 #[derive(Debug, Clone)]
 pub struct SegmentLedger {
-    streams: BTreeMap<StreamKey, Transfer>,
+    streams: SortedVecMap<StreamKey, Transfer>,
     /// The most bytes the open transfers may hold together.
     bound: usize,
     /// The bytes every open transfer holds together.
@@ -481,7 +482,7 @@ impl SegmentLedger {
     /// instead of [`MAX_OPEN_BYTES`].
     pub fn with_bound(bound: usize) -> Self {
         Self {
-            streams: BTreeMap::new(),
+            streams: SortedVecMap::new(),
             bound,
             held: 0,
             evicted: 0,
@@ -593,15 +594,20 @@ impl SegmentLedger {
             self.make_room(grows, &mut taken.ended);
             self.held += grows;
         }
-        let transfer = self.streams.entry(stream).or_insert(Transfer {
+        let touched = self.clock;
+        let made = self.streams.get_or_insert_with(stream, || Transfer {
             number: part.transfer,
             total,
             buffer: Vec::new(),
             have: Vec::new(),
             high: 0,
             completed: false,
-            touched: self.clock,
+            touched,
         });
+        // Always there: the entry was found or has just been made.
+        let Some(transfer) = made else {
+            return taken;
+        };
         let holds = transfer.buffer.len() + grows;
         transfer.buffer.resize(holds, 0);
         let first = transfer.have.is_empty();
