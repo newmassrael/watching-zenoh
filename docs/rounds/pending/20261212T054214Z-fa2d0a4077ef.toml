@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read an array's literal lists as the words a call gives.
+'''
+changes = '''
+- feat(verify): refuse a cargo test run no judge of its names reads.
+- build(ci): judge the platform probes' test runs by their names.
+- fix(lanes): read a function's call inside a quoted substitution.
+- refactor(ci): list C1f's reply tests with cargo itself.
+- fix(verify): read the ledger's switches through a seam, not a clone.
+- fix(lanes): read an array's literal lists as the words a call gives.
+'''
+verification = '''
+- lane_digest --check OK 209 lanes; python_selftest_layer_gate --selftest and --check rc0
+'''
+carry = '''
+- 2(e) job units and 2(f) default-form legs next.
+'''
