@@ -76,6 +76,14 @@ static FAIL_AT: AtomicU64 = AtomicU64::new(0);
 static FIRED: AtomicBool = AtomicBool::new(false);
 /// Whether the failing allocation writes the stack that asked for it (`name_failed_allocation`).
 static NAME_FAILED: AtomicBool = AtomicBool::new(false);
+/// How many of a window's allocations its trace keeps (`trace_window`).
+const TRACE_SLOTS: usize = 256;
+/// Whether the window keeps a trace of the allocations it counts.
+static TRACING: AtomicBool = AtomicBool::new(false);
+/// Each allocation a traced window counted, in the order it counted them, as
+/// `TracedAllocation::word` writes it; 0 past the last. Atomics only, so the trace allocates
+/// nothing inside the allocator.
+static TRACE: [AtomicU64; TRACE_SLOTS] = [const { AtomicU64::new(0) }; TRACE_SLOTS];
 
 thread_local! {
     /// Whether this thread is the calling thread, whose allocations a window counts apart. A
@@ -130,9 +138,20 @@ fn count_one(size: usize) -> Counted {
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
     WINDOW_BYTES.fetch_add(size as u64, Ordering::SeqCst);
-    if CALLING.with(Cell::get) {
+    let calling = CALLING.with(Cell::get);
+    if calling {
         WINDOW_CALLING_SEEN.fetch_add(1, Ordering::SeqCst);
         WINDOW_CALLING_BYTES.fetch_add(size as u64, Ordering::SeqCst);
+    }
+    if TRACING.load(Ordering::SeqCst) {
+        if let Some(slot) = usize::try_from(n - 1).ok().and_then(|at| TRACE.get(at)) {
+            let traced = TracedAllocation {
+                thread: allocating_thread(),
+                calling,
+                bytes: u32::try_from(size).unwrap_or(u32::MAX >> 1),
+            };
+            slot.store(traced.word(), Ordering::SeqCst);
+        }
     }
     if n == FAIL_AT.load(Ordering::SeqCst) {
         FIRED.store(true, Ordering::SeqCst);
@@ -148,6 +167,71 @@ fn count_one(size: usize) -> Counted {
 /// call a point's failure fell in, read one run at a time.
 pub(crate) fn name_failed_allocation(on: bool) {
     NAME_FAILED.store(on, Ordering::SeqCst);
+}
+
+/// One allocation a traced window counted: the thread that made it (its id with the operating
+/// system, 0 where none is read), whether that is the calling thread, and the bytes it asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TracedAllocation {
+    pub(crate) thread: u32,
+    pub(crate) calling: bool,
+    pub(crate) bytes: u32,
+}
+
+impl TracedAllocation {
+    /// The allocation in one word, never 0: the thread above bit 32, the calling mark at bit 31,
+    /// the bytes below it, and bit 32 set so a thread of id 0 still writes a word.
+    fn word(self) -> u64 {
+        (u64::from(self.thread) << 33)
+            | (1 << 32)
+            | (u64::from(self.calling) << 31)
+            | u64::from(self.bytes & (u32::MAX >> 1))
+    }
+
+    fn of_word(word: u64) -> Self {
+        Self {
+            thread: u32::try_from(word >> 33).unwrap_or(u32::MAX),
+            calling: word & (1 << 31) != 0,
+            bytes: u32::try_from(word & u64::from(u32::MAX >> 1)).unwrap_or(0),
+        }
+    }
+}
+
+/// The allocating thread's id with the operating system, read with no allocation.
+fn allocating_thread() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a system call that reads the calling thread's id.
+        u32::try_from(unsafe { libc::syscall(libc::SYS_gettid) }).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+/// Keep a trace of the allocations each window counts from now on, or not
+/// (`window_trace`): what tells which thread's allocation a point fell on, run by run.
+pub(crate) fn trace_window(on: bool) {
+    TRACING.store(on, Ordering::SeqCst);
+}
+
+/// The allocations the last traced window counted, in the order it counted them, up to
+/// `TRACE_SLOTS`.
+pub(crate) fn window_trace() -> Vec<TracedAllocation> {
+    TRACE
+        .iter()
+        .map(|slot| slot.load(Ordering::SeqCst))
+        .take_while(|&word| word != 0)
+        .map(TracedAllocation::of_word)
+        .collect()
+}
+
+/// The name the operating system holds for the process's thread `thread`, "gone" for one that
+/// ended, read outside any window: the read allocates.
+pub(crate) fn thread_name(thread: u32) -> String {
+    std::fs::read_to_string(format!("/proc/self/task/{thread}/comm"))
+        .map_or_else(|_| "gone".to_owned(), |name| name.trim().to_owned())
 }
 
 /// Write the stack of the failing allocation of `size` bytes, with the window shut while it is
@@ -306,6 +390,9 @@ pub(crate) fn open_window(fail_at: u64) {
     WINDOW_BYTES.store(0, Ordering::SeqCst);
     WINDOW_CALLING_SEEN.store(0, Ordering::SeqCst);
     WINDOW_CALLING_BYTES.store(0, Ordering::SeqCst);
+    for slot in &TRACE {
+        slot.store(0, Ordering::SeqCst);
+    }
     FAIL_AT.store(fail_at, Ordering::SeqCst);
     for slot in &BORN {
         slot.store(EMPTY, Ordering::SeqCst);

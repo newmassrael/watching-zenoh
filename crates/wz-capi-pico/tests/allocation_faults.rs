@@ -68,9 +68,9 @@ mod pipe_pair;
 
 use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
-    open_window, payload, put, query_closure, reply_closure, sample_closure, view, wait_for,
-    window_blocks_live, window_blocks_unfollowed, Injecting, ListeningAnswer, Pair, DATA_KEY,
-    DECLARED_KEY, PANICS, WAIT_BOUND,
+    open_window, payload, put, query_closure, reply_closure, sample_closure, thread_name,
+    trace_window, view, wait_for, window_blocks_live, window_blocks_unfollowed, window_trace,
+    Injecting, ListeningAnswer, Pair, DATA_KEY, DECLARED_KEY, PANICS, WAIT_BOUND,
 };
 
 /// Whether this build answers every failed allocation with a named error and leaves nothing
@@ -199,6 +199,17 @@ impl Call {
 const RUN_VARIABLE: &str = "WZ_ALLOC_FAULT_RUN";
 /// Set beside `RUN_VARIABLE`, the run writes the stack of its failing allocation to stderr.
 const SITE_VARIABLE: &str = "WZ_ALLOC_FAULT_SITE";
+/// Set beside `RUN_VARIABLE`, the run prints which thread made each allocation of its call, and
+/// its bytes, in the order counted (`TRACE_PREFIX`).
+const TRACE_VARIABLE: &str = "WZ_ALLOC_FAULT_TRACE";
+/// The line a traced run prints its call's allocations on: `t<n>.<thread>:<bytes>` for each,
+/// `n` the order its thread first allocated in, the thread `calling` for the calling one and
+/// the name the system holds for any other.
+const TRACE_PREFIX: &str = "allocation-fault-trace:";
+/// Set for the test of a call in place of its sweep: `<call>:<point>:<times>`, the run of
+/// `point` made `times` times, each traced, and every run held to one verdict and one order
+/// of allocations (`repeat`).
+const REPEAT_VARIABLE: &str = "WZ_ALLOC_FAULT_REPEAT";
 /// The line a run prints its verdict on.
 const VERDICT_PREFIX: &str = "allocation-fault-run:";
 /// The prefix of the line a run writes to stderr as it passes each part of its run, so a run that
@@ -248,6 +259,7 @@ fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
     pipe_pair::name_failed_allocation(std::env::var_os(SITE_VARIABLE).is_some());
+    trace_window(std::env::var_os(TRACE_VARIABLE).is_some());
     unsafe {
         // For z_open, a pair opened and closed first: what the process makes once for its life at
         // a session's first dial (the runtime's threads for it, a lock table grown to their
@@ -339,6 +351,31 @@ fn run_once(call: Call, point: u64) {
                 (rc, seen)
             }
         };
+        // Read while the threads that allocated still run: a name is read off the live thread.
+        if std::env::var_os(TRACE_VARIABLE).is_some() {
+            // A thread is named by the order it first allocated in, beside the name the system
+            // holds: a thread a library starts takes its starter's name.
+            let mut threads: Vec<u32> = Vec::new();
+            let traced: Vec<String> = window_trace()
+                .iter()
+                .map(|allocation| {
+                    let first = threads
+                        .iter()
+                        .position(|&thread| thread == allocation.thread)
+                        .unwrap_or_else(|| {
+                            threads.push(allocation.thread);
+                            threads.len() - 1
+                        });
+                    let thread = if allocation.calling {
+                        "calling".to_owned()
+                    } else {
+                        thread_name(allocation.thread).replace(' ', "_")
+                    };
+                    format!("t{first}.{thread}:{}", allocation.bytes)
+                })
+                .collect();
+            println!("{TRACE_PREFIX} {}", traced.join(" "));
+        }
         passed(&format!("the call returned {rc}"));
         let (balanced, dropped) = pair.close();
         passed("the sessions closed");
@@ -481,11 +518,11 @@ struct Ended {
     stderr: String,
 }
 
-/// Start this executable again on the test `test_name` alone, with `request` in `RUN_VARIABLE`,
-/// and wait for it to end.
+/// Start this executable again on the test `test_name` alone, with `request` in `RUN_VARIABLE`
+/// and each of `more` in its environment, and wait for it to end.
 ///
 /// The handler prints no backtrace, which would only slow thousands of runs.
-fn run_child(test_name: &str, request: &str) -> Ended {
+fn run_child(test_name: &str, request: &str, more: &[(&str, &str)]) -> Ended {
     let exe = std::env::current_exe().expect("the test executable has a path");
     let mut child = Command::new(exe)
         .args([
@@ -496,6 +533,7 @@ fn run_child(test_name: &str, request: &str) -> Ended {
             "--test-threads=1",
         ])
         .env(RUN_VARIABLE, request)
+        .envs(more.iter().copied())
         .env("RUST_BACKTRACE", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -673,6 +711,7 @@ fn run_point(call: Call, point: u64) -> Outcome {
     outcome(run_child(
         call.test_name(),
         &format!("{}:{point}", call.name()),
+        &[],
     ))
 }
 
@@ -697,6 +736,87 @@ fn fewest_left(call: Call, point: u64, outcome: Outcome) -> Outcome {
     Outcome::Returned(verdict)
 }
 
+/// The run of one point of `call`, `<call>:<point>:<times>` as `REPEAT_VARIABLE` states it,
+/// made `times` times, each traced: every run is held to one verdict and to one order of the
+/// allocations its call counted, which a point named by its count holds only where that order
+/// does not move with the threads. Both tallies are printed before they are judged.
+#[cfg(feature = "link-tcp")]
+fn repeat(call: Call, request: &str) {
+    let mut parts = request.split(':');
+    let (Some(name), Some(point), Some(times), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        panic!("{REPEAT_VARIABLE}={request:?} is not <call>:<point>:<times>");
+    };
+    assert_eq!(
+        Call::from_name(name),
+        Some(call),
+        "{REPEAT_VARIABLE}={request:?} names another call than {}",
+        call.name()
+    );
+    let point: u64 = point
+        .parse()
+        .unwrap_or_else(|_| panic!("{REPEAT_VARIABLE}={request:?}: the point is not a number"));
+    let times: usize = times
+        .parse()
+        .unwrap_or_else(|_| panic!("{REPEAT_VARIABLE}={request:?}: the times are not a number"));
+    let mut verdicts = std::collections::BTreeMap::<String, usize>::new();
+    let mut orders = std::collections::BTreeMap::<String, usize>::new();
+    let mut left = times;
+    while left > 0 {
+        let batch = left.min(jobs());
+        left -= batch;
+        let runs: Vec<JoinHandle<Ended>> = (0..batch)
+            .map(|_| {
+                let request = format!("{}:{point}", call.name());
+                std::thread::spawn(move || {
+                    run_child(call.test_name(), &request, &[(TRACE_VARIABLE, "1")])
+                })
+            })
+            .collect();
+        for run in runs {
+            let ended = run.join().expect("a run's reader ends");
+            let order = verdict_line(&ended.stdout, TRACE_PREFIX)
+                .unwrap_or(" none")
+                .trim()
+                .to_owned();
+            let verdict = match outcome(ended) {
+                Outcome::Returned(verdict) => format!(
+                    "fired={} rc={} answer={}",
+                    u8::from(verdict.fired),
+                    verdict.rc,
+                    answer_word(verdict.answer)
+                ),
+                Outcome::EndedInTheHandler => "the allocation-failure handler".to_owned(),
+                Outcome::Broken(why) => {
+                    format!("broken: {}", why.lines().next().unwrap_or_default())
+                }
+            };
+            *verdicts.entry(verdict).or_default() += 1;
+            *orders.entry(order).or_default() += 1;
+        }
+    }
+    eprintln!("{}:{point} made {times} times:", call.name());
+    for (verdict, count) in &verdicts {
+        eprintln!("  {count} run(s): {verdict}");
+    }
+    for (order, count) in &orders {
+        eprintln!("  {count} run(s) counted, in order: {order}");
+    }
+    assert_eq!(
+        verdicts.len(),
+        1,
+        "{}:{point}: the runs came to more than one verdict",
+        call.name()
+    );
+    assert_eq!(
+        orders.len(),
+        1,
+        "{}:{point}: the runs counted their allocations in more than one order",
+        call.name()
+    );
+}
+
 /// The test of `call`: a run of this process started by the sweep, or the sweep.
 #[cfg(feature = "link-tcp")]
 fn sweep(call: Call) {
@@ -714,6 +834,10 @@ fn sweep(call: Call) {
             .parse::<u64>()
             .unwrap_or_else(|_| panic!("{RUN_VARIABLE}={request:?}: the point is not a number"));
         run_once(call, point);
+        return;
+    }
+    if let Ok(request) = std::env::var(REPEAT_VARIABLE) {
+        repeat(call, &request);
         return;
     }
 
@@ -983,7 +1107,7 @@ fn count_traffic(traffic: Traffic) {
         return;
     }
 
-    let ended = run_child(traffic.test_name(), traffic.name());
+    let ended = run_child(traffic.test_name(), traffic.name(), &[]);
     let counted = match ended.status {
         Some(status) if status.success() => verdict_line(&ended.stdout, TRAFFIC_PREFIX),
         _ => None,
