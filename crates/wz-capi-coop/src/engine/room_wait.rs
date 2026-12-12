@@ -502,7 +502,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         {
             let ahead = self.rooms.behind(at, again.map(|again| &again.line));
-            let behind = (ahead || self.owed_first(at)) && !self.reads_here() && !keeps_chain();
+            let behind =
+                (ahead || self.owed_first(at)) && !self.reads_here_rarely() && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -620,10 +621,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it
     /// hands out what a read read, its callbacks' sends among them, which a read that leads its
-    /// pass does after it stood up from the seat (`leader_seat`). Asked on every put, so it reads
-    /// the deliveries inline (`Deliveries::delivers_here_inline`).
+    /// pass does after it stood up from the seat (`leader_seat`). Asked on every put
+    /// (`Self::chain_sender`, `Self::waits_for_no_room`), so the thread's word is read once for
+    /// the seat and the deliveries both, and the deliveries answer inline
+    /// (`Deliveries::delivers_as`).
+    #[inline(always)]
     fn reads_here(&self) -> bool {
-        self.seat.sits_here() || self.deliveries.delivers_here_inline()
+        let me = super::seat::this_thread();
+        self.seat.sits(me) || self.deliveries.delivers_as(me)
+    }
+
+    /// [`Self::reads_here`] asked off a put's way, by a pass that found a wait ahead of it
+    /// (`Self::passes_over`): the deliveries' one body out of line, where each of the many sends
+    /// that inline the pass would carry the inlined one.
+    #[cfg(wz_behind_waiters)]
+    fn reads_here_rarely(&self) -> bool {
+        self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
     /// Wait with nothing of the session or of any face held, within `left_us` (and

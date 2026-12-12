@@ -37,13 +37,13 @@ const NOBODY: usize = 0;
 /// The word of the calling thread as the seat notes its sitter: the thread's own where threads
 /// call the session, and the one thread's, never [`NOBODY`], where one does.
 #[cfg(feature = "threads")]
-fn this_thread() -> usize {
+pub(super) fn this_thread() -> usize {
     wz_platform::os::current_word()
 }
 
 /// [`this_thread`] in a build of one thread.
 #[cfg(not(feature = "threads"))]
-const fn this_thread() -> usize {
+pub(super) const fn this_thread() -> usize {
     1
 }
 
@@ -225,7 +225,14 @@ impl<T> ReaderSeat<T> {
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
     pub(crate) fn sits_here(&self) -> bool {
-        self.sitter.load(Ordering::Relaxed) == this_thread()
+        self.sits(this_thread())
+    }
+
+    /// [`Self::sits_here`] for the thread whose word (`this_thread`) its caller read already, to
+    /// ask more than the seat of it.
+    #[inline(always)]
+    pub(crate) fn sits(&self, me: usize) -> bool {
+        self.sitter.load(Ordering::Relaxed) == me
     }
 
     /// The seat is taken by the calling thread, its mark set: its word noted.

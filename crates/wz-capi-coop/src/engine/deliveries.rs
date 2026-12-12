@@ -156,12 +156,13 @@ impl OneThreadDeliveries {
     }
 }
 
-/// The one load of [`EngineDeliveries::delivers_here`], named as the threads' form names its
-/// inlined body ([`Deliveries::delivers_here_inline`]), so the session's send path is one for both.
+/// The one load of [`EngineDeliveries::delivers_here`], asked as the threads' form is asked for a
+/// thread's word its caller read ([`Deliveries::delivers_as`]), so the session's send path is one
+/// for both: the one thread is every caller.
 #[cfg(not(feature = "threads"))]
 impl OneThreadDeliveries {
     #[inline(always)]
-    pub(super) fn delivers_here_inline(&self) -> bool {
+    pub(super) fn delivers_as(&self, _me: usize) -> bool {
         self.delivering.load(Ordering::Relaxed)
     }
 }
@@ -641,12 +642,13 @@ impl Deliveries {
             }
         });
     }
-    /// [`EngineDeliveries::delivers_here`] inlined where it is asked: the session's send path
-    /// asks it on every put (`Session::reads_here`), which a call out of line would cost each put.
-    /// Every other asker, a wait or a door, calls the one body out of line.
+    /// [`EngineDeliveries::delivers_here`] inlined, for the thread of `me`, the word its caller
+    /// read: the session's send path asks it on every put with the seat (`Session::reads_here`),
+    /// where a call out of line and a second read of the word would cost each put. Every other
+    /// asker, a wait or a door, calls the one body out of line.
     #[inline(always)]
-    pub(super) fn delivers_here_inline(&self) -> bool {
-        self.delivers(os::current_word())
+    pub(super) fn delivers_as(&self, me: usize) -> bool {
+        self.delivers(me)
     }
 
     /// Whether the thread of `word` delivers for the engine now.
@@ -796,7 +798,7 @@ impl EngineDeliveries for Deliveries {
     // thread's word and the reads of the places; the send path asks the inlined body.
     #[inline(never)]
     fn delivers_here(&self) -> bool {
-        self.delivers_here_inline()
+        self.delivers(os::current_word())
     }
 }
 
