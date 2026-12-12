@@ -9,17 +9,168 @@
 //! traffic's shape (`docs/design/one-message-paths.md`, Receive).
 //!
 //! A plan is compiled where a message reads it at an epoch of the subscribers' rows and the key
-//! gate other than the one it was compiled at ([`super::rows_door::RowsDoor`]): a move of the
-//! rows walks no plan, and the walk a message would make is made once for every message after it
-//! until the rows move again. Its fields are this module's.
+//! gate other than the one it was compiled at ([`crate::pubsub::LocalSubscribers::epoch`]): a
+//! move of the rows walks no plan, and the walk a message would make is made once for every
+//! message after it until the rows move again. Its fields are this module's.
 
 use core::num::NonZeroU8;
 
+use super::Presence;
+use crate::bounded::{Described, SeqPlace, Storage};
+use crate::caps;
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::KeyFacts;
 use crate::link_restriction::FaceLink;
 use crate::match_set::PlaceSet;
 use crate::pubsub::{past_matcher_depth, peer_admission, row_reaches, HeardFrom, RowRef};
+use crate::slot_map::{SlotMap, SlotsLend};
+
+/// The build's bound of the plans: one for each key the peers of a session may hold declared to
+/// it at once.
+pub const PLAN_ROWS: usize = caps::SESSION_MAX_PEER_KEYEXPR_ALIASES;
+
+/// The plans' table.
+type Plans<P> = SlotMap<super::kind::Plan, PlanRow, PLAN_ROWS, P>;
+
+/// The plans' table where the policy keeps one ([`Storage::PlanPresence`]).
+type PlansKept<P> = <<P as Storage>::PlanPresence as Presence>::Table<Plans<P>>;
+
+/// What the tables' set lends the plans' table.
+pub(super) type PlansLend<P> = SlotsLend<PlanRow, PLAN_ROWS, P>;
+
+/// The plan of each key a peer declared, and the keys left with none.
+pub(super) struct PlanTable<P: Storage> {
+    /// The plans: none on a policy that keeps no plan, whose peers' messages walk the rows.
+    plans: PlansKept<P>,
+    /// The keys a peer declared that were left with no plan for want of a row, over the table's
+    /// life: a message on each walks the rows.
+    unplanned: u32,
+}
+
+impl<P: Storage> PlanTable<P> {
+    /// No plan.
+    pub(super) fn new() -> Self {
+        Self {
+            plans: <P::PlanPresence as Presence>::empty(),
+            unplanned: 0,
+        }
+    }
+
+    /// Plan the keys the peer of the face at `owner` declares, one at a time, the rows standing
+    /// at `epoch`: the plan's handle, compiled by the first message read through it. `None`, and
+    /// nothing planned, on a policy that keeps no plan, and where the table has no row for it,
+    /// which is counted.
+    pub(super) fn bind(
+        &mut self,
+        lend: PlansLend<P>,
+        owner: u32,
+        epoch: u64,
+    ) -> Option<super::PlanHandle> {
+        let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
+        let planned = plans
+            .vacant_in(lend)
+            .map(|vacant| vacant.insert(PlanRow::bound(owner, epoch)).0);
+        if planned.is_none() {
+            self.unplanned = self.unplanned.saturating_add(1);
+        }
+        planned
+    }
+
+    /// Let the plan `handle` names go.
+    pub(super) fn unbind(&mut self, lend: PlansLend<P>, handle: super::PlanHandle) {
+        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
+            let _ = plans.lend(lend).discard(handle);
+        }
+    }
+
+    /// Let every plan of a key the peer of the face at `owner` declared go: the face went.
+    pub(super) fn forget_owner(&mut self, lend: PlansLend<P>, owner: u32) {
+        let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) else {
+            return;
+        };
+        let mut plans = plans.lend(lend);
+        let mut cursor = 0;
+        while let Some((handle, owned)) = plans
+            .next_from(&mut cursor)
+            .map(|(handle, plan)| (handle, plan.owned_by(owner)))
+        {
+            if owned {
+                let _ = plans.discard(handle);
+            }
+        }
+    }
+
+    /// What the plan `handle` names answers a message on `key` from a face of `class` through
+    /// `link` ([`PlanRow::answer`]), the rows and the gate standing at `at`: compiled first
+    /// against the rows `rows` gives where it was compiled at another epoch, class or link;
+    /// `None` for a plan let go.
+    #[inline]
+    pub(super) fn answer<'r, I>(
+        &mut self,
+        lend: PlansLend<P>,
+        handle: super::PlanHandle,
+        key: &str,
+        face: (Option<ClassId>, FaceLink),
+        at: (u64, KeyGate<'_>),
+        rows: impl FnOnce() -> I,
+    ) -> Option<Planned<'_>>
+    where
+        I: Iterator<Item = (usize, RowRef<'r>)>,
+    {
+        <P::PlanPresence as Presence>::get_mut(&mut self.plans)?
+            .get_mut_in(lend, handle)
+            .map(|plan| plan.answer(key, face, at, rows))
+    }
+
+    /// Whether the plan `handle` names stands.
+    #[cfg(test)]
+    pub(super) fn holds(&self, lend: PlansLend<P>, handle: super::PlanHandle) -> bool {
+        <P::PlanPresence as Presence>::get(&self.plans)
+            .is_some_and(|plans| plans.get_in(lend, handle).is_some())
+    }
+
+    /// How many plans the table holds.
+    pub(super) fn plans(&self) -> usize {
+        <P::PlanPresence as Presence>::get(&self.plans).map_or(0, SlotMap::len)
+    }
+
+    /// The keys a peer declared that were left with no plan for want of a row.
+    pub(super) const fn unplanned(&self) -> u32 {
+        self.unplanned
+    }
+
+    /// Hold at most `rows` plans from here on, under the build's bound.
+    pub(super) fn limit_to(&mut self, rows: usize) {
+        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
+            plans.limit_to(rows);
+        }
+    }
+}
+
+impl<P: Described> PlanTable<P> {
+    /// The two lines of the plans' table of a table at `at`, none where the policy keeps no plan.
+    pub(super) const fn places_at(at: usize) -> Option<[SeqPlace; 2]> {
+        if <P::PlanPresence as Presence>::KEPT {
+            Some(Plans::<P>::places(
+                at.wrapping_add(core::mem::offset_of!(Self, plans)),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl PlanTable<crate::bounded::OnUse> {
+    /// Hold the plans' table of all zero bytes to `rows` rows ([`SlotMap::count_to`]).
+    pub(super) fn count_to(&mut self, rows: usize) {
+        if let Some(plans) =
+            <<crate::bounded::OnUse as Storage>::PlanPresence as Presence>::get_mut(&mut self.plans)
+        {
+            plans.count_to(rows);
+        }
+    }
+}
 
 /// The places of the one table of entities a plan reaches: a bit for every place the table has at
 /// the build's bound, so a plan of a table held to that bound names every row its key reaches,
@@ -79,7 +230,7 @@ pub struct PlanRow {
 impl PlanRow {
     /// The plan of a key the peer of the face at `owner` declared, compiled at no epoch, so the
     /// first message on it compiles it: `epoch` is the epoch the rows stand at as it is bound.
-    pub(super) const fn bound(owner: u32, epoch: u64) -> Self {
+    const fn bound(owner: u32, epoch: u64) -> Self {
         Self {
             face: PlanFace {
                 owner,
@@ -92,15 +243,14 @@ impl PlanRow {
     }
 
     /// What the plan answers a message on `key` from a face of `class` through `link`, the
-    /// rows and the gate standing at `epoch`: compiled first against the key gate `gate` and the
-    /// subscribers' rows `rows` gives, where it was compiled at another epoch or for another
+    /// rows standing at `epoch` and the key gate being `gate`: compiled first against them and
+    /// the subscribers' rows `rows` gives, where it was compiled at another epoch or for another
     /// class or link.
-    pub(super) fn answer<'r, I>(
+    fn answer<'r, I>(
         &mut self,
         key: &str,
         (class, link): (Option<ClassId>, FaceLink),
-        epoch: u64,
-        gate: KeyGate<'_>,
+        (epoch, gate): (u64, KeyGate<'_>),
         rows: impl FnOnce() -> I,
     ) -> Planned<'_>
     where
@@ -120,7 +270,7 @@ impl PlanRow {
     }
 
     /// Whether the plan is of a key the peer of the face at `owner` declared.
-    pub(super) const fn owned_by(&self, owner: u32) -> bool {
+    const fn owned_by(&self, owner: u32) -> bool {
         self.face.owner == owner
     }
 }

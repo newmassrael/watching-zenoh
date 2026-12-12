@@ -78,17 +78,17 @@ so a plan there would hold a second buffer for each key: it keeps none, and its 
 walk the rows as before. A key declared while the plans' table is full gets no plan and walks;
 the session counts each (`Session::unplanned_keys`).
 
-### The control plane moves one epoch, through one door
+### The control plane moves one epoch
 
-Every write that can change a plan goes through one door that moves the epoch of the subscribers'
-rows and of the key gate (`RowsDoor`), so no writer can change the routing state and leave a plan
-read as it stood:
+Every write that can change a plan moves the epoch of the subscribers' rows and of the key gate,
+the one the receive match cache is read under (`LocalSubscribers::epoch`), so no writer can change
+the routing state and leave a plan read as it stood:
 
-| write | door | what it moves |
+| write | where | what it moves |
 |---|---|---|
-| a subscriber's row written | `RowsDoor::written` | the epoch |
-| a subscriber's row going | `RowsDoor::going` | the epoch, before the row's slot is touched |
-| the key gate replaced | `RowsDoor::gated` | the epoch |
+| a subscriber's row written | `SubscriberPlace::write_listener` | the epoch |
+| a subscriber's row going | `SessionTables::undeclare_listener` | the epoch |
+| the key gate replaced | `SessionTables::set_key_gate` | the epoch |
 | the peer declares or undeclares an id | the side's one door to its naming table (`SubscriberPeer::change_alias`, through `PlanDoor`) | that id's plan, bound once the alias stands, let go with it |
 | the face goes | `SessionTables::forget_face_plans` | the face's plans, let go |
 

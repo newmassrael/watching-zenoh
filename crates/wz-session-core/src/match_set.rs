@@ -76,12 +76,6 @@ impl<const W: usize> PlaceSet<W> {
             next_base: 0,
         }
     }
-
-    /// The places the set holds at or after `from`, ascending: where a walk that stopped short
-    /// of the set's end goes on.
-    pub fn places_from(&self, from: usize) -> impl Iterator<Item = usize> + '_ {
-        self.places().skip_while(move |place| *place < from)
-    }
 }
 
 /// The bit of `place` in its word.
@@ -160,25 +154,5 @@ mod tests {
         set.remove(1);
         assert!(set.is_empty());
         assert_eq!(set, TwoWords::default(), "all zero is the empty set");
-    }
-
-    /// A walk that stopped short goes on from the place it names, that place included, across a
-    /// word's end. Turned red by a resume that skips the place it starts at or one past a word.
-    #[test]
-    fn a_walk_goes_on_from_the_place_it_stopped_at() {
-        let mut set = TwoWords::EMPTY;
-        for place in [0, 5, 63, 64, 100] {
-            assert!(set.insert(place));
-        }
-        assert_eq!(
-            set.places_from(5).collect::<Vec<_>>(),
-            std::vec![5, 63, 64, 100]
-        );
-        assert_eq!(
-            set.places_from(6).collect::<Vec<_>>(),
-            std::vec![63, 64, 100]
-        );
-        assert_eq!(set.places_from(64).collect::<Vec<_>>(), std::vec![64, 100]);
-        assert!(set.places_from(101).next().is_none());
     }
 }

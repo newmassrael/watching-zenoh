@@ -1149,7 +1149,7 @@ fn a_key_planned_to_reach_no_one_reaches_the_subscriber_declared_on_it() {
 /// A key a peer declares while the plans' table is full gets no plan and is counted, and a
 /// message on it reaches its rows by the walk; a plan let go frees its row for the next key.
 /// Where the tables keep no plan nothing is counted: every key walks. Turned red by a key left
-/// unplanned and not counted (`RowsDoor::bind`), or a full table that hands out a plan.
+/// unplanned and not counted (`PlanTable::bind`), or a full table that hands out a plan.
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_key_past_the_plans_rows_is_counted_and_reaches_its_rows_by_the_walk() {
@@ -1178,7 +1178,7 @@ fn a_key_past_the_plans_rows_is_counted_and_reaches_its_rows_by_the_walk() {
 }
 
 /// The plans of a face go when it goes, and no other face's with them. Turned red by a face's
-/// plans left standing (`RowsDoor::forget_owner`), or another face's taken with them.
+/// plans left standing (`PlanTable::forget_owner`), or another face's taken with them.
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_face_gone_lets_go_its_own_plans_alone() {
@@ -1256,9 +1256,9 @@ fn a_plan_read_through_another_link_is_compiled_for_that_link() {
 
 /// A plan is compiled by the first message read through it after the subscribers' rows or the key
 /// gate moved, once, and by no move: rows written and undeclared walk no plan, and the messages
-/// after the first are answered as it was compiled. Turned red by a door that compiles the plans
-/// at each move (`RowsDoor::written`), or a plan compiled at every read (`PlanRow::answer`
-/// keeping no epoch).
+/// after the first are answered as it was compiled. Turned red by a move that compiles the plans
+/// (`write_listener`, `undeclare_listener`, `set_key_gate`), or a plan compiled at every read
+/// (`PlanRow::answer` keeping no epoch).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_plan_is_compiled_by_the_first_message_after_a_move_and_by_no_move() {
@@ -1266,8 +1266,12 @@ fn a_plan_is_compiled_by_the_first_message_after_a_move_and_by_no_move() {
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     let plan = tables.bind_plan(PEER_FACE.owner);
+    assert_eq!(
+        plan.is_some(),
+        BUILT_PLANS,
+        "a policy that keeps plans binds one"
+    );
     if plan.is_none() {
-        assert!(!BUILT_PLANS, "a policy that keeps plans binds one");
         return;
     }
     let start = compiles();
@@ -1604,7 +1608,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 }
 
 /// Each move of the subscribers' rows is told to the readers apart from the tables as it moves the
-/// epoch their match cache is read under, by the one door both lie behind (`rows_door`): a
+/// epoch their match cache and their plans are read under, in the one write that moves it: a
 /// subscriber declared is told written, one undeclared withdrawn, a key gate replaced gated, each
 /// with the epoch moved once; a queryable declared moves and tells nothing. Turned red by a row's
 /// write or going that leaves the door out (`write_listener`, `undeclare_listener`), or a gate
@@ -9447,7 +9451,7 @@ fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec
 /// A peer's message on a planned key pins the rows its plan names, one pin at a time, the plan
 /// read again at each: the rows a walk of the same message pins, in the same order. A plan let go
 /// leaves the fan to walk the rows. The CONTROL is the walk of the message with no plan. Turned
-/// red by a pin that does not go on from the row it stopped at (`SessionTables::pin_planned`),
+/// red by a pin that does not go on from the row it stopped at (`SessionTables::pin`),
 /// or a planned fan whose plan went that reaches no row (`PinnedFanOut::walk_unplanned`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
