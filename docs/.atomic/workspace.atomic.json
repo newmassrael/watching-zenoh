@@ -13434,6 +13434,32 @@
       "carry_forward_bullets": [
         "2(e) job units and 2(f) default-form legs next."
       ]
+    },
+    "Round 5477": {
+      "decision_summary": "Declare each feature set a crate refuses, and take panics out of peer tables and the TLS door.",
+      "changes_bullets": [
+        "fix(runtime-coop): Keep the lockset's runtime imports to a runtime build.",
+        "fix(session-core): Build the frame chain hook with its readers alone.",
+        "fix(session-core): Count lost messages only where data is sent.",
+        "fix(runtime-tokio): Keep the serial accept seam to the session open.",
+        "build(capi-core): Make a router node read its configuration document.",
+        "fix(capi-core): Export the key handler a node's tokens get takes.",
+        "fix(runtime-tokio): Keep the accept-side open items to accepting builds.",
+        "feat(ci): Build the refusals a manifest declares in Layer C1ef.",
+        "build(runtime-tokio): Imply unicast at each advanced block's root.",
+        "feat(ci): Let Layer C1ef declarations name a refused feature.",
+        "fix(capi-c): Write the tokio engine's refusal as one sentence.",
+        "feat(ap-demo): Refuse a build that names no AP preset."
+      ],
+      "verification_bullets": [
+        "size-verdict: no image grows; 43 declared refused builds rc101 with their sentence; about 30 complete forms check rc0; clippy 13 crates rc0; each_feature --selftest and --check pass; layer_direction_gate tests 9 pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1cn and E6f next."
+      ]
     }
   },
   "inventory_entries": {
