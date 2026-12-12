@@ -151,16 +151,19 @@ struct State {
     /// order they were made (`World::configure_next_open`).
     #[cfg(any(
         feature = "config-limits",
+        feature = "entropy-source",
         all(feature = "publish-retry", feature = "config-policy")
     ))]
     statements: Vec<Configure>,
 }
 
 /// A statement a test makes in the config of the next session the world opens, which it is
-/// handed loaned, mutably. Its makers: the limits (`World::limit_next_open`) and the tests that
-/// state a policy, each of which states limits or retries a publication.
+/// handed loaned, mutably. Its makers: the limits (`World::limit_next_open`), the tests that
+/// state a policy, each of which states limits or retries a publication, and the tests that give
+/// a session an entropy source of their own.
 #[cfg(any(
     feature = "config-limits",
+    feature = "entropy-source",
     all(feature = "publish-retry", feature = "config-policy")
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
@@ -458,6 +461,7 @@ impl World {
     /// writes.
     #[cfg(any(
         feature = "config-limits",
+        feature = "entropy-source",
         all(feature = "publish-retry", feature = "config-policy")
     ))]
     pub(crate) fn configure_next_open(
@@ -597,6 +601,7 @@ impl World {
             }
             #[cfg(any(
                 feature = "config-limits",
+                feature = "entropy-source",
                 all(feature = "publish-retry", feature = "config-policy")
             ))]
             {

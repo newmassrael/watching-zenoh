@@ -310,99 +310,13 @@ mod tests {
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
 
     std::thread_local! {
-        /// Whether the system's randomness is refused on this thread ([`SystemRefused`]).
+        /// Whether the system's randomness is refused on this thread (`in_the_world::SystemRefused`).
         static SYSTEM_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     /// Whether a test refuses the system's randomness on this thread.
     pub(super) fn system_refused() -> bool {
         SYSTEM_REFUSED.with(core::cell::Cell::get)
-    }
-
-    /// The system's randomness refused on this thread while it stands, as in a world that has
-    /// none: every session's draw from it fails.
-    #[cfg(all(
-        feature = "app-transport",
-        feature = "peer",
-        feature = "session-step",
-        feature = "config-drive",
-        feature = "connectivity",
-        feature = "time-base"
-    ))]
-    struct SystemRefused;
-
-    #[cfg(all(
-        feature = "app-transport",
-        feature = "peer",
-        feature = "session-step",
-        feature = "config-drive",
-        feature = "connectivity",
-        feature = "time-base"
-    ))]
-    impl SystemRefused {
-        fn now() -> Self {
-            SYSTEM_REFUSED.with(|refused| refused.set(true));
-            Self
-        }
-    }
-
-    #[cfg(all(
-        feature = "app-transport",
-        feature = "peer",
-        feature = "session-step",
-        feature = "config-drive",
-        feature = "connectivity",
-        feature = "time-base"
-    ))]
-    impl Drop for SystemRefused {
-        fn drop(&mut self) {
-            SYSTEM_REFUSED.with(|refused| refused.set(false));
-        }
-    }
-
-    /// Sessions stepped by the application on a time base and an entropy of the program's alone
-    /// open, dial and bring their link up in a world whose system refuses its randomness, every
-    /// random byte drawn from the program's sources. CONTROL: in the same world a session given no
-    /// source of the program's draws from the system and its open is refused. Turned red by a
-    /// session whose draws go to the system whatever the config names (`session_entropy` taking
-    /// the host's), or a draw of the session's that passes by its source.
-    #[cfg(all(
-        feature = "app-transport",
-        feature = "peer",
-        feature = "session-step",
-        feature = "config-drive",
-        feature = "connectivity",
-        feature = "time-base"
-    ))]
-    #[test]
-    fn a_world_with_no_system_randomness_runs_on_the_programs_entropy() {
-        use crate::sim_world::{Node, World};
-        fn faces_up(node: &Node) -> usize {
-            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
-            unsafe { crate::session::session_handle(crate::z_session_loan(node.place())) }
-                .map_or(0, |handle| crate::session::engine_held(handle).faces_up())
-        }
-
-        let _refused = SystemRefused::now();
-        let world = World::new();
-        world.on_program_entropy(0x5eed_0fa1);
-        let listening = world.listening();
-        let driven = world.driven();
-        world.turns_until("the driven session's link to come up", || {
-            faces_up(&driven) == 1
-        });
-        assert!(
-            world.program_draws() > 0,
-            "the sessions drew from the program's entropy"
-        );
-        world.end([driven, listening]);
-
-        let control = World::new();
-        assert!(
-            control.try_listening().is_err(),
-            "CONTROL: a session given no source draws from the system, which refused"
-        );
-        control.end([]);
     }
 
     /// A seeded source of the program's: a xorshift stream from `state`, how many fills it made
@@ -619,110 +533,159 @@ mod tests {
         }
     }
 
-    /// A session that listens on a port of the loopback, opened from a config given `entropy` when
-    /// there is one: it opens without a peer, so the test needs no other node. The open's answer.
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    unsafe fn listening(
-        entropy: Option<&zext_owned_entropy_t>,
-        session: &mut crate::session::z_owned_session_t,
-    ) -> ZResult {
-        use crate::config::{zp_config_insert, Z_CONFIG_LISTEN_KEY};
-        let port = wz_host_test_support::free_port();
-        let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).expect("a locator");
-        let mut config: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut config), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut config),
-                Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
-            ),
-            Z_OK
-        );
-        if let Some(entropy) = entropy {
-            assert_eq!(
-                zext_config_set_entropy(z_config_loan_mut(&mut config), zext_entropy_loan(entropy)),
-                Z_OK
-            );
+    /// The sessions of these tests run in the simulated world (`crate::sim_world`): on the
+    /// program's transport and time base, stepped on the test's thread, every random byte of a
+    /// session drawn from the source the test gives it.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
+    mod in_the_world {
+        use super::*;
+        use crate::sim_world::{Node, World};
+        use crate::zid::Z_ID_SIZE;
+        use std::sync::Arc;
+
+        /// The system's randomness refused on this thread while it stands, as in a world that has
+        /// none: every session's draw from it fails.
+        struct SystemRefused;
+
+        impl SystemRefused {
+            fn now() -> Self {
+                SYSTEM_REFUSED.with(|refused| refused.set(true));
+                Self
+            }
         }
-        crate::session::z_open(session, z_config_move(&mut config), core::ptr::null())
-    }
 
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    unsafe fn close(mut session: crate::session::z_owned_session_t) {
-        use crate::session::{z_close, z_session_drop, z_session_loan_mut, z_session_move};
-        z_close(z_session_loan_mut(&mut session), core::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-    }
+        impl Drop for SystemRefused {
+            fn drop(&mut self) {
+                SYSTEM_REFUSED.with(|refused| refused.set(false));
+            }
+        }
 
-    /// The zid and the draws of a session opened from a config given a source the program seeded.
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    fn seeded_open(seed: u64) -> ([u8; crate::zid::Z_ID_SIZE], usize, usize) {
-        let program = Program::seeded(seed);
-        unsafe {
-            let mut entropy = null_entropy();
-            assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
-            let mut session: crate::session::z_owned_session_t = core::mem::zeroed();
-            assert_eq!(listening(Some(&entropy), &mut session), Z_OK);
-            zext_entropy_drop(zext_entropy_move(&mut entropy));
-            let zid = crate::zid::z_info_zid(crate::session::z_session_loan(&session)).id;
-            close(session);
-            (
-                zid,
+        /// Have the next session `world` opens draw from `program`, which the test holds until
+        /// that session has gone.
+        fn give_next(world: &World, program: &Arc<Program>) {
+            let program = Arc::clone(program);
+            world.configure_next_open(move |config| {
+                // SAFETY: a null handle of this frame, which the source is made in; the calls,
+                // which the library copies, over a program the test holds past the session; and
+                // the config the open is about to consume, loaned.
+                unsafe {
+                    let mut entropy = null_entropy();
+                    assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
+                    assert_eq!(
+                        zext_config_set_entropy(config, zext_entropy_loan(&entropy)),
+                        Z_OK
+                    );
+                    zext_entropy_drop(zext_entropy_move(&mut entropy));
+                }
+            });
+        }
+
+        /// The zid of a session of the world.
+        fn zid_of(node: &Node) -> [u8; Z_ID_SIZE] {
+            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+            unsafe { crate::zid::z_info_zid(crate::z_session_loan(node.place())).id }
+        }
+
+        /// The zid of the listening session of a world, opened from a config given a source the
+        /// program seeded with `seed`, and the fills and bytes that source gave by its open.
+        fn seeded_open(seed: u64) -> ([u8; Z_ID_SIZE], usize, usize) {
+            let program = Arc::new(Program::seeded(seed));
+            let world = World::new();
+            give_next(&world, &program);
+            let listening = world.listening();
+            let opened = (
+                zid_of(&listening),
                 program.fills.load(Ordering::SeqCst),
                 program.asked.load(Ordering::SeqCst),
-            )
-        }
-    }
-
-    /// Two sessions opened from configs given sources the program seeded alike draw the same bytes
-    /// in the same calls and take the same zid, which a third, seeded apart, does not. CONTROL: a session given no source opens on
-    /// the operating system's generator and takes a zid of its own. Turned red by a draw of the
-    /// session's that reads the operating system's generator where the config named a source (the
-    /// zids then differ),.
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    #[test]
-    fn two_sessions_seeded_alike_draw_alike_and_one_given_none_draws_from_the_system() {
-        let first = seeded_open(0x9e37_79b9_7f4a_7c15);
-        let second = seeded_open(0x9e37_79b9_7f4a_7c15);
-        let apart = seeded_open(0x2545_f491_4f6c_dd1d);
-        assert!(first.1 > 0, "the session drew from the program's source");
-        assert_eq!(first, second, "seeded alike, drawn alike");
-        assert_ne!(first.0, apart.0, "seeded apart, another zid");
-        unsafe {
-            let mut session: crate::session::z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                listening(None, &mut session),
-                Z_OK,
-                "CONTROL: the system's generator"
             );
-            let zid = crate::zid::z_info_zid(crate::session::z_session_loan(&session)).id;
-            close(session);
-            assert_ne!(zid, first.0);
-            assert_ne!(zid, [0u8; crate::zid::Z_ID_SIZE]);
+            world.end([listening]);
+            opened
         }
-    }
 
-    /// A session whose config names a source that gives nothing is refused at its open, and never
-    /// falls back to the operating system's generator. Turned red by an open that draws its zid
-    /// elsewhere when the program's source refuses.
-    #[cfg(all(feature = "peer", feature = "link-tcp"))]
-    #[test]
-    fn an_open_whose_source_gives_nothing_is_refused() {
-        let program = Program {
-            refuses: true,
-            ..Program::default()
-        };
-        unsafe {
-            let mut entropy = null_entropy();
-            assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
-            let mut session: crate::session::z_owned_session_t = core::mem::zeroed();
-            assert_ne!(listening(Some(&entropy), &mut session), Z_OK);
+        /// Sessions stepped by the application on a time base and an entropy of the program's
+        /// alone open, dial and bring their link up in a world whose system refuses its
+        /// randomness, every random byte drawn from the program's sources. CONTROL: in the same
+        /// world a session given no source of the program's draws from the system and its open
+        /// is refused. Turned red by a session whose draws go to the system whatever the config
+        /// names (`session_entropy` taking the host's), or a draw of the session's that passes by
+        /// its source.
+        #[test]
+        fn a_world_with_no_system_randomness_runs_on_the_programs_entropy() {
+            fn faces_up(node: &Node) -> usize {
+                // SAFETY: a session of the world's, whose handle stands while the test holds the
+                // node.
+                unsafe { crate::session::session_handle(crate::z_session_loan(node.place())) }
+                    .map_or(0, |handle| crate::session::engine_held(handle).faces_up())
+            }
+
+            let _refused = SystemRefused::now();
+            let world = World::new();
+            world.on_program_entropy(0x5eed_0fa1);
+            let listening = world.listening();
+            let driven = world.driven();
+            world.turns_until("the driven session's link to come up", || {
+                faces_up(&driven) == 1
+            });
+            assert!(
+                world.program_draws() > 0,
+                "the sessions drew from the program's entropy"
+            );
+            world.end([driven, listening]);
+
+            let control = World::new();
+            assert!(
+                control.try_listening().is_err(),
+                "CONTROL: a session given no source draws from the system, which refused"
+            );
+            control.end([]);
+        }
+
+        /// Two sessions opened from configs given sources the program seeded alike draw the same
+        /// bytes in the same calls and take the same zid, which a third, seeded apart, does not.
+        /// CONTROL: a session given no source opens on the system's generator and takes a zid of
+        /// its own. Turned red by a draw of the session's that reads the system's generator where
+        /// the config named a source (the zids then differ).
+        #[test]
+        fn two_sessions_seeded_alike_draw_alike_and_one_given_none_draws_from_the_system() {
+            let first = seeded_open(0x9e37_79b9_7f4a_7c15);
+            let second = seeded_open(0x9e37_79b9_7f4a_7c15);
+            let apart = seeded_open(0x2545_f491_4f6c_dd1d);
+            assert!(first.1 > 0, "the session drew from the program's source");
+            assert_eq!(first, second, "seeded alike, drawn alike");
+            assert_ne!(first.0, apart.0, "seeded apart, another zid");
+
+            let world = World::new();
+            let listening = world.listening();
+            let zid = zid_of(&listening);
+            world.end([listening]);
+            assert_ne!(zid, first.0, "CONTROL: the system's generator");
+            assert_ne!(zid, [0u8; Z_ID_SIZE]);
+        }
+
+        /// A session whose config names a source that gives nothing is refused at its open, and
+        /// never falls back to the system's generator. Turned red by an open that draws its zid
+        /// elsewhere when the program's source refuses.
+        #[test]
+        fn an_open_whose_source_gives_nothing_is_refused() {
+            let program = Arc::new(Program {
+                refuses: true,
+                ..Program::default()
+            });
+            let world = World::new();
+            give_next(&world, &program);
+            assert!(world.try_listening().is_err(), "the open is refused");
             assert!(
                 program.fills.load(Ordering::SeqCst) > 0,
                 "the program was asked"
             );
-            zext_entropy_drop(zext_entropy_move(&mut entropy));
+            world.end([]);
         }
     }
 }

@@ -3822,14 +3822,18 @@ mod tests {
     }
 
     /// A bounded wait on links counted on the session's clock ends when that clock passes its
-    /// bound, however little of the host's time went by: a minute of the session's clock passes
-    /// in a moment of the host's. Turned red by a wait bounded on the host's clock
-    /// (`Deadline::now_ns` reading `wz_host_sync::monotonic_ns` whatever the clock), which
-    /// waits the minute out, or by `count_on` not watching the clock's moves.
+    /// bound, however few of the host's moments went by: the session's clock passes a minute at
+    /// the wait's first look, and the wait ends there. Every later look wakes the wait again, so a
+    /// wait that goes on past its bound looks again at once, and the test counts the looks rather
+    /// than reading a clock of its own. Turned red by a wait bounded on the host's clock
+    /// (`Deadline::now_ns` reading `wz_host_sync::monotonic_ns` whatever the clock), which looks
+    /// on past the session's bound, or by `count_on` not watching the clock's moves.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_wait_on_the_sessions_clock_ends_when_that_clock_passes_its_bound() {
         const BOUND_MS: u64 = 60_000;
+        // The looks after which a wait still going has missed its bound.
+        const STALL: usize = 64;
         let until = Arc::new(Until::default());
         let mut waits = wait::Waits::new();
         waits.count_on(&(Arc::clone(&until) as OpenBound));
@@ -3837,51 +3841,56 @@ mod tests {
             until.moves.lock().is_some(),
             "the waits watch the clock's moves"
         );
-        let mover = Arc::clone(&until);
-        let moving = std::thread::spawn(move || {
-            std::thread::sleep(core::time::Duration::from_millis(20));
-            mover.move_to((BOUND_MS + 1).saturating_mul(1_000_000));
+        let mut looks = 0;
+        waits.wait_while(BOUND_MS, |_| {
+            looks += 1;
+            if looks == 1 {
+                until.move_to((BOUND_MS + 1).saturating_mul(1_000_000));
+            } else {
+                until.wake_moves();
+            }
+            looks < STALL
         });
-        let started = std::time::Instant::now();
-        waits.wait_while(BOUND_MS, |_| true);
-        let took = started.elapsed();
-        moving.join().expect("the thread that moves the clock");
-        assert!(
-            took < core::time::Duration::from_secs(BOUND_MS / 2_000),
-            "the wait ended when the session's clock passed its bound, after {took:?}"
+        assert_eq!(
+            looks, 1,
+            "the wait ended at the look in which the session's clock passed its bound"
         );
-        assert!(
-            until.reads.load(std::sync::atomic::Ordering::SeqCst) >= 2,
-            "the bound and its end were read on the session's clock"
+        assert_eq!(
+            until.reads.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the bound was made and judged on the session's clock"
         );
     }
 
-    /// A bounded wait on links counted on the session's clock is not ended by the host's time:
-    /// with the session's clock standing still, a wait bounded at 30 ms of it ends only when what
-    /// it waits for comes, long after 30 ms of the host's. Turned red by a wait bounded on the
-    /// host's clock, which ends at 30 ms with nothing come.
+    /// A bounded wait on links counted on the session's clock is not ended while that clock
+    /// stands still, whatever wakes it: woken again and again with the clock unmoved, it looks
+    /// each time until what it waits for comes, and every bound it judges is read on the
+    /// session's clock. Turned red by a wait bounded on the host's clock, which never reads the
+    /// session's (`Deadline::now_ns` reading `wz_host_sync::monotonic_ns` whatever the clock),
+    /// or by a wake that ends the wait with the clock short of its bound.
     #[cfg(any(unix, windows))]
     #[test]
-    fn a_wait_on_the_sessions_clock_outlasts_the_hosts_time() {
+    fn a_wait_on_the_sessions_clock_standing_still_ends_only_on_what_it_waits_for() {
+        const WAKES: usize = 16;
         let until = Arc::new(Until::default());
         let mut waits = wait::Waits::new();
         waits.count_on(&(Arc::clone(&until) as OpenBound));
-        let came = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (bringer, brought) = (Arc::clone(&until), Arc::clone(&came));
-        let bringing = std::thread::spawn(move || {
-            std::thread::sleep(core::time::Duration::from_millis(150));
-            brought.store(true, std::sync::atomic::Ordering::SeqCst);
-            // A wake that moves no clock: what the wait waits for came.
-            bringer.wake_moves();
+        let mut looks = 0;
+        waits.wait_while(1, |_| {
+            looks += 1;
+            // A wake that moves no clock.
+            until.wake_moves();
+            looks <= WAKES
         });
-        waits.wait_while(30, |_| !came.load(std::sync::atomic::Ordering::SeqCst));
-        let ended_on_what_came = came.load(std::sync::atomic::Ordering::SeqCst);
-        bringing
-            .join()
-            .expect("the thread that brings what the wait waits for");
-        assert!(
-            ended_on_what_came,
-            "the wait outlasted 30 ms of the host's time on a session clock standing still"
+        assert_eq!(
+            looks,
+            WAKES + 1,
+            "every wake was looked at, and only what came ended the wait"
+        );
+        assert_eq!(
+            until.reads.load(std::sync::atomic::Ordering::SeqCst),
+            WAKES + 1,
+            "the bound was read on the session's clock when made and at every wake"
         );
     }
 
