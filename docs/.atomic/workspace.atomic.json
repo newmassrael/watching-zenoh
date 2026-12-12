@@ -13788,6 +13788,25 @@
       "carry_forward_bullets": [
         "C1bnl after the next nightly; E6f under deterministic search."
       ]
+    },
+    "Round 5496": {
+      "decision_summary": "Leave a pass's other faces to a read waiting for the seat, and judge parallel reads by order.",
+      "changes_bullets": [
+        "test(capi-coop): Judge two faces' parallel reads by order, no deadline.",
+        "fix(coop): Leave a pass's other faces to a read waiting for the seat.",
+        "test(coop): Close the peers while the listener's reads still run.",
+        "test(coop): Hold the first put's pass until the other read waits.",
+        "fix(coop): Build the seat test helpers only beside their tests."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0; pc5 receive per 3807.7 (main 3808.1), put op 2843.9 (main 2843.9); leaders form 2 passed, read-team+query 4 passed after the merge; the parallel test stalls red with follows() ignoring waiting reads; clippy four forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
