@@ -1100,14 +1100,14 @@ impl<P: Storage> PeerTables<P> {
         }
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         for (id, key, aggregate) in self.subscribers.interests_held(keys) {
-            if let Ok(interest) = crate::interest_build::build_interest_kinds_with_aggregate(
+            // One that named no key is handed over with none, as the peer asked it.
+            if let Ok(interest) = crate::interest_build::build_interest_composed(
                 id,
                 crate::interest_build::InterestKinds::SUBSCRIBERS,
                 false,
                 true,
                 aggregate,
-                0,
-                Some(key),
+                key.map(|key| (0, Some(key))),
             ) {
                 said.push(NetworkMessage::Interest(interest));
             }
