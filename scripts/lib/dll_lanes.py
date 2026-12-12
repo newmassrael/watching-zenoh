@@ -116,6 +116,11 @@ the SHAs of one call that share `REV` share its derivation:
      "unjudged": [{"lane", "unit", "job", "why"}, ...],
      "hosted": {SHA: {"runs": [{"run", "status", "conclusion"}]} or {"unread": why}}}
 
+Two more keys appear only when they hold something, and neither is counted: `"meaning"`, the units
+whose standing the commit's own receipts reader (its `gate_ledger`, `own_standings`) reads otherwise
+than this one, each `{"lane", "unit", "job", "counted", "own"}`, so a person sees where a change of
+what a pass means, and not of the code judged, moved a count; and `"meaning_unread"`, why that
+reader could not be asked. Every commit is counted by this reader's meaning alone.
 `conclusion` is `failure` or `flaky`, `judged_at` the commit its newest verdict was judged on, `job`
 the ci.yml job (or jobs) the lane is a step of. `why` is `not run`, `not measured: <why>` (bx ran
 it and gave no verdict: no machine that can, a machine lost), or `not owed`. `hosted` names the runs of
@@ -127,8 +132,9 @@ receipts.
 
 `--pick PINNED CANDIDATE...` prints one JSON line: the line of the commit picked (or of the newest
 candidate, when none is), and `"pinned"`, `"pick": SHA or null`, `"because"`, `"pin_reds"` and
-`"pin_unjudged"` (the pinned commit's two lists), `"lines": [{"sha", "reds": N, "unjudged": N}]` of every
-commit read, each with `"underivable"` too where it cannot be derived. The candidates are given
+`"pin_unjudged"` (the pinned commit's two lists), `"pin_meaning"` where the pinned commit has one,
+`"lines": [{"sha", "reds": N, "unjudged": N}]` of every commit read, each with `"meaning": N` where
+its own meaning counts N units otherwise and `"underivable"` where it cannot be derived. The candidates are given
 newest first, and the one picked holds the fewest reds and units not judged, counted alike, when
 that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
 commit that holds none moves to the newest candidate that holds none. A commit that cannot be
@@ -678,9 +684,16 @@ def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
                for u in mine if u["stands"] is None and u["why"] == REJUDGE]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "unit": "", "job": jobs[lane], "why": NOT_OWED} for lane in lanes if lane not in owed]
+    # Read beside the count and never counted: where the commit's own meaning of a pass stands
+    # otherwise than this reader's.
+    meaning = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]], "counted": u["stands"], "own": u["own"]}
+               for u in mine if "own" in u and u["own"] != u["stands"]]
+    meaning_unread = next((u["own_unread"] for u in mine if u.get("own_unread")), None)
     return {"sha": sha, "at": at, "lanes": lanes, "jobs": sorted({step[0] for lane in lanes for step in derived["units"].get(lane, [])}),
             "digests": {u["unit"]: u["digest"] for u in mine}, "reds": reds, "unjudged": unjudged,
             **({"rejudge": rejudge} if rejudge else {}),
+            **({"meaning": meaning} if meaning else {}),
+            **({"meaning_unread": meaning_unread} if meaning_unread else {}),
             **({"predates": derived["predates"]} if derived.get("predates") else {}),
             **({"underivable": derived["underivable"]} if derived.get("underivable") else {})}
 
@@ -706,6 +719,8 @@ def named(line: dict) -> list[str]:
     out = [f"red {r['unit']} ({r['conclusion']}), judged at {str(r['judged_at'])[:12]}" for r in line["reds"]]
     out += [f"not judged {u['unit']} ({u['why']})" for u in line["unjudged"] if u["why"] != NOT_OWED]
     out += [f"to judge again {u['unit']} ({REJUDGE})" for u in line.get("rejudge", [])]
+    out += [f"counted {u['counted'] or 'not judged'} here, {u['own'] or 'not judged'} by the commit's own meaning: "
+            f"{u['unit']} (not counted)" for u in line.get("meaning", [])]
     return out + [f"not owed {u['lane']}" for u in line["unjudged"] if u["why"] == NOT_OWED]
 
 
@@ -789,7 +804,9 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     shown = best or newest or base
     return {**shown, "pinned": pinned, "pick": best["sha"] if best is not None else None, "because": because,
             "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
+            **({"pin_meaning": base["meaning"]} if base.get("meaning") else {}),
             "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line),
+                       **({"meaning": len(line["meaning"])} if line.get("meaning") else {}),
                        **({"underivable": line["underivable"]} if line.get("underivable") else {})}
                       for line in by.values()]}
 
@@ -887,6 +904,41 @@ def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
     return got
 
 
+#: What runs a commit's own `gate_ledger` over the clone's receipts (`own_standings`), in a copy of
+#: the commit's `scripts`: argv the clone and a JSON list of [unit id, digest]; one JSON line, {unit
+#: id: the standing its own reader reads there}.
+OWN_STANDINGS = (
+    "import json, pathlib, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import gate_ledger\n"
+    "root, pairs = pathlib.Path(sys.argv[1]), json.loads(sys.argv[2])\n"
+    "print(json.dumps({unit: gate_ledger.standing(gate_ledger.verdicts_of(gate_ledger.receipts(root, unit, digest)))\n"
+    "                  for unit, digest in pairs}, sort_keys=True))\n")
+
+
+def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict[str, object]:
+    """What `commit`'s own `gate_ledger` reads of the clone's receipts of each (unit, digest) of
+    `pairs`: the meaning the commit itself gave a pass. Read beside this reader's count and never
+    counted (`verdict_line`, `"meaning"`), so a person sees where a change of meaning, not of the
+    code judged, moved a count. A reader that cannot run is a Refusal."""
+    if not pairs:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-meaning-") as tmp:
+        tree = Path(tmp)
+        unpack(root, commit, tree, paths=("scripts",))
+        status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_STANDINGS, str(root.resolve()),
+                                            json.dumps([list(p) for p in pairs])], tree, apart(os.environ))
+    if status != 0:
+        raise Refusal(f"the receipts reader of {commit[:12]} could not run ({status}): {stderr.strip()[-2000:]}")
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as err:
+        raise Refusal(f"the receipts reader of {commit[:12]} printed no JSON line: {err}") from err
+    if not isinstance(got, dict):
+        raise Refusal(f"the receipts reader of {commit[:12]} printed {type(got).__name__}, not a table")
+    return got
+
+
 def provider_of(root: Path, lanes: Iterable[str]):
     """The units of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
     not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`).
@@ -927,7 +979,9 @@ def provider_of(root: Path, lanes: Iterable[str]):
 def units_at(root: Path, sha: str, provider) -> list[dict]:
     """Each unit of `provider`'s lanes at `sha`: its lane, its digest there, what the clone's
     receipts at that digest say of it (`standing_of`), and the plan lines `bx --checks ci` runs it by
-    (`postsubmit.units`: one, or a statistic lane's sample; none for one that declares no sample)."""
+    (`postsubmit.units`: one, or a statistic lane's sample; none for one that declares no sample).
+    Beside it, never counted, what `sha`'s own receipts reader reads there (`own`, `own_standings`),
+    or why it could not be asked (`own_unread`)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: E402
     import postsubmit  # noqa: E402
@@ -954,6 +1008,16 @@ def units_at(root: Path, sha: str, provider) -> list[dict]:
                         **standing_of(gate_ledger.receipts(root, unit_id, digest), gate_ledger)})
     except gate_ledger.LedgerError as err:
         raise Refusal(f"the units of {sha[:12]}: {err}") from err
+    keyed = [(u["unit"], u["digest"]) for u in out if u["digest"]]
+    try:
+        own = own_standings(root, sha, keyed)
+    except Refusal as err:
+        for u in out:
+            u["own_unread"] = str(err)
+    else:
+        for u in out:
+            if u["unit"] in own:
+                u["own"] = own[u["unit"]]
     return out
 
 
@@ -1766,6 +1830,25 @@ def selftest() -> int:
            and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
     expect("a candidate with a pass of unread tests is passed",
            picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
+    # Red if a commit's own meaning of a pass is counted, or where it reads a unit otherwise than this
+    # reader it is not said, by unit, beside the count.
+    def meant(name: str, stands: str, own: str) -> dict:
+        words = {"p": "pass", "f": "fail", "u": None}
+        return verdict_line(name * 40, name * 40, pin_def,
+                            [unit(lane, words[w], "" if words[w] else NOT_RUN, own=words[o])
+                             for lane, w, o in zip(lanes4, stands, own)])
+    pin_m, cand_m = meant("d", "fffp", "pppp"), meant("e", "fupp", "fupp")
+    by_meaning = pick([pin_m, cand_m], "d" * 40, ["e" * 40])
+    by_count = pick([pin, line("e", "fupp")], "d" * 40, ["e" * 40])
+    unread_m = verdict_line("d" * 40, "d" * 40, {"lanes": ["L0"], "units": {}}, [unit("L0", "pass", own_unread="no reader")])
+    expect("a commit's own meaning is said beside the count and moves no decision",
+           (by_meaning["pick"], by_meaning["because"]) == (by_count["pick"], by_count["because"])
+           and [(u["unit"], u["counted"], u["own"]) for u in by_meaning["pin_meaning"]]
+           == [("L0", "fail", "pass"), ("L1", "fail", "pass"), ("L2", "fail", "pass")]
+           and by_meaning["lines"][0]["meaning"] == 3 and "meaning" not in cand_m and pin_m["reds"] == pin["reds"]
+           and "counted fail here, pass by the commit's own meaning: L0 (not counted)" in named(pin_m)
+           and unread_m.get("meaning_unread") == "no reader" and "meaning" not in unread_m,
+           (by_meaning, unread_m))
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",
            (answer["sha"], answer["pick"], answer["pinned"], answer["pin_reds"], answer["pin_unjudged"], answer["lines"])
@@ -2167,6 +2250,18 @@ def selftest() -> int:
                said[:2] == [f"old-L-{first[:7]}", f"new-L-{second[:7]}"] and "no X here" in said[2]
                and "could not run (3)" in said[3] and "own reader cannot digest L" in said[3]
                and "that commit's declaration" in crossed, (said, crossed))
+        fake_ledger = ("def receipts(root, unit, digest):\n"
+                       "    return [{'verdict': 'fail' if unit == 'L' else 'pass', 'digest': digest}]\n\n\n"
+                       "def verdicts_of(recs):\n    return [r['verdict'] for r in recs]\n\n\n"
+                       "def standing(verdicts):\n    return verdicts[-1] if verdicts else None\n")
+        meaning_at = fx.commit({"scripts/lib/gate_ledger.py": fake_ledger})
+        try:
+            no_reader = own_standings(fx.root, first, [("L", "d1")])
+        except Refusal as err:
+            no_reader = str(err)
+        expect("a commit's own receipts reader reads each unit's standing, and one that cannot run is said",
+               own_standings(fx.root, meaning_at, [("L", "d1"), ("M", "d2")]) == {"L": "fail", "M": "pass"}
+               and own_standings(fx.root, first, []) == {} and "could not run" in str(no_reader), no_reader)
         unkeyed = units_at(fx.root, first, provider)
         expect("a unit its commit's own reader cannot digest is not judged and not run",
                [(u["unit"], u["stands"], u["plan"], u["why"].split(":")[0]) for u in unkeyed if u["unit"] == "X"]
