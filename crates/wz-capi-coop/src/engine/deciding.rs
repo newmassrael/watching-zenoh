@@ -36,26 +36,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         session.live().map(Self)
     }
 
-    /// [`Session::live_to_publish`], for a put decided before anything else reads it.
+    /// [`Session::live_to_publish`], for a put decided before anything else reads it: the take is
+    /// made one where it is taken, so the answer is the one that function builds.
     #[inline(always)]
     pub(super) fn to_publish(
         session: &'a Session<L, C, Abi>,
         droppable: bool,
         leg: Option<usize>,
     ) -> ToPublish<Self> {
-        match session.live_to_publish(droppable, leg) {
-            ToPublish::Live(core) => ToPublish::Live(Self(core)),
-            ToPublish::Closed => ToPublish::Closed,
-            ToPublish::DroppedOn {
-                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-                faces,
-                told,
-            } => ToPublish::DroppedOn {
-                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-                faces,
-                told,
-            },
-        }
+        session.live_to_publish(droppable, leg, Self)
+    }
+
+    /// The session's state for the decision, which borrows the take while it decides: nothing
+    /// reads or writes the take until the decision is done.
+    #[inline(always)]
+    pub(super) fn state(&self) -> FreshState<'_, L, C, Abi> {
+        FreshState(&self.0 .0)
     }
 
     /// The take once its put is decided: read and written from here as any take is.
@@ -64,6 +60,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.0
     }
 }
+
+/// The session's state as a [`Fresh`] take holds it, lent to the decision alone
+/// ([`Fresh::state`]): one word, passed as the state itself is, and made of nothing but a fresh
+/// take.
+pub(super) struct FreshState<
+    'f,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(&'f EngineState<L, C, Abi>);
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -88,11 +94,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // (`Self::decide_alone`) would carry it twice.
     #[inline(never)]
     pub(super) fn decide_put<'p>(
-        fresh: &Fresh<'_, L, C, Abi>,
+        fresh: FreshState<'_, L, C, Abi>,
         put: &PutOn<'p>,
         #[cfg(feature = "publish-targets")] own: OwnNode<'_>,
     ) -> PutGoes<'p> {
-        let core: &EngineState<L, C, Abi> = &fresh.0 .0;
+        let core = fresh.0;
         let row = Self::filter_row(core, put.filter());
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
         // hold no more has no entity to name it, and sends nothing.

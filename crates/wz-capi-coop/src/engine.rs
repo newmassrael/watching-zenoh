@@ -17021,18 +17021,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// behind what is not a publish it waits for the session, blocked, since that holder holds no
     /// send and lets go once its step is done. Either drop is the faces' it names alone, as each
     /// of zenoh's transports drops on its own queue: the publish is still owed to the others
-    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]).
+    /// ([`ToPublish::DroppedOn`], [`Self::hand_off`]). The take is handed out as `live` makes it
+    /// where it is taken (`deciding::Fresh::to_publish`), so no caller rebuilds the answer.
     // Out of line: the loop that asks the faces for room is taken only when the session is held.
     #[inline(never)]
-    fn live_to_publish(
-        &self,
+    fn live_to_publish<'s, T>(
+        &'s self,
         droppable: bool,
         leg: Option<usize>,
-    ) -> ToPublish<LiveCore<'_, L, C, Abi>> {
+        live: impl Fn(LiveCore<'s, L, C, Abi>) -> T,
+    ) -> ToPublish<T> {
         if !droppable {
             return self
                 .live_to_send()
-                .map_or(ToPublish::Closed, ToPublish::Live);
+                .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
         }
         loop {
             if self.closed.load(Ordering::Acquire) {
@@ -17055,11 +17057,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.closed.load(Ordering::Acquire) {
                     return ToPublish::Closed;
                 }
-                return ToPublish::Live(LiveCore {
+                return ToPublish::Live(live(LiveCore {
                     core: core::mem::ManuallyDrop::new(guard),
                     #[cfg(wz_send_lock)]
                     send,
-                });
+                }));
             }
             #[cfg(wz_send_lock)]
             drop(send);
@@ -17076,7 +17078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Behind::WaitForSession => {
                     return self
                         .live_to_send()
-                        .map_or(ToPublish::Closed, ToPublish::Live);
+                        .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
                 }
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 Behind::Dropped { on, told } => ToPublish::DroppedOn {
@@ -17941,7 +17943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.closed_answer(put);
         };
         match Self::decide_put(
-            &fresh,
+            fresh.state(),
             put,
             #[cfg(feature = "publish-targets")]
             self.own_node(),
@@ -18242,7 +18244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the first was named, and asks the links nothing again.
         let first = asked.first();
         let decided = match Self::decide_put(
-            &fresh,
+            fresh.state(),
             put,
             #[cfg(feature = "publish-targets")]
             self.own_node(),
@@ -18615,7 +18617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let decided = match Self::decide_put(
-            &fresh,
+            fresh.state(),
             put,
             #[cfg(feature = "publish-targets")]
             self.own_node(),
@@ -18887,7 +18889,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let decided = match Self::decide_put(
-            &fresh,
+            fresh.state(),
             put,
             #[cfg(feature = "publish-targets")]
             self.own_node(),
