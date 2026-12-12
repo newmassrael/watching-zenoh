@@ -262,7 +262,7 @@ fn pico_lease_ms(limits: &SessionLimits) -> u64 {
 /// router dial a lost endpoint again; one under `no-redial` dials a lost node no more, as pico's
 /// lease task only drops an expired peer (`build_numbers` names each). The mode is not read: a
 /// config states the policy for a peer that is to behave as pico's.
-fn pico_redial_ms(policy: &SessionPolicy) -> Option<u64> {
+fn pico_redial_ms(policy: &SessionPolicy) -> Option<core::num::NonZeroU64> {
     if policy.no_redial() {
         None
     } else {
@@ -272,7 +272,7 @@ fn pico_redial_ms(policy: &SessionPolicy) -> Option<u64> {
 
 /// The period of pico's client reopen task, in milliseconds, which a session of this ABI waits
 /// between rounds of dials after a loss.
-const PICO_REOPEN_MS: u64 = 1000;
+const PICO_REOPEN_MS: core::num::NonZeroU64 = core::num::NonZeroU64::new(1000).unwrap();
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
@@ -7022,7 +7022,10 @@ mod build_numbers {
     fn a_session_redials_every_second_with_nothing_stated() {
         let defaults = SessionPolicy::defaults();
         assert!(!defaults.no_redial(), "CONTROL: the build's default");
-        assert_eq!(pico_redial_ms(&defaults), Some(1000));
+        assert_eq!(
+            pico_redial_ms(&defaults).map(core::num::NonZeroU64::get),
+            Some(1000)
+        );
     }
 
     /// A session under `no-redial` dials a node it lost no more, as pico's peer, whose lease task

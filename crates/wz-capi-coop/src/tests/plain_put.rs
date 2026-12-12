@@ -198,7 +198,7 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -256,7 +256,7 @@ fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -1255,7 +1255,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });

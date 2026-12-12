@@ -3762,7 +3762,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             endpoints: vec![endpoint.clone()],
             zid: config_zid(0xd1),
             lease_ms: 60_000,
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             ..client_config()
         },
         reading_concurrently(),

@@ -33,7 +33,7 @@ fn a_dial_under_way_holds_no_read_and_no_close() {
         let dials = Dials::new();
         let engine = sim.open_dialling(
             CoopConfig {
-                redial_ms: Some(50),
+                redial_ms: core::num::NonZeroU64::new(50),
                 ..sim.config()
             },
             &dials,
