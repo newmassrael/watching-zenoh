@@ -1530,6 +1530,18 @@ _runci_legs_close() {
     if (( _RUNCI_LEGS_WIDTH > 1 )); then
         _runci_legs_run_held
     fi
+    # A leg a part is handed that the lane never declares is run by no part: the plan that named
+    # it read another lane than the one that ran, and without this the part would pass short of it.
+    if [[ -n "$_RUNCI_LEGS_PART" ]]; then
+        local _rl_member
+        for _rl_member in ${_RUNCI_LEGS_MEMBERS[@]+"${_RUNCI_LEGS_MEMBERS[@]}"}; do
+            if ! _runci_legs_member "$_rl_member" ${_RUNCI_LEGS_DECLARED[@]+"${_RUNCI_LEGS_DECLARED[@]}"}; then
+                echo "  ${_rl_lane} FAIL: part '${_RUNCI_LEGS_PART}' is handed the leg '${_rl_member}'," \
+                     "which the lane does not declare, so no run of any part runs it" >&2
+                _RUNCI_LEGS_FAILED+=("$_rl_member")
+            fi
+        done
+    fi
     _runci_legs_unsee
     [[ -z "$_RUNCI_LEGS_MARKS" ]] || rm -rf "$_RUNCI_LEGS_MARKS"
     _RUNCI_LEGS_MARKS=""
@@ -2114,6 +2126,35 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
             "FX leg both skipped: depends on red" "$_rl_out"
         _rl_expect "at a width of ${_rl_width} and the close is red" \
             "close=1 verdict=failed legs red; 1 skipped" "$_rl_out"
+    done
+    # A part runs its own legs and no other, and a leg it is handed that the lane never declares
+    # reds the close, at either width.
+    for _rl_width in 1 2; do
+        _rl_out="$( {
+            _RUNCI_LEGS_LANE=""
+            _runci_legs_open FX p "kept gone" || exit 9
+            _runci_legs_at_once "$_rl_width" || exit 9
+            _runci_leg kept -- echo kept-ran
+            _runci_leg other -- echo other-ran
+            _runci_legs_close
+            echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        } 2>&1 )"
+        _rl_expect "at a width of ${_rl_width} a part runs its own leg" "kept-ran" "$_rl_out"
+        _rl_refuse "at a width of ${_rl_width} and not another part's" "other-ran" "$_rl_out"
+        _rl_expect "at a width of ${_rl_width} a leg it is handed that no statement declares is named" \
+            "FX FAIL: part 'p' is handed the leg 'gone', which the lane does not declare" "$_rl_out"
+        _rl_expect "at a width of ${_rl_width} and reds the close" "close=1 verdict=failed legs gone" "$_rl_out"
+        _rl_out="$( {
+            _RUNCI_LEGS_LANE=""
+            _runci_legs_open FX p "kept" || exit 9
+            _runci_legs_at_once "$_rl_width" || exit 9
+            _runci_leg kept -- echo kept-ran
+            _runci_leg other -- echo other-ran
+            _runci_legs_close
+            echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        } 2>&1 )"
+        _rl_expect "at a width of ${_rl_width} a part whose every leg is declared closes green" \
+            "close=0 verdict=" "$_rl_out"
     done
 
     if (( _rl_bad )); then

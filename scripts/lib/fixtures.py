@@ -411,6 +411,9 @@ class Host(Protocol):
     def now(self) -> float:
         """Seconds on a clock that only moves forward, for a log to say how long a build took."""
 
+    def wait(self, seconds: float) -> None:
+        """Lets `seconds` pass, between two tries of a lock another process holds."""
+
 
 def native_argv(argv: list[str], system: str, which) -> list[str]:
     """`argv` with its program found on PATH. Windows starts a program named without a path from its
@@ -440,6 +443,9 @@ class SystemHost:
 
     def now(self) -> float:
         return time.monotonic()
+
+    def wait(self, seconds: float) -> None:
+        time.sleep(seconds)
 
 
 def store_root(environ: dict[str, str]) -> Path:
@@ -562,7 +568,7 @@ def _msvcrt_lock(handle, msvcrt, pause) -> bool:
 
 
 @contextlib.contextmanager
-def locked(path: Path, log):
+def locked(path: Path, log, host: Host):
     path.parent.mkdir(parents=True, exist_ok=True)
     said = f"fixtures: another process holds {path.name}; waiting for its build"
     with open(path, "a+", encoding="utf-8") as handle:
@@ -572,7 +578,7 @@ def locked(path: Path, log):
             def pause(waited: bool) -> None:
                 if not waited:
                     log(said)
-                time.sleep(LOCK_RETRY)
+                host.wait(LOCK_RETRY)
 
             _msvcrt_lock(handle, msvcrt, pause)
             try:
@@ -743,7 +749,7 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     # once over the same paths, so its runs over one artifact root take turns.
     lock = artifact_root.artifact(f"target/fixture-locks/{fx.name}.lock", environ, checkout)
     try:
-        with locked(lock, log):
+        with locked(lock, log, host):
             rc = host.run(list(fx.recipe), checkout, env, out)
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
@@ -834,7 +840,7 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
     key = key_of(manifest)
     base = store_root(environ) / fx.name
     entry = base / key
-    with locked(base / f"{key}.lock", log):
+    with locked(base / f"{key}.lock", log, host):
         if _read(entry / COMPLETE) == key:
             log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
         elif environ.get(NET_FIXTURE_ENV) and fx.fetches:
@@ -942,6 +948,7 @@ class _SelftestHost:
         self.worktrees: dict[Path, list[Path]] = {}
         self.unlisted: set[Path] = set()
         self.runs: list[str] = []
+        self.waited: list[float] = []
 
     def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
         if argv[:1] != ["bash"] or len(argv) != 2 or argv[1] not in self.recipes:
@@ -974,6 +981,9 @@ class _SelftestHost:
 
     def now(self) -> float:
         return 0.0
+
+    def wait(self, seconds: float) -> None:
+        self.waited.append(seconds)
 
 
 def selftest() -> int:
@@ -1097,6 +1107,7 @@ def selftest() -> int:
         expect(go({**env, "FX_PASS": "another"}) == entry and n_runs() == 1,
                "another value of a passed variable moved the key")
         expect(made.is_symlink(), "a hit did not link a product the tree lacked")
+        expect(host.waited == [], f"an ensure no other process contended waited {host.waited} on its host")
 
         # Another tree with the same inputs reuses the entry.
         other = base / "other"
