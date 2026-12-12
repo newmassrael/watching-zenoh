@@ -13,6 +13,10 @@ pico C ABI library.
                               [--only IDS] [--no-control] [--until EPOCH]      (on Windows)
     pico_upstream_programs.py --package ZIP --zenohd EXE --only IDS --measure N --measure-bound S
                               [--no-control] [--until EPOCH]
+    pico_upstream_programs.py --host-library PROFILE --build-into DIR [--mbedtls PREFIX] [--sets SETS]
+                              [--sanitizer address|thread]                      (on Linux)
+    pico_upstream_programs.py --prebuilt DIR [--zenohd EXE] [--sets SETS] [--only IDS] [--no-control]
+                              [--until EPOCH] [--measure N --measure-bound S]  (on Linux)
     pico_upstream_programs.py --list
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
@@ -163,6 +167,25 @@ leaves what it finds right as it is, so a slot that holds none of them, a lane, 
 shell give one verdict; a script that fails refuses the run, naming itself. A package's run is
 provided by its action and provides nothing.
 
+## Built once, played in parts
+
+On Linux a run's builds and its plays can be split: `--build-into DIR` builds the library of the
+profile, zenoh-pico as its control and every program the scenarios of the sets asked in the
+library's arm build against either (`builds_of`), in a directory of their own, and copies what a
+play reads into DIR: the two libraries, their headers and each program, at the same paths under it,
+each program loading its libraries by a path from its own directory (`$ORIGIN`, `run_path_words`),
+so DIR plays from wherever it is moved. `DIR/manifest.json` names every path from DIR and records
+each library as a run reads it (its label, header directory, shared libraries, the switches its
+header states, its arm, its tls/ link, its sanitizer), each build (its executable, or why it did not
+build), the sets, and the inputs it is a build of with their digest: the checkout's tree
+(`tree_root.identity`), the profile and its sanitizer, and what rustc, cargo, cc, c++ and cmake say
+they are. DIR must be empty, and outside the checkout or under a path git ignores. `--prebuilt DIR`
+then plays the scenarios asked (`--only` to one part, `--sets` else the sets it was built for) as a
+run plays them, building nothing: it is refused where the inputs of this checkout and host differ
+from the ones DIR records, naming each part, since a stale build judges nothing, and before any play
+where DIR holds no build a scenario asked needs. A Windows program names the host's loopback adapter
+in its text, so a Windows host builds what it plays, and a release plays from its package.
+
 ## What a pass is
 
 A program that should end exits 0 within its scenario's bound; one that runs until stopped is still
@@ -226,6 +249,7 @@ import argparse
 import ast
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -4330,6 +4354,26 @@ class Built:
     # linker printed, headed by what it is.
     said: str = ""
 
+    def to_json(self, top: pathlib.Path) -> dict:
+        """The build as a manifest of the tree `top` records it, its executable named from `top`."""
+        return {"exe": None if self.exe is None else self.exe.relative_to(top).as_posix(), "why": self.why,
+                "measured": self.measured, "said": self.said}
+
+    @staticmethod
+    def from_json(doc: dict, top: pathlib.Path) -> Built:
+        exe = doc.get("exe")
+        return Built(None if exe is None else top / exe, doc.get("why", ""), bool(doc.get("measured", True)),
+                     doc.get("said", ""))
+
+
+@dataclass
+class Prebuilt:
+    """A tree of programs and their two libraries built once (`--build-into`) and read where it now
+    lies, `top`: every build it holds (`Builder.build`), by program and library letter."""
+
+    top: pathlib.Path
+    built: dict[tuple[str, str], Built]
+
 
 @dataclass
 class Paired:
@@ -4418,32 +4462,27 @@ def deciding_pairs(declared: bool) -> int:
     return _DECIDING_PAIRS[declared]
 
 
-class Runner:
-    def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
-                 control: bool, network: Network | None = None, group_batch: int | None = None,
-                 until: float | None = None):
-        self.host = host
-        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
-        # could outlast it is not started, so a caller's own time limit never cuts a play and every
-        # scenario still gets its line.
-        self.until = until
-        # The batch the library's group states (`library_group_batch`), which the control is built
-        # at too; a script case's router whose group takes it is started at it.
-        self.group_batch = group_batch
-        self.network = network if network is not None else Network("own")
-        self.libs = {LIBRARY: subject, REFERENCE: reference}
-        self.zenohd = zenohd
-        self.scratch = scratch
-        self.control = control
-        self.built: dict[tuple[str, str], Built] = {}
+class Builder:
+    """The programs of a run, each built against a library once (`build`) in `scratch`; given a tree
+    built once (`prebuilt`, `--prebuilt`), read from that tree and never compiled, a build it does
+    not hold refused. `libs` is the runner's own table of the two libraries."""
 
-    def line(self, sc: Scenario | ScriptCase, lib: Library, verdict: str) -> None:
-        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id} on {lib.label}: {verdict}")
+    def __init__(self, host, libs: dict[str, Library], scratch: pathlib.Path, prebuilt: Prebuilt | None = None):
+        self.host = host
+        self.libs = libs
+        self.scratch = scratch
+        self.prebuilt = prebuilt
+        self.built: dict[tuple[str, str], Built] = dict(prebuilt.built) if prebuilt is not None else {}
 
     def build(self, path: str, letter: str) -> Built:
+        """The program `path` built against the library `letter` names, once: compiled into
+        `scratch/build/<letter>/<set>/<name>`, or read from the tree built once."""
         key = (path, letter)
         if key in self.built:
             return self.built[key]
+        if self.prebuilt is not None:
+            raise Refusal(f"{self.prebuilt.top} holds no build of {path} against {self.libs[letter].label}: it is "
+                          "a build of other sets or of the other arm (--build-into)")
         program = PROGRAMS[path]
         work = self.scratch / "build" / letter / program.set / program.name
         work.mkdir(parents=True, exist_ok=True)
@@ -4478,6 +4517,33 @@ class Runner:
                 done = Built(exe)
         self.built[key] = done
         return done
+
+
+class Runner:
+    def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
+                 control: bool, network: Network | None = None, group_batch: int | None = None,
+                 until: float | None = None, prebuilt: Prebuilt | None = None):
+        self.host = host
+        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
+        # could outlast it is not started, so a caller's own time limit never cuts a play and every
+        # scenario still gets its line.
+        self.until = until
+        # The batch the library's group states (`library_group_batch`), which the control is built
+        # at too; a script case's router whose group takes it is started at it.
+        self.group_batch = group_batch
+        self.network = network if network is not None else Network("own")
+        self.libs = {LIBRARY: subject, REFERENCE: reference}
+        self.zenohd = zenohd
+        self.scratch = scratch
+        self.control = control
+        # The programs' builds; from the tree `prebuilt` names, read and not compiled.
+        self.builder = Builder(host, self.libs, scratch, prebuilt)
+
+    def line(self, sc: Scenario | ScriptCase, lib: Library, verdict: str) -> None:
+        say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id} on {lib.label}: {verdict}")
+
+    def build(self, path: str, letter: str) -> Built:
+        return self.builder.build(path, letter)
 
     def attempt(self, sc: Scenario, letters: dict[str, str], tag: str) -> tuple[str, bool, str]:
         """One play of the scenario with each role's program built against the library its letter
@@ -4885,6 +4951,10 @@ class Runner:
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
+    if getattr(args, "build_into", None):
+        return cmd_build(args, sets, run)
+    if getattr(args, "prebuilt", None):
+        return cmd_replay(args, sets, only, run)
     host_name = "windows" if args.package or sys.platform == "win32" else "linux"
     sanitizer = getattr(args, "sanitizer", None) or ""
     if sanitizer:
@@ -4932,45 +5002,351 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             target = host_triple()
             subject, features = host_library(args.host_library, scratch, sanitizer)
             network = linux_network()
-        if sanitizer:
-            say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
-                f"it run under {SANITIZERS[sanitizer].title}; zenoh-pico and its programs under none")
-        scenarios, gated = played_by_header(selected(host_name, sets, only, subject.multi), subject.on)
-        for sc, off in gated:
-            say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
-                f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
+        say_sanitizer(host, subject)
+        scenarios = arm_scenarios(host, subject, sets, only)
         refusal = timing_refusal(args, scenarios)
         if refusal:
             raise Refusal(refusal)
-        say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
-            f"{ARM_WORDS[subject.multi]} arm; {len(scenarios)} scenario(s) of that arm play")
-        say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
-            + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
-               "shared": f"on the host's shared network; {network.why}"}[network.mode])
+        say_arm(host, subject, network, len(scenarios))
         # A host that cannot compile judges nothing: each scenario is not measured, nothing is built.
         missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
         if missing is not None:
             tally = unmeasured_all(host, subject, scenarios, missing)
             say_tally(host, subject, scenarios, tally, args.no_control)
             return 0 if run_passed(tally, len(scenarios)) else 1
-        # The control is built at the numbers of the library's own value switches, so a script that
-        # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
         values = library_values(subject)
-        reference = reference_library(host, features, target, scratch, values, provisions.tls)
-        if reference.multi != subject.multi:
-            raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
-                          f"library its {ARM_WORDS[subject.multi]} one")
-        if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
-               for _, proc in order_of(sc)):
-            provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
+        reference = prepared_reference(host, subject, features, target, scratch, values, provisions.tls, scenarios)
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
                         library_group_batch(wz_config.load_decl(), values), args.until)
-        if getattr(args, "measure", None) is not None:
-            timed = [runner.timed(sc, args.measure, args.measure_bound) for sc in scenarios]
-            return 0 if all(timed) else 1
-        tally = runner.tally(scenarios)
-        say_tally(host, subject, scenarios, tally, args.no_control)
-        return 0 if run_passed(tally, len(scenarios)) else 1
+        return judged(args, runner, host, subject, scenarios)
+
+
+def say_sanitizer(host, subject: Library) -> None:
+    if subject.sanitizer:
+        say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
+            f"it run under {SANITIZERS[subject.sanitizer].title}; zenoh-pico and its programs under none")
+
+
+def arm_scenarios(host, subject: Library, sets: list[str] | None,
+                  only: list[str] | None) -> list[Scenario | ScriptCase]:
+    """The scenarios of the sets and ids asked that a run on `subject` plays: those of its threading
+    arm (`selected`) less those its header leaves a program of to the stub of its gate
+    (`played_by_header`), each of which is said."""
+    scenarios, gated = played_by_header(selected(host.name, sets, only, subject.multi), subject.on)
+    for sc, off in gated:
+        say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
+            f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
+    return scenarios
+
+
+def say_arm(host, subject: Library, network: Network, played: int) -> None:
+    say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
+        f"{ARM_WORDS[subject.multi]} arm; {played} scenario(s) of that arm play")
+    say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
+        + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
+           "shared": f"on the host's shared network; {network.why}"}[network.mode])
+
+
+def prepared_reference(host, subject: Library, features: list[str], target: str, scratch: pathlib.Path,
+                       values: dict[str, int], tls: Callable[[], pathlib.Path],
+                       scenarios: list[Scenario | ScriptCase]) -> Library:
+    """The control of `subject`: zenoh-pico built as the same build (`reference_library`) at the
+    numbers of the library's own value switches `values`, so a script that sends past zenoh-pico's
+    CMake defaults plays on two builds that both rejoin it or neither; refused in the other threading
+    arm. Beside `subject`, the Mbed TLS crypto library where a program of the scenarios calls Mbed TLS
+    itself (`provide_crypto`)."""
+    reference = reference_library(host, features, target, scratch, values, tls)
+    if reference.multi != subject.multi:
+        raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
+                      f"library its {ARM_WORDS[subject.multi]} one")
+    if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
+           for _, proc in order_of(sc)):
+        provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
+    return reference
+
+
+def judged(args: argparse.Namespace, runner: Runner, host, subject: Library,
+           scenarios: list[Scenario | ScriptCase]) -> int:
+    """The run's exit status: the timing diagnosis's (`--measure`), else the tally's (`run_passed`)."""
+    if getattr(args, "measure", None) is not None:
+        timed = [runner.timed(sc, args.measure, args.measure_bound) for sc in scenarios]
+        return 0 if all(timed) else 1
+    tally = runner.tally(scenarios)
+    say_tally(host, subject, scenarios, tally, args.no_control)
+    return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+# ---------------------------------------------------------------------------
+# Built once, played in parts
+# ---------------------------------------------------------------------------
+
+PREBUILT_SCHEMA = "pico-upstream-prebuilt/1"
+PREBUILT_MANIFEST = "manifest.json"
+PREBUILT_HOST = ("a tree built once and played elsewhere is a Linux host's: a Windows program names the host's "
+                 "loopback adapter in its text (`with_loopback`), so it is built on the host that plays it, and "
+                 "a Windows release plays from its package (--package)")
+# The tools a tree built once is made with, besides the source: each one's own words of what it is.
+TOOLCHAIN_COMMANDS = (("rustc", ("rustc", "-vV")), ("cargo", ("cargo", "-V")), ("cc", ("cc", "--version")),
+                      ("c++", ("c++", "--version")), ("cmake", ("cmake", "--version")))
+
+
+def builds_of(scenarios: list[Scenario | ScriptCase]) -> list[tuple[str, str]]:
+    """Every build a run of the scenarios with the control asks for (`Builder.build`), by program and
+    library letter: a scenario's subject against the library and zenoh-pico, its peer against
+    zenoh-pico alone; a script case's programs against both, each library playing the case whole."""
+    keys: set[tuple[str, str]] = set()
+    for sc in scenarios:
+        if isinstance(sc, ScriptCase):
+            keys |= {(path, letter) for path in sc.programs for letter in (LIBRARY, REFERENCE)}
+            continue
+        for role, proc in order_of(sc):
+            keys |= {(proc.program, REFERENCE)} | ({(proc.program, LIBRARY)} if role == "subject" else set())
+    return sorted(keys)
+
+
+def toolchain_of(sanitizer: str) -> dict[str, str]:
+    """What each tool a tree is built with says it is (`TOOLCHAIN_COMMANDS`), run from `crates/`, where
+    the toolchain file picks rustc and cargo, and under `sanitizer` with the nightly the library is
+    then built by; `absent` for a tool this host does not have."""
+    env = dict(os.environ)
+    if sanitizer:
+        env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
+    said: dict[str, str] = {}
+    for name, cmd in TOOLCHAIN_COMMANDS:
+        try:
+            done = subprocess.run(list(cmd), cwd=CRATES, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            said[name] = "absent"
+            continue
+        said[name] = done.stdout.strip() if done.returncode == 0 else f"exit {done.returncode}: {done.stdout.strip()}"
+    return said
+
+
+def build_inputs(profile: str, sanitizer: str) -> dict:
+    """What a tree built once is a build of: the checkout (`tree_root.identity`: HEAD's tree, each
+    change against it and each untracked file git does not ignore, every submodule the same, and not
+    the path), the profile and its sanitizer, and the toolchain (`toolchain_of`)."""
+    import tree_root  # it takes locks with fcntl, which Windows has not; a tree built once is Linux's
+
+    try:
+        source = tree_root.identity(ROOT)
+    except (tree_root.Unusable, tree_root.GitError) as err:
+        raise Refusal(f"the checkout cannot be named, so no build of it can be told from another's: {err}") from err
+    return {"source": source, "profile": {"name": profile, "sanitizer": sanitizer},
+            "toolchain": toolchain_of(sanitizer)}
+
+
+def inputs_digest(inputs: dict) -> str:
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inputs_differ(built: dict, now: dict) -> list[str]:
+    """Each part of the inputs a tree was built from (`built`) that this checkout and host (`now`)
+    state otherwise, named with both."""
+    def first(text: object) -> str:
+        return str(text).splitlines()[0] if str(text) else ""
+
+    differ = []
+    if built.get("source") != now.get("source"):
+        differ.append(f"the source tree (built from {built.get('source')}, this checkout is {now.get('source')})")
+    if built.get("profile") != now.get("profile"):
+        differ.append(f"the profile (built as {built.get('profile')}, asked as {now.get('profile')})")
+    tools, here = built.get("toolchain") or {}, now.get("toolchain") or {}
+    for name in sorted(set(tools) | set(here)):
+        if tools.get(name) != here.get(name):
+            differ.append(f"{name} (built with {first(tools.get(name, 'absent'))!r}, this host has "
+                          f"{first(here.get(name, 'absent'))!r})")
+    return differ
+
+
+def git_ignores(path: pathlib.Path) -> bool:
+    return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--", str(path)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def build_dir_refusal(top: pathlib.Path, root: pathlib.Path = ROOT,
+                      ignored: Callable[[pathlib.Path], bool] = git_ignores) -> str | None:
+    """Why `top` cannot take a tree built once (None where it can): it holds anything already, whose
+    files would stand beside the new tree's as if they were its own; or it lies inside the checkout
+    `root` where git does not ignore it, so the tree written there would move the identity of the
+    checkout it is recorded as a build of (`build_inputs`)."""
+    if top.exists() and (not top.is_dir() or any(top.iterdir())):
+        return f"{top} is not an empty directory; a tree is built into one of its own"
+    if (top == root or root in top.parents) and not ignored(top):
+        return (f"{top} lies inside the checkout where git does not ignore it, so the tree written there would "
+                "change the checkout it is a build of; build it outside the checkout or under an ignored path")
+    return None
+
+
+def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs: dict[str, Library],
+                      built: dict[tuple[str, str], Built]) -> dict:
+    """The manifest of the tree built in `scratch`, every path named from it: the inputs it is a build
+    of and their digest, the sets it was built for, each library as a run reads it (its label, its
+    header directory, the shared libraries the programs load, what its header states, its sanitizer
+    and why its Mbed TLS crypto library is missing), and each build, its executable or why there is
+    none."""
+    def rel(path: pathlib.Path) -> str:
+        return path.relative_to(scratch).as_posix()
+
+    libraries = {letter: {"label": lib.label, "include": rel(lib.includes[0]),
+                          "link": [rel(f) for d in lib.run_from for f in sorted(d.iterdir())],
+                          "tls": lib.tls, "multi": lib.multi, "on": sorted(lib.on), "sanitizer": lib.sanitizer,
+                          "crypto_missing": lib.crypto_missing}
+                 for letter, lib in sorted(libs.items())}
+    return {"schema": PREBUILT_SCHEMA, "inputs": inputs, "digest": inputs_digest(inputs), "sets": list(sets),
+            "libraries": libraries,
+            "built": [{"path": path, "letter": letter, **b.to_json(scratch)}
+                      for (path, letter), b in sorted(built.items())]}
+
+
+def place_prebuilt(scratch: pathlib.Path, top: pathlib.Path, manifest: dict) -> None:
+    """The products `manifest` names, copied from `scratch` to `top` at the same paths under it, so the
+    programs find their libraries as they were linked to (`run_path_words`); the manifest last, so a
+    copy cut short is no tree a run reads."""
+    for doc in manifest["libraries"].values():
+        shutil.copytree(scratch / doc["include"], top / doc["include"], symlinks=True)
+        for name in doc["link"]:
+            (top / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(scratch / name, top / name, follow_symlinks=False)
+    for doc in manifest["built"]:
+        if doc["exe"] is not None:
+            (top / doc["exe"]).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(scratch / doc["exe"], top / doc["exe"])
+    (top / PREBUILT_MANIFEST).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def read_prebuilt(top: pathlib.Path, now: Callable[[dict], dict]) -> tuple[dict, dict[str, Library], Prebuilt]:
+    """The tree built once at `top`, wherever it was moved: its manifest, its two libraries and its
+    builds, each path read from `top`. Refused where it has no manifest a run reads, where its digest
+    is not that of the inputs it records, where `now` (the inputs of this checkout and host, given the
+    profile it records) differs from them, naming each part that differs, and where a file it names
+    is missing."""
+    path = top / PREBUILT_MANIFEST
+    if not path.is_file():
+        raise Refusal(f"{top} holds no {PREBUILT_MANIFEST}: it is no tree --build-into wrote, or its copy is not whole")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise Refusal(f"{path} cannot be read: {err}") from err
+    if not isinstance(manifest, dict) or manifest.get("schema") != PREBUILT_SCHEMA:
+        raise Refusal(f"{path} is not of the schema {PREBUILT_SCHEMA} this runner reads")
+    inputs = manifest.get("inputs")
+    if not isinstance(inputs, dict) or inputs_digest(inputs) != manifest.get("digest"):
+        raise Refusal(f"{path} states a digest that is not the digest of the inputs it records")
+    current = now(inputs.get("profile") or {})
+    if inputs_digest(current) != manifest["digest"]:
+        raise Refusal(f"{top} was built from other inputs than this checkout's and this host's: "
+                      f"{'; '.join(inputs_differ(inputs, current))}; a stale build judges nothing, so build it again "
+                      "with --build-into")
+    try:
+        libs: dict[str, Library] = {}
+        for letter in (LIBRARY, REFERENCE):
+            doc = manifest["libraries"][letter]
+            include = top / doc["include"]
+            links = [top / name for name in doc["link"]]
+            for needed in [include / "zenoh-pico" / "config.h", *links]:
+                if not needed.exists():
+                    raise Refusal(f"{top} has no {needed.relative_to(top).as_posix()}: its copy is not whole")
+            libs[letter] = Library(letter, doc["label"], [include], [], [], bool(doc["tls"]),
+                                   crypto_missing=doc["crypto_missing"], multi=bool(doc["multi"]),
+                                   on=frozenset(doc["on"]), sanitizer=doc["sanitizer"],
+                                   run_from=sorted({link.parent for link in links}))
+        built: dict[tuple[str, str], Built] = {}
+        for doc in manifest["built"]:
+            build = Built.from_json(doc, top)
+            if build.exe is not None and not build.exe.is_file():
+                raise Refusal(f"{top} has no {doc['exe']}: its copy is not whole")
+            built[(doc["path"], doc["letter"])] = build
+    except (KeyError, TypeError) as err:
+        raise Refusal(f"{path} does not state {err} as a manifest of a tree built once does") from err
+    return manifest, libs, Prebuilt(top, built)
+
+
+def cmd_build(args: argparse.Namespace, sets: list[str] | None, run: Callable[[str, dict[str, str]], int]) -> int:
+    """`--build-into DIR`: the library of the profile, zenoh-pico as its control, and every program the
+    scenarios of the sets asked in the library's arm build against them (`builds_of`), built once in a
+    directory of their own and copied into DIR with its manifest (`prebuilt_manifest`), to be played
+    in parts with `--prebuilt DIR`, from wherever DIR is moved to. A program that does not build is
+    recorded with why, as a run would say it; a host that cannot compile is refused."""
+    if not sys.platform.startswith("linux"):
+        raise Refusal(PREBUILT_HOST)
+    selected("linux", sets, None)
+    top = pathlib.Path(args.build_into).resolve()
+    if not top.exists():
+        top.mkdir(parents=True)
+    refusal = build_dir_refusal(top)
+    if refusal:
+        raise Refusal(refusal)
+    sanitizer = getattr(args, "sanitizer", None) or ""
+    provisions = Provisions(None, pathlib.Path(args.mbedtls) if args.mbedtls else None, run)
+    provisions.configuration()
+    inputs = build_inputs(args.host_library, sanitizer)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-build-") as tmp:
+        scratch = pathlib.Path(tmp)
+        host = Linux()
+        target = host_triple()
+        subject, features = host_library(args.host_library, scratch, sanitizer)
+        scenarios = arm_scenarios(host, subject, sets, None)
+        missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
+        if missing is not None:
+            raise Refusal(f"this host cannot compile the programs, so it builds no tree to play ({missing})")
+        reference = prepared_reference(host, subject, features, target, scratch, library_values(subject),
+                                       provisions.tls, scenarios)
+        builder = Builder(host, {LIBRARY: subject, REFERENCE: reference}, scratch)
+        for path, letter in builds_of(scenarios):
+            builder.build(path, letter)
+        manifest = prebuilt_manifest(scratch, inputs, sets or list(HOST_SETS["linux"]), builder.libs, builder.built)
+        place_prebuilt(scratch, top, manifest)
+    unbuilt = sum(1 for doc in manifest["built"] if doc["exe"] is None)
+    say(f"pico-upstream on {host.name} {host.width}: {top} holds {len(manifest['built']) - unbuilt} build(s) of the "
+        f"programs of {len(scenarios)} scenario(s) of the {ARM_WORDS[subject.multi]} arm against {subject.label} "
+        f"and {reference.label}, and {unbuilt} that did not build, with why (digest {manifest['digest']}); "
+        f"play them with --prebuilt {top}")
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace, sets: list[str] | None, only: list[str] | None,
+               run: Callable[[str, dict[str, str]], int]) -> int:
+    """`--prebuilt DIR`: the scenarios asked (`--sets`, else the sets DIR was built for; `--only`)
+    played and judged as a run judges them, every program read from DIR and none built. Refused where
+    DIR is not the build of this checkout with this toolchain (`read_prebuilt`), and, before anything
+    plays, where it holds no build a scenario asked needs."""
+    if not sys.platform.startswith("linux"):
+        raise Refusal(PREBUILT_HOST)
+    top = pathlib.Path(args.prebuilt).resolve()
+    manifest, libs, prebuilt = read_prebuilt(
+        top, lambda profile: build_inputs(str(profile.get("name", "")), str(profile.get("sanitizer", ""))))
+    subject, reference = libs[LIBRARY], libs[REFERENCE]
+    sets = sets if sets is not None else list(manifest.get("sets") or HOST_SETS["linux"])
+    selected("linux", sets, None)
+    refusal = timing_refusal(args)
+    if refusal:
+        raise Refusal(refusal)
+    if subject.sanitizer:
+        os.environ.setdefault(SANITIZERS[subject.sanitizer].options_variable, SANITIZERS[subject.sanitizer].options)
+    zenohd = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None, None, run).router()
+    if not zenohd.is_file():
+        raise Refusal(f"no zenohd at {zenohd}")
+    host, network = Linux(), linux_network()
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
+        scratch = pathlib.Path(tmp)
+        say_sanitizer(host, subject)
+        scenarios = arm_scenarios(host, subject, sets, only)
+        refusal = timing_refusal(args, scenarios)
+        if refusal:
+            raise Refusal(refusal)
+        unheld = [key for key in builds_of(scenarios) if key not in prebuilt.built]
+        if unheld:
+            named = ", ".join(f"{path} against {libs[letter].label}" for path, letter in unheld[:3])
+            raise Refusal(f"{top} holds no build of {named}" + (f" and {len(unheld) - 3} more" if len(unheld) > 3 else "")
+                          + f": it was built for the sets {', '.join(manifest.get('sets') or [])}")
+        say(f"pico-upstream on {host.name} {host.width}: the programs are read from {top}, built once "
+            f"(digest {manifest['digest']}), and none is built")
+        say_arm(host, subject, network, len(scenarios))
+        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
+                        library_group_batch(wz_config.load_decl(), library_values(subject)), args.until, prebuilt)
+        return judged(args, runner, host, subject, scenarios)
 
 
 def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
@@ -6384,6 +6760,118 @@ def selftest() -> int:
                    and f": {took_ids[0]}: its further pairs took " in line) == 1
            and not any(f": {took_ids[1]}: its further pairs" in line for line in took_lines), took_lines)
 
+    pub_sc = SCENARIO_BY_ID["c11/z_pub"]
+    pub_keys = builds_of([pub_sc])
+    script_keys = builds_of([SCRIPT_CASES[0]])
+    expect("a build asks for a scenario's subject against both libraries, its peer against zenoh-pico alone, and a "
+           "script case's programs against both",
+           pub_sc.peer is not None and pub_sc.peer.program != pub_sc.subject.program
+           and pub_keys == sorted({(pub_sc.subject.program, LIBRARY), (pub_sc.subject.program, REFERENCE),
+                                   (pub_sc.peer.program, REFERENCE)})
+           and script_keys == sorted({(p, letter) for p in SCRIPT_CASES[0].programs for letter in (LIBRARY, REFERENCE)}),
+           (pub_keys, script_keys))
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        base = pathlib.Path(tmp)
+        scratch = base / "scratch"
+        for rel in ("include-W/zenoh-pico/config.h", "include-P/zenoh-pico/config.h", "lib-W/libwz.so",
+                    "lib-P/libzenohpico.so", "build/W/tests/z_a/z_a", "build/P/tests/z_a/z_a", "build/P/c11/z_b/z_b"):
+            (scratch / rel).parent.mkdir(parents=True, exist_ok=True)
+            (scratch / rel).write_text(rel, encoding="utf-8")
+        built_libs = {LIBRARY: Library(LIBRARY, "the library", [scratch / "include-W"], ["-lwz"], [], True,
+                                       crypto_missing="no crypto", multi=False, on=frozenset({"Z_FEATURE_X"}),
+                                       sanitizer="address", run_from=[scratch / "lib-W"]),
+                      REFERENCE: Library(REFERENCE, "zenoh-pico (control)", [scratch / "include-P"], ["-lzenohpico"],
+                                         [], False, multi=False, run_from=[scratch / "lib-P"])}
+        built_table = {("tests/z_a.c", LIBRARY): Built(scratch / "build/W/tests/z_a/z_a"),
+                       ("tests/z_a.c", REFERENCE): Built(scratch / "build/P/tests/z_a/z_a"),
+                       ("c11/z_b.c", REFERENCE): Built(scratch / "build/P/c11/z_b/z_b"),
+                       ("c11/z_b.c", LIBRARY): Built(None, "it did not compile", measured=True, said="tail")}
+        inputs = {"source": "s1", "profile": {"name": "p", "sanitizer": "address"},
+                  "toolchain": {"cc": "cc 1\nmore", "rustc": "rustc 1"}}
+        made = prebuilt_manifest(scratch, inputs, ["tests", "c11"], built_libs, built_table)
+        first_top, moved_top = base / "first", base / "moved"
+        first_top.mkdir()
+        place_prebuilt(scratch, first_top, made)
+        shutil.rmtree(scratch)
+        shutil.move(str(first_top), str(moved_top))
+        asked: list[dict] = []
+
+        def same(profile: dict) -> dict:
+            asked.append(profile)
+            return inputs
+
+        manifest, read_libs, prebuilt = read_prebuilt(moved_top, same)
+        w_lib, p_lib = read_libs[LIBRARY], read_libs[REFERENCE]
+        expect("a tree built once and moved whole is read where it now lies: its libraries' headers and shared "
+               "libraries, what their headers state, and each build, every path under the new place",
+               asked == [inputs["profile"]] and manifest["sets"] == ["tests", "c11"]
+               and w_lib.includes == [moved_top / "include-W"] and w_lib.run_from == [moved_top / "lib-W"]
+               and p_lib.run_from == [moved_top / "lib-P"] and w_lib.label == "the library" and p_lib.label == "zenoh-pico (control)"
+               and w_lib.tls and not p_lib.tls and not w_lib.multi and w_lib.on == frozenset({"Z_FEATURE_X"})
+               and w_lib.sanitizer == "address" and w_lib.crypto_missing == "no crypto"
+               and prebuilt.top == moved_top
+               and prebuilt.built[("tests/z_a.c", LIBRARY)].exe == moved_top / "build/W/tests/z_a/z_a"
+               and all(b.exe is None or b.exe.is_file() for b in prebuilt.built.values())
+               and prebuilt.built[("c11/z_b.c", LIBRARY)] == Built(None, "it did not compile", True, "tail")
+               and all(not str(v).startswith(str(base)) for doc in made["built"] for v in doc.values()),
+               (manifest, read_libs, prebuilt))
+        replayer = Runner(Linux(), w_lib, p_lib, pathlib.Path("zenohd"), base / "runs", True, prebuilt=prebuilt)
+        expect("a run of a tree built once reads each build from it and refuses one it does not hold, compiling "
+               "nothing",
+               replayer.build("tests/z_a.c", REFERENCE).exe == moved_top / "build/P/tests/z_a/z_a"
+               and refused(lambda: replayer.build("c11/z_pub.c", LIBRARY)) and not (base / "runs").exists())
+        expect("a tree is not read where it no longer is",
+               refused(lambda: read_prebuilt(first_top, same)))
+        stale_reasons = []
+        for changed in ({**inputs, "toolchain": {**inputs["toolchain"], "cc": "cc 2"}}, {**inputs, "source": "s2"},
+                        {**inputs, "toolchain": {"rustc": "rustc 1"}}):
+            try:
+                read_prebuilt(moved_top, lambda profile, changed=changed: changed)
+                stale_reasons.append("")
+            except Refusal as err:
+                stale_reasons.append(str(err))
+        expect("a tree built from other inputs than this checkout's and this host's is refused, each part that "
+               "differs named with both",
+               "cc (built with 'cc 1', this host has 'cc 2')" in stale_reasons[0]
+               and "the source tree (built from s1, this checkout is s2)" in stale_reasons[1]
+               and "cc (built with 'cc 1', this host has 'absent')" in stale_reasons[2]
+               and all("--build-into" in why for why in stale_reasons), stale_reasons)
+        manifest_path = moved_top / PREBUILT_MANIFEST
+        kept = manifest_path.read_text(encoding="utf-8")
+        manifest_path.write_text(kept.replace('"source": "s1"', '"source": "s3"'), encoding="utf-8")
+        expect("a manifest whose digest is not that of the inputs it records is refused",
+               refused(lambda: read_prebuilt(moved_top, lambda profile: {**inputs, "source": "s3"})))
+        manifest_path.write_text(kept, encoding="utf-8")
+        (moved_top / "build/P/c11/z_b/z_b").unlink()
+        expect("a tree whose copy lost a program is refused",
+               refused(lambda: read_prebuilt(moved_top, same)))
+        full = base / "full"
+        (full / "x").mkdir(parents=True)
+        inside = base / "checkout" / "products"
+        expect("a tree is built into an empty directory, inside a checkout only where git ignores it",
+               build_dir_refusal(full, base / "checkout", lambda path: True) is not None
+               and build_dir_refusal(base / "none", base / "checkout", lambda path: False) is None
+               and build_dir_refusal(inside, base / "checkout", lambda path: False) is not None
+               and build_dir_refusal(inside, base / "checkout", lambda path: True) is None)
+    if sys.platform.startswith("linux"):
+        read_twice = [build_inputs("p", ""), build_inputs("p", "")]
+        expect("this checkout's inputs are read alike twice: its tree by its identity, the profile, and each tool",
+               read_twice[0] == read_twice[1] and re.fullmatch(r"[0-9a-f]{64}", read_twice[0]["source"]) is not None
+               and read_twice[0]["profile"] == {"name": "p", "sanitizer": ""}
+               and sorted(read_twice[0]["toolchain"]) == sorted(name for name, _ in TOOLCHAIN_COMMANDS), read_twice)
+    expect("a build into a directory is a host library's and plays nothing; a replay names no other library, "
+           "sanitizer or Mbed TLS",
+           not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd="z", build_into="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, build_into="d",
+                                                    only="c11/z_pub"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="z", prebuilt="d"))
+           and not arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None, prebuilt="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd=None, prebuilt="d",
+                                                    sanitizer="address")))
+
     def runner_of(reference_tls: bool) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
                                                                                  reference_tls),
@@ -6457,7 +6945,18 @@ def selftest() -> int:
 def arguments_refused(args: argparse.Namespace) -> bool:
     """Whether a run's arguments name no single library, or a package with no router: a host
     library's run provides its router where it is handed none (`Provisions`); or a sanitizer for
-    a package, whose DLL is run as it ships."""
+    a package, whose DLL is run as it ships. A build into a directory (`--build-into`) is of a host
+    library and plays nothing, so it takes no router, no ids, no deadline, no timing and no
+    `--no-control` (its replays split and time the run); a replay (`--prebuilt`) is of the tree it
+    reads, so it names no other library, no sanitizer and no Mbed TLS to build over."""
+    build_into, prebuilt = getattr(args, "build_into", None), getattr(args, "prebuilt", None)
+    if build_into:
+        return (not args.host_library or bool(args.package) or bool(prebuilt) or bool(args.zenohd)
+                or bool(getattr(args, "only", None)) or getattr(args, "until", None) is not None
+                or getattr(args, "measure", None) is not None or bool(getattr(args, "no_control", False)))
+    if prebuilt:
+        return (bool(args.package) or bool(args.host_library) or bool(getattr(args, "sanitizer", None))
+                or bool(getattr(args, "mbedtls", None)))
     return (bool(args.package) == bool(args.host_library) or (bool(args.package) and not args.zenohd)
             or (bool(args.package) and bool(getattr(args, "sanitizer", None))))
 
@@ -6467,6 +6966,8 @@ def main(argv: list[str]) -> int:
                                      usage=__doc__.split("\n\n")[1])
     parser.add_argument("--package")
     parser.add_argument("--host-library")
+    parser.add_argument("--build-into")
+    parser.add_argument("--prebuilt")
     parser.add_argument("--zenohd")
     parser.add_argument("--sets")
     parser.add_argument("--only")
