@@ -1451,8 +1451,9 @@ mod tests {
                 returned.store(true, Ordering::SeqCst);
             });
             // Counted in after its deferral and before it first asks: from here a telling
-            // reaches it.
-            while set.let_go.waiting.load(Ordering::SeqCst) == 0 {
+            // reaches it. One that returned at once is read as such below, not waited for.
+            while set.let_go.waiting.load(Ordering::SeqCst) == 0 && !returned.load(Ordering::SeqCst)
+            {
                 std::thread::yield_now();
             }
             assert_eq!(runs.load(Ordering::SeqCst), 0, "linked behind the call");
