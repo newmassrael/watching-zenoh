@@ -8299,26 +8299,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let kept = &mut own.kept;
                 #[cfg(test)]
                 self.takes.kept_turns.fetch_add(1, Ordering::Relaxed);
-                kept.turn_owned(|on, at| {
+                let mut whole = false;
+                for &(on, at) in kept.owns() {
                     #[cfg(test)]
                     self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
                     let Some(face) = self.direct.get(at).filter(|face| {
                         face.read.marks.kind() == RowKind::Face && !face.read.marks.rests()
                     }) else {
-                        return true;
+                        whole = true;
+                        continue;
                     };
                     let ready = pass.every
                         || face.site.facts().read().holds_input
                         || pass.ready.contains(&on);
                     if !ready {
-                        return false;
+                        continue;
                     }
                     let mut held = self.seat_slot(face);
                     self.walk(face, &mut held.0, pass.now_us, pass.now_ms);
                     // A step that ended the pump or moved the link's session made the life due
                     // at once (`Self::walk`).
-                    pass.now_us >= face.read.due.life_us()
-                });
+                    if pass.now_us >= face.read.due.life_us() {
+                        whole = true;
+                    }
+                }
+                if whole {
+                    kept.whole();
+                }
                 let walked = RowsWalked {
                     read: Ok(()),
                     read_us: Some(pass.now_us),
