@@ -100,7 +100,24 @@ impl<'a> NamedKey<'a> {
     pub fn under_or_whole(text: &'a str, declared: Option<Prefix<'_>>) -> Option<Self> {
         declared
             .and_then(|prefix| Self::under(text, prefix))
+            .or_else(|| Self::built(text))
             .or_else(|| Self::literal(text))
+    }
+
+    /// `text` named by its id in the build's table, which every node of the deployment holds
+    /// declared, when the table lists it whole: one probe of the table, nothing kept, nothing
+    /// told. `None` for a text the table does not list.
+    #[cfg(feature = "static-key-ids")]
+    fn built(text: &'a str) -> Option<Self> {
+        let id = MappedId::new(crate::static_key_ids::BUILT.id_of(text)?)?;
+        Self::under(text, Prefix::of(id, text))
+    }
+
+    /// No key is the build's in a build without its table.
+    #[cfg(not(feature = "static-key-ids"))]
+    #[inline(always)]
+    fn built(_text: &'a str) -> Option<Self> {
+        None
     }
 
     /// `text` named by the declaration `head` writes its Put for, with nothing after it: for a
@@ -280,6 +297,41 @@ mod tests {
         );
         assert_eq!(NamedKey::under_or_whole("", Some(prefix)), None);
         assert_eq!(NamedKey::under_or_whole("", None), None);
+    }
+
+    /// A key the build's table lists whole is named by its id there where no declaration names
+    /// it, and with no allocation; a declaration that begins it names it first, and a key the
+    /// table lists only a prefix of, or does not list, goes whole. The fixture's table is the
+    /// build's in the crate's tests (`static_key_ids/fixture.json`). Turned red by a key of the
+    /// table sent whole, or a declaration passed over for the table.
+    #[cfg(feature = "static-key-ids")]
+    #[test]
+    fn a_key_the_builds_table_lists_is_named_by_its_id_where_no_declaration_names_it() {
+        let listed = MappedId::new(60_996).unwrap();
+        let named = || NamedKey::under_or_whole("built/rig", None);
+        #[cfg(feature = "alloc")]
+        let named = crate::test_heap::refused(named);
+        #[cfg(not(feature = "alloc"))]
+        let named = named();
+        let named = named.unwrap();
+        assert_eq!(named.text(), "built/rig");
+        assert_eq!(named.wire(), WireKey::Id(listed));
+        let declared = MappedId::new(7).unwrap();
+        assert_eq!(
+            NamedKey::under_or_whole("built/rig", Some(Prefix::of(declared, "built/")))
+                .unwrap()
+                .wire(),
+            WireKey::mapped(declared, KeyText::new("rig")),
+            "the declaration that begins it first"
+        );
+        assert_eq!(
+            NamedKey::under_or_whole("built/rig/x", None),
+            NamedKey::literal("built/rig/x")
+        );
+        assert_eq!(
+            NamedKey::under_or_whole("home/temp", None),
+            NamedKey::literal("home/temp")
+        );
     }
 
     /// A key made by a front end is not proven and is judged by the wire's gate, which refuses a

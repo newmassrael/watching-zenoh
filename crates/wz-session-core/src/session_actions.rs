@@ -15430,6 +15430,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if id == 0 || told {
             return Some(key);
         }
+        // An id of the build's table is one every node holds declared: nothing is told first.
+        #[cfg(feature = "static-key-ids")]
+        if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
+            return Some(key);
+        }
         let text = key.text();
         let rest = key.wire().suffix().map_or(0, str::len);
         let declared = text

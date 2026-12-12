@@ -4460,6 +4460,16 @@ fn wire_form_under<'k, P: Storage>(
         mapping: 0,
         suffix: whole,
     };
+    // A key the build's table lists whole is named by its id there where no told declaration
+    // names it, as `NamedKey::under_or_whole` names it, so a retraction names what was announced.
+    #[cfg(feature = "static-key-ids")]
+    let literal = match crate::static_key_ids::BUILT.id_of(whole) {
+        Some(mapping) => WireForm {
+            mapping,
+            suffix: "",
+        },
+        None => literal,
+    };
     let Some(row) = prefix
         .and_then(|prefix| keyexprs.get(prefix))
         .filter(|row| row.told())
@@ -7175,6 +7185,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
+        // A key named by no declaration is named by its id in the build's table where that lists
+        // it (`NamedKey::under_or_whole`): the head is written for that id here, once, so a put
+        // planned by it reads the table no more.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
+        let plain = plain.map(|(params, key)| match key.id {
+            0 => (
+                params,
+                KeyexprRef::by_id(
+                    crate::static_key_ids::BUILT
+                        .id_of(row.key.as_str())
+                        .unwrap_or(0),
+                ),
+            ),
+            _ => (params, key),
+        });
         row.plain.set(plain.map(|(params, key)| {
             // A build with no Push codec writes no head, and reads nothing of the declaration.
             #[cfg(not(feature = "codec-push"))]
