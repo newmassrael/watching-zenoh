@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Derive the package fixtures by their generator on merge, running each generator once per merge, so branches that regenerate fixtures no longer conflict.
+'''
+changes = '''
+- fix(merge): Derive the package fixtures by their generator.
+'''
+verification = '''
+- derived_merge selftest 100 cases with red arms observed (no driver: conflict; no cache: 4 runs); derived_merge --check; static gates 16; generators take 1.3 s and 0.4 s
+'''
+carry = '''
+- profile .conf files keep conflicting by appended CONFIG lines (keyed merge driver next)
+'''
