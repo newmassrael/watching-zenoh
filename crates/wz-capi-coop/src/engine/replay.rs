@@ -1151,7 +1151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return out;
         };
         #[cfg(feature = "interest-answer")]
-        let mut asked = asked_by(asks, face.up.facts.as_ref(), held.row);
+        let mut asked = asked_by(asks, face.up.facts.get(), held.row);
         let mut told = false;
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;

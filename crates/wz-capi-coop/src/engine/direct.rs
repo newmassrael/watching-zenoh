@@ -14816,7 +14816,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link_held: faces
                     .face(at)
                     .is_some_and(|face| !matches!(face.link(), Link::Idle)),
-                facts_held: faces.face(at).is_some_and(|face| face.up.facts.is_some()),
+                facts_held: faces
+                    .face(at)
+                    .is_some_and(|face| face.up.facts.get().is_some()),
                 gate_live: self.direct.get(at).is_some_and(|row| row.gate.0.is_live()),
             })
             .collect()

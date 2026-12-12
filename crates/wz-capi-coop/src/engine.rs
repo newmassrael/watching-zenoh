@@ -447,6 +447,8 @@ type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
 use replay::{Delta, Legs, Replay, Replays, ReplaysUnderWay, SendTo, TurnEnd};
+mod standing;
+use standing::{FacesStanding, HeldFacts};
 // The session's declarations under the aggregates of its plan's `aggregation/*`.
 #[cfg(feature = "open-plan")]
 mod aggregation;
@@ -8044,6 +8046,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The census of the lives of the session's faces, which each move of a face's life keeps
     /// (`FaceLife::input`): how many handshakes run, with no walk of the faces.
     lives: LifeCensus,
+    /// How many faces hold facts whose session stands, which each move of a face's facts keeps
+    /// (`HeldFacts`): what a step counts as its faces up, with no walk of the faces.
+    standing: FacesStanding,
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
@@ -8247,7 +8252,7 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
 struct FaceUp {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
-    facts: Option<UpFacts>,
+    facts: HeldFacts,
     /// The rate limits of the session's ingress rules as this face's link runs them, each rule's
     /// last admitted instant its own (`ingress::IngressRules::rate_admits`): made when the link
     /// hands its first record and let go of with the link, as upstream makes a downsampler for
@@ -8261,7 +8266,7 @@ impl FaceUp {
     fn new() -> Self {
         Self {
             replay: Replay::idle(),
-            facts: None,
+            facts: HeldFacts::NONE,
             #[cfg(feature = "access-downsampling")]
             ingress_rate: None,
         }
@@ -8321,11 +8326,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// itself marks a session it saw end as it looks (`Ending::end_closed_facts`), as the session
     /// lies in a place that read may hold.
     fn facts(&self, row: &registry::RowHold) -> Option<&UpFacts> {
-        self.up
-            .facts
-            .as_ref()
-            .filter(|_| self.up(row).is_some())
-            .and_then(UpFacts::standing)
+        self.up.facts.standing().filter(|_| self.up(row).is_some())
     }
 }
 
@@ -8361,8 +8362,6 @@ struct UpFacts {
     /// The axes the link's handshake settled with its peer (`negotiated-axes`).
     #[cfg(feature = "negotiated-axes")]
     axes: wz_session_core::handshake_axes::NegotiatedAxes,
-    /// Whether a step of the link was seen to end its session: the face no longer stands.
-    ended: bool,
     /// The face's first row as its watchers are told it (`FaceLinkRow::first_of_actions`): a
     /// face of this engine holds one link, so it is the face's one row.
     #[cfg(feature = "connectivity")]
@@ -8461,7 +8460,6 @@ impl UpFacts {
             generation: 0,
             #[cfg(feature = "negotiated-axes")]
             axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
-            ended: false,
             #[cfg(feature = "connectivity")]
             row,
             #[cfg(feature = "connectivity")]
@@ -8501,11 +8499,6 @@ impl UpFacts {
             return wz_capi_port::LinkRole::Accepted;
         }
         wz_capi_port::LinkRole::Dialled
-    }
-
-    /// These facts, while the session they were read off stands.
-    fn standing(&self) -> Option<&Self> {
-        (!self.ended).then_some(self)
     }
 
     /// The face's row among the faces that stand: one whose link names its ends.
@@ -8552,7 +8545,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// message on one of its links (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `pub(crate) fn internal_schedule(`).
     fn up(&self, row: &registry::RowHold) -> Option<&FacePlaced<C, L, Abi>> {
-        self.established(row).filter(|_| self.up.facts.is_some())
+        self.established(row)
+            .filter(|_| self.up.facts.get().is_some())
     }
 
     fn link(&self) -> &Link<FacePlaced<C, L, Abi>, L::Dial> {
@@ -11837,7 +11831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         };
         matches!(
-            (place.face.up(place.row), &place.face.up.facts),
+            (place.face.up(place.row), place.face.up.facts.get()),
             (Some(_), Some(facts)) if unsent.is_of(facts.generation)
         )
     }
@@ -12212,7 +12206,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn answer_wire(&self, at: usize, generation: u64) -> Option<FaceLink<'_, C, L, Abi>> {
         let place = self.faces.place(at)?;
-        match &place.face.up.facts {
+        match place.face.up.facts.get() {
             Some(facts) if facts.generation == generation => place.face.up_wire(place.row),
             _ => None,
         }
@@ -13548,17 +13542,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         if !face_ended(stands, established) {
             return;
         }
-        if let Some(facts) = self
-            .engine
-            .transport
-            .links
-            .face_mut(&mut self.faces, at)
-            .and_then(|face| face.up.facts.as_mut())
-        {
-            facts.ended = true;
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+            face.up.facts.end(&mut self.engine.standing);
             // The face's departure tells why: what the session was told its link ended for.
             #[cfg(feature = "connectivity")]
-            if let Some(row) = facts.row.as_mut() {
+            if let Some(row) = face.up.facts.get_mut().and_then(|facts| facts.row.as_mut()) {
                 row.cause = cause;
                 #[cfg(feature = "transport-closed-whole")]
                 {
@@ -13810,7 +13798,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let names = core::mem::take(&mut place.up.names);
         if let Some(face) = self.engine.transport.links.place_mut(faces, face_at) {
-            if let Some(facts) = face.face.up.facts.as_mut() {
+            if let Some(facts) = face.face.up.facts.get_mut() {
                 facts.row = Some(FaceLinkRow {
                     link: 0,
                     links: 1,
@@ -13859,7 +13847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self
             .faces
             .face(at)
-            .is_some_and(|face| face.up.facts.is_some())
+            .is_some_and(|face| face.up.facts.get().is_some())
         {
             self.engine.links_lost = self.engine.links_lost.saturating_add(1);
         }
@@ -13869,7 +13857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed on, under the session's lock.
         if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
             #[cfg(feature = "connectivity")]
-            if let Some(facts) = place.face.up.facts.as_ref() {
+            if let Some(facts) = place.face.up.facts.get() {
                 // What the caller read off the link's session, else what the read that saw its
                 // session end told the row (`Ending::end_closed_facts`).
                 let row = facts.row.as_ref();
@@ -13890,7 +13878,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(not(feature = "connectivity"))]
-            if place.face.up.facts.is_some() {
+            if place.face.up.facts.get().is_some() {
                 wz_session_core::diag_warn!(
                     target: wz_session_core::diag::LINK_TARGET,
                     "a link ended: {told}"
@@ -13941,7 +13929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .face
                     .up
                     .facts
-                    .as_mut()
+                    .get_mut()
                     .and_then(|facts| facts.row.take())
                 {
                     if told.is_stated() || !row.cause.is_stated() {
@@ -13964,7 +13952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        let facts = self.faces.face(at).and_then(|face| face.up.facts.as_ref());
+        let facts = self.faces.face(at).and_then(|face| face.up.facts.get());
         // The lost peer's chains end with its link: the next link's fragments would be spliced
         // onto them.
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
@@ -13980,7 +13968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.replay.discard(&mut self.engine.replays_under_way);
-            face.up.facts = None;
+            face.up.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
             {
                 face.up.ingress_rate = None;
@@ -14023,7 +14011,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
             let facts = facts.names_into(&mut place.up.names);
-            place.face.up.facts = Some(facts);
+            place
+                .face
+                .up
+                .facts
+                .bring_up(facts, &mut self.engine.standing);
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
@@ -14057,7 +14049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .place_mut(&mut self.faces, at)
-                .and_then(|place| place.face.up.facts.as_mut())
+                .and_then(|place| place.face.up.facts.get_mut())
                 .and_then(|facts| facts.row.as_mut())
             {
                 row.said = said;
@@ -15252,6 +15244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.replays_under_way).write(ReplaysUnderWay::NONE);
             addr_of_mut!((*at).engine.lives).write(LifeCensus::NONE);
+            addr_of_mut!((*at).engine.standing).write(FacesStanding::NONE);
             addr_of_mut!((*at).engine.transport_stood).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(feature = "lease-beside-read")]
@@ -15447,6 +15440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             lookup: _,
                         replays_under_way: _,
                         lives: _,
+                        standing: _,
                     },
                 faces: _,
                 app: _,
@@ -16332,8 +16326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many faces have a link that is up, whose handshake has completed.
     pub fn faces_up(&self) -> usize {
-        self.live()
-            .map_or(0, |core| Self::faces_up_in(&core.0.faces))
+        self.live().map_or(0, |core| Self::faces_up_in(&core.0))
     }
 
     /// What the tables of each face whose link is up read of the shared memory its peer names, in
@@ -16394,12 +16387,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(core.0.engine.transport.endpoints.dial_text(row).into())
     }
 
-    /// How many faces of `faces` have a link that is up, whose handshake has completed.
-    fn faces_up_in(faces: &FaceTable<FaceRec<C, L, Abi>>) -> usize {
-        faces
-            .placed()
-            .filter(|(_, place)| place.face.facts(place.row).is_some())
-            .count()
+    /// How many faces of the session `core` holds have a link that is up, whose handshake has
+    /// completed and whose session stands: the count of the faces whose facts stand
+    /// (`FacesStanding`), read with no walk of the faces.
+    fn faces_up_in(core: &EngineState<L, C, Abi>) -> usize {
+        let up = core.engine.standing.count();
+        // A test build holds the count to the faces it counts at each read.
+        debug_assert_eq!(
+            up,
+            core.faces
+                .placed()
+                .filter(|(_, place)| place.face.facts(place.row).is_some())
+                .count(),
+            "the count of the faces whose facts stand counts each face that is up"
+        );
+        up
     }
 
     /// How many links carry the session: each face whose link is up ([`Self::faces_up`]) and
@@ -16411,7 +16413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::links_up`] of the session `core` holds.
     fn links_up_in(core: &EngineState<L, C, Abi>) -> usize {
-        let faces = Self::faces_up_in(&core.faces);
+        let faces = Self::faces_up_in(core);
         #[cfg(feature = "group")]
         let groups = core
             .engine
@@ -28512,7 +28514,6 @@ mod up_facts_tests {
                 None,
                 false,
             ),
-            ended: false,
             row: Some(row),
             names: EndNames::default(),
             #[cfg(feature = "link-accessors")]
@@ -28523,6 +28524,54 @@ mod up_facts_tests {
             priorities: None,
         };
         (facts, texts)
+    }
+
+    /// The count of the faces whose facts stand moves with each move of a face's facts alone: up
+    /// once its link comes up, down once a step sees its session end, and not again when its loss
+    /// is told by the ended facts; a face that holds none moves nothing. CONTROL: the ended facts
+    /// stay held. Turned red by a move that leaves the count behind (`HeldFacts::bring_up`,
+    /// `HeldFacts::end`, `HeldFacts::lose`).
+    #[test]
+    fn the_faces_standing_are_counted_as_their_facts_move() {
+        use super::{FacesStanding, HeldFacts};
+        let mut standing = FacesStanding::NONE;
+        let (mut first, mut second) = (HeldFacts::NONE, HeldFacts::NONE);
+        first.end(&mut standing);
+        assert_eq!(
+            standing.count(),
+            0,
+            "a face that holds no facts ends nothing"
+        );
+
+        first.bring_up(facts(1, 1), &mut standing);
+        second.bring_up(facts(2, 1), &mut standing);
+        assert_eq!(standing.count(), 2, "each face whose link came up stands");
+
+        first.end(&mut standing);
+        assert!(first.get().is_some(), "CONTROL: the ended facts stay held");
+        assert!(first.standing().is_none(), "and do not stand");
+        assert_eq!(
+            standing.count(),
+            1,
+            "a face whose session ended no longer stands"
+        );
+        first.end(&mut standing);
+        assert_eq!(standing.count(), 1, "nor is it counted out twice");
+        first.lose(&mut standing);
+        assert_eq!(
+            standing.count(),
+            1,
+            "the loss of ended facts counts nothing more"
+        );
+
+        second.lose(&mut standing);
+        assert_eq!(
+            standing.count(),
+            0,
+            "the loss of standing facts counts them out"
+        );
+        second.bring_up(facts(2, 1), &mut standing);
+        assert_eq!(standing.count(), 1, "a link up again stands again");
     }
 
     /// A face whose row names its link stands with that row; the row of a face alone, which
@@ -28585,15 +28634,20 @@ mod up_facts_tests {
     }
 
     /// Facts whose link's session a step was seen to end stand for nothing, and are kept for the
-    /// loss to be told by. Turned red by a `standing` that reads past `ended`, under which a
-    /// face would stand after its session ended.
+    /// loss to be told by. Turned red by a `HeldFacts::standing` that reads past the end, under
+    /// which a face would stand after its session ended.
     #[test]
     fn facts_of_an_ended_session_no_longer_stand() {
-        let mut up = facts(4, 1);
+        let mut standing = super::FacesStanding::NONE;
+        let mut up = super::HeldFacts::NONE;
+        up.bring_up(facts(4, 1), &mut standing);
         assert!(up.standing().is_some());
-        up.ended = true;
+        up.end(&mut standing);
         assert!(up.standing().is_none(), "its session ended");
-        assert!(up.row.is_some(), "kept for the loss");
+        assert!(
+            up.get().is_some_and(|facts| facts.row.is_some()),
+            "kept for the loss"
+        );
     }
 }
 
