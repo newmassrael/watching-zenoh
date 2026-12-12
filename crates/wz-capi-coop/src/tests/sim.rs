@@ -371,6 +371,9 @@ struct NetState {
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
+    /// The stream ends whose input the network holds in flight (`Sim::hold_input_at`): their
+    /// reader finds neither bytes nor the end of the stream.
+    in_flight: BTreeSet<usize>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -435,7 +438,8 @@ impl NetState {
                     .get(&id)
                     .and_then(|at| self.queues.get(at))
                     .is_some_and(|queue| !queue.is_empty())
-                    || self.streams.get(&id).is_some_and(StreamEnd::readable)
+                    || (self.streams.get(&id).is_some_and(StreamEnd::readable)
+                        && !self.in_flight.contains(&id))
                     || self
                         .listeners
                         .get(&id)
@@ -478,8 +482,8 @@ impl NetState {
         self.queues.get(&at).is_some_and(|queue| !queue.is_empty())
             || self
                 .streams
-                .values()
-                .any(|end| end.local == at && end.unread())
+                .iter()
+                .any(|(id, end)| end.local == at && end.unread() && !self.in_flight.contains(id))
             || self
                 .listeners
                 .values()
@@ -651,6 +655,9 @@ impl NetState {
     /// `Some(n)` for `n` of them, `Some(0)` once the stream has ended and none are left,
     /// `None` while none wait.
     fn read(&mut self, id: usize, buf: &mut [u8]) -> Option<usize> {
+        if self.in_flight.contains(&id) {
+            return None;
+        }
         let end = self.streams.get_mut(&id)?;
         if end.inbox.is_empty() {
             end.end_read |= end.ended;
@@ -894,8 +901,10 @@ impl Net {
             .sum();
         let streams = state
             .streams
-            .values()
-            .filter(|end| end.local.ip() == host && end.unread())
+            .iter()
+            .filter(|(id, end)| {
+                end.local.ip() == host && end.unread() && !state.in_flight.contains(id)
+            })
             .count();
         let connections: usize = state
             .listeners
@@ -2765,6 +2774,23 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = dialling {
             net.end_stream(id);
+        }
+    }
+
+    /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
+    /// network whose path to that end is slower than the others: its reader finds neither bytes
+    /// nor the end of the stream for the rest of the test, so what the peer sends over its other
+    /// links reaches the session first. Writes from the end are carried as before.
+    #[cfg(all(wz_face_joins, feature = "connectivity"))]
+    pub(super) fn hold_input_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let held = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if let Some(id) = held {
+            net.in_flight.insert(id);
         }
     }
 
