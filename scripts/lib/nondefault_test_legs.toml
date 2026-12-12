@@ -1491,6 +1491,13 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# A standing subscriber's or queryable's origin and completeness changed in place
+# (`entity-change`): what the router is told of each change, under the entity's id, and the
+# refusals.
+"wz-capi-coop:tests::entity_change:::637b7127" = "wz-capi-coop|hook|tests::entity_change::|"
+"wz-capi-coop:tests::entity_change:::637b7127 entity-change" = ""
+"wz-capi-coop:tests::entity_change:::637b7127 queryable" = ""
+
 # The session's tables in a build that takes faces beside the dial role's (`listen`, `group`) and
 # writes plans, gets and queryables built, with an application's own link: a client's declaration
 # a link refuses failing whole and each face's replay counting what the session holds. No other
@@ -3527,6 +3534,11 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f multi-thread" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
+
+# A standing subscriber's and queryable's settings read and changed through their doors
+# (`entity-settings`), in the module only that feature compiles.
+"wz-capi-pico:entity_settings:::d8f8dde6" = "wz-capi-pico|hook|entity_settings::|"
+"wz-capi-pico:entity_settings:::d8f8dde6 entity-settings" = ""
 
 # An entropy source the program supplies (`entropy-source`): the doors' unit tests, two
 # sessions opened over the loopback from sources seeded alike, and sessions stepped in the
@@ -7480,6 +7492,11 @@
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 tx-lend-only" = ""
+
+# A row's fact that a change of a standing entity writes while a reader of the row reads it
+# (`entity-change`): an atomic byte, read as written.
+"wz-session-core:session_tables::row_fact:::bf2ca060" = "wz-session-core|hook|session_tables::row_fact::|"
+"wz-session-core:session_tables::row_fact:::bf2ca060 entity-change" = ""
 "wz-session-core:session_tables::tests:::08f80a50" = "wz-session-core|hook|session_tables::tests::|"
 "wz-session-core:session_tables::tests:::08f80a50 -default" = ""
 "wz-session-core:session_tables::tests:::08f80a50 alloc" = ""
@@ -7550,6 +7567,14 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-response-final" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
+
+# A standing entity's origin and completeness changed in place (`entity-change`): what each
+# face is owed of the change, under the id it was told by; the aggregation's fact compiled too.
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab" = "wz-session-core|hook|session_tables::told::tests::entity_change::|"
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declaration-aggregation" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declare-queryable" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declare-subscriber" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab entity-change" = ""
 
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a

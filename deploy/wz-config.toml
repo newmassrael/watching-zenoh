@@ -1751,6 +1751,20 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door)."
 
+# A standing subscriber's allowed origin and a queryable's completeness and allowed origin, read
+# back and changed in place, the entity keeping its id and telling its peers the change under it.
+# Off by default: zenoh-pico reads them once, as it declares the entity
+# (docs/design/zext-publication-options.md, section 3).
+[[capability]]
+id = "entity-settings"
+kconfig = "WZ_CAP_ENTITY_SETTINGS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A standing subscriber's or queryable's settings read back and changed in place (zext_subscriber_get_settings, zext_subscriber_set_settings, zext_queryable_get_settings, zext_queryable_set_settings, wz-own doors)."
+
 # A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
 # the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
 # policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
