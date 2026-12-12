@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The inline-copies gate reads, per copy, the call that would replace it, and counts one range as one family.
+'''
+changes = '''
+- fix(size-lane): Read the call that would replace each inline copy.
+'''
+verification = '''
+- inline_copies_gate --selftest 29/29; static gates 14 rc0; script only, no image moves; row numbers unchanged
+'''
+carry = '''
+- inline_copies_gate --check on the three C1cs cases at main.
+'''
