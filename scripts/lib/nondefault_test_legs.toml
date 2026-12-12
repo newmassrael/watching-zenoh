@@ -3535,6 +3535,11 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
 
+# A standing subscriber's and queryable's settings read and changed through their doors
+# (`entity-settings`), in the module only that feature compiles.
+"wz-capi-pico:entity_settings:::d8f8dde6" = "wz-capi-pico|hook|entity_settings::|"
+"wz-capi-pico:entity_settings:::d8f8dde6 entity-settings" = ""
+
 # An entropy source the program supplies (`entropy-source`): the doors' unit tests, two
 # sessions opened over the loopback from sources seeded alike, and sessions stepped in the
 # simulated world behind the ABI (`sim_world`) on the program's time and entropy alone, the

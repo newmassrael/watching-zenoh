@@ -1,0 +1,9 @@
+summary = '''
+A standing subscriber's or queryable's settings (the entity-settings capability):
+zext_subscriber_get_settings and zext_queryable_get_settings write its allowed origin and, of a
+queryable, its completeness; zext_subscriber_set_settings and zext_queryable_set_settings change
+the members stated in place, the entity keeping its id, and tell its peers the change under it.
+Off, as in the zenoh-pico preset, the doors are not in the library.
+'''
+change = "addition"
+adds = ["entity-settings"]
