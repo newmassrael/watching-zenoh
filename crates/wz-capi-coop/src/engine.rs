@@ -1033,7 +1033,7 @@ pub enum DialFrom {
 }
 
 impl DialFrom {
-    /// Whether the walk looks its node up ([`Self::LookedUp`]).
+    /// Whether the walk looks its node up (`Self::LookedUp`).
     pub const fn looks_up(&self) -> bool {
         match self {
             Self::Listed => false,
@@ -4086,7 +4086,7 @@ impl RoomTable {
     /// Each place a face holds now. The walk is over the table's own places, as many as its
     /// storage holds, so it is one body whatever the build's bound of faces, where a walk of the
     /// bound's places was compiled to the bound.
-    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    #[cfg(all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)))]
     fn held_rows(&mut self) -> impl Iterator<Item = (usize, &mut RoomPlace)> + '_ {
         #[cfg(not(wz_on_use))]
         let places = self.places.iter_mut().map(Option::as_mut);
@@ -4725,8 +4725,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// What the first face of `set` that holds its place names to wait on, which a blocking send
-    /// with nothing to wait on of its links looks at (`Session::look_for_room`).
-    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    /// with nothing to wait on of its links looks at (`Session::look_for_room`), which a session of
+    /// one link has none of: its send waits on that link.
+    #[cfg(all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
         lock(&self.rooms)
             .held_rows()
