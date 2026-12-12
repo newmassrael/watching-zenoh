@@ -123,4 +123,13 @@ void wz_tls_no_free(void *ptr);
 /* The NIST curve reduction, as the kit's build has it. */
 #define MBEDTLS_ECP_NIST_OPTIM
 
+/* AES's round tables as constants of the image (read-only data, flash on a device) rather than
+ * tables the first AES operation computes into zeroed static memory: the library's own trade
+ * (`MBEDTLS_AES_ROM_TABLES` in `vendor/tf-psa-crypto/include/psa/crypto_config.h`), about 8 KiB
+ * of RAM for the same bytes of flash and no table generation before the first record. The kit
+ * states it in Kconfig (`CONFIG_MBEDTLS_AES_ROM_TABLES`), where Zephyr also keeps one table of
+ * four (`MBEDTLS_AES_FEWER_TABLES`); a host keeps all four, a lookup each in place of a rotation
+ * on every round. */
+#define MBEDTLS_AES_ROM_TABLES
+
 #endif /* WZ_TLS_CRYPTO_CONFIG_H */
