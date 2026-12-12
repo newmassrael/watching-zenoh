@@ -4784,6 +4784,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5510": {
+      "decision_summary": "Hold the two-group tests to a build that holds two groups, and judge one group's refusal of a second in every other build.",
+      "changes_bullets": [
+        "docs(logic-census): Place the one-group test file as a test.",
+        "test(capi-coop): Gate the turns two groups alone call by their cfg.",
+        "test(capi-coop): Hold two groups' tests to a build that holds two."
+      ],
+      "verification_bullets": [
+        "origin/main red first: three two_groups tests in the one-thread and send-lock forms; now clippy wz-capi-coop in those forms and the group form rc0, one_group 2/2 and two_groups 3/3"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
