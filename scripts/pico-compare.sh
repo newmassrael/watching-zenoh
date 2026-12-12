@@ -294,10 +294,10 @@ wz_artifact_root_init "$root" || exit 2
 
 examples="$root/vendor/zenoh-pico/examples/unix/c11"
 pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
-# The wz library of every mode is built as a deployer receives it (crates/Cargo.toml `ship`: fat LTO, one
+# The wz library of every mode is built as a deployer receives it (Cargo.toml `ship`: fat LTO, one
 # codegen unit), so a comparison with the original reads the library that ships and every arm one profile.
 wz_profile=ship
-wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
+wz_lib="$WZ_ARTIFACTS/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
 # (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
@@ -309,7 +309,7 @@ pico_form() {
     triple="$(rustc -vV | sed -n 's/^host: //p')"
     [ -n "$triple" ] || { echo "pico-compare: NOT-MEASURED, rustc named no host target"; exit 2; }
     wz_pico_args=(--profile capi-nostd --config .cargo/capi-nostd.toml --target "$triple")
-    wz_pico_lib="$WZ_ARTIFACTS/crates/target/$triple/capi-nostd"
+    wz_pico_lib="$WZ_ARTIFACTS/target/$triple/capi-nostd"
 }
 out="$WZ_ARTIFACTS/target/pico-compare"
 mkdir -p "$out/bin"
@@ -3261,7 +3261,7 @@ image_C=wz-host-c-peer, the preset with $PARITY_C_PEER_PROFILE merged onto it"
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
 # over upstream's zenoh from the registry, `wz` with the family patched in and wz-capi-core given the preset's
 # features. One manifest but for that, upstream's release profile, one starting lock (upstream's, raised to the
-# repository's crates/Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
+# repository's Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
 # compiler.
 # parity_build_rust <dir> [program...]: the programs built for arms P and W (parity_build_rust_arm), PARITY_PROGRAMS
 # when none is named.

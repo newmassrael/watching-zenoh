@@ -2809,17 +2809,17 @@ def host_triple() -> str:
 
 def host_target_dir(sanitizer: str = "", env: dict[str, str] | None = None) -> pathlib.Path:
     """Where the host library's cargo build writes: under `sanitizer` a directory of its own
-    (`crates/target/pico-upstream-<sanitizer>`), else the workspace's target directory
-    (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else `crates/target`), each at the
+    (`target/pico-upstream-<sanitizer>`), else the workspace's target directory
+    (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else `target`), each at the
     product location of that path (`artifact_root`): under `WZ_ARTIFACT_ROOT` nothing is written into
     the checkout, which a consumer may mount read-only, and without it the place is cargo's own."""
     env = dict(os.environ) if env is None else env
     if sanitizer:
-        return artifact(f"crates/target/pico-upstream-{sanitizer}", env)
+        return artifact(f"target/pico-upstream-{sanitizer}", env)
     named = env.get("CARGO_TARGET_DIR")
     if named:
         return artifact_dir(CRATES / named, env)
-    return artifact("crates/target", env)
+    return artifact("target", env)
 
 
 def host_build_command(features: list[str], target: str, sanitizer: str = "",
@@ -2927,7 +2927,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, ho
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"crates/target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    target_dir = artifact(f"target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
     configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
@@ -6093,15 +6093,15 @@ def selftest() -> int:
     triple = "x86_64-unknown-linux-gnu"
     expect("the host library's build under WZ_ARTIFACT_ROOT names one target directory, under the root where the "
            "checkout's would be, with a sanitizer and without",
-           target_of(host_build_command([], triple, "", rooted)) == pathlib.Path("/art/crates/target")
+           target_of(host_build_command([], triple, "", rooted)) == pathlib.Path("/art/target")
            and target_of(host_build_command([], triple, "address", rooted))
-           == pathlib.Path("/art/crates/target/pico-upstream-address"),
+           == pathlib.Path("/art/target/pico-upstream-address"),
            (host_build_command([], triple, "", rooted), host_build_command([], triple, "address", rooted)))
     expect("a CARGO_TARGET_DIR in the checkout moves under the root and one outside it is kept; without a root "
            "the build writes where cargo would",
            host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "t2"}) == pathlib.Path("/art/crates/t2")
            and host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t")
-           and host_target_dir("", {}) == artifact("crates/target", {})
+           and host_target_dir("", {}) == artifact("target", {})
            and host_target_dir("", {"CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t"),
            [host_target_dir("", e) for e in ({**rooted, "CARGO_TARGET_DIR": "t2"}, {})])
     # Red if a program that did not build is said without the compiler's own words, or with more of

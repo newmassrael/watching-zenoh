@@ -1831,7 +1831,7 @@ def selftest() -> int:
         stdlib_toml = None
     if stdlib_toml is not None:
         for name, lock_text in (("the fixture", text),
-                                ("crates/Cargo.lock", (ROOT / "crates" / LOCK).read_text(encoding="utf-8"))):
+                                (LOCK, (ROOT / LOCK).read_text(encoding="utf-8"))):
             expect(f"{name} reads as tomllib reads it",
                    read_decl_toml(lock_text) == stdlib_toml.loads(lock_text))
     bx_text = ('[a]\nx = { y = "z" }\n\n[land.merge.derived]\npaths  = [\n    "p",\n    "q",\n]\n'

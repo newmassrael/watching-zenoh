@@ -47,7 +47,7 @@
 #
 # Products under $WZ_ARTIFACTS/target/verify/<lane>/ (scripts/lib/artifact-root.sh): each unit's log,
 # and for coverage the merged profile, the export and what the gate writes from it. The builds go to
-# $WZ_ARTIFACTS/crates/target/verify/<lane>/, one target directory a lane, because each lane's flags
+# $WZ_ARTIFACTS/target/verify/<lane>/, one target directory a lane, because each lane's flags
 # change every crate's build.
 #
 # Exit codes: 0 pass; 1 a unit failed, a sanitizer reported, a unit or a test target it names ran no
@@ -60,7 +60,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$repo_root" || exit 2
 out_home="$(realpath -m "${WZ_VERIFY_HOME:-$WZ_ARTIFACTS/target/verify}")"
-build_home="$(realpath -m "$WZ_ARTIFACTS/crates/target/verify")"
+build_home="$(realpath -m "$WZ_ARTIFACTS/target/verify")"
 plan_py="$repo_root/scripts/lib/verify_plan.py"
 channel=""
 host=""

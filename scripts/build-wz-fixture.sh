@@ -58,18 +58,18 @@ wz_fixture_features() {
 }
 
 # wz_package_fixture_dir <package>: the target directory of the form of a package fixture asked for:
-# crates/target/fixtures/<package> for its default features, and for a set of features the same
+# target/fixtures/<package> for its default features, and for a set of features the same
 # name with the first 12 hex digits of the set's SHA-256 after a `+`.
 wz_package_fixture_dir() {
     local features digest
     features="$(wz_fixture_features)"
     if [[ -z "$features" ]]; then
-        echo "$WZ_ARTIFACTS/crates/target/fixtures/$1"
+        echo "$WZ_ARTIFACTS/target/fixtures/$1"
         return 0
     fi
     # macOS before 15 has no sha256sum.
     digest="$(printf '%s' "$features" | { sha256sum 2>/dev/null || shasum -a 256; })"
-    echo "$WZ_ARTIFACTS/crates/target/fixtures/$1+${digest:0:12}"
+    echo "$WZ_ARTIFACTS/target/fixtures/$1+${digest:0:12}"
 }
 
 # wz_host: the kind of host this runs on, which decides how cargo names what it builds.
@@ -134,7 +134,7 @@ case "${1:-}" in
         ;;
     cdylib)
         [[ -n "${2:-}" ]] || refuse "cdylib names no package"
-        dir="$WZ_ARTIFACTS/crates/target/fixtures/$2"
+        dir="$WZ_ARTIFACTS/target/fixtures/$2"
         if [[ "${3:-}" == --where ]]; then
             wz_say_where "$dir/debug/$(wz_cdylib_file "$2")"
             exit 0
@@ -143,10 +143,10 @@ case "${1:-}" in
         wz_build_package "$2" "$dir"
         ;;
     hold-a-listener)
-        wz_build_hold_a_listener "$WZ_ARTIFACTS/crates/target/fixtures/hold-a-listener"
+        wz_build_hold_a_listener "$WZ_ARTIFACTS/target/fixtures/hold-a-listener"
         ;;
     dial-a-listener)
-        wz_build_dial_a_listener "$WZ_ARTIFACTS/crates/target/fixtures/dial-a-listener"
+        wz_build_dial_a_listener "$WZ_ARTIFACTS/target/fixtures/dial-a-listener"
         ;;
     pico-library)
         case "${2:-}" in
@@ -161,9 +161,9 @@ case "${1:-}" in
         ;;
     capi-c)
         case "${2:-}" in
-            default) wz_build_capi_c_default "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-default" ;;
-            lifecycle) wz_build_capi_c_lifecycle "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-lifecycle" ;;
-            release) wz_build_capi_c_release "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-release" ;;
+            default) wz_build_capi_c_default "$WZ_ARTIFACTS/target/fixtures/wz-capi-c-default" ;;
+            lifecycle) wz_build_capi_c_lifecycle "$WZ_ARTIFACTS/target/fixtures/wz-capi-c-lifecycle" ;;
+            release) wz_build_capi_c_release "$WZ_ARTIFACTS/target/fixtures/wz-capi-c-release" ;;
             oracle)
                 # Its engine and its arm are the caller's (`WZ_CAPI_C_ENGINE`, `WZ_ZENOH_C_PREFIX`),
                 # so where it is depends on them, and the fixture is located by asking.
@@ -185,7 +185,7 @@ case "${1:-}" in
         ;;
     declared-node)
         [[ -n "${2:-}" ]] || refuse "declared-node names no node"
-        wz_build_declared_node "$2" "$WZ_ARTIFACTS/crates/target/fixtures/declared-node/$2"
+        wz_build_declared_node "$2" "$WZ_ARTIFACTS/target/fixtures/declared-node/$2"
         ;;
     *)
         refuse "'${1:-}' is no fixture this recipe builds"

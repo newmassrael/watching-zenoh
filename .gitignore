@@ -13,9 +13,9 @@
 /products/
 
 # R2624 — build output of the wz-AUTHORED oracles under `oracles/`, a cargo
-# workspace OUTSIDE the `crates/` one (its members link against the pinned
+# workspace apart from the root one (its members link against the pinned
 # upstream, so they cannot be wz members). Both spellings are here for the reason
-# `crates/target` carries two: a build cache may be a SYMLINK, which a
+# `/target` carries two: a build cache may be a SYMLINK, which a
 # trailing-slash pattern does not match.
 #
 # R2625 — ONE `oracles/target`, not one per project, because the members share a
@@ -62,7 +62,7 @@ deploy/**/target/
 deploy/**/target-*/
 # R311be — deploy/mcu-qemu-demo is a standalone workspace
 # (cross-compile to thumbv7m-none-eabi); its target/ is build
-# output identical in policy to crates/target/.
+# output identical in policy to /target/.
 deploy/mcu-qemu-demo/target/
 # R311hl — deploy/mcu-noheap-probe is a third standalone workspace
 # (no-heap registry runtime proof; Layer Q.0). Same target/ policy.
@@ -108,7 +108,7 @@ deploy/zephyr-admin-loopback/rust/target/
 # build). Same target/ policy. Its Cargo.lock IS committed (reproducible
 # regen), same as the deploy bins.
 xtask/target/
-# And without the slash, as crates/target above: a build cache may be a
+# And without the slash, as /target above: a build cache may be a
 # SYMLINK (xtask/target -> ~/.buildcache/...), which xtask/target/ misses.
 xtask/target
 **/*.rs.bk
@@ -166,9 +166,11 @@ claudedocs/
 # Python bytecode from the scripts/lib gate modules
 __pycache__/
 
-# cargo-sweep's build-mode timestamp (scripts/gc-build-artifacts.sh). Written
-# next to the workspace manifest before a wrapped build and consumed by the
-# sweep after it; purely local scratch, never a committed artifact.
+# cargo-sweep's build-mode timestamp (scripts/gc-build-artifacts.sh,
+# scripts/sweep-target.sh). Written next to the workspace manifest before a
+# wrapped build and consumed by the sweep after it; purely local scratch, never a
+# committed artifact. `crates/` held the manifest until it moved to the root.
+/sweep.timestamp
 crates/sweep.timestamp
 
 # What a declared command of bx.toml brings back from a Windows machine (an artifact lands only where git

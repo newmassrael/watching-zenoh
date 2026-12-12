@@ -601,7 +601,7 @@ export CARGO_TERM_PROGRESS_WHEN="${CARGO_TERM_PROGRESS_WHEN:-never}"
 # real exit code is preserved. Opt out with RUNCI_NO_SELF_LOG=1.
 # The directory is named whether or not the run logs itself: a failing lane keeps its files under
 # it (`run_layer`), and the test harness a lane runs reads it from the environment.
-RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}"
+RUNCI_LOG_DIR="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}"
 export RUNCI_LOG_DIR
 if [[ "${RUNCI_NO_SELF_LOG:-0}" != "1" ]]; then
     mkdir -p "$RUNCI_LOG_DIR"
@@ -3290,7 +3290,7 @@ layer_b_verify_codegen() {
     # Each stem's verification is kept, so a failure prints what the run said
     # instead of running it again; the divergent stems' second run, without the
     # upstream fixture, used to fail with nothing printed at all.
-    local verify_logs="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/b-verify-codegen"
+    local verify_logs="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b-verify-codegen"
     mkdir -p "$verify_logs"
     for scxml in sources/codecs/*.scxml sources/algorithms/*.scxml; do
         local stem
@@ -3398,7 +3398,7 @@ layer_b2_regen_diff() {
     # real break in the xtask read exactly like a box without libxml2. A
     # should-run lane that skips is the burn; a skip whose reason is unreadable
     # is that burn with the evidence removed.
-    local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/b2-xtask-build.log"
+    local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-build.log"
     mkdir -p "$(dirname "$xtask_log")"
     if ! cargo build --manifest-path xtask/Cargo.toml --quiet >"$xtask_log" 2>&1; then
         _runci_skip environment "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
@@ -3411,7 +3411,7 @@ layer_b2_regen_diff() {
     # it again — the shape guard rule F2 exists for, inside this repo's own gate.
     # MEASURED: on a build host B2 failed here and the log held nothing but
     # `xtask regen errored`; the cause could not be read at all.
-    local regen_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/b2-xtask-regen.log"
+    local regen_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-regen.log"
     mkdir -p "$(dirname "$regen_log")" 2>/dev/null || true
     if ! cargo run --manifest-path xtask/Cargo.toml --quiet -- regen \
         >"$regen_log" 2>&1; then
@@ -3507,7 +3507,7 @@ layer_bc_c11_freestanding() {
         return 0
     fi
     local log rc=0
-    log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/layer-bc.log"
+    log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/layer-bc.log"
     mkdir -p "$(dirname "$log")"
     bash scripts/c11-lane.sh >"$log" 2>&1 || rc=$?
     case "$rc" in
@@ -6798,13 +6798,13 @@ layer_c0mut_verdict_legs() {
 # together. `WZ_CMUT_JOBS` is how many mutants cargo-mutants builds at once, each in a copy of its
 # own (1). Hosted, the lane runs nightly, a scope a job (.github/workflows/mutation.yml).
 #
-# THE COPY'S SURROUNDINGS. cargo-mutants builds a copy of the workspace (`crates/`), never the
-# checkout: no `--in-place`. The workspace reaches files outside itself by relative path (wz-codecs
-# includes `../../out/wz-codecs/*.rs`, path dependencies go into `vendor/sce`), so the copy is made
-# in a directory that holds a link to every other top-level entry of the checkout: from the copy,
-# `..` holds `out`, `vendor`, `deploy`, `rust-toolchain.toml` and `.cargo` as `crates/..` does.
-# cargo-mutants makes its copy in the system temporary directory, which the lane points at that
-# directory. The checkout is only read.
+# THE COPY. cargo-mutants builds a copy of the workspace, never the checkout: no `--in-place`. The
+# workspace's root is the repository's, so the copy holds every file a build reaches by relative
+# path (wz-codecs includes `../../out/wz-codecs/*.rs`, path dependencies go into `vendor/sce`), and
+# a test that reads a file of the tree by its path (`wz_codegen_build::data`) finds it in the copy.
+# cargo-mutants leaves out what .gitignore names, the target directories among it, and makes the
+# copy in the system temporary directory, which the lane points under the scope's own directory of
+# the artifact root. The checkout is only read.
 #
 # cargo-mutants is run as itself and not as a cargo subcommand, and without a target directory a
 # caller chose: under an artifact root the cargo shim would give the outer command the checkout's
@@ -6847,8 +6847,8 @@ layer_cmut_code_mutation() {
             n=$((n + 1))
             work="$WZ_ARTIFACTS/target/cmut/$part"
             rm -rf "$work"
-            if ! _cmut_surroundings "$work/mirror"; then
-                echo "  Cmut $part FAIL — the copy's surroundings could not be laid out in $work/mirror" >&2
+            if ! mkdir -p "$work/copy"; then
+                echo "  Cmut $part FAIL — $work/copy, where the workspace's copy is made, could not be made" >&2
                 fail=1
                 continue
             fi
@@ -6856,10 +6856,10 @@ layer_cmut_code_mutation() {
                 --jobs "$jobs" >"$work/argv" || { fail=1; continue; }
             mapfile -d '' -t argv <"$work/argv"
             echo "  Cmut $part: cargo-mutants ${argv[*]}"
-            (cd crates && env -u CARGO -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR \
-                TMPDIR="$work/mirror" cargo-mutants "${argv[@]}")
+            env -u CARGO -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR \
+                TMPDIR="$work/copy" cargo-mutants "${argv[@]}"
             rc=$?
-            rm -rf "$work/mirror"
+            rm -rf "$work/copy"
             # 2 is a missed mutant and 3 a timeout: outcomes the gate reads. Anything else measured
             # nothing (4: the unmutated tests failed in the copy; 1: the arguments were refused).
             case "$rc" in
@@ -6890,29 +6890,6 @@ layer_cmut_code_mutation() {
             --expect "$(IFS=,; printf '%s' "${scopes_run[*]}")"
     fi
     _runci_legs_close
-}
-
-# _cmut_surroundings <dir>
-#
-# The directory a scope's copy of `crates/` is made in: a link to every top-level entry of the
-# checkout but `crates`, `target` (each copy builds its own) and `.git` (no build reads the
-# checkout's history, and a copy must not write it). The copy is what is built, under a name
-# cargo-mutants gives it; a test that reads a file of `crates/` by its tree path
-# (`wz_codegen_build::data`) asks this directory for it, so `crates` here is a directory of links
-# to the checkout's own, with no `target`, which no test may write into the checkout.
-_cmut_surroundings() {
-    local dir="$1" from entry name
-    mkdir -p "$dir/crates" || return 1
-    for from in "$repo_root" "$repo_root/crates"; do
-        for entry in "$from"/* "$from"/.[!.]*; do
-            [[ -e "$entry" ]] || continue
-            name="${entry##*/}"
-            case "${entry#"$repo_root"/}" in
-                crates | target | crates/target | .git) continue ;;
-            esac
-            ln -s "$entry" "$dir${from#"$repo_root"}/$name" || return 1
-        done
-    done
 }
 
 # ─── Layer U — how many releases behind each pinned upstream is ─────
@@ -11748,7 +11725,7 @@ layer_c1pc_capi_pico_engines() {
         mapfile -t release_lines <<<"$resolved"
         read -r -a release_args <<<"${release_lines[0]}"
         (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico \
-            "${release_args[@]}" --lib --target-dir "$WZ_ARTIFACTS/crates/target/release-profiles" \
+            "${release_args[@]}" --lib --target-dir "$WZ_ARTIFACTS/target/release-profiles" \
             --quiet -- -D warnings) || {
             echo "  C1pc FAIL: the library of release profile $release does not pass clippy" >&2
             return 1
@@ -11778,7 +11755,7 @@ layer_c1pc_capi_pico_engines() {
     _runci_leg what-a-build-refuses -- _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" \
         env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
         --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
-        --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
+        --target-dir "$WZ_ARTIFACTS/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
         a_refused_statement_fails_the_open_and_opens_nothing \
@@ -13437,7 +13414,7 @@ layer_c1ch_capi_c_config_surface() {
     # with it, which the tokio build above refuses by name: that build is made here, both
     # profiles, in a target of its own so neither engine's artifact replaces the other's, with
     # the features the pin reads from the declaration.
-    local coop_target="$WZ_ARTIFACTS/crates/target/capi-c-coop/target"
+    local coop_target="$WZ_ARTIFACTS/target/capi-c-coop/target"
     # The capabilities the declaration gives the c ABI on its cooperative engine alone, derived from
     # it into scripts/lib/lane_forms_derived.toml (`wz_config.py --write`, held by its `--check`).
     local coop_features
@@ -13470,7 +13447,7 @@ layer_c1ch_capi_c_config_surface() {
     _runci_leg debug-build -- _c1ch_debug_build
     _runci_leg capi_c_config_surface --after debug-build -- \
         python3 scripts/lib/capi_c_config_surface.py \
-        "$WZ_ARTIFACTS/crates/target/debug/libwz_capi_c.so"
+        "$WZ_ARTIFACTS/target/debug/libwz_capi_c.so"
     # R2301 (open-debt item 634) — and the SYMBOL SET of those wz-own doors is
     # pinned to a REVISION NUMBER, the way `capi_abi_pin.py` pins the dissect
     # library's in C1bo.
@@ -13510,8 +13487,8 @@ layer_c1ch_capi_c_config_surface() {
     _runci_leg capi_c_abi_pin.selftest -- python3 scripts/lib/capi_c_abi_pin.py --selftest >/dev/null
     _runci_leg capi_c_abi_pin --after debug-build,release-build,nm,capi_c_abi_pin.selftest -- \
         python3 scripts/lib/capi_c_abi_pin.py \
-        "$WZ_ARTIFACTS/crates/target/debug/libwz_capi_c.so" \
-        "$WZ_ARTIFACTS/crates/target/release/libwz_capi_c.so"
+        "$WZ_ARTIFACTS/target/debug/libwz_capi_c.so" \
+        "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
     # The pin above holds the tokio artifacts to exporting none of the cooperative engine's own
     # doors; this leg holds the cooperative artifacts to exporting each of them, pinned.
     _runci_leg coop-debug-build -- _c1ch_coop_build
@@ -13592,7 +13569,7 @@ _c1ef_member() {
         [[ -n "$args" ]] || continue
         count=$((count + 1))
         read -r -a words <<<"$args"
-        if ! cargo check --manifest-path crates/Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
+        if ! cargo check --manifest-path Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
             echo "  C1ef FAIL: $pkg does not compile with $args${folded:+ (and $folded, which compile the same)}" >&2
             wz_build_evidence "$log" 20 >&2
             fail=1
@@ -13608,7 +13585,7 @@ _c1ef_member() {
         [[ -n "$args" ]] || continue
         count=$((count + 1))
         read -r -a words <<<"$args"
-        if cargo check --manifest-path crates/Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
+        if cargo check --manifest-path Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
             echo "  C1ef FAIL: $pkg compiles with $args, a build its manifest declares refused (\"$says\")" >&2
             fail=1
         elif ! grep -qF -- "$says" "$log"; then
@@ -14028,7 +14005,7 @@ layer_c1co_pico_client_dials_a_listener() {
     # The node is the `hold_a_listener` fixture (scripts/lib/fixtures.toml), the example of a
     # build that listens (`wz_build_hold_a_listener` in scripts/lib/wz-builds.sh), in the fixture's
     # own target directory: the build a test of it run by itself asks for too.
-    local fixtures="$WZ_ARTIFACTS/crates/target/fixtures"
+    local fixtures="$WZ_ARTIFACTS/target/fixtures"
     _runci_legs_open C1co || return 1
     _runci_leg build-hold-a-listener -- _runci_fixture wz-hold-a-listener
     # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
@@ -17436,14 +17413,14 @@ layer_c1bzr_reduced_docs_resolve() {
                 "or WZ_C1BZ_ONLY" >&2
             return 1
         fi
-        mkdir -p "$WZ_ARTIFACTS/crates/target/c1bzr" || return 1
-        python3 scripts/lib/reduced_docs_gate.py measure --out "$WZ_ARTIFACTS/crates/target/c1bzr/part.json" \
+        mkdir -p "$WZ_ARTIFACTS/target/c1bzr" || return 1
+        python3 scripts/lib/reduced_docs_gate.py measure --out "$WZ_ARTIFACTS/target/c1bzr/part.json" \
             --only "${part%%.*}" --without "${part#*.}"
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")
-    mkdir -p "$WZ_ARTIFACTS/crates/target/c1bzr" || return 1
-    out="$WZ_ARTIFACTS/crates/target/c1bzr/shard-$shard.json"
+    mkdir -p "$WZ_ARTIFACTS/target/c1bzr" || return 1
+    out="$WZ_ARTIFACTS/target/c1bzr/shard-$shard.json"
     # A leg ledger (open-debt item 938): the two selftests are independent, and
     # the measurement leans on both, because the configurations it documents are
     # `doc_feature_sets.py`'s and the findings it holds are `reduced_docs_gate.py`'s.
@@ -17602,7 +17579,7 @@ layer_c1bs_live_capture() {
         # outside would write to the host's `lo`, which the tap does not see.
         local live
         live="$("${runner[@]}" bash -c "$(declare -f _c1bs_live_read); _c1bs_live_read \"\$1\"" \
-            _c1bs_live_read "$WZ_ARTIFACTS/crates/target/debug/wz-analyze" 2>&1)"
+            _c1bs_live_read "$WZ_ARTIFACTS/target/debug/wz-analyze" 2>&1)"
         grep -qE 'live tap on lo: read [1-9][0-9]* packet\(s\) in .*stopped by --for' <<<"$live" || {
             echo "  C1bs FAIL: the live command line read nothing, or stopped for a"
             echo "             reason it did not name"; echo "$live"; return 1; }
@@ -17799,12 +17776,12 @@ layer_c1cj_replay_c_abi() {
         out="$("$cc" -std=c11 -Wall -Wextra -Werror \
             -I crates/wz-capi-replay/include \
             crates/wz-capi-replay/tests/c_abi_consumer.c \
-            -L "$WZ_ARTIFACTS/crates/target/release" -lwz_capi_replay -o "$bin" 2>&1)" || {
+            -L "$WZ_ARTIFACTS/target/release" -lwz_capi_replay -o "$bin" 2>&1)" || {
             echo "  C1cj FAIL: the C consumer did not compile or link"; echo "$out"; return 1; }
     }
     _c1cj_consumer_run() {
         local out
-        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/release" "$bin" 2>&1)" || {
+        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/target/release" "$bin" 2>&1)" || {
             echo "$out"; return 1; }
         echo "$out"
     }
@@ -17906,12 +17883,12 @@ layer_c1bo_dissect_c_abi() {
         out="$("$cc" -Wall -Wextra -Werror \
             -I crates/wz-capi-dissect/include \
             crates/wz-capi-dissect/tests/c_abi_consumer.c \
-            -L "$WZ_ARTIFACTS/crates/target/release" -lwz_capi_dissect -o "$bin" 2>&1)" || {
+            -L "$WZ_ARTIFACTS/target/release" -lwz_capi_dissect -o "$bin" 2>&1)" || {
             echo "  C1bo FAIL: the C consumer did not compile or link"; echo "$out"; return 1; }
     }
     _c1bo_consumer_run() {
         local out
-        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/crates/target/release" "$bin" 2>&1)" || {
+        out="$(LD_LIBRARY_PATH="$WZ_ARTIFACTS/target/release" "$bin" 2>&1)" || {
             echo "$out"; return 1; }
         echo "$out"
     }
@@ -18089,7 +18066,7 @@ layer_c1st_abi_stamp() {
     debug_args="$(pico_nostd_debug_args)" || return 1
     work="$(_runci_lane_mktemp -d)" || return 1
     local declared="$PWD/deploy/nodes/generated/slot-answerer.rs"
-    local t="$WZ_ARTIFACTS/crates/target" n="$WZ_ARTIFACTS/deploy/host-slot-node/target"
+    local t="$WZ_ARTIFACTS/target" n="$WZ_ARTIFACTS/deploy/host-slot-node/target"
     local pkg=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
         --artifact capi-pico --artifact capi-c --artifact ap-demo)
     local doors=(python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc
@@ -21592,7 +21569,7 @@ layer_g_cross_compile_cortex_m() {
             # is the file it writes last, so a run cut short leaves none.
             (
                 trap 'printf "%s\n" "$BASHPID" >&"$note"' EXIT
-                CARGO_TARGET_DIR="$WZ_ARTIFACTS/crates/target/layer-g/$t" \
+                CARGO_TARGET_DIR="$WZ_ARTIFACTS/target/layer-g/$t" \
                     CARGO_BUILD_JOBS="$jobs" _layer_g_target "$t"
                 echo "$?" >"$logs/$t.rc"
             ) >"$logs/$t.log" 2>&1 &
@@ -24139,7 +24116,7 @@ layer_z_zenohd_interop() {
     # forwarder (`router_forward::brokered_interest`); no local run reaches this
     # leg, so it is the one to read in the first hosted run after that move.
     # `routing-routes` is on this line so that the one artifact path
-    # `crates/target/debug/wz-ap-demo` never holds a Layer Z build that Layers
+    # `target/debug/wz-ap-demo` never holds a Layer Z build that Layers
     # E5 and E5z would reject: their line is `routing-routes`, and the BUILD
     # FEATURES banner their fixtures read names the demo's own keys. It changes
     # no code here: no source gates on `routing-routes` since the route table was
@@ -28969,7 +28946,7 @@ layer_c1cq_capi_c_on_the_coop_engine() {
         cargo test -p wz-capi-c $coop --no-fail-fast --quiet
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     _runci_leg build-capi-c-hold-a-listener --after coop-features -- _c1cq_cargo build -p wz-capi-c $coop --example hold_a_listener
-    local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
+    local listener="$WZ_ARTIFACTS/target/debug/examples/hold_a_listener"
     wz_test_args wz-capi-c client_only_dials_a_listener
     _runci_leg client-only-build-on-a-listener --after build-capi-c-hold-a-listener -- _runci_guarded_test "C1cq client-only build on a listener" \
         env WZ_CAPI_C_LISTENER_BIN="$listener" \
@@ -29950,7 +29927,7 @@ _qz_toolchain() {
 _qz_west_build() {
     local label="$1" app="$2" board="$3" build_dir="$4" log_name="$5"
     shift 5
-    local west_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/$log_name"
+    local west_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/$log_name"
     mkdir -p "$(dirname "$west_log")"
     if (
         # shellcheck disable=SC1091
@@ -30361,7 +30338,7 @@ layer_qzb_zephyr_board_matrix() {
     while IFS=$'\t' read -r board app triple link starts overlay dtc; do
         n=$((n + 1))
         build_dir="$(mktemp -d)/zbuild"
-        west_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/qzb-$n-west-build.log"
+        west_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/qzb-$n-west-build.log"
         # The table's `-` is a field with nothing to say (the reader folds a run of tabs).
         extra=()
         [[ -n "$overlay" && "$overlay" != "-" ]] && extra+=("-DEXTRA_CONF_FILE=$overlay")
@@ -30479,7 +30456,7 @@ layer_qzk_client_images_build() {
         return 1
     fi
     lane_home="$(mktemp -d)"
-    log_dir="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/crates/target/run-ci-logs}/qzk"
+    log_dir="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/qzk"
     mkdir -p "$log_dir"
     # Read through descriptor 3: the builds inside inherit stdin, and one that read it would take
     # the parts still to come.
