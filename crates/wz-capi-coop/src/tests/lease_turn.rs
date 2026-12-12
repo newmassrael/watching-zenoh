@@ -147,19 +147,17 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
     });
 }
 
-/// A turn of the keep-alives on a thread of its own reaches the declarations the read told a face
-/// as it brought it up, and the program's declarations after the turn still reach the peer: in a
-/// build that keeps them for a reopen (`wz-session-core/session-reconnect`) the turn takes the
-/// retractions owed from them (`send_owed_retractions`) while the read and the program record into
-/// them on another, each under the locks of its own path, so they keep a lock of their own
-/// (`OwnLocked`). The CONTROL is the turn made on the thread the test runs on. Every path of the
-/// simulated world takes them under the face's send place, so the lockset check alone does not
-/// fail this test where they are held as the session's lock holds the rest; it is the cross-thread
-/// path's own: turned red by a turn that leaves the face's declarations unreachable to it, and
-/// hung by a take of them nested inside another.
+/// A turn of the keep-alives, put by the world's schedule between the read that told a face the
+/// listener's declarations and the program's next declaration, reaches what the read recorded, and
+/// the declaration after it still reaches the peer: in a build that keeps them for a reopen
+/// (`wz-session-core/session-reconnect`) the turn takes the retractions owed from them
+/// (`send_owed_retractions`) on a path that holds neither the session's lock nor the face's place,
+/// so they keep a lock of their own (`OwnLocked`), which the bound in `wz-session-core`'s
+/// `link` tests holds. Red where the turn leaves the face's declarations unreachable to the read
+/// after it, and stopped by a take of them nested inside another.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 #[test]
-fn a_lease_turn_on_its_own_thread_reaches_the_declarations_the_read_told_a_face() {
+fn a_lease_turn_between_two_reads_reaches_the_declarations_the_read_told_a_face() {
     use super::client_config;
     use super::transport_mode::{dialler, hear, listener};
 
@@ -184,20 +182,8 @@ fn a_lease_turn_on_its_own_thread_reaches_the_declarations_the_read_told_a_face(
                 !first.lock().unwrap().is_empty()
             },
         );
-        let engine = &*listener;
-        let turned = std::thread::scope(|threads| {
-            threads
-                .spawn(|| engine.lease_turn().map(|turn| turn.next_in_ms))
-                .join()
-        });
-        assert!(
-            matches!(turned, Ok(Ok(_))),
-            "a turn on its own thread: {turned:?}"
-        );
-        assert!(
-            engine.lease_turn().is_ok(),
-            "CONTROL: a turn on the test's thread"
-        );
+        let turned = listener.lease_turn().map(|turn| turn.next_in_ms);
+        assert!(turned.is_ok(), "a turn between two reads: {turned:?}");
         let second = hear(&listener, "lab/second/**");
         sim.turns_until("the client's put to reach the second declaration", || {
             let _ = client.publish_on_wire_all("lab/second/b", &WireKey::literal(), b"2", &remote);
