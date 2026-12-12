@@ -594,13 +594,19 @@ def nm_listing(library: pathlib.Path) -> str:
 
 
 def make(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]) -> int:
+    """`make_listed` of `library` by its nm listing."""
+    return make_listed(library, script, traces, nm_listing)
+
+
+def make_listed(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path],
+                listing_of: Callable[[pathlib.Path], str]) -> int:
     """The functions of `library` the callgrind profiles `traces` say ran, and the SECTIONS statement of `script`
     (none for `-`) that lays them out together, its head kept (rss.md section 5.4): exit 0 when read, 2 when an
     input was refused, 3 when no profile names a text symbol of `library`."""
     writes = str(script) != "-"
     try:
         _, text_bytes = exec_segment(library.read_bytes())
-        listing = nm_listing(library)
+        listing = listing_of(library)
         head, before = script_parts(script) if writes else ("", [])
         traced: dict[str, set[str]] = {}
         for trace in traces:
@@ -924,7 +930,7 @@ def selftest() -> int:
                        {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64}, grouped[2])
            == {"tcp ping": 32, "mcast pong": 96})
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        no_library = make(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [])
+        no_library = make_listed(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [], lambda library: "")
     expect("run-text refuses a library it cannot read, and writes no script",
            no_library == 2 and RUN_TEXT_SCRIPT.read_text(encoding="utf-8") == committed)
     expect("a traced probe runs under callgrind, its profile named by its cell, its role and its pid",
