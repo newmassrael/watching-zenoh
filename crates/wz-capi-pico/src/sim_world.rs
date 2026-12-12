@@ -61,7 +61,7 @@ use crate::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
     z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan,
     z_session_loan_mut, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -92,6 +92,22 @@ const DATAGRAMS: Network = Network {
     scheme: "udp",
 };
 
+/// How the program's stack loses a stream (`World::fault`), the other end hearing it closed each
+/// time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// The next send of the session's end would block, and the stack reports the link failed,
+    /// reset, before it is writable again: a socket whose pending write failed.
+    SendFails,
+    /// The stack reports the link failed, reset by the network.
+    Reset,
+    /// The stack reports the link closed, as a socket the far end closed.
+    Closed,
+    /// The next send of the session's end reports the link failed, reset, inside the send, and
+    /// answers it as one that would block.
+    SendFailsWithin,
+}
+
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
 const TURNS: usize = 1_024;
@@ -119,6 +135,18 @@ struct State {
     dial_late: bool,
     /// The dial whose open the program answered as under way and has not reported yet.
     late_dial: Option<End>,
+    /// Whether the next session opened states the peer mode.
+    peer_next: bool,
+    /// The opens of a dial the program was asked for, as a program counts its connect attempts.
+    dials: usize,
+    /// The transports whose next send the program answers as one that would block, the link
+    /// failing before it is writable again (`Fault::SendFails`).
+    send_fails: Vec<usize>,
+    /// The ends whose send would block and whose failure the next pass reports.
+    failing: Vec<End>,
+    /// The transports whose next send the program answers as one that would block after it
+    /// reported the link failed inside the send (`Fault::SendFailsWithin`).
+    send_fails_within: Vec<usize>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -145,20 +173,14 @@ struct State {
     carried: usize,
     /// What the next session opened states in its config beside the world's own keys, in the
     /// order they were made (`World::configure_next_open`).
-    #[cfg(any(
-        feature = "config-limits",
-        all(feature = "publish-retry", feature = "config-policy")
-    ))]
+    #[cfg(any(feature = "config-limits", feature = "config-policy"))]
     statements: Vec<Configure>,
 }
 
 /// A statement a test makes in the config of the next session the world opens, which it is
 /// handed loaned, mutably. Its makers: the limits (`World::limit_next_open`) and the tests that
 /// state a policy, each of which states limits or retries a publication.
-#[cfg(any(
-    feature = "config-limits",
-    all(feature = "publish-retry", feature = "config-policy")
-))]
+#[cfg(any(feature = "config-limits", feature = "config-policy"))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
 impl State {
@@ -207,8 +229,8 @@ struct Side {
 }
 
 /// A session of the world, its handle at a place that stays while the world steps it, however the
-/// test moves the `Node`.
-pub(crate) struct Node(Box<z_owned_session_t>);
+/// test moves the `Node`, and the index of the transport it opened over.
+pub(crate) struct Node(Box<z_owned_session_t>, usize);
 
 impl Node {
     /// The session's handle, where it lies.
@@ -359,10 +381,7 @@ impl World {
     /// world's locator, transport and drive and after the statements made before it, and before
     /// the open: a policy, limits, or a key of the session's own. `configure` asserts what it
     /// writes.
-    #[cfg(any(
-        feature = "config-limits",
-        all(feature = "publish-retry", feature = "config-policy")
-    ))]
+    #[cfg(any(feature = "config-limits", feature = "config-policy"))]
     pub(crate) fn configure_next_open(
         &self,
         configure: impl FnOnce(*mut crate::z_loaned_config_t) + Send + 'static,
@@ -432,6 +451,80 @@ impl World {
         assert_eq!(told, Z_OK, "the transport takes the report");
     }
 
+    /// Have the next session the world opens state the peer mode (`Z_CONFIG_MODE_KEY`): a dialling
+    /// session that is a peer, where the world's own dials are clients'.
+    pub(crate) fn peer_next_open(&self) {
+        self.state().peer_next = true;
+    }
+
+    /// How many dials the program was asked to open, every session's: a dial again after a loss
+    /// counts one more.
+    pub(crate) fn dials(&self) -> usize {
+        self.state().dials
+    }
+
+    /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
+    /// end of the one stream of its transport, a dial's or the stream its listener accepted.
+    pub(crate) fn fault(&self, node: &Node, fault: Fault) {
+        let end = self
+            .state()
+            .streams
+            .iter()
+            .flatten()
+            .copied()
+            .find(|end| end.transport == node.1)
+            .expect("the session holds a stream");
+        match fault {
+            Fault::SendFails => self.state().send_fails.push(end.transport),
+            Fault::SendFailsWithin => self.state().send_fails_within.push(end.transport),
+            Fault::Reset | Fault::Closed => self.sever(end, fault),
+        }
+    }
+
+    /// The stream `end` is an end of goes: `end` hears it as `fault` says, the other end as
+    /// closed, the stream taken out of the world first, so a close either session makes of its
+    /// link meanwhile finds nothing to tell.
+    fn sever(&self, end: End, fault: Fault) {
+        use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_RESET};
+        let peer = {
+            let mut state = self.state();
+            let peer = state.peer_of(end);
+            state.streams.retain(|stream| !stream.contains(&end));
+            state.blocked.retain(|blocked| *blocked != end);
+            peer
+        };
+        // SAFETY: loans of the world's transports, made with the world's lock let go, as a report
+        // may run the session's own code; a whole cause of this frame. A link a transport holds
+        // no more is refused, which the world reads as the end it is.
+        unsafe {
+            let _ = match fault {
+                Fault::SendFails | Fault::SendFailsWithin | Fault::Reset => {
+                    let cause = zext_link_cause_t {
+                        struct_size: core::mem::size_of::<zext_link_cause_t>(),
+                        kind: ZEXT_LINK_CAUSE_RESET,
+                        reserved: [0; 3],
+                        native: 104,
+                    };
+                    crate::app_transport::zext_transport_failed(
+                        self.loan(end.transport),
+                        end.link,
+                        &cause,
+                    )
+                }
+                Fault::Closed => {
+                    zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
+                }
+            };
+            if let Some(peer) = peer {
+                let _ = zext_transport_event(
+                    self.loan(peer.transport),
+                    peer.link,
+                    ZEXT_LINK_EVENT_CLOSED,
+                );
+            }
+        }
+    }
+
     /// The listening session's open, which the library may refuse: the code it refused it with,
     /// and no session then. Nothing of a refused open is stepped.
     pub(crate) fn try_listening(self: &Arc<Self>) -> Result<Node, ZResult> {
@@ -456,7 +549,8 @@ impl World {
     fn try_open(self: &Arc<Self>, key: u8, driven: bool) -> Result<Node, ZResult> {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
-        let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
+        let mut node = Node(Box::new(unsafe { core::mem::zeroed() }), index);
+        let peer = core::mem::take(&mut self.state().peer_next);
         // SAFETY: every pointer is to a live value of this frame or the world's transport, and
         // the open consumes the config.
         let opened = unsafe {
@@ -485,16 +579,24 @@ impl World {
                 Z_OK,
                 "the session runs on the world's time"
             );
+
             if driven {
                 assert_eq!(
                     zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
                     Z_OK
                 );
             }
-            #[cfg(any(
-                feature = "config-limits",
-                all(feature = "publish-retry", feature = "config-policy")
-            ))]
+            if peer {
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_MODE_KEY,
+                        c"peer".as_ptr()
+                    ),
+                    Z_OK
+                );
+            }
+            #[cfg(any(feature = "config-limits", feature = "config-policy"))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
                 for statement in statements {
@@ -602,8 +704,23 @@ impl World {
     /// stream.
     fn send(&self, from: End, bytes: &[u8]) -> Option<(zext_link_result_t, usize)> {
         let most = {
-            let state = self.state();
-            if state.blocked.contains(&from) {
+            let mut state = self.state();
+            if state.blocked.contains(&from) || state.failing.contains(&from) {
+                return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            if let Some(at) = state.send_fails.iter().position(|&t| t == from.transport) {
+                state.send_fails.swap_remove(at);
+                state.failing.push(from);
+                return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            if let Some(at) = state
+                .send_fails_within
+                .iter()
+                .position(|&t| t == from.transport)
+            {
+                state.send_fails_within.swap_remove(at);
+                drop(state);
+                self.sever(from, Fault::Reset);
                 return Some((ZEXT_LINK_WOULD_BLOCK, 0));
             }
             state
@@ -711,6 +828,10 @@ impl World {
     /// session of the world stepped once, waiting for nothing. The soonest a session stepped is
     /// next due, in milliseconds of the world's time: `u32::MAX` with nothing due.
     fn pass(&self) -> u32 {
+        let failing = core::mem::take(&mut self.state().failing);
+        for end in failing {
+            self.sever(end, Fault::Reset);
+        }
         let writable = core::mem::take(&mut self.state().blocked);
         for end in writable {
             // SAFETY: a loan of the world's transport, made with the world's lock let go, as a
@@ -940,6 +1061,7 @@ unsafe extern "C" fn opened(
         }
     } else if kind == network.dial {
         let mut state = side.world.state();
+        state.dials += 1;
         if core::mem::take(&mut state.dial_late) {
             state.late_dial = Some(end);
             return ZEXT_LINK_WOULD_BLOCK;
