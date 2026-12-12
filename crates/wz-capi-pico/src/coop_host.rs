@@ -251,15 +251,14 @@ mod scouting {
 
     /// The group is asked from a socket of its family, IPv4 or IPv6, as the window binds it. The
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
-    /// Each datagram is read into `buffer`, the caller's: zenoh-pico's multicast batch as the
-    /// scout's snapshot holds it, which is what its scout reads into.
+    /// Each datagram is read into the bytes of `table`, the caller's, where the Hello it carries
+    /// is kept.
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
-        table: &mut HelloTable,
-        buffer: &mut [u8],
+        table: &mut HelloTable<'_>,
     ) {
-        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table, buffer)
+        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table)
     }
 }
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]

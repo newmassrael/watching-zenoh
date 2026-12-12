@@ -4947,6 +4947,8 @@ id = "MAX_SCOUT_HELLOS"
 kconfig = "WZ_LIMIT_MAX_SCOUT_HELLOS"
 kind = "bound"
 driven = "remote"
+# A table counts its Hellos in 16 bits.
+most = 65535
 default = 16
 storage = "capacity"
 scope = "runtime"
@@ -4954,10 +4956,11 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The Hellos one scouting window records: the rows of its table, each a node
-that answered with its locators. A Hello past them is not recorded and the
-window counts it; the window still runs its budget out. The open's lookup,
-which ends at the first Hello, takes one.
+The Hellos one scouting window records, each a node that answered with its
+locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
+ABI's). A Hello past them is not recorded and the window counts it; the window
+still runs its budget out. The open's lookup, which ends at the first Hello,
+takes one.
 '''
 
 [limit.upstream]
@@ -4976,14 +4979,45 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The locators a scouting window keeps of one Hello, each at most
-MAX_LOCATOR_LEN bytes, in a text of the Hello's row. A locator past them, or
-a longer one, is skipped, never cut short, and counted with the Hello.
+The locators of one Hello a scout lends its callback, each at most
+MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
+lookup keeps. A locator past them, or a longer one, is skipped, never cut
+short, and counted with the Hello.
 '''
 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a Hello's locators in a vector of their heap. Eight holds a node that listens on two endpoints on each of four interfaces."
+
+[[limit]]
+id = "SCOUT_RECORD_BYTES"
+kconfig = "WZ_LIMIT_SCOUT_RECORD_BYTES"
+kind = "bound"
+driven = "remote"
+# A build that states the batch a group's datagrams are read into and not this reads a scout into
+# as many bytes as zenoh-pico would.
+default = 2048
+default_from = "PICO_MULTICAST_BATCH_BYTES"
+# A table keeps where each of its Hellos ends in 16 bits.
+most = 65535
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The bytes one scouting window of the pico C ABI reads its datagrams into and
+records the Hellos it takes in, each kept where it was read, after the ones
+before it. With the marks of where each ends, two bytes for each of
+MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
+caller's stack, and what zext_scout_storage_size answers. A datagram longer
+than the bytes left is read cut short; a Hello cut so, or past
+MAX_SCOUT_HELLOS, is not recorded and the window counts it.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a window's Hellos in a list of their heap, and zenoh-pico reads each datagram of the window into a buffer of its multicast batch, which is where this starts."
 
 [[limit]]
 id = "CONFIG_DOCUMENT_DEPTH"

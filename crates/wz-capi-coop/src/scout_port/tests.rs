@@ -12,6 +12,7 @@ use std::vec::Vec;
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
+use wz_session_core::scouting_host::hello_table::HelloTable;
 use wz_session_core::WhatAmI;
 
 use super::*;
@@ -55,11 +56,16 @@ impl LookupSockets for Held {
         true
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]) -> bool) {
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
         while let Some(datagram) = INBOX.with(|inbox| inbox.borrow_mut().pop_front()) {
             let len = datagram.len().min(buffer.len());
             buffer[..len].copy_from_slice(&datagram[..len]);
-            if !on_datagram(&buffer[..len]) {
+            let read = if len < datagram.len() {
+                ReadDatagram::Cut(&buffer[..len])
+            } else {
+                ReadDatagram::Whole(&buffer[..len])
+            };
+            if !taker.take(read) {
                 break;
             }
         }
@@ -100,22 +106,6 @@ impl ClockSource for Clock {
     }
 }
 
-/// A record that takes every Hello it is handed, counting those the window took.
-#[derive(Default)]
-struct Taken {
-    committed: usize,
-}
-
-impl HelloRecord for Taken {
-    fn stage(&mut self, _bytes: &[u8], _exit_on_first: bool) -> bool {
-        true
-    }
-
-    fn commit(&mut self) {
-        self.committed += 1;
-    }
-}
-
 /// A fresh thread's state, the next open finding a socket and nothing arriving.
 fn reset() {
     OPENS.with(|opens| opens.set(true));
@@ -140,7 +130,8 @@ fn answer_at(at_ms: u64, zid: u8) {
     ARRIVING.with(|arriving| arriving.borrow_mut().push_back((at_ms, hello)));
 }
 
-/// A scout of the whole `budget_ms` over the test's sockets: the Hellos its window took.
+/// A scout of the whole `budget_ms` over the test's sockets, recording in a table each datagram
+/// is read into: the Hellos its window took.
 fn scout(budget_ms: u64) -> usize {
     let ask = ScoutAsk::under(
         (IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224)), 7446),
@@ -154,10 +145,10 @@ fn scout(budget_ms: u64) -> usize {
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
-    let mut taken = Taken::default();
-    let mut buffer = [0u8; 256];
-    scout_once::<Held>(&Clock, &ask, &sockets, &mut taken, &mut buffer);
-    taken.committed
+    let mut bytes = [0u8; 1024];
+    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
+    scout_once::<Held>(&Clock, &ask, &sockets, &mut table);
+    table.len() + table.refused()
 }
 
 /// A scout on the caller's thread sends one Scout, waits on its sockets and reads each Hello that
