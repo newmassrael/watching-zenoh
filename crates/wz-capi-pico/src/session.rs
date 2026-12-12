@@ -2896,10 +2896,15 @@ impl OpenSnapshots {
         opening_policy()
     }
 
-    const fn limits(self) -> SessionLimits {
-        opening_limits()
+    /// The build's opening limits, where the image holds them: never a copy in the open's frame.
+    const fn limits(&self) -> &'static SessionLimits {
+        &OPENING_LIMITS
     }
 }
+
+/// [`opening_limits`] as a constant the region build's open borrows ([`OpenSnapshots::limits`]).
+#[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
+const OPENING_LIMITS: SessionLimits = opening_limits();
 
 /// See the region build's twin: a build whose config may state a policy or a limit carries what
 /// [`resolve_open`] composed.
@@ -2920,8 +2925,10 @@ impl OpenSnapshots {
         self.policy
     }
 
-    fn limits(self) -> SessionLimits {
-        self.limits
+    /// The limits the request holds, borrowed where it holds them: never a copy in the open's
+    /// frame.
+    fn limits(&self) -> &SessionLimits {
+        &self.limits
     }
 }
 
@@ -2951,8 +2958,8 @@ mod open_snapshot_tests {
             let policy = super::resolve_open(&cfg, &mut stated).expect("a config of no statement");
             let snapshots = OpenSnapshots::resolved(policy, stated.limits);
             assert_eq!(snapshots.policy(), policy);
-            assert!(snapshots.limits() == stated.limits);
-            assert!(snapshots.limits() == super::opening_limits());
+            assert!(*snapshots.limits() == stated.limits);
+            assert!(*snapshots.limits() == super::opening_limits());
         }
     }
 
@@ -2975,7 +2982,11 @@ mod open_snapshot_tests {
             "CONTROL: the handed limits are not the opening ones"
         );
         let snapshots = OpenSnapshots::resolved(SessionPolicy::defaults(), handed);
-        assert!(snapshots.limits() == handed);
+        assert!(*snapshots.limits() == handed);
+        assert!(
+            core::ptr::eq(snapshots.limits(), &snapshots.limits),
+            "the open reads the limits where the snapshots hold them"
+        );
         assert_eq!(snapshots.policy(), SessionPolicy::defaults());
     }
 }
@@ -4827,9 +4838,11 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
     let dial_whatami = request.dial_whatami;
-    let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
-    let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
-    let link_rx = pico_link_rx(&policy, &limits);
+    let policy = request.snapshots.policy();
+    // The limits are read where the request holds them, and copied once, into the engine's config.
+    let limits = request.snapshots.limits();
+    let (tx_queue, sn_resolution) = pico_link_policy(&policy, limits);
+    let link_rx = pico_link_rx(&policy, limits);
     // The engine takes the id in the form an INIT carries, which the door made it in.
     let zid = request.zid;
     // The locator pico's one transport is opened on, which its admin space reports as the
@@ -4852,7 +4865,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     let groups: Vec<_> = match group {
         Some(endpoint) => vec![wz_capi_port::group::GroupJoin {
             endpoint: String::from(endpoint),
-            profile: pico_group(sn_resolution, &limits),
+            profile: pico_group(sn_resolution, limits),
             is_shm: false,
             declarations: group_declarations(&policy),
             // The one group the listen key names is the first of the session's groups.
@@ -4868,7 +4881,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         groups,
         request.groups,
         group.is_some(),
-        pico_group(sn_resolution, &limits),
+        pico_group(sn_resolution, limits),
         group_declarations(&policy),
     )?;
     #[cfg(not(feature = "multicast-transport"))]
@@ -4894,8 +4907,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     // one it dials among them (`faces_beside_dial_role`). A limit over the build's is refused as
     // the open's arena refuses one, as it refuses handshakes waiting past its limit, the faces'
     // asked first: the two are admitted with one refusal of them.
-    let admitted = faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, &limits)
-        .and_then(|faces| Ok((faces, wz_capi_coop::arena::admitted_handshakes(&limits)?)));
+    let admitted = faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, limits)
+        .and_then(|faces| Ok((faces, wz_capi_coop::arena::admitted_handshakes(limits)?)));
     let (max_faces, accept_pending) = match admitted {
         Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
@@ -4907,7 +4920,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         if unicast_listens == 0 { max_faces } else { 0 },
         &tx_queue,
         &link_rx,
-        &limits,
+        limits,
     );
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
@@ -4961,7 +4974,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     // back before the engine is assembled, so none of the values they are wrapped through lies in
     // this frame while it is.
     let links = session_links(LinkStage {
-        limits: &limits,
+        limits,
         #[cfg(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
@@ -5026,17 +5039,17 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     let idle_wait_ms = if app_driven {
         0
     } else {
-        pico_socket_timeout(&limits)
+        pico_socket_timeout(limits)
     };
     #[cfg(not(feature = "multi-thread"))]
-    let idle_wait_ms = pico_socket_timeout(&limits);
+    let idle_wait_ms = pico_socket_timeout(limits);
     // Every random byte of the session is drawn from the one source it is handed here: the one the
     // config names, or the system's generator.
     #[cfg(feature = "entropy-source")]
     let entropy = crate::entropy::session_entropy(request.entropy.clone());
     #[cfg(not(feature = "entropy-source"))]
     let entropy = crate::coop_host::entropy();
-    let assembled = wz_capi_coop::Session::assemble(
+    let assembled = Engine::assemble(
         links,
         clock,
         entropy,
@@ -5057,14 +5070,14 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // `Z_TRANSPORT_LEASE`), the largest message it rejoins (`FRAG_MAX_SIZE`), how
                 // often its keepalive speaks (`Z_TRANSPORT_LEASE_EXPIRE_FACTOR`) and its
                 // handshake's receive deadline (`Z_TRANSPORT_CONNECT_TIMEOUT`).
-                batch_size: pico_unicast_batch(&limits),
-                lease_ms: pico_lease_ms(&limits),
-                keep_alive: pico_keep_alive(&limits),
+                batch_size: pico_unicast_batch(limits),
+                lease_ms: pico_lease_ms(limits),
+                keep_alive: pico_keep_alive(limits),
                 sn_resolution,
                 link_rx,
                 // Built in the dialect below (`pico_link_policy`).
                 tx_queue,
-                timeouts: pico_session_timeouts(&limits),
+                timeouts: pico_session_timeouts(limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
                 redial_ms: pico_redial_ms(&policy),
                 dial_from: request.dial_from,
@@ -5085,7 +5098,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                 // The clock pico's session stamps with, whatever its role, in the engine's place.
                 node_clock,
                 // The session limits the config states, which the engine's tables are held to.
-                limits,
+                limits: *limits,
                 // The process's snapshot, which `zext_runtime_limits_apply_document` states before
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
@@ -5233,7 +5246,7 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
                         mode: dial_whatami,
                         zid: &zid,
                         policy,
-                        limits: &limits,
+                        limits,
                         #[cfg(feature = "entity-link-table")]
                         entity_links: request.entity_links,
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]

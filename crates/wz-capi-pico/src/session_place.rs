@@ -46,6 +46,9 @@ impl<T, S> HeldPlace<T, S> {
     /// `make` leaves a valid `T` where it is handed when it answers `Ok`, and nothing that needs
     /// dropping when it answers `Err`; `write_beside` leaves a valid `S` in the place it is
     /// handed.
+    // Inlined: each build fills a place from one caller, and an outlined body only adds the call
+    // and the closures' environment to it.
+    #[inline(always)]
     pub(crate) unsafe fn fill_in<E>(
         at: NonNull<u8>,
         make: impl FnOnce(NonNull<T>) -> Result<(), E>,
