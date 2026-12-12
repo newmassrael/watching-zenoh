@@ -1889,6 +1889,13 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
 
+# A routing listener reads its link synced by the end of the peer's declarations its router read
+# (`router`), which the session handed it with the face.
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read|"
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
+
 # The same two ends over loopback, each stepped by its read task on a thread of its own
 # (`tests::link_facts_host::`, which a default's `threads` compiles). Same build as above.
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
@@ -2249,6 +2256,12 @@
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
+
+# A peer's Interest kept under the session's `interest-answer` policy is answered by the router
+# made after it (`interest-answer` with `router`).
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc" = "wz-capi-coop|hook|tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router|"
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc interest-answer" = ""
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
