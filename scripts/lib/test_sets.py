@@ -100,11 +100,27 @@ at its reading, any other scaled from the tier sharing the most keys with it, by
 ratio over those keys (`--same-tier`: the tier's own readings alone, for a count of shards). The fold keeps every key and, of two values, the
 larger, which is the later reading: as with the names, order and repetition do not change it.
 
+## The census's jobs
+
+The census of Layer C1cn runs as one hosted job a shard, each dealt its units by measured cost
+(`census_shard_plan --units`), and how many there are is derived, never chosen:
+`deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
+`--file-pending` writes it again from the record it has just filed, in the same landing. The count
+is the least whose heaviest job, dealt as the jobs deal the units the legs and the record name,
+fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
+kind, so a record that some units never reached does not give a count that leaves them unreached
+again. A count in force is kept while it lies between the least that fits the budget and the
+least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. `--check` holds the
+file to that rule and the workflow's census job to the file: its `WZ_CENSUS_SHARDS`, its shard list
+and the timeout the budget is of. A change of the legs that moves the count writes it with
+`--census-shards --write` and gives the job the same count.
+
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
     test_sets.py --harvest RUN [--base REF] [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
+    test_sets.py --census-shards [--write]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
     test_sets.py --selftest
@@ -130,6 +146,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import row_table  # noqa: E402
 from test_legs import (CLOSED, RAN, SEP, binaries, binary_key, escape, leg_argv,  # noqa: E402
                        listed, package_of, ran_lines, row_key, rows_digest)
+import census_shard_plan  # noqa: E402  (the deal a census job plans its units by)
 import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -587,7 +604,11 @@ def timed(records: pathlib.Path, layer: str) -> dict[str, dict[str, float]]:
     files, folded."""
     texts = [records / "times" / f"{layer}.txt",
              *sorted((records / "pending" / "times").glob(f"{layer}.*.txt"))]
-    rows = fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file()))
+    return tiers_of(fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file())))
+
+
+def tiers_of(rows: dict[str, str]) -> dict[str, dict[str, float]]:
+    """The seconds of each key of timing rows (`<tier>/<key>` = `<stamp> <seconds>`) by tier."""
     out: dict[str, dict[str, float]] = {}
     for row_key, value in rows.items():
         tier, _, key = row_key.partition("/")
@@ -638,6 +659,221 @@ def timed_report(records: pathlib.Path, layer: str, tier: str,
         f"test-sets: {layer}: {other} scaled to {tier} by {r:.3f} over {n} shared key(s)\n"
         for other, (r, n) in sorted(ratios(by_tier, tier).items()))
     return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
+
+
+# ---------------------------------------------------------------------------
+# the count of the census's jobs
+# ---------------------------------------------------------------------------
+
+#: The census whose count of jobs is derived: its layer, the tier its jobs run on (`hosted-$ImageOS`
+#: of the job's `runs-on: ubuntu-22.04`), the table of its legs and the crate rows it is weighed
+#: over (`census_weights` in nondefault-tests-gate.sh).
+CENSUS_LAYER = "C1cn"
+CENSUS_TIER = "hosted-ubuntu22"
+LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
+CENSUS_WEIGHTS = "scripts/lib/c1cn_census_weights.tsv"
+#: What one census job holds: its timeout, less its own steps before the census lists anything (up
+#: to 391 s in run 48848967821), on a runner a third slower than the one the record measured.
+CENSUS_JOB_SECONDS = 1800
+CENSUS_SETUP_SECONDS = 400
+CENSUS_BUDGET = (CENSUS_JOB_SECONDS - CENSUS_SETUP_SECONDS) * 3 / 4
+#: A count in force is kept while it is no more than the least count that fits this share of the
+#: budget, so a reading's jitter does not move the count, and with it the workflow, at each filing.
+CENSUS_SHRINK = 0.85
+SHARDS_DIR = RECORD_DIR / "shards"
+SHARDS_HEADER = ("# How many jobs the census of a layer runs on a tier: \"<tier>\" = \"<jobs>\"",
+                 "# (scripts/lib/test_sets.py, \"The census's jobs\"). Written by the landing queue's",
+                 "# test-sets action; the workflow's census job states the same count.")
+_SHARDS_FILE = f"deploy/test-sets/shards/{CENSUS_LAYER}.txt"
+_WORKFLOWS = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+_CENSUS_COUNT = re.compile(r'^\s+WZ_CENSUS_SHARDS:\s*"?([^"\s]*)"?\s*$')
+
+
+def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
+                 ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
+    """The census's units and the weights a census job deals them by, as nondefault-tests-gate.sh
+    lists them (`census_units`) and weighs them (`census_weights`): a population a crate and a unit
+    each set of one crate's legs that name one feature set, named by its first leg's index; each
+    key's time on CENSUS_TIER, rounded up, before the crate rows. The crates are those the legs, the
+    record's populations and the crate rows name: the members are cargo's to say, and the one way a
+    member is missed here is a crate with a non-default feature that none of the three names yet."""
+    legs = row_table.legs(row_table.parse(legs_text))
+    crate_rows = census_shard_plan.read_weights(weights_text)
+    seconds = {key: math.ceil(value) for key, value in
+               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()}
+    rows = dict(seconds)
+    for name, row in crate_rows.items():
+        rows.setdefault(name, row)
+    population = census_shard_plan.POPULATION
+    crates = ({leg.package for leg in legs}
+              | {key[:-len(population)] for key in seconds if key.endswith(population)}
+              | {name for name in crate_rows if ":" not in name})
+    units: list[tuple[str, str, list[str]]] = [(f"pop-{crate}", crate, [f"{crate}{population}"])
+                                               for crate in sorted(crates)]
+    group: dict[tuple[str, str], int] = {}
+    for index, leg in enumerate(legs):
+        at = group.setdefault((leg.package, ",".join(leg.tokens)), len(units))
+        if at == len(units):
+            units.append((f"legs-{leg.package}-{index}", leg.package, []))
+        units[at][2].append(leg.name)
+    return units, rows
+
+
+def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
+                 held: int | None) -> tuple[int, float]:
+    """How many jobs the census runs, and the seconds its heaviest job is planned at, dealt as the
+    jobs deal (`census_shard_plan.plan_units`). The least count whose heaviest job fits a budget
+    is `least` of it, and when one unit alone is past the budget, the least that gives that unit a
+    job of its own, the most a count can do for it. `held`, the count in force, is kept while it
+    is no fewer than the least for CENSUS_BUDGET and no more than the least for CENSUS_SHRINK of
+    it; any other count gives way to the least for CENSUS_BUDGET."""
+    if not units:
+        return 1, 0.0
+    cost = census_shard_plan.unit_costs(units, rows, [])
+    alone = max(cost.values())
+
+    def heaviest(count: int) -> float:
+        return max(sum(cost[name] for name in part)
+                   for part in census_shard_plan.plan_units(units, rows, count, []))
+
+    def least(budget: float) -> int:
+        # No job of `count` carries less than their mean, so no count below this one fits.
+        count = max(1, math.ceil(sum(cost.values()) / max(budget, alone)))
+        while heaviest(count) > max(budget, alone):
+            count += 1
+        return count
+
+    fits = least(CENSUS_BUDGET)
+    count = held if held and fits <= held <= least(CENSUS_SHRINK * CENSUS_BUDGET) else fits
+    return count, heaviest(count)
+
+
+def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | None, int | None]]:
+    """The jobs of a workflow that state a census count: (job, its `WZ_CENSUS_SHARDS`, its
+    `timeout-minutes`, its matrix's `shard` list as written, its first line), read from the text."""
+    lines = text.split("\n")
+    out = []
+    for number, line in enumerate(lines):
+        stated = _CENSUS_COUNT.match(line)
+        if not stated:
+            continue
+        start = next((n for n in range(number, -1, -1) if _JOB.match(lines[n])), 0)
+        end = next((n for n in range(number + 1, len(lines)) if _JOB.match(lines[n])
+                    or (lines[n][:1].strip() and not lines[n].startswith("#"))), len(lines))
+        block = lines[start:end]
+        minutes = next((int(m.group(1)) for b in block
+                        if (m := re.match(r"^\s+timeout-minutes:\s*(\d+)\s*$", b))), None)
+        listed = next((m.group(1) for b in block if (m := re.match(r"^\s+shard:\s*\[([^\]]*)\]\s*$", b))),
+                      None)
+        job = _JOB.match(lines[start])
+        out.append((job.group(1) if job else "?", stated.group(1), minutes, listed, start + 1))
+    return out
+
+
+def census_shards_of(files: dict[str, str]) -> tuple[int, float, int] | str:
+    """(the count derived, its heaviest job's seconds, the number of units) from the texts `files`
+    holds, held to the count the shards file states; or why it cannot be derived."""
+    for rel in (LEGS_TABLE, CENSUS_WEIGHTS):
+        if rel not in files:
+            return f"{rel} is not there to derive the census's count from"
+    held = None
+    if _SHARDS_FILE in files:
+        try:
+            held_text = row_table.parse(files[_SHARDS_FILE]).values().get(CENSUS_TIER, "")
+        except ValueError:
+            held_text = ""
+        held = int(held_text) if held_text.isdigit() and held_text.isascii() else None
+    timed_rows = fold_times(*(times_rows(text) for rel, text in sorted(files.items())
+                              if rel == f"deploy/test-sets/times/{CENSUS_LAYER}.txt"
+                              or (rel.startswith(f"deploy/test-sets/pending/times/{CENSUS_LAYER}.")
+                                  and rel.endswith(".txt"))))
+    try:
+        units, rows = census_units(files[LEGS_TABLE], files[CENSUS_WEIGHTS], timed_rows)
+    except ValueError as err:
+        return f"the census's units do not read: {err}"
+    count, heaviest = census_count(units, rows, held)
+    return count, heaviest, len(units)
+
+
+def render_shards(count: int) -> str:
+    return row_table.render(row_table.Table(SHARDS_HEADER, (row_table.Row(CENSUS_TIER, str(count)),)))
+
+
+def census_shard_findings(files: dict[str, str]) -> list[str]:
+    """The census's count of jobs: the shards file states the count its derivation keeps
+    (`census_count`, held to the count it states), and the one workflow job that states a census
+    count states the same, lists exactly that many shards and has the timeout the budget is of."""
+    jobs = [(rel, *job) for rel in sorted(files) if _WORKFLOWS.match(rel)
+            for job in census_jobs(rel, files[rel])]
+    if _SHARDS_FILE not in files and not jobs:
+        return []
+    write = "run `python3 scripts/lib/test_sets.py --census-shards --write`"
+    if _SHARDS_FILE not in files:
+        return [f"{jobs[0][0]}:{jobs[0][5]}: the census job {jobs[0][1]} states a count of shards and "
+                f"{_SHARDS_FILE} derives none: {write}"]
+    findings = []
+    try:
+        table = row_table.parse(files[_SHARDS_FILE])
+    except ValueError as err:
+        return [f"{_SHARDS_FILE}: {err}"]
+    stated = table.values()
+    if [row.key for row in table.rows] != [CENSUS_TIER] or not stated[CENSUS_TIER].isdigit() \
+            or not stated[CENSUS_TIER].isascii() or int(stated[CENSUS_TIER]) < 1:
+        return [f"{_SHARDS_FILE}: its one row is \"{CENSUS_TIER}\" = \"<jobs>\", a count of at least one: "
+                f"{write}"]
+    count = int(stated[CENSUS_TIER])
+    derived = census_shards_of(files)
+    if isinstance(derived, str):
+        findings.append(f"{_SHARDS_FILE}: {derived}")
+    else:
+        want, heaviest, units = derived
+        if want != count:
+            findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
+                            f"derive {want}, the heaviest planned at {heaviest:.0f} s of the "
+                            f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}, and give the "
+                            "census job that count")
+        elif heaviest > CENSUS_BUDGET:
+            findings.append(f"{_SHARDS_FILE}: a census unit alone is planned at {heaviest:.0f} s, past the "
+                            f"{CENSUS_BUDGET:.0f} s a job holds, and no count of jobs fits it: split its legs")
+    if len(jobs) != 1:
+        findings.append(f"{len(jobs)} workflow job(s) state a census count (WZ_CENSUS_SHARDS), and "
+                        f"{_SHARDS_FILE} is the count of one")
+    for rel, job, shards, minutes, listed, line in jobs:
+        where = f"{rel}:{line}: the census job {job}"
+        if shards != str(count):
+            findings.append(f"{where} states WZ_CENSUS_SHARDS {shards!r}, and {_SHARDS_FILE} states "
+                            f"{count}: set it, and its matrix's shard list, to that count")
+        if listed is None or [w.strip() for w in listed.split(",")] != [str(n) for n in range(count)]:
+            shown = "no shards" if listed is None else f"its shards as [{listed}]"
+            findings.append(f"{where} lists {shown}, not the {count} of {_SHARDS_FILE}, "
+                            f"0 to {count - 1}")
+        if minutes is None or minutes * 60 != CENSUS_JOB_SECONDS:
+            findings.append(f"{where} has timeout-minutes {minutes}, and the count is derived for a job "
+                            f"of {CENSUS_JOB_SECONDS // 60} minutes (CENSUS_JOB_SECONDS)")
+    return findings
+
+
+def census_texts(root: pathlib.Path) -> dict[str, str]:
+    """The files the census's count is derived from, as the checkout at `root` holds them."""
+    paths = [root / LEGS_TABLE, root / CENSUS_WEIGHTS, root / _SHARDS_FILE,
+             root / "deploy" / "test-sets" / "times" / f"{CENSUS_LAYER}.txt",
+             *sorted((root / "deploy" / "test-sets" / "pending" / "times").glob(f"{CENSUS_LAYER}.*.txt"))]
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in paths if p.is_file()}
+
+
+def write_census_shards(root: pathlib.Path) -> str:
+    """Write the census's count of jobs, derived from the checkout at `root`; what was written."""
+    derived = census_shards_of(census_texts(root))
+    if isinstance(derived, str):
+        raise ValueError(derived)
+    count, heaviest, units = derived
+    target = root / _SHARDS_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_shards(count), encoding="utf-8")
+    return (f"{CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest planned at "
+            f"{heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+
 
 def file_pending(pending: pathlib.Path, records: pathlib.Path) -> tuple[list[str], list[str]]:
     """File every pending file into its layer's record and delete it: (what it filed, findings).
@@ -1053,7 +1289,8 @@ def _times_findings(rel: str, text: str) -> list[str]:
 
 RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
                 "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/times/*.txt",
-                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
+                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml",
+                "deploy/test-sets/shards/*.txt", LEGS_TABLE, CENSUS_WEIGHTS)
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -1069,9 +1306,9 @@ def worktree_texts(root: pathlib.Path) -> dict[str, str]:
     records = root / "deploy" / "test-sets"
     paths = [p for pattern in GUARDED_FILES for p in root.glob(pattern)]
     for directory in (records, records / "pending", records / "pending" / GONE_DIR, records / "times",
-                      records / "pending" / "times"):
+                      records / "pending" / "times", records / "shards"):
         paths += directory.glob("*.txt")
-    paths.append(records / "removed.toml")
+    paths += [records / "removed.toml", root / LEGS_TABLE, root / CENSUS_WEIGHTS]
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
             for p in paths if p.is_file()}
 
@@ -1136,6 +1373,7 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
         findings += _table_findings("deploy/test-sets/removed.toml",
                                     files["deploy/test-sets/removed.toml"], True)
     findings += unjudged_findings(files)
+    findings += census_shard_findings(files)
     return findings
 
 
@@ -1526,6 +1764,64 @@ def selftest() -> int:
                len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
                and "'n'" in found[2], found)
 
+    legs_text = row_table.render(row_table.Table(("# h",), tuple(row_table.Row(k, v) for k, v in (
+        ("wz-a:*:00000001", "wz-a|hook||"), ("wz-a:*:00000001 f1", ""),
+        ("wz-a:*:00000003", "wz-a|hook||"), ("wz-a:*:00000003 f2", ""),
+        ("wz-a:x:::00000002", "wz-a|hook|x::|"), ("wz-a:x:::00000002 f1", ""),
+        ("wz-b:*:00000004", "wz-b|hook||"), ("wz-b:*:00000004 g", "")))))
+    at = "2026-12-08T10:00:00Z "
+    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-a:*:00000001": at + "500",
+                    f"{CENSUS_TIER}/wz-a:*:00000003": at + "500", f"{CENSUS_TIER}/wz-b:*:00000004": at + "100.2"}
+    units, rows = census_units(legs_text, "wz-c 30\n", census_times)
+    expect("the census's units are a population a crate the legs, the record or the crate rows name, "
+           "and a unit each feature set of a crate's legs, named by its first leg",
+           units == [("pop-wz-a", "wz-a", ["wz-a:population"]), ("pop-wz-b", "wz-b", ["wz-b:population"]),
+                     ("pop-wz-c", "wz-c", ["wz-c:population"]),
+                     ("legs-wz-a-0", "wz-a", ["wz-a:*:00000001", "wz-a:x:::00000002"]),
+                     ("legs-wz-a-1", "wz-a", ["wz-a:*:00000003"]), ("legs-wz-b-3", "wz-b", ["wz-b:*:00000004"])]
+           and rows == {"wz-a:population": 600, "wz-a:*:00000001": 500, "wz-a:*:00000003": 500,
+                        "wz-b:*:00000004": 101, "wz-c": 30}, (units, rows))
+    # 600 for each population (the one measured is the largest of its kind), 1000 for legs-wz-a-0
+    # (its unmeasured leg takes wz-a's largest), 500 and 101: four jobs load one past 1050 s, and
+    # five hold the 1000 s unit alone, which no more jobs can lighten.
+    counted = [census_count(units, rows, held) for held in (None, 4, 5, 9)]
+    expect("the census's count is the least whose heaviest job fits the budget, and a count past the "
+           "least that fits the tighter share gives way to it",
+           counted == [(5, 1000.0)] * 4, counted)
+    even = [(f"u{n}", "c", [f"c:k{n}"]) for n in range(10)]
+    even_rows = {f"c:k{n}": 300 for n in range(10)}
+    held_counts = [census_count(even, even_rows, held)[0] for held in (None, 3, 4, 5, 6)]
+    expect("a count in force is kept from the least that fits the budget (4 jobs, 900 s) to the least "
+           "that fits its tighter share (5); any other gives way to the least",
+           held_counts == [4, 4, 4, 5, 4], held_counts)
+    workflow = ("jobs:\n  census:\n    name: census\n    timeout-minutes: 30\n    strategy:\n      matrix:\n"
+                "        shard: [0, 1, 2, 3, 4]\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"
+                "      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n  other:\n    runs-on: x\n")
+    census_files = {LEGS_TABLE: legs_text, CENSUS_WEIGHTS: "wz-c 30\n",
+                    f"deploy/test-sets/times/{CENSUS_LAYER}.txt": render_times(census_times),
+                    _SHARDS_FILE: render_shards(5), ".github/workflows/n.yml": workflow}
+    expect("a census count its derivation keeps, stated alike by its one job, is no finding",
+           census_shard_findings(census_files) == [], census_shard_findings(census_files))
+    expect("a tree with no census count and no job that states one has nothing to hold",
+           census_shard_findings({LEGS_TABLE: legs_text}) == [])
+    drifted = [census_shard_findings(dict(census_files, **change)) for change in (
+        {_SHARDS_FILE: render_shards(4)},
+        {".github/workflows/n.yml": workflow.replace("2, 3, 4]", "2, 3]")},
+        {".github/workflows/n.yml": workflow.replace("timeout-minutes: 30", "timeout-minutes: 20")},
+        {".github/workflows/n.yml": workflow + "  again:\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"})]
+    expect("a count the derivation does not keep, a job that states another, a shard list that is "
+           "not the count's, another timeout and a second job are each named",
+           len(drifted[0]) == 3 and "derive 5" in drifted[0][0] and "states WZ_CENSUS_SHARDS '5'" in drifted[0][1]
+           and "not the 4 of" in drifted[0][2]
+           and len(drifted[1]) == 1 and "lists its shards as [0, 1, 2, 3]" in drifted[1][0]
+           and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
+           and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
+    unwritten = {k: v for k, v in census_files.items() if k != _SHARDS_FILE}
+    expect("a job that states a census count with no count derived is named, with the command",
+           len(census_shard_findings(unwritten)) == 1
+           and "--census-shards --write" in census_shard_findings(unwritten)[0],
+           census_shard_findings(unwritten))
+
     stamp = "2026-12-09T07:00:00.1234567Z "
 
     def hosted(*parts: str) -> str:
@@ -1625,6 +1921,10 @@ def main(argv: list[str]) -> int:
                    help="with --harvest: the target the run's commit must be an ancestor of")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
+    mode.add_argument("--census-shards", action="store_true",
+                      help="print the count of jobs the census derives, held to the count in force")
+    p.add_argument("--write", action="store_true",
+                   help="with --census-shards: write that count to its file")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
     p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
@@ -1674,8 +1974,27 @@ def main(argv: list[str]) -> int:
         return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
+    if args.census_shards:
+        derived = census_shards_of(census_texts(ROOT))
+        if isinstance(derived, str):
+            print(f"test-sets: FAIL {derived}", file=sys.stderr)
+            return 1
+        if args.write:
+            print(f"test-sets: {write_census_shards(ROOT)}, written to {_SHARDS_FILE}")
+        else:
+            count, heaviest, units = derived
+            print(f"test-sets: {CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest "
+                  f"planned at {heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+        return 0
     if args.file_pending is not None:
         said, findings = file_pending(args.file_pending, RECORD_DIR)
+        if not findings:
+            # The record the census's jobs are counted by may have moved: the count moves with it,
+            # in the same landing.
+            try:
+                said.append(write_census_shards(ROOT))
+            except ValueError as err:
+                findings.append(str(err))
         for line in said:
             print(f"test-sets: {line}")
         for line in findings:
@@ -1688,7 +2007,7 @@ def main(argv: list[str]) -> int:
         if findings:
             return 1
         print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads, "
-              "and the records are in their form")
+              "the records are in their form, and the census runs the count its record derives")
         return 0
     return 2
 
