@@ -242,7 +242,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     PlaceTurn<'_, L, C, Abi>
 {
     /// What the place is taken with.
-    #[cfg(wz_joins_apart)]
     #[inline(always)]
     pub(in crate::engine) fn key(&self) -> PlaceKey<'_> {
         #[cfg(wz_one_lock)]
