@@ -5688,6 +5688,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5559": {
+      "decision_summary": "Re-merge outside the checkout so a killed merge leaves nothing in the user's tree, end a gate's group by asking first, and return an item whose merge names a census row twice.",
+      "changes_bullets": [
+        "fix(land): Return an item whose merge names a census row twice.",
+        "fix(merge-gate): Re-merge outside the checkout, end it by asking."
+      ],
+      "verification_bullets": [
+        "merge_keeps_parents_gate, doc_rows (38 cases) and land_preflight selftests, each with red arms observed before the fix; merge_keeps_parents_gate --range rc 0 over 20 origin/main merges; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "doc_rows --check finds 5 numbered rows past the closed ranges on main (S1 104, S2 78 79, S6 117, S12 60), to be named"
+      ]
     }
   },
   "inventory_entries": {
