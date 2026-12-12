@@ -904,8 +904,12 @@ def selftest() -> int:
         (copy / REGISTER).write_text(fixture, encoding="utf-8")
 
         def files() -> dict[str, bytes]:
-            return {p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*")
-                    if p.is_file() and "__pycache__" not in p.parts}
+            held = {}
+            for p in copy.rglob("*"):
+                rel = p.relative_to(copy)
+                if p.is_file() and "__pycache__" not in rel.parts:
+                    held[rel.as_posix()] = p.read_bytes()
+            return held
 
         before = files()
         done = subprocess.run([sys.executable, *shlex.split(WRITE_VIEW_RUN)[1:]], cwd=copy,
