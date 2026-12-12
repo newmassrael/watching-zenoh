@@ -4412,6 +4412,44 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
     });
 }
 
+/// A face the session dials beside its own after the open (`Session::attach_face`), over a dial
+/// the network answers while a read waits, comes up by the reads with the clock standing where it
+/// was when the dial began, every wait at rest spending its bound: the answer ends the read's wait
+/// and the read looks at the face's life at once (`LinkSupervisor::dials_answered`), where its
+/// own look at a dial under way is a look of the clock away. The CONTROL is the one dial. Turned
+/// red by a read that leaves the face of an answered dial unlooked at: a face new beside the
+/// session's is stepped with no look until its life's time comes, so each read after the answer
+/// finds the answer at once and looks at nothing, until the reads run out.
+#[cfg(all(feature = "dial-in-flight", feature = "listen"))]
+#[test]
+fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
+    let second_at = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(second_at, 0xc6, CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(sim.config(), &dials);
+        sim.spend_idle_waits();
+        dials.plan(DialPlan::MadeWhenTold);
+        engine
+            .attach_face(&format!("udp/{second_at}"))
+            .expect("the second stand-in is dialled");
+        sim.reads_until(&engine, "the face beside to be dialled", || {
+            dials.count() >= 1
+        });
+        let dialled = sim.clock().now_us();
+        sim.beside_idle_wait(|| true, answer_told_dials);
+        sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+        assert_eq!(dials.count(), 1, "CONTROL: one dial was begun");
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled,
+            "a read's wait spent the clock before the dial's answer was read"
+        );
+    });
+}
+
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
 fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
