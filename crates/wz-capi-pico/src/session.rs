@@ -669,7 +669,7 @@ type HostGroupJoiner = wz_capi_coop::host_group::HostGroups<crate::coop_host::Mu
 type HostGroupJoiner =
     crate::coop_host::WithRaweth<wz_capi_coop::host_group::HostGroups<crate::coop_host::Multicast>>;
 
-/// The links a cooperative session opens over the host's sockets, as [`open_on_coop`] composes
+/// The links a cooperative session opens over the host's sockets, as [`session_links`] composes
 /// them: the host's, over a secure channel and joining groups where the build does either.
 #[cfg(feature = "multicast-transport")]
 type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<HostGroupJoiner>;
@@ -679,7 +679,7 @@ type SocketLinks = SecuredLinks;
 /// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
 /// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
 /// [`HostLinks`]) as its stream variant (a `ws/`, `serial/` or `unixpipe/` link), with no
-/// table between a read and its link ([`open_on_coop`]).
+/// table between a read and its link ([`session_links`]).
 type ReadSocketLinks =
     <<SocketLinks as wz_capi_coop::ComposedLinks>::Closed as wz_capi_coop::ComposedLinks>::PlacedIn<
         BuildPlace,
@@ -4887,7 +4887,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
     // reads into one of its `BATCH_UNICAST_SIZE`: no peer's batch is larger once the two have
     // negotiated, and a node pays its batch for each link and not the largest datagram.
-    let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
     // A session that listens on nothing holds the one link it dials, as pico's client holds its
     // one transport, so its arena lays out the buffers and the tables of no other face, unless it
     // is a peer that dials several endpoints, each a peer of its own; one that listens holds as
@@ -4915,30 +4914,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     let clock = crate::time_base::session_clock(request.time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock = crate::coop_host::clock();
-    // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
-    // made from the material the config's keys named. A config whose material cannot make a
-    // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
-    // value does at the keys, and never degrades to a session without the protection asked for.
-    // An inbound handshake is timed on the session's clock, as the session's own handshake is.
-    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-    let links = match wz_capi_coop::tls::HostTls::from_session(
-        crate::coop_host::tcp_dial(),
-        &request.tls,
-        limits.pico_accept_timeout_ms() as u64,
-        &clock,
-    ) {
-        Ok(tls) => links.with_tls(tls),
-        Err(_) => return Err(crate::result::Z_EINVAL),
-    };
-    // A group is joined on the host's sockets, under the session's two link policies, as the
-    // tokio engine's group sockets are, and a `reth/` group on a raw packet socket.
-    #[cfg(feature = "multicast-transport")]
-    let joiner =
-        wz_capi_coop::host_group::HostGroups::<crate::coop_host::Multicast>::of_policy(&policy);
-    #[cfg(feature = "raweth-transport")]
-    let joiner = crate::coop_host::with_raweth(joiner);
-    #[cfg(feature = "multicast-transport")]
-    let links = links.with_groups(joiner);
     // The word that the program's clock moved on, read before the clock is handed to the engine.
     #[cfg(feature = "time-base")]
     let clock_moves = match crate::time_base::clock_moves(request.time_base.as_ref()) {
@@ -4952,17 +4927,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     let node_clock = coop_node_clock_ask(&policy);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
-    // A config that carries the program's transport opens the engine over its links, and over no
-    // socket of the host's; `z_open` has refused a locator the transport does not carry. Either
-    // way the session holds the key ids the config states (`crate::key_ids`). The read task waits
-    // for the program's links as it waits for the host's sockets, with the session free: a link
-    // waiting in its own loop would hold the session through each tick of its wait, and a call
-    // that takes the session (a get takes it more than once) would wait behind the read task
-    // turn after turn.
-    let links = links.waited_by_owner();
-    // Every link the session reads is the one type the host's links are, those the stacks below
-    // add placed as its variants (`ReadSocketLinks`).
-    let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
     // application-driven session holds bound, whose read task would call it from its own thread.
@@ -4992,33 +4956,31 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     } else {
         None
     };
-    // The stacks of links over the host's sockets come from a stage of their own
-    // (`stacked_links`), whose values are given back before the engine is assembled.
-    #[cfg(any(
-        feature = "transport-link-ws",
-        feature = "transport-link-serial",
-        feature = "transport-link-unixpipe",
-        feature = "transport-link-quic",
-        feature = "app-transport"
-    ))]
-    let links = stacked_links(
-        links,
-        StackStage {
-            #[cfg(feature = "transport-link-ws")]
-            accept_pending,
-            #[cfg(feature = "transport-link-quic")]
-            tls: &request.tls,
-            #[cfg(feature = "app-transport")]
-            limits: &limits,
-            #[cfg(feature = "app-transport")]
-            app_transport: request.app_transport,
-            #[cfg(all(feature = "app-transport", feature = "time-base"))]
-            time_base: request.time_base.as_ref(),
-            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-            both_stacks: request.both_stacks,
-            _borrows: core::marker::PhantomData,
-        },
-    )?;
+    // The session's links come from a stage of their own (`session_links`): the host's sockets',
+    // and the stacks the build carries beside them, made once the drive thread is bound and given
+    // back before the engine is assembled, so none of the values they are wrapped through lies in
+    // this frame while it is.
+    let links = session_links(LinkStage {
+        limits: &limits,
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        tls: &request.tls,
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        clock: &clock,
+        #[cfg(feature = "multicast-transport")]
+        policy: &policy,
+        #[cfg(feature = "transport-link-ws")]
+        accept_pending,
+        #[cfg(feature = "app-transport")]
+        app_transport: request.app_transport,
+        #[cfg(all(feature = "app-transport", feature = "time-base"))]
+        time_base: request.time_base.as_ref(),
+        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+        both_stacks: request.both_stacks,
+    })?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -5428,61 +5390,119 @@ unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResul
     Z_OK
 }
 
-/// What the open's stage of stacked links reads ([`stacked_links`]): borrowed, what the open goes
-/// on to use after it, and moved, what of the request only the links take.
-#[cfg(any(
-    feature = "transport-link-ws",
-    feature = "transport-link-serial",
-    feature = "transport-link-unixpipe",
-    feature = "transport-link-quic",
-    feature = "app-transport"
-))]
-struct StackStage<'a> {
+/// What the open's stage of links reads ([`session_links`]): borrowed, what the open goes on to
+/// use after it, and moved, what of the request only the links take.
+struct LinkStage<'a> {
+    /// The session limits, whose batch a datagram link reads into and whose accept timeout a
+    /// `tls/` listener's handshake is given.
+    limits: &'a SessionLimits,
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    tls: &'a SessionTls,
+    /// The session's clock, which times an inbound `tls/` handshake.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    clock: &'a SessionClockOf,
+    /// The session's policies, under which its groups are joined.
+    #[cfg(feature = "multicast-transport")]
+    policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
-    #[cfg(feature = "transport-link-quic")]
-    tls: &'a SessionTls,
-    #[cfg(feature = "app-transport")]
-    limits: &'a SessionLimits,
     #[cfg(feature = "app-transport")]
     app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
     #[cfg(all(feature = "app-transport", feature = "time-base"))]
     time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     both_stacks: bool,
-    /// The borrows of a build that stacks links which borrow nothing of the open.
-    _borrows: core::marker::PhantomData<&'a ()>,
 }
 
-/// The links of [`open_on_coop`] over the host's sockets `links` and the stacks the build carries
-/// beside them (WebSocket, tty, FIFO and QUIC links, the program's transport): the open's stage
-/// that builds them, out of line because each stack wraps the one before it by value, and in the
-/// open's frame those values would lie beside the session's config and handle; here they are
-/// given back before the engine is assembled. A refusal is the code the open answers.
-#[cfg(any(
-    feature = "transport-link-ws",
-    feature = "transport-link-serial",
-    feature = "transport-link-unixpipe",
-    feature = "transport-link-quic",
-    feature = "app-transport"
-))]
-#[inline(never)]
-fn stacked_links(links: ReadSocketLinks, stage: StackStage<'_>) -> Result<PicoLinks, ZResult> {
-    let StackStage {
+/// The links of [`place_session`]: the host's sockets', over a secure channel and joining groups
+/// where the build does either, and the stacks the build carries beside them (WebSocket, tty,
+/// FIFO and QUIC links, the program's transport). Each step wraps the one before it by value, so
+/// where the build carries a stack the stage is out of line: its values are given back before the
+/// engine is assembled, and never lie in the open's frame beside the session's config while it
+/// is. Where it carries none the stage is a few wraps of the host's links, made in its one
+/// caller. A refusal is the code the open answers.
+#[cfg_attr(
+    any(
+        feature = "transport-link-ws",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-quic",
+        feature = "app-transport"
+    ),
+    inline(never)
+)]
+#[cfg_attr(
+    not(any(
+        feature = "transport-link-ws",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-quic",
+        feature = "app-transport"
+    )),
+    inline(always)
+)]
+fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
+    let LinkStage {
+        limits,
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        tls,
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        clock,
+        #[cfg(feature = "multicast-transport")]
+        policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
-        #[cfg(feature = "transport-link-quic")]
-        tls,
-        #[cfg(feature = "app-transport")]
-        limits,
         #[cfg(feature = "app-transport")]
         app_transport,
         #[cfg(all(feature = "app-transport", feature = "time-base"))]
         time_base,
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
-        _borrows: _,
     } = stage;
+    let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
+    // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
+    // made from the material the config's keys named. A config whose material cannot make a
+    // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
+    // value does at the keys, and never degrades to a session without the protection asked for.
+    // An inbound handshake is timed on the session's clock, as the session's own handshake is.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    let links = match wz_capi_coop::tls::HostTls::from_session(
+        crate::coop_host::tcp_dial(),
+        tls,
+        limits.pico_accept_timeout_ms() as u64,
+        clock,
+    ) {
+        Ok(tls) => links.with_tls(tls),
+        Err(_) => return Err(crate::result::Z_EINVAL),
+    };
+    // A group is joined on the host's sockets, under the session's two link policies, as the
+    // tokio engine's group sockets are, and a `reth/` group on a raw packet socket.
+    #[cfg(feature = "multicast-transport")]
+    let joiner =
+        wz_capi_coop::host_group::HostGroups::<crate::coop_host::Multicast>::of_policy(policy);
+    #[cfg(feature = "raweth-transport")]
+    let joiner = crate::coop_host::with_raweth(joiner);
+    #[cfg(feature = "multicast-transport")]
+    let links = links.with_groups(joiner);
+    // A config that carries the program's transport opens the engine over its links, and over no
+    // socket of the host's; `z_open` has refused a locator the transport does not carry. Either
+    // way the session holds the key ids the config states (`crate::key_ids`). The read task waits
+    // for the program's links as it waits for the host's sockets, with the session free: a link
+    // waiting in its own loop would hold the session through each tick of its wait, and a call
+    // that takes the session (a get takes it more than once) would wait behind the read task
+    // turn after turn.
+    let links = links.waited_by_owner();
+    // Every link the session reads is the one type the host's links are, those the stacks below
+    // add placed as its variants (`ReadSocketLinks`).
+    let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
