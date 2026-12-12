@@ -741,6 +741,17 @@ mod tests {
             Some("keep-each")
         );
         assert_eq!(original_default("crossing-links", Original::Zenoh), None);
+        // zenoh-pico writes a group's batch at each message outside a window; zenoh's transmit
+        // task takes it once nothing more was written, and zenoh-c's group send is zenoh's.
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohPico),
+            Some("per-put")
+        );
+        assert_eq!(original_default("group-tx-coalesce", Original::Zenoh), None);
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::ZenohC),
+            None
+        );
         // zenoh-pico's peers share one transmit lock, so a droppable put that finds it held is
         // dropped for every face; zenoh queues it on each transport's own queue.
         assert_eq!(
@@ -870,6 +881,9 @@ mod tests {
                 .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
                 .expect("inside the domain");
             build
+                .select_group_tx_coalesce(own_or_build(original, GroupTxCoalesce::STATED))
+                .expect("inside the domain");
+            build
                 .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
                 .expect("inside the domain");
             assert_eq!(
@@ -907,6 +921,7 @@ mod tests {
                     "link-refusal",
                     "handshake-sieve",
                     "crossing-links",
+                    "group-tx-coalesce",
                     "held-publish-drop",
                 ]
                 .contains(policy),
