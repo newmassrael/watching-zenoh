@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Run the joined-link exclusion test in the two lock forms that take the other exclusion path.
+'''
+changes = '''
+- test(legs): Run the joined-link exclusion test in two more lock forms.
+'''
+verification = '''
+- the joined-link exclusion test 1 passed in team, one-lock and send-lock forms; a mutation of exclude_refused_now red in both lock forms; clippy both forms rc0; nondefault_legs --check and lane_digest --check rc0
+'''
+carry = '''
+- none.
+'''
