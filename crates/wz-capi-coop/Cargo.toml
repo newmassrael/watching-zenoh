@@ -189,6 +189,7 @@ default = [
     "query-replies-with-final",
     "multicast-send-hold",
     "group-tx-coalesce",
+    "group-rx-burst",
     "accept-cookie",
     "handshake-sieve",
     "face-send-places",
@@ -862,6 +863,13 @@ group-tx-coalesce = [
     "wz-session-mcu/group-tx-coalesce",
     "wz-session-core/carries-group-tx-coalesce",
 ]
+# `group-rx-burst`: a group joined on the host's sockets read in bursts, one call of a host that
+# can (`recvmmsg` on Linux and Android) taking up to the `GROUP_RECEIVE_BURST` limit's datagrams
+# into a buffer the session lays out that many batches long (`arena::GROUP_RX_SLOTS`). A
+# behaviour of a group's reads that zenoh-pico's does not have. Off, a group's joined socket is
+# read a datagram a call into a buffer of one batch. It changes nothing in a build that joins no
+# group on the host's sockets (`group-host`).
+group-rx-burst = ["wz-runtime-posix?/group-rx-burst"]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that

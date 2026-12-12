@@ -1189,6 +1189,13 @@ config WZ_CAP_GROUP_TX_COALESCE
 	  A message a session sends on a multicast group may leave its frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, as zenoh's transmit task takes a batch (wz-own). Off, each message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's group send writes.
 	  Exported by: pico.
 
+config WZ_CAP_GROUP_RX_BURST
+	bool "group-rx-burst"
+	default n
+	help
+	  A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one.
+	  Exported by: pico.
+
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
 	default n

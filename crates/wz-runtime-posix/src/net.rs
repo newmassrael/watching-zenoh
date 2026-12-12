@@ -924,52 +924,77 @@ impl PosixUdpSocket {
         self.fd
     }
 
-    /// One receive with `flags`, into `buf`: what it took, `Ok(None)` when the call answered
+    /// One `recvmsg` with `flags`, into `buf`: what it took, `Ok(None)` when the call answered
     /// "nothing yet" (`EAGAIN`, which is what a receive timeout and `MSG_DONTWAIT` both leave)
     /// or was interrupted by a signal, any other failure as an error. A datagram longer than `buf`
     /// is the buffer's length, told cut by the `MSG_TRUNC` the kernel sets in the header's flags,
     /// in the same call. A datagram whose source the kernel names in a family other than the
-    /// socket's two is an error too: there is no end to judge it by. A burst of one room
-    /// ([`Rooms::take`]), which the room count of one folds to a single call of the host.
+    /// socket's two is an error too: there is no end to judge it by.
     // Out of line: both receives call it, and a copy inlined in each is larger than the call.
     #[inline(never)]
     fn receive(&self, buf: &mut [u8], flags: c_int) -> Result<Option<Received>, PosixNetError> {
-        let width = buf.len();
-        let mut got = None;
-        Rooms::<1>::new().take(self, buf, width, flags, |_, one| got = Some(one))?;
-        Ok(got)
+        let mut src = RawAddr::empty();
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        // SAFETY: an all-zero `msghdr` is a valid value of it: no name, no data, no control.
+        let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
+        msg.msg_name = src.as_mut_ptr().cast();
+        msg.msg_namelen = *src.size_mut();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        // SAFETY: `buf` and `src`, the only buffers `msg` names, are live and writable for the
+        // lengths it gives.
+        let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
+        if got < 0 {
+            return match errno() {
+                libc::EAGAIN | libc::EINTR => Ok(None),
+                other => Err(PosixNetError::Recv(other)),
+            };
+        }
+        *src.size_mut() = msg.msg_namelen;
+        let from = src
+            .to_socket_addr()
+            .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
+        let len = got as usize;
+        Ok(Some(if msg.msg_flags & libc::MSG_TRUNC != 0 {
+            Received::cut_to(len, from)
+        } else {
+            Received::whole(len, from)
+        }))
     }
 }
 
-/// The header of one datagram of a receive ([`Rooms::take`]): the host's own where it takes
-/// several datagrams in one call (`recvmmsg`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-type Header = libc::mmsghdr;
-
-/// The header of one datagram of a receive ([`Rooms::take`]), in the shape of Linux's
-/// `mmsghdr` on a host whose receive takes one datagram a call (`recvmsg`): the message's
-/// header and the length the call took into it.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-#[repr(C)]
-struct Header {
-    msg_hdr: libc::msghdr,
-    msg_len: libc::c_uint,
-}
-
-/// What a datagram of a receive is read with beside its header, which names both: the slot of
-/// the caller's buffer it is read into and the room its source is written to.
+/// What a datagram of a burst ([`Rooms::take`]) is read with beside its header, which names both:
+/// the slot of the caller's buffer it is read into and the room its source is written to.
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
 struct Room {
     iov: libc::iovec,
     src: RawAddr,
 }
 
-/// The headers and rooms of a receive of up to `N` datagrams at once ([`Rooms::take`]), on
-/// the stack of its caller.
+/// The headers and rooms of a group's burst of up to `N` datagrams in one `recvmmsg`
+/// ([`Rooms::take`]), on the stack of its caller.
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
 struct Rooms<const N: usize> {
-    headers: [Header; N],
+    headers: [libc::mmsghdr; N],
     rooms: [Room; N],
 }
 
+#[cfg(all(
+    feature = "group-rx-burst",
+    not(feature = "group-destinations"),
+    any(target_os = "linux", target_os = "android")
+))]
 impl<const N: usize> Rooms<N> {
     /// Rooms that name nothing yet; the receive writes what each names.
     #[inline(always)]
@@ -979,16 +1004,12 @@ impl<const N: usize> Rooms<N> {
         unsafe { core::mem::zeroed() }
     }
 
-    /// Up to `N` datagrams of `socket` in one call of the host with `flags` (`recvmmsg` on
-    /// Linux and Android, `recvmsg` of the first room elsewhere): the `i`th into the `i`th of
-    /// the slots of `width` bytes `buf` is cut into, and told to `each` with `i` as
+    /// Up to `N` datagrams of `socket` in one `recvmmsg` with `flags`: the `i`th into the
+    /// `i`th of the slots of `width` bytes `buf` is cut into, and told to `each` with `i` as
     /// [`PosixUdpSocket::receive`] tells one, in the order taken. How many were taken: 0 when the
     /// call answered "nothing yet" or was interrupted. With `MSG_WAITFORONE` the first waits and
     /// the rest are taken only where queued already. A width of 0 is one room of no bytes, which
     /// takes a datagram as cut whole.
-    // The one body every receive of the crate's sockets reads by, a unicast receive's single room
-    // and a group's burst alike, made for the room count of its caller: one room folds the loops
-    // away to the single call of the host a receive of one datagram is.
     #[inline(always)]
     fn take(
         &mut self,
@@ -1027,7 +1048,6 @@ impl<const N: usize> Rooms<N> {
         // SAFETY: the first `slots` headers name buffers that are live and writable for the
         // lengths they give, slots of `buf` and the rooms' sources, and the host writes no
         // header past them.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         let got = unsafe {
             libc::recvmmsg(
                 socket.fd,
@@ -1036,18 +1056,6 @@ impl<const N: usize> Rooms<N> {
                 flags as _,
                 core::ptr::null_mut(),
             )
-        };
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let got = {
-            let Some(first) = self.headers.first_mut() else {
-                return Ok(0);
-            };
-            // SAFETY: as above, for the first header alone.
-            let len = unsafe { libc::recvmsg(socket.fd, &mut first.msg_hdr, flags) };
-            if len >= 0 {
-                first.msg_len = len as libc::c_uint;
-            }
-            len.min(1)
         };
         if got < 0 {
             return match errno() {
@@ -1659,7 +1667,11 @@ mod tests {
     /// next takes what is left, and one with nothing queued takes none. Red when the body takes a
     /// datagram a call where the host takes several (`recvmmsg`), writes two into one slot, or
     /// tells a cut one whole.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        feature = "group-rx-burst",
+        not(feature = "group-destinations"),
+        any(target_os = "linux", target_os = "android")
+    ))]
     #[test]
     fn one_receive_of_several_rooms_takes_a_burst_into_its_slots() {
         let (a, b) = pair();

@@ -1095,6 +1095,11 @@ group-tx-coalesce = [
     "wz-capi-coop?/group-tx-coalesce",
     "wz-session-core/carries-group-tx-coalesce",
 ]
+# `group-rx-burst`: a group's joined socket read in bursts, one call of a host that can
+# (`recvmmsg` on Linux and Android) taking up to the `GROUP_RECEIVE_BURST` limit's datagrams.
+# Off in a build that names nothing and in the zenoh-pico preset: a group's socket is read a
+# datagram a call, as zenoh-pico's link reads it.
+group-rx-burst = ["wz-capi-coop?/group-rx-burst"]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1716,6 +1721,7 @@ pinning-lock = [
     "query-replies-with-final",
     "multicast-send-hold",
     "group-tx-coalesce",
+    "group-rx-burst",
     "multicast-beside-unicast",
     "group-shared-port",
     "session-groups",

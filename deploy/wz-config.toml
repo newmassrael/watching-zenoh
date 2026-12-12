@@ -3178,6 +3178,21 @@ abis = ["core", "pico"]
 implies = []
 help = "A message a session sends on a multicast group may leave its frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, as zenoh's transmit task takes a batch (wz-own). Off, each message leaves in a datagram of its own unless the program opened a batch window, as zenoh-pico's group send writes."
 
+# zenoh-pico preset: zenoh-pico's group read takes one datagram a call
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `z_result_t _z_multicast_recv_zbuf(_z_transport_multicast_t *ztm, size_t *to_read) {`). A
+# behaviour of a group's reads, not a door, so it implies nothing. Off in a build that names nothing,
+# as a switch a profile turns on.
+[[capability]]
+id = "group-rx-burst"
+kconfig = "WZ_CAP_GROUP_RX_BURST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one."
+
 [[capability]]
 id = "multicast-beside-unicast"
 kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
@@ -5705,12 +5720,13 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 How many datagrams of a multicast group the C ABI's cooperative engine takes
-off the group's joined socket in one call, on a host whose sockets take several
-at once (recvmmsg on Linux and Android), and the slots of the group's batch each
-group's receive buffer holds for them: a session lays out this many batches for
-each group it may join. A burst costs the reader one call where each datagram
-cost one. Elsewhere a datagram is read a call and a buffer holds one batch. From
-1, which reads a datagram a call, to 1024, the most one call takes.
+off the group's joined socket in one call, in a build with the group-rx-burst
+capability on a host whose sockets take several at once (recvmmsg on Linux and
+Android), and the slots of the group's batch each group's receive buffer holds
+for them: a session lays out this many batches for each group it may join. A
+burst costs the reader one call where each datagram cost one. Elsewhere a
+datagram is read a call and a buffer holds one batch. From 1, which reads a
+datagram a call, to 1024, the most one call takes.
 '''
 
 [limit.upstream]

@@ -167,6 +167,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
     ("group-tx-coalesce", &["core", "pico"]),
+    ("group-rx-burst", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),

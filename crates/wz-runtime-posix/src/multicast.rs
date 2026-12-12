@@ -49,7 +49,9 @@ use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
 
 #[cfg(feature = "host-multicast")]
-use crate::group::{Arrival, GROUP_RX_SLOTS};
+use crate::group::Arrival;
+#[cfg(feature = "group-rx-burst")]
+use crate::group::GROUP_RX_SLOTS;
 use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, LinkInterface};
 
@@ -864,6 +866,7 @@ impl Keeping {
     /// Whether the reader keeps the datagram of a burst `arrival` tells of: not one the socket
     /// cut to its slot, nor, where destinations are read, one sent to no group of this link's,
     /// each counted so.
+    #[cfg(feature = "group-rx-burst")]
     fn keeps(&mut self, arrival: &Arrival) -> bool {
         if arrival.cut {
             self.cut = self.cut.saturating_add(1);
@@ -1436,8 +1439,10 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     /// The slots `rx` is cut into, each as long as the group's batch: more than one where the
     /// joiner gave a buffer of a burst ([`GROUP_RX_SLOTS`]), which a host whose sockets take
     /// several datagrams in one call ([`MulticastSocket::RECEIVES_BURSTS`]) reads at once.
+    #[cfg(feature = "group-rx-burst")]
     slots: usize,
     /// What the last burst of the joined socket took and the half has not lent yet.
+    #[cfg(feature = "group-rx-burst")]
     burst: Burst,
     /// The datagram the last receive lent, which lies in `rx` until the next receive reads
     /// into it.
@@ -1454,9 +1459,14 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     armed_ms: Option<c_int>,
 }
 
+/// A datagram a group's receive half read, where it lies in the half's buffer: its length and
+/// source, from the buffer's start, where the half reads a datagram a call.
+#[cfg(all(feature = "host-multicast", not(feature = "group-rx-burst")))]
+type Held = (usize, SocketAddr);
+
 /// A datagram a group's receive half read, where it lies in the half's buffer: `len` bytes from
 /// `at`, sent from `from`.
-#[cfg(feature = "host-multicast")]
+#[cfg(feature = "group-rx-burst")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
     at: usize,
@@ -1468,14 +1478,14 @@ struct Held {
 /// ([`MulticastSocket::recv_burst`]), by the slot each lies in: the length and source of each a
 /// member sent, `None` for one the reader drops (cut, another group's, the group's own), and the
 /// next slot to lend. Lent in the order the socket took them, one a receive.
-#[cfg(feature = "host-multicast")]
+#[cfg(feature = "group-rx-burst")]
 struct Burst {
     taken: [Option<(usize, SocketAddr)>; GROUP_RX_SLOTS],
     filled: usize,
     next: usize,
 }
 
-#[cfg(feature = "host-multicast")]
+#[cfg(feature = "group-rx-burst")]
 impl Burst {
     /// A burst that holds nothing.
     const EMPTY: Self = Self {
@@ -1698,13 +1708,18 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         carrier: Carrier,
         waits: bool,
     ) -> Self {
+        // A half that reads a datagram a call reads it into the whole buffer, its one slot.
+        #[cfg(not(feature = "group-rx-burst"))]
+        let _ = slots;
         Self {
             read: ManuallyDrop::new(read),
             own,
             group,
             keeping: Keeping::of(destinations),
             rx: ManuallyDrop::new(rx),
+            #[cfg(feature = "group-rx-burst")]
             slots: slots.max(1),
+            #[cfg(feature = "group-rx-burst")]
             burst: Burst::EMPTY,
             lent: None,
             kept: None,
@@ -1713,7 +1728,166 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             armed_ms: None,
         }
     }
+}
 
+// A build without `group-rx-burst` reads a datagram a call into the whole buffer, the one body
+// zenoh-pico's group read is.
+#[cfg(all(feature = "host-multicast", not(feature = "group-rx-burst")))]
+impl<S: MulticastSocket> HostGroupReceive<S> {
+    /// Wait in the joined socket's receive, for at most `timeout_us` past `since_us`, the caller's
+    /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
+    /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
+    /// The clock is read only after a datagram of the group's own. The socket's timeout is set in
+    /// whole milliseconds, again only when what is left of the time is longer than the armed one or
+    /// shorter by more than a tick of the host's timer (`arms_again`), so a stream of datagrams
+    /// sets it once every two milliseconds of a read's wait and not at each millisecond that
+    /// passes. A half whose socket's receive does not wait waits for nothing.
+    pub fn await_member(
+        &mut self,
+        timeout_us: u64,
+        since_us: u64,
+        now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        if self.kept.is_some() {
+            return true;
+        }
+        if !self.waits {
+            return false;
+        }
+        let Some(socket) = &*self.read else {
+            return false;
+        };
+        let deadline_us = since_us.saturating_add(timeout_us);
+        let mut left_us = timeout_us;
+        loop {
+            let ms = c_int::try_from(left_us.div_ceil(1000)).unwrap_or(c_int::MAX);
+            if ms == 0 {
+                return false;
+            }
+            if arms_again(self.armed_ms, ms) {
+                if !socket.set_receive_timeout(ms) {
+                    return false;
+                }
+                self.armed_ms = Some(ms);
+            }
+            match self.keeping.recv_waiting(socket, self.rx.as_mut_slice()) {
+                Ok(Some(got))
+                    if got.cut
+                        || self.keeping.dropped()
+                        || self.own.is_some_and(|own| sent_by_own(own, got.from)) =>
+                {
+                    left_us = deadline_us.saturating_sub(now_us());
+                }
+                Ok(Some(got)) => {
+                    self.kept = Some((got.len, got.from));
+                    return true;
+                }
+                // The time ran out, or a signal cut the wait short: the read goes on.
+                Ok(None) => return false,
+                Err(e) => {
+                    wz_session_core::diag_warn!(
+                        "group {}: its socket failed a receive: {}",
+                        AddrText(self.group),
+                        CallText(e)
+                    );
+                    self.carrier.fail();
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Read the joined socket once, without waiting, after a wait found it ready: a datagram the
+    /// group's own send socket sent is dropped with no receive after it, and a member's is kept for
+    /// the next receive to lend. A datagram already kept is not read past. Nothing of the session is
+    /// needed, so a reader makes it before it takes the session, and takes it only for a member's
+    /// datagram: where the host loops a publish back to the joined socket, the own datagram the
+    /// publish queued wakes the reader into this receive alone. A failed receive is recorded as the
+    /// step's receive records one.
+    pub fn read_once(&mut self) -> ReadyRead {
+        if self.kept.is_some() {
+            return ReadyRead::Kept;
+        }
+        let Some(socket) = &*self.read else {
+            return ReadyRead::Unread;
+        };
+        match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
+            Ok(Some(got)) => {
+                // The buffer no longer holds what the last receive lent.
+                self.lent = None;
+                if got.cut
+                    || self.keeping.dropped()
+                    || self.own.is_some_and(|own| sent_by_own(own, got.from))
+                {
+                    ReadyRead::Nothing
+                } else {
+                    self.kept = Some((got.len, got.from));
+                    ReadyRead::Kept
+                }
+            }
+            // Nothing queued, or a signal cut the read short.
+            Ok(None) => ReadyRead::Nothing,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket failed a receive: {}",
+                    AddrText(self.group),
+                    CallText(e)
+                );
+                self.carrier.fail();
+                ReadyRead::Unread
+            }
+        }
+    }
+
+    /// Lend the next datagram a member sent to `f`, where it lies in the buffer: the one kept
+    /// first, then one queued on the joined socket, past every datagram the group's own send
+    /// socket sent. `false` when none is queued, the half was released, or the receive failed.
+    fn receive(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        // A datagram kept lies in the receive buffer still: it is lent again from there.
+        if let Some((len, from)) = self.kept.take() {
+            f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
+            self.lent = Some((len, from));
+            return true;
+        }
+        let Some(socket) = &*self.read else {
+            return false;
+        };
+        // Dropped here, as zenoh-pico's link drops it too.
+        let own = self.own;
+        loop {
+            match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
+                Ok(Some(got))
+                    if got.cut
+                        || self.keeping.dropped()
+                        || own.is_some_and(|own| sent_by_own(own, got.from)) => {}
+                Ok(Some(got)) => {
+                    f(
+                        self.rx.as_slice().get(..got.len).unwrap_or_default(),
+                        got.from,
+                    );
+                    self.lent = Some((got.len, got.from));
+                    return true;
+                }
+                // Nothing queued, or a signal cut the read short: the next step reads again.
+                Ok(None) => return false,
+                Err(e) => {
+                    wz_session_core::diag_warn!(
+                        "group {}: its socket failed a receive: {}",
+                        AddrText(self.group),
+                        CallText(e)
+                    );
+                    self.carrier.fail();
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+// A build with `group-rx-burst` reads, on a host whose sockets take several datagrams in one call,
+// a burst of them into the buffer's slots and lends it one a receive.
+#[cfg(feature = "group-rx-burst")]
+impl<S: MulticastSocket> HostGroupReceive<S> {
     /// Wait in the joined socket's receive, for at most `timeout_us` past `since_us`, the caller's
     /// reading of the clock `now_us` reads, for a datagram a member sent, past those the group's
     /// own send socket sent, and keep it for the next receive to lend: `true` once one is kept.
@@ -1920,7 +2094,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         self.lend(held, f);
         true
     }
+}
 
+#[cfg(feature = "host-multicast")]
+impl<S: MulticastSocket> HostGroupReceive<S> {
     /// Keep the datagram the last receive lent, for the next receive to lend again.
     fn keep_lent(&mut self) {
         self.kept = self.lent.take();
@@ -1941,7 +2118,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         *self.read = None;
         self.lent = None;
         self.kept = None;
-        self.burst = Burst::EMPTY;
+        #[cfg(feature = "group-rx-burst")]
+        {
+            self.burst = Burst::EMPTY;
+        }
     }
 }
 
@@ -2089,7 +2269,7 @@ wz_runtime_coop::with_heap_link_seams! {
         /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
         /// given a time to wait for. `rx` is cut into `slots` slots of a datagram each, which a
         /// host whose sockets take several datagrams in one call reads at once
-        /// ([`GROUP_RX_SLOTS`]). Each half is made where the result holds it: a half made apart
+        /// ([`crate::group::GROUP_RX_SLOTS`]). Each half is made where the result holds it: a half made apart
         /// and moved in is a copy of the whole receive state.
         pub fn halves(
             read: S,
@@ -2149,11 +2329,14 @@ wz_runtime_coop::with_heap_link_seams! {
         // A receive posted into the buffer that completed: the datagram lies there already. So do
         // those a burst took and the half has not lent, which no wait on the socket would see.
         fn holds_input(&self) -> bool {
-            self.burst.holds()
-                || S::COMPLETES_INTO_BUFFER
-                    && self.read.as_ref().is_some_and(|read| {
-                        read.posted_read() == wz_runtime_coop::session_drive::PostedRead::Done
-                    })
+            #[cfg(feature = "group-rx-burst")]
+            if self.burst.holds() {
+                return true;
+            }
+            S::COMPLETES_INTO_BUFFER
+                && self.read.as_ref().is_some_and(|read| {
+                    read.posted_read() == wz_runtime_coop::session_drive::PostedRead::Done
+                })
         }
 
         fn failed(&self) -> bool {
@@ -4064,7 +4247,10 @@ mod tests {
     /// loopback address, which stands in for a group. Red when the half reads a datagram a call
     /// (`MulticastSocket::RECEIVES_BURSTS` not read), lends two datagrams from one slot, reads the socket again before
     /// the burst is lent, or keeps an own or cut datagram.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        feature = "group-rx-burst",
+        any(target_os = "linux", target_os = "android")
+    ))]
     #[test]
     fn a_half_takes_a_burst_in_one_call_and_lends_it_in_order() {
         let slots = GROUP_RX_SLOTS.min(4);
@@ -4124,7 +4310,10 @@ mod tests {
     /// once though nothing more is queued. The CONTROL is a wait with nothing sent, which waits its
     /// time out. Red when a wait reads the socket before the burst is lent (the second wait waits
     /// its time out and keeps nothing).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(all(
+        feature = "group-rx-burst",
+        any(target_os = "linux", target_os = "android")
+    ))]
     #[test]
     fn a_waiting_half_keeps_a_bursts_datagrams_one_a_wait() {
         use std::time::Instant;

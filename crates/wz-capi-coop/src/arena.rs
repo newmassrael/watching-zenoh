@@ -3746,8 +3746,9 @@ pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
 };
 
 /// The datagrams of a group's batch each group's receive buffer holds: a burst where the build
-/// joins its groups on the host's sockets, whose receive half takes as many in one call on a host
-/// that can (`wz_runtime_posix::group::GROUP_RX_SLOTS`), and one otherwise.
+/// joins its groups on the host's sockets and reads them in bursts (`group-rx-burst`), whose
+/// receive half takes as many in one call on a host that can
+/// (`wz_runtime_posix::group::GROUP_RX_SLOTS`), and one otherwise.
 #[cfg(feature = "group-host")]
 pub(crate) const GROUP_RX_SLOTS: usize = wz_runtime_posix::group::GROUP_RX_SLOTS;
 /// See the `group-host` form of this constant.

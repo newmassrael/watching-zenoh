@@ -20,13 +20,13 @@ use super::{poll_writable, set_nonblocking};
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ),
     all(
-        feature = "host-multicast",
+        feature = "group-rx-burst",
         any(target_os = "linux", target_os = "android")
     )
 ))]
 use crate::group::Arrival;
 #[cfg(all(
-    feature = "host-multicast",
+    feature = "group-rx-burst",
     any(target_os = "linux", target_os = "android")
 ))]
 use crate::group::GROUP_RX_SLOTS;
@@ -380,7 +380,7 @@ impl PosixUdpSocket {
 }
 
 #[cfg(all(
-    feature = "host-multicast",
+    feature = "group-rx-burst",
     any(target_os = "linux", target_os = "android")
 ))]
 impl PosixUdpSocket {
@@ -404,8 +404,8 @@ impl PosixUdpSocket {
     }
 
     /// Up to `GROUP_RX_SLOTS` datagrams in one `recvmmsg`, each into its slot of `width` bytes of
-    /// `buf` and told to `each` with its slot, by the body a unicast receive reads by
-    /// (`super::Rooms`): a build that reads no destination is told none. `wait`: the first waits
+    /// `buf` and told to `each` with its slot (`super::Rooms`): a build that reads no
+    /// destination is told none. `wait`: the first waits
     /// for the socket's receive timeout, the rest are taken only where queued already.
     #[cfg(not(feature = "group-destinations"))]
     pub(crate) fn receive_burst(
