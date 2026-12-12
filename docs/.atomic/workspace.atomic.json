@@ -13721,6 +13721,47 @@
       "carry_forward_bullets": [
         "refill receipts by dll-judge for the pin and main, then (a) records with the pending names."
       ]
+    },
+    "Round 5493": {
+      "decision_summary": "Dial a lost endpoint again from a peer by default, at the preset's pace.",
+      "changes_bullets": [
+        "test(capi-pico): Show a lost stream dialled again in the sim world.",
+        "fix(capi-pico): Dial a lost endpoint again from a peer by default.",
+        "docs(census): Place the sim world's redial tests as test-only.",
+        "docs(abi): Record that a peer dials a lost endpoint again.",
+        "fix(capi-pico): Choose the redial by the no-redial policy alone.",
+        "refactor(coop): Hold the redial wait in a NonZeroU64.",
+        "fix(session-core): Keep a link life's waits in the row's layout.",
+        "test(capi-pico): Time a lost stream's dials against the reopen period."
+      ],
+      "verification_bullets": [
+        "size-verdict -21 / -110 / -126; redial_world 4 passed incl. the dial timing test; pico redial 5 and 2, entropy 5, coop redial 26, link_life 48, statement vector digest 1 passed; wz_config --check rc0; clippy pico forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5494": {
+      "decision_summary": "Lend our key space to the resolver by reference, so no call site copies it.",
+      "changes_bullets": [
+        "refactor(session-core): Lend the resolver the spaces where they lie.",
+        "refactor(session-core): Lend each space from a place of its own.",
+        "refactor(session-core): Lend the resolver the whole pair as it lies.",
+        "refactor(session-core): Lend the space given apart where it lies.",
+        "refactor(session-core): Take our own space lent by the caller."
+      ],
+      "verification_bullets": [
+        "size-verdict -101 / -220 / -878; pc5 receive per 3809.7 (main 3808.1), put op 2843.9 (main 2843.9); clippy session-core two forms rc0; wireexpr_resolve tests 23 passed in two forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
