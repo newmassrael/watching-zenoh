@@ -952,6 +952,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     wz_owners,
     target_os = "linux",
     feature = "link-tasks",
+    feature = "multicast-beside-unicast",
     feature = "listen",
     feature = "query",
     feature = "queryable"
