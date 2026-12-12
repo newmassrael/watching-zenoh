@@ -5,7 +5,7 @@
 //! is owed of the change, under the id the entity was told by.
 
 use super::*;
-use crate::session_tables::{ChangeRefused, EntityChange, ToldChange};
+use crate::session_tables::change::{ChangeRefused, EntityChange, ToldChange};
 
 /// The change of the origin of `row` to `origin`, whose answer must be what is owed of it.
 fn change_origin(

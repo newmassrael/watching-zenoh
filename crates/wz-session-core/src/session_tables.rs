@@ -9656,9 +9656,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 }
 
 #[cfg(feature = "entity-change")]
-mod change;
-#[cfg(feature = "entity-change")]
-pub use change::{ChangeRefused, EntityChange, EntityChanged, ToldChange};
+pub mod change;
 pub mod own_key;
 mod row_fact;
 pub mod told;

@@ -25404,7 +25404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         change: wz_capi_port::SettingsChange,
     ) -> Result<(), wz_capi_port::ChangeRefusal> {
         use wz_capi_port::ChangeRefusal;
-        use wz_session_core::session_tables::{ChangeRefused, EntityChange, ToldChange};
+        use wz_session_core::session_tables::change::{ChangeRefused, EntityChange, ToldChange};
         let declared = DeclaredRow::from_bits(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
         // A row of another table than a subscriber's or a queryable's has none of these facts,
         // whatever the tables find at its place.
