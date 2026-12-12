@@ -233,12 +233,7 @@ the host's compiler:
   prefixes (`qx_`, `QX_`) is extracted as a model holding exactly its own functions and macros
   (not a name of the core's prefixes, not one of a directory searched after its roots, one its
   define turns on), and two models of it compare by `classify`;
-- the core's population read as a value reproduces its committed baseline byte for byte, on the
-  first arm each target holds, and with one macro prefix less it does not. Without kconfiglib
-  this case is deferred out loud, not passed, and under `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE`
-  it fails. The Layer C0 job provisions kconfiglib and sets both (`.github/workflows/ci.yml`, step
-  "Layer C0 (armed)"), and a fleet unit of the lane does the same, because it replays that step's
-  provisioning lines and env (`scripts/lib/runci_plan.py`, "What a unit is");
+- a population with one value changed (the fixture without its define) reads another model;
 - `--compare` of a reading with itself is the same; an added function and a grown enum are named
   with both spellings, the enum a break unless the first reading declares it open; a changed
   prototype and a removed macro are breaks; a baseline of format 1, another format, a kind missing,
@@ -409,9 +404,16 @@ longest text every prefix holds (the core's `z`, as before) or, when the prefixe
 common, one dump per prefix, since an empty filter dumps the translation unit as one object.
 
 **The core's results do not move.** `--check` compares every committed baseline with the core's
-population read through the value and passes as it did before the value existed, and `--selftest`
-rewrites the first arm of each target from that reading and compares the bytes with the committed
-file.
+population read through the value, fact by fact as before, and also rewrites each baseline from
+that reading and compares the bytes with the committed file (`written_as`): a baseline whose facts
+agree and whose bytes do not is a finding. That comparison needs the real headers of every arm and
+target, so it belongs to `--check`, which runs where its memory is budgeted
+(`scripts/lib/tool_budgets.toml`), not to `--selftest`, which runs fixtures on the session's
+machine. Without kconfiglib `--check` defers every arm out loud, and under `WZ_C0_REQUIRE` or
+`WZ_KCONFIG_REQUIRE` it fails. The Layer C0 job provisions kconfiglib and sets both
+(`.github/workflows/ci.yml`, step "Layer C0 (armed)"), and a fleet unit of the lane does the same,
+because it replays that step's provisioning lines and env (`scripts/lib/runci_plan.py`, "What a
+unit is").
 
 **`--extract --population <file> --out <model>`** reads a population file and writes its model.
 The file is a JSON object:

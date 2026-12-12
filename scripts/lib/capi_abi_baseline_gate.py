@@ -2014,6 +2014,13 @@ def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
     return found
 
 
+def written_as(base: dict, facts: dict) -> str:
+    """The bytes of the baseline 'base' holding the facts 'facts' (a probe's) in its own notation, as
+    --write writes a baseline: --check holds each committed baseline to them, so the core's
+    population read as a value (core_population) reproduces every baseline byte for byte."""
+    return json.dumps(dict(base, **in_notation(base, facts)), indent=1) + "\n"
+
+
 def cmd_check(against: str | None) -> int:
     major, rev, released = source_version()
     findings, deferred, expected = [], [], set()
@@ -2070,6 +2077,10 @@ def cmd_check(against: str | None) -> int:
             seen_adds += [f"{path.name}: {line}" for line in adds]
             seen_breaks += [f"{path.name}: {line}" for line in breaks]
             continue
+        if not adds and not breaks and written_as(base, facts[(arm, target)]) != path.read_text(
+                encoding="utf-8"):
+            findings.append(f"{path.name}: the core population, read as a value, does not write it "
+                            "byte for byte; rewrite it with --write")
         findings += [f"{path.name}: {line}" for line in breaks[:20]]
         if len(breaks) > 20:
             findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
@@ -2463,45 +2474,6 @@ def selftest_extract(root: pathlib.Path, spec: dict, stem: str) -> dict | None:
     if cmd_extract(root / f"{stem}.json", out) != 0:
         return None
     return json.loads(out.read_text(encoding="utf-8"))
-
-
-def selftest_core_rewrites(failures: list[str]) -> str | None:
-    """The core population, read as a value, on the first arm each target holds: each probe's facts,
-    written into its committed baseline, must be that baseline's bytes, and the same population with
-    one value changed must not. Why it is not judged here, or None; a failure lands in 'failures'."""
-    no_arms = interpreter()
-    if REQUIRED and no_arms:
-        raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms}")
-    if no_arms:
-        return no_arms
-    first: dict[str, tuple[str, dict, str]] = {}
-    for arm, spec, target, held, _ in sorted(pairs(), key=lambda p: (p[2], p[0])):
-        if held:
-            first.setdefault(target, (arm, spec, target))
-    jobs = list(first.values())
-    facts = probe_all(jobs)
-
-    def rewritten(base: dict, read: dict) -> str:
-        return json.dumps(dict(base, **in_notation(base, read)), indent=1) + "\n"
-
-    texts = {}
-    for arm, _, target in jobs:
-        path = baseline_path(arm, target)
-        texts[(arm, target)] = path.read_text(encoding="utf-8") if path.is_file() else None
-        if texts[(arm, target)] is None or rewritten(json.loads(texts[(arm, target)]),
-                                                       facts[(arm, target)]) != texts[(arm, target)]:
-            failures.append(f"the core population of {arm} on {target}, read as a value, writes "
-                            f"{path.name} byte for byte")
-    if len(jobs) != len(TARGETS):
-        failures.append(f"the core population is held on every target: {len(jobs)} of {len(TARGETS)}")
-    arm, spec, target = jobs[0]
-    core = core_population(spec["headers"][target], target)
-    text = texts[(arm, target)]
-    narrowed = extract(dataclasses.replace(core, macro_prefixes=core.macro_prefixes[:-1]))
-    if text is None or rewritten(json.loads(text), narrowed) == text:
-        failures.append(f"the core population of {arm} on {target} with one macro prefix less "
-                        "does not write its committed baseline")
-    return None
 
 
 def selftest_dies(struct_name: str | None) -> dict[int, dict]:
@@ -3185,7 +3157,6 @@ def cmd_selftest() -> int:
                compare_documents(without, model, "bare", "fixture")["differences"]
                == [{"kind": "functions", "name": "qx_extra", "change": "added", "class": "addition",
                     "a": None, "b": "int qx_extra(void)"}])
-    deferred_core = selftest_core_rewrites(failures)
     inline = "static inline int z_inline(void) { return 1; }\n"
     expect("a header with C linkage links every function by its C name",
            selftest_linkage(SELFTEST_LINKED + inline) == [])
@@ -3224,9 +3195,6 @@ def cmd_selftest() -> int:
         print(f"capi_abi_baseline_gate selftest: FAIL {label}")
     if failures:
         return 1
-    if deferred_core:
-        print(f"capi_abi_baseline_gate selftest: DEFERRED the core population against its "
-              f"committed baselines: {deferred_core} (not a pass)")
     print("capi_abi_baseline_gate selftest: PASS")
     return 0
 
