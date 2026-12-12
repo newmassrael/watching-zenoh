@@ -584,6 +584,15 @@ def script_parts(script: pathlib.Path) -> tuple[str, list[str]]:
     return run_text_parts(script.read_text(encoding="utf-8")) if script.exists() else (NEW_HEAD, [])
 
 
+def nm_listing(library: pathlib.Path) -> str:
+    """`nm --defined-only -S` output of `library`; Refused when nm reads no symbol table of it, OSError when nm
+    cannot start."""
+    run = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True)
+    if run.returncode != 0:
+        raise Refused(f"nm {library} exited {run.returncode}: {run.stderr.strip()}")
+    return run.stdout
+
+
 def make(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]) -> int:
     """The functions of `library` the callgrind profiles `traces` say ran, and the SECTIONS statement of `script`
     (none for `-`) that lays them out together, its head kept (rss.md section 5.4): exit 0 when read, 2 when an
@@ -591,14 +600,13 @@ def make(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]
     writes = str(script) != "-"
     try:
         _, text_bytes = exec_segment(library.read_bytes())
-        listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
-                                 check=True).stdout
+        listing = nm_listing(library)
         head, before = script_parts(script) if writes else ("", [])
         traced: dict[str, set[str]] = {}
         for trace in traces:
             traced.setdefault(trace_group(trace), set()).update(
                 traced_functions(trace.read_text(encoding="utf-8", errors="replace"), library.resolve().name))
-    except (OSError, ValueError, struct.error, subprocess.CalledProcessError, Refused) as why:
+    except (OSError, ValueError, struct.error, Refused) as why:
         print(f"run-text refused: {why}", file=sys.stderr, flush=True)
         return 2
     symbols = text_symbols(listing)
@@ -629,6 +637,11 @@ def make(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]
 
 
 def check(library: pathlib.Path, script: pathlib.Path) -> int:
+    """`check_listed` of `library` by its nm listing."""
+    return check_listed(library, script, nm_listing)
+
+
+def check_listed(library: pathlib.Path, script: pathlib.Path, listing_of: Callable[[pathlib.Path], str]) -> int:
     """Whether the run-text list of `script` still lays out the build of `library` (`run_text_held`), with the
     size of the library's RUN_TEXT_SECTION: exit 0 when at least RUN_TEXT_HELD_SHARE of its lines name a function
     of it, 1 when fewer do (STALE: `scripts/pico-compare.sh run-text` makes it again), 2 when an input was
@@ -644,9 +657,8 @@ def check(library: pathlib.Path, script: pathlib.Path) -> int:
         return 3
     try:
         span = run_section(library.read_bytes())
-        listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
-                                 check=True).stdout
-    except (OSError, Refused, subprocess.CalledProcessError) as why:
+        listing = listing_of(library)
+    except (OSError, Refused) as why:
         print(f"run-text check: refused: {why}", file=sys.stderr, flush=True)
         return 2
     held, held_bytes = run_text_held(lines, {name: size for _, size, name in text_symbols(listing)})
@@ -690,9 +702,8 @@ def same(first: pathlib.Path, second: pathlib.Path) -> int:
     compilation that changed between the two links, and the list would place another library's code. Exit 0 the
     same, 1 not (the first differences printed), 2 an input refused."""
     try:
-        shapes = [symbol_shapes(subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True,
-                                               text=True, check=True).stdout) for library in (first, second)]
-    except (OSError, subprocess.CalledProcessError) as why:
+        shapes = [symbol_shapes(nm_listing(library)) for library in (first, second)]
+    except (OSError, Refused) as why:
         print(f"run-text same: refused: {why}", file=sys.stderr, flush=True)
         return 2
     if not shapes[0]:
@@ -975,14 +986,28 @@ def selftest() -> int:
         (where / "laid.so").write_bytes(elf_facts.build_elf([
             (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None),
             (RUN_TEXT_SECTION, elf_facts.SHT_PROGBITS, b"\x90" * 48, None)]))
+        (where / "unlaid.so").write_bytes(elf_facts.build_elf([
+            (".text", elf_facts.SHT_PROGBITS, b"\x90" * 64, None)]))
+        for name in ("all.so", "nosyms.so"):
+            (where / name).write_bytes((where / "laid.so").read_bytes())
+        put = "0000000000001000 0000000000000010 T z_put\n"
+        open_ = f"0000000000001010 0000000000000040 T {hashed}\n"
+        listings = {"laid.so": put + open_, "all.so": put + open_ + "0000000000001050 0000000000000004 t z_gone\n",
+                    "unlaid.so": put}
+
+        def listing_of(library: pathlib.Path) -> str:
+            if library.name not in listings:
+                raise Refused(f"{library.name}: no symbols")
+            return listings[library.name]
+
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            checked = (check(where / "laid.so", where / "empty.ld"),
-                       check(where / "missing.so", where / "list.ld"),
-                       check(where / "laid.so", where / "bad.ld"),
-                       check(where / "laid.so", where / "list.ld"))
-        expect("run-text-check says an empty list judges nothing, refuses what it cannot read, and calls a list none "
-               "of whose lines name a function of the build stale",
-               checked == (3, 2, 2, 1))
+            checked = tuple(check_listed(where / library, where / script, listing_of) for library, script in (
+                ("laid.so", "empty.ld"), ("missing.so", "list.ld"), ("laid.so", "bad.ld"), ("nosyms.so", "list.ld"),
+                ("laid.so", "list.ld"), ("unlaid.so", "list.ld"), ("all.so", "list.ld")))
+        expect("run-text-check says an empty list judges nothing, refuses what it cannot read (a library, a list, a "
+               "library nm reads no symbols of), calls a list fewer of whose lines name a function of the build stale, "
+               "says a build linked without the list judges nothing, and holds a list whose lines name its functions",
+               checked == (3, 2, 2, 2, 1, 3, 0))
     code = (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None)
     expect("a library's laid-out run is its .text.run section, a library without one has none, and a file that is "
            "no ELF is refused",
