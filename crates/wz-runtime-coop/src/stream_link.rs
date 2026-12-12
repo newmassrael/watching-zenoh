@@ -2385,6 +2385,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link is gone, for `cause`, or for the failure the stream reported first when it
     /// reported one (a write that failed before the receive read the stream's end); the first cause
     /// is the one kept.
+    /// Out of line: every way a link ends comes here, one body for all of them.
+    #[inline(never)]
     fn end(&self, cause: LostCause) {
         self.lost
             .end(self.error.get().map_or(cause, |first| first.cause()));
