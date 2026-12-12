@@ -1571,7 +1571,7 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::tx_lend`] of a frame whose room its sender holds a promise of
-    /// ([`Self::try_reserve_rooms_for`]), asked under that promise: a link whose promises hold
+    /// (`Self::try_reserve_rooms_for`), asked under that promise: a link whose promises hold
     /// room back from its other lends lends it here, and answers [`Self::tx_lend`], which every
     /// other frame of the session is lent by, its KeepAlive among them, past the room promised.
     ///
@@ -2064,7 +2064,7 @@ impl<'a> LinkEnds<'a> {
         write_locator(self.kind, self.dst, out);
     }
 
-    /// Whether what reads the link holds both ends' locators whole ([`crate::face`]): each named
+    /// Whether what reads the link holds both ends' locators whole (`crate::face`): each named
     /// end's is at most [`crate::caps::MAX_LOCATOR_LEN`] bytes, and an IP end's always fits
     /// ([`LONGEST_IP_LOCATOR_LEN`]). What an engine asks of a link before a session stands on it,
     /// refusing the link otherwise, so that no reader is told an end that is not the link's.
@@ -2796,7 +2796,7 @@ pub trait SessionRuntime: Runtime + Sized {
     /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
     /// the message's deadline does. A profile whose links answer at once, the wait being made by
     /// the session's owner with nothing of the session held, says `false`: its links are asked
-    /// with no wait ([`RoomWait::for_links`]), a send that names no
+    /// with no wait (`RoomWait::for_links`), a send that names no
     /// way of its own is then asked once, as `RoomAsk::Tries` asks (`crate::session_actions`,
     /// a heap profile's alone, so named and not linked), and a message that finds no room is
     /// handed back to its caller unsent, for the owner to keep or to wait for. A congestion is

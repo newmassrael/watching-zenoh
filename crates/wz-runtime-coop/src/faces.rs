@@ -2513,7 +2513,7 @@ impl<T> PortRow<T> {
 }
 
 /// The rows a session's ports are kept in ([`LinkSupervisor::init_at`]), one for each port the
-/// configuration lists, at its place in the list ([`PortRow`]): of the storage `P` of the
+/// configuration lists, at its place in the list (`PortRow`): of the storage `P` of the
 /// session's own state, as its endpoints' texts are ([`EndpointTexts`]). Rows the open lent
 /// ([`Lent`], [`Self::lent`]), laid out with its plan, so a port the session listens on takes
 /// nothing of the allocator; or, where the session's tables take their memory on use ([`OnUse`]),

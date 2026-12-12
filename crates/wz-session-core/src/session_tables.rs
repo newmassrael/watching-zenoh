@@ -2128,7 +2128,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     }
 
     /// Whether it may hold a write of its entity back: every filter but one whose entity lifted it
-    /// ([`SessionTables::lift_write_filter`]).
+    /// (`SessionTables::lift_write_filter`).
     pub fn holds_writes(&self) -> bool {
         #[cfg(feature = "alloc")]
         {
@@ -2730,7 +2730,7 @@ impl<F: RowCallbacks, P: Storage> OwnQueryables<F, P> {
     }
 }
 
-/// The session's own queryables lent to be asked ([`SessionTables::queries_mut`]): the one table of
+/// The session's own queryables lent to be asked (`SessionTables::queries_mut`): the one table of
 /// entities lent for one operation, apart from the key expressions a peer's query is resolved
 /// through.
 pub struct OwnQueriesMut<'a, F: RowCallbacks, P: Storage>(SubscribersMut<'a, F, P>);
@@ -2778,7 +2778,7 @@ impl<F: RowCallbacks, P: Storage> LivelinessSubscribers<F, P> {
     }
 }
 
-/// The liveliness subscribers lent to be told ([`SessionTables::liveliness_mut`]): the one table of
+/// The liveliness subscribers lent to be told (`SessionTables::liveliness_mut`): the one table of
 /// entities lent for one operation, apart from the key expressions a peer's token is resolved
 /// through.
 pub struct LivelinessSubscribersMut<'a, F: RowCallbacks, P: Storage>(SubscribersMut<'a, F, P>);
