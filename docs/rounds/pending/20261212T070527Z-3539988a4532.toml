@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hand a face's earlier declarations over to the router that takes the face.
+'''
+changes = '''
+- test(coop): Route a put to a subscriber declared before the router.
+- fix(router): Hand a face's earlier declarations over to the router.
+'''
+verification = '''
+- size-verdict +0 / +0 / +0; the router reproduction test red at the base, passing at the tip with the router test from main beside it (2 passed); session-core and router-core unit tests 1 passed each; clippy five forms rc0
+'''
+carry = '''
+- inbound interests, sourced token ids and the synced fact after routing, in this seam.
+'''
