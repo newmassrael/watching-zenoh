@@ -125,6 +125,8 @@ pub(super) const MAX_TIMERS: usize = limit(option_env!("WZ_LIMIT_MAX_TIMERS"), 1
 pub(super) const MAX_TICKERS: usize = limit(option_env!("WZ_LIMIT_MAX_TICKERS"), 16);
 pub(super) const GROUP_READS_PER_MOVE: usize =
     limit(option_env!("WZ_LIMIT_GROUP_READS_PER_MOVE"), 16);
+pub(super) const GROUP_RECEIVE_BURST: usize =
+    limit(option_env!("WZ_LIMIT_GROUP_RECEIVE_BURST"), 16);
 pub(super) const ADVANCED_CACHE_BYTES: usize =
     limit(option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"), 1712);
 pub(super) const MAX_ADVANCED_PUBLISHERS: usize =

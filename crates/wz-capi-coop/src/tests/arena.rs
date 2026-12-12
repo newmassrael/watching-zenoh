@@ -1042,10 +1042,11 @@ const PORT_PARTS: [&str; 4] = [
     "udp port queue",
 ];
 
-/// A session that joins groups is lent a receive buffer for each group it may join, of the largest
-/// batch a group it names sends, under the build's multicast batch, after the links' tables: the
-/// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
-/// groups the plan counts (`GROUP_FACES`), or one shorter than the largest group's batch.
+/// A session that joins groups is lent a receive buffer for each group it may join, of a burst
+/// (`GROUP_RX_SLOTS`) of the largest batch a group it names sends, under the build's multicast
+/// batch, after the links' tables: the stack claims one when a group is joined. Turned red by a
+/// buffer for each group asked past the groups the plan counts (`GROUP_FACES`), or one shorter
+/// than a burst of the largest group's batch.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
@@ -1059,10 +1060,13 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES) * crate::arena::GROUP_RX_SLOTS;
     let buffers = row(&plan, "link group receive buffers");
     assert_eq!(buffers.count, asked);
-    assert_eq!(buffers.entry_bytes, bytes, "the largest group's batch");
+    assert_eq!(
+        buffers.entry_bytes, bytes,
+        "a burst of the largest group's batch"
+    );
     assert_eq!(
         row(&plan, "link group receive record").count,
         usize::from(asked != 0)
@@ -1270,8 +1274,8 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
 }
 
 /// Where the tables take their memory on use, a session that joins groups lays out no buffer for
-/// them and sizes each group's own to the largest group's batch under the build's multicast batch,
-/// the length the arena would lend; one that names no group sizes none. Turned red by a plan that
+/// them and sizes each group's own to a burst of the largest group's batch under the build's
+/// multicast batch, the length the arena would lend; one that names no group sizes none. Turned red by a plan that
 /// still lays the groups' buffers out on use, or a source sized to another length.
 #[cfg(all(feature = "group", wz_on_use))]
 #[test]
@@ -1291,7 +1295,7 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
             .all(|row| !row.part().starts_with("link group receive")),
         "an on-use plan lays out no buffer of a group: {plan:?}"
     );
-    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES);
+    let bytes = 2_048_usize.min(caps::PICO_MULTICAST_BATCH_BYTES) * crate::arena::GROUP_RX_SLOTS;
     assert_eq!(plan.transport().groups_sized(), HeapGroups::sized(bytes));
 
     let none = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
