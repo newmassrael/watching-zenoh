@@ -4801,6 +4801,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5511": {
+      "decision_summary": "Build each hidden form's code where its readers are built, so no form hides a red behind another's cfg.",
+      "changes_bullets": [
+        "chore(ci): weigh C1bf's configurations by one whole run's seconds.",
+        "fix(capi-coop): build told_owes only where a reader of it is built.",
+        "feat(verify): clippy each member alone in its default configuration."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; clippy wz-capi-coop and wz-capi-pico rc0 after main merged; allfeat_clippy_plan and test_sets --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
