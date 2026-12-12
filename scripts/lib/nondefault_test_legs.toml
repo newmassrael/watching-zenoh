@@ -7886,11 +7886,12 @@
 "wz-session-core:slot_map:::fb0f64a2 heap-tables-refused" = ""
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
-# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
-# the constant a crate of that policy's tables refuses the selector by reads it. With the default
-# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
-# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+# the cooperative engine names): a table's rows are found by its columns' layout, the growable
+# policy's one place where the build refuses its tables, and the constant a crate of that policy's
+# tables refuses the selector by reads it. With the default `alloc`, so the policy exists and its
+# paged column is what the selector takes out; on the fixed backing (`bounded-heapless`), so no
+# table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::a_tables_rows_are_found_by_its_columns_layout|"
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
 "wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
