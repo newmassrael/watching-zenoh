@@ -13388,6 +13388,52 @@
       "carry_forward_bullets": [
         "other engine forms (team, one-lock) not run for this test."
       ]
+    },
+    "Round 5475": {
+      "decision_summary": "Give a link one owner of its life: close in one look, and judge a close with the seat taken in one test thread.",
+      "changes_bullets": [
+        "feat(session-core): Lose an established link that a close ends.",
+        "refactor(session-core): Carry a face's close through its life.",
+        "refactor(capi-coop): End each face of a close through its life.",
+        "refactor(capi-coop): Keep a read's count of a lost link out of the loss.",
+        "test(capi-coop): Hold what the close of the faces tells and writes.",
+        "docs(size): Read how a close reaches each face through its life.",
+        "refactor(capi-coop): Leave a unicast face's end to its lost link.",
+        "refactor(session-core): Let a closed plane's sinks go one by one.",
+        "refactor(session-core): Let a plane's sinks go by its close alone.",
+        "test(capi-coop): Dial the next peer once the listener's face is free.",
+        "refactor(capi-coop): Close each row's life under its own read slot.",
+        "docs(size): Write the order of a close's drain and its rows' closes."
+      ],
+      "verification_bullets": [
+        "size-verdict of the merged S1 tip ba8e20ba43: nostd -49, pdef -15, api -62 (later commits change tests only); with out/ regenerated: the close test alone 1 passed, tests::faces:: 10 passed, all tests:: in the multilink form 896 passed; clippy three forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "parflake engine fix next: one pass claims one face when a reader waits."
+      ]
+    },
+    "Round 5476": {
+      "decision_summary": "Read an array's literal lists as the words a call gives.",
+      "changes_bullets": [
+        "feat(verify): refuse a cargo test run no judge of its names reads.",
+        "build(ci): judge the platform probes' test runs by their names.",
+        "fix(lanes): read a function's call inside a quoted substitution.",
+        "refactor(ci): list C1f's reply tests with cargo itself.",
+        "fix(verify): read the ledger's switches through a seam, not a clone.",
+        "fix(lanes): read an array's literal lists as the words a call gives."
+      ],
+      "verification_bullets": [
+        "lane_digest --check OK 209 lanes; python_selftest_layer_gate --selftest and --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2(e) job units and 2(f) default-form legs next."
+      ]
     }
   },
   "inventory_entries": {
