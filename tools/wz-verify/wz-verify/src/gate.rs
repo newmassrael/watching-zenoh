@@ -741,7 +741,9 @@ const FIXTURE_FAIL: &str = "fixtures: FAIL ";
 #[cfg(test)]
 fn ensure_fixture(name: &str) -> Result<(), String> {
     let root = this_repository();
-    let out = std::process::Command::new("python3")
+    let out = wz_corpus::Tracer::default()
+        .outside("the fixture program")
+        .command("python3")
         .arg(root.join("scripts/lib/fixtures.py"))
         .args(["ensure", name])
         .current_dir(&root)
@@ -1288,10 +1290,14 @@ mod tests {
     #[test]
     fn every_fixture_a_gate_asks_its_hold_for_is_one_the_tree_declares() {
         let path = this_repository().join("scripts/lib/fixtures.toml");
-        let text = std::fs::read_to_string(&path).expect("the fixture declaration reads");
-        let decl: toml::Value = text.parse().expect("the fixture declaration is TOML");
-        let declared: BTreeSet<&str> = decl["fixture"]
-            .as_array()
+        let text = wz_corpus::Tracer::default()
+            .outside("the fixture declaration")
+            .read_to_string(&path)
+            .expect("the fixture declaration reads");
+        let decl: toml::Table = text.parse().expect("the fixture declaration is TOML");
+        let declared: BTreeSet<&str> = decl
+            .get("fixture")
+            .and_then(toml::Value::as_array)
             .expect("the declaration holds a fixture array")
             .iter()
             .filter_map(|fixture| fixture["name"].as_str())
