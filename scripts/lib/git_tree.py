@@ -347,9 +347,13 @@ def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Ite
 #   ("links",)          the gitlinks
 #   ("all",)            every entry
 #   ("of", name)        what another reading asked, kept under `name` (`gather`)
-#   ("asked", kind, p)  what a guard of the tree is asked (`Guard.ask`): a blob read, a glob, a
-#                       listing; no question of a path's presence, so no tree answers it otherwise,
-#                       and kept so a reading taken again asks its guard all the same (`ask_again`)
+#   ("asked", name)     what a reading within asked a guard of the tree (`Guard.ask`: a blob read,
+#                       a glob, a listing), kept under `name` (`_questions_name`); no question of
+#                       a path's presence, so no tree answers it otherwise, and kept so a reading
+#                       taken again asks its guard all the same (`ask_again`)
+#
+# The questions a reading asks its guard itself are held beside its probes (`_Probes`), one entry
+# a path, and leave it as one name: a reading around it holds the name and never the paths.
 #
 # A lane that builds a package asks of every string of its sources whether a path has that name:
 # a million questions, whose answers are no. Kept one by one in each lane's analysis they were 30
@@ -359,9 +363,6 @@ def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Ite
 
 ALL = ("all",)
 LINKS = ("links",)
-#: Whether a reading's guard questions are among its probes (`ASKED`): off, a reading records what
-#: a reader before them recorded, which is what the selftest measures their cost against.
-RECORD_ASKED = True
 #: The kind of probe that is a guard's question (`ASKED_KINDS`), not a path's presence.
 ASKED = "asked"
 ASKED_KINDS = ("read", "glob", "under")
@@ -372,9 +373,21 @@ _FEW = 16
 #: Where gathered probes are kept, a file a name, for every process that reads an analysis; None
 #: keeps them in this process (`_ASKED`). The planner's store (`lane_digest`).
 PROBES_STORE: Path | None = None
+class _Probes(set):
+    """A reading's probes (`recording`), and what it asked its guard itself, {kind: {path}}; what
+    the readings within it asked comes as one name each (`ASKED`)."""
+
+    __slots__ = ("questions", "named")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.questions: dict[str, set[str]] = {}
+        self.named: str | None = None
+
+
 #: The probes of the readings running in this process, innermost last; None where a reading
 #: states its probes itself (`unrecorded`).
-_RECORDING: list[set[tuple] | None] = []
+_RECORDING: list[_Probes | None] = []
 
 
 def probe(*probes: tuple) -> None:
@@ -384,16 +397,16 @@ def probe(*probes: tuple) -> None:
 
 
 @contextlib.contextmanager
-def recording() -> Iterator[set[tuple]]:
+def recording() -> Iterator[_Probes]:
     """A scope whose readings of trees are recorded into the set it yields; what they asked is
-    asked by the reading around it too."""
-    got: set[tuple] = set()
+    asked by the reading around it too, its guard questions as one name (`_folded`)."""
+    got = _Probes()
     _RECORDING.append(got)
     try:
         yield got
     finally:
         _RECORDING.pop()
-        probe(*got)
+        probe(*_folded(got))
 
 
 @contextlib.contextmanager
@@ -451,21 +464,42 @@ def _keep_doc(doc: str, made: object, memory: dict) -> str:
     return name
 
 
+def _questions_name(got: set[tuple]) -> str:
+    """The name of what the reading that asked `got` asked a guard (`_questions`): its own
+    questions, and the names of those of the readings within it; "" for none. A reading that asked
+    none itself and holds one name is that name."""
+    named = getattr(got, "named", None)
+    if named is not None:
+        return named
+    nested = sorted({p[1] for p in got if p[0] == ASKED})
+    direct = getattr(got, "questions", None) or {}
+    if not direct and len(nested) <= 1:
+        name = nested[0] if nested else ""
+    else:
+        doc = {"questions": {kind: sorted(paths) for kind, paths in direct.items()}, "of": nested}
+        name = _keep_doc(json.dumps(doc, sort_keys=True), doc, _QUESTIONS)
+    if isinstance(got, _Probes):
+        got.named = name
+    return name
+
+
+def _folded(got: set[tuple]) -> set[tuple]:
+    """`got` with what it asked a guard as one name (`_questions_name`)."""
+    name = _questions_name(got)
+    out = {p for p in got if p[0] != ASKED}
+    if name:
+        out.add((ASKED, name))
+    return out
+
+
 def gather(asked: set[tuple]) -> str:
     """The name of the probes `asked`, kept under it; "" for none. What they asked a guard is kept
-    apart, once under a name of its own that the probes hold: a reading of where a tree's paths are
-    (`Shift`) never reads it, and two readings that asked alike hold it once."""
-    if not asked:
+    apart, once under a name of its own that the probes hold (`_questions_name`): a reading of
+    where a tree's paths are (`Shift`) never reads it, and two readings that asked alike hold it
+    once."""
+    if not asked and not getattr(asked, "questions", None):
         return ""
-    questions: dict[str, list[str]] = {}
-    for p in asked:
-        if p[0] == ASKED:
-            questions.setdefault(p[1], []).append(p[2])
-    said = ""
-    if questions:
-        for paths in questions.values():
-            paths.sort()
-        said = _keep_doc(json.dumps({"questions": questions}, sort_keys=True), questions, _QUESTIONS)
+    said = _questions_name(asked)
     if ALL in asked:
         # Every path added or removed changes this answer: the others decide nothing.
         asked = {ALL}
@@ -507,22 +541,37 @@ def gathered(name: str) -> Asked | None:
         return None
 
 
-def _questions(name: str) -> dict[str, list[str]] | None:
-    """What a reading asked its guard, kept under `name` (`gather`), {kind: [path, ...]}; None when
-    nothing keeps it any more."""
-    if not name:
-        return {}
+def _questions(name: str) -> dict | None:
+    """What a reading asked its guard, kept under `name` (`_questions_name`): {"questions": {kind:
+    [path, ...]}, "of": [name, ...]}; None when nothing keeps it any more."""
     if name in _QUESTIONS:
         return _QUESTIONS[name]
     if PROBES_STORE is None:
         return None
     try:
-        got = json.loads(_store().read_text(_asked_file(name)))["questions"]
+        doc = json.loads(_store().read_text(_asked_file(name)))
+        got, of = doc["questions"], doc["of"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not (isinstance(got, dict) and all(k in ASKED_KINDS and isinstance(v, list) for k, v in got.items())):
+    if not (isinstance(got, dict) and all(k in ASKED_KINDS and isinstance(v, list) for k, v in got.items())
+            and isinstance(of, list) and all(isinstance(o, str) for o in of)):
         return None
-    return got
+    return doc
+
+
+def _walk_questions(name: str, seen: set[str], take: Callable[[dict[str, list[str]]], None]) -> bool:
+    """`take` of the questions kept under `name` and under each name they hold, a name of `seen`
+    passed over and each walked added to it; False where one is kept no more."""
+    if not name or name in seen:
+        return True
+    doc = _questions(name)
+    if doc is None:
+        return False
+    take(doc["questions"])
+    if not all(_walk_questions(other, seen, take) for other in doc["of"]):
+        return False
+    seen.add(name)
+    return True
 
 
 def _each_asked(probes: str | Iterable[tuple], seen: set[str], take: Callable[[dict[str, list[str]]], None]) -> bool:
@@ -533,24 +582,17 @@ def _each_asked(probes: str | Iterable[tuple], seen: set[str], take: Callable[[d
         if not probes or probes in seen:
             return True
         got = gathered(probes)
-        if got is None or got.asked is None:
+        if got is None or got.asked is None or not _walk_questions(got.asked, seen, take):
             return False
-        questions = _questions(got.asked)
-        if questions is None:
-            return False
-        take(questions)
         if not all(_each_asked(other, seen, take) for other in got.of):
             return False
         seen.add(probes)
         return True
-    inline: dict[str, list[str]] = {}
     for p in probes:
-        if p[0] == ASKED:
-            inline.setdefault(p[1], []).append(p[2])
-        elif p[0] == "of" and not _each_asked(p[1], seen, take):
+        if p[0] == ASKED and not _walk_questions(p[1], seen, take):
             return False
-    if inline:
-        take(inline)
+        if p[0] == "of" and not _each_asked(p[1], seen, take):
+            return False
     return True
 
 
@@ -630,16 +672,17 @@ def _ask_guards(asked: Iterable[tuple]) -> None:
 
 def _recorded(make: Callable[[], object]) -> tuple[object, tuple[tuple, ...]]:
     """What `make` gives, and what it asked of a tree, which no other reading is told of."""
-    got: set[tuple] = set()
+    got = _Probes()
     _RECORDING.append(got)
     try:
         value = make()
     except BaseException:
         _RECORDING.pop()
-        probe(*got)
+        probe(*_folded(got))
         raise
     _RECORDING.pop()
-    return value, tuple(got) if len(got) <= _FEW else (("of", gather(got)),)
+    folded = _folded(got)
+    return value, tuple(folded) if len(folded) <= _FEW else (("of", gather(folded)),)
 
 
 class Entries(dict):
@@ -765,8 +808,9 @@ class _Tree:
         if entry is not None and entry.mode in ("160000", "120000"):
             return
         # Recorded guarded or not: a reading kept and taken again under a guard asks it then.
-        if RECORD_ASKED:
-            probe((ASKED, kind, what))
+        held = _RECORDING[-1] if _RECORDING else None
+        if held is not None:
+            held.questions.setdefault(kind, set()).add(what)
         guard = _GUARDS.get(self.tree) if self.tree is not None and _GUARDS else None
         if guard is not None:
             guard.ask(kind, what)
@@ -1130,8 +1174,7 @@ def selftest() -> int:
     # it, a scope that states its probes records the walk it makes, or an inner reading's probes
     # are not the outer one's too.
     expect("each question a reading asks of a table is recorded once, in it and around it",
-           asked == {("at", "a/b"), ("at", "z"), ("under", "a/c"), ("glob", "a*/*"), LINKS,
-                     (ASKED, "under", "a/c"), (ASKED, "glob", "a*/*")} and inner == {LINKS},
+           asked == {("at", "a/b"), ("at", "z"), ("under", "a/c"), ("glob", "a*/*"), LINKS} and inner == {LINKS},
            asked)
     cache: dict = {}
     first_value = kept(cache, "k", lambda: table.entries.get("a"))
@@ -1142,7 +1185,7 @@ def selftest() -> int:
            and again == {("at", "a")}, (again, second_value))
     with recording() as walked:
         _ = list(table.entries), table.paths(), table.under("")
-    expect("a walk of every path probes every path", walked == {ALL, (ASKED, "under", "")}, walked)
+    expect("a walk of every path probes every path", walked == {ALL}, walked)
     few = Bounded(10)
     taken = [few.take(k, lambda k=k: k * 4) for k in ("a", "b", "a", "c")]
     # Red if a cache holds more than its most, lets go of what was taken last, or loses count.
@@ -1375,10 +1418,44 @@ def selftest() -> int:
         heard_again = ask_again(held, gather(heard))
     expect("what a reading asked its guard is kept with its probes and asked again",
            said == {("read", "docs/a.md"), ("glob", "crates/*"), ("under", "")} and ALL in heard
-           and not Shift(held, grown, ["docs/b.md"]).moves({(ASKED, "under", "docs"), (ASKED, "read", "docs/b.md")})
+           and not Shift(held, grown, ["docs/b.md"]).moves({(ASKED, _questions_name(heard))})
            and asked_of("0" * 32) is None and asked_of("") == set()
            and again.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {""}} and heard_again
            and ask_again(held, "0" * 32) is False, (said, again.asked))
+    # What a reading asked its guard is kept once a store keeps it, by a name its probes hold in
+    # place of the paths; a guard hears a name once; this process holds no copy of either. Red if
+    # two readings that asked alike keep two documents or two names, a probes document holds a
+    # question or a path, a guard is asked a name it heard, or the questions stay in memory.
+    with tempfile.TemporaryDirectory(prefix="wz-git-tree-questions-") as kept_dir:
+        globals()["PROBES_STORE"] = Path(kept_dir)
+        held_in_memory = (dict(_QUESTIONS), dict(_ASKED))
+        try:
+            twice = []
+            for _ in range(2):
+                with recording() as alike:
+                    with recording():
+                        held.text("docs/a.md")
+                    held.under("docs")
+                twice.append(gather(alike))
+            docs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(kept_dir).rglob("*.json"))]
+            question_docs = [d for d in docs if "questions" in d]
+            probe_docs = [d for d in docs if "marks" in d]
+            told: list[tuple[str, str]] = []
+            with guarded(held.tree, Declaration(()), record=True) as counted:
+                plain_ask = counted.ask
+                counted.ask = lambda kind, what: (told.append((kind, what)), plain_ask(kind, what))[1]
+                heard_first = ask_again(held, twice[0])
+                told_first = list(told)
+                heard_second = ask_again(held, twice[1])
+            expect("questions asked alike are kept once, by a name the probes hold, heard once, held in no memory",
+                   twice[0] == twice[1] and len(probe_docs) == 1 and len(question_docs) == 2
+                   and all(set(d) == {"marks", "rest", "of", "asked"} and len(d["asked"]) == 32
+                           and "docs/" not in json.dumps(d["rest"]) + json.dumps(d["of"]) for d in probe_docs)
+                   and heard_first and heard_second and sorted(told_first) == [("read", "docs/a.md"), ("under", "docs")]
+                   and told == told_first and (_QUESTIONS, _ASKED) == held_in_memory and "_ASKED_OF" not in globals(),
+                   (twice, docs, told))
+        finally:
+            globals()["PROBES_STORE"] = None
 
     # Red if a kept scope writes into the repository, loses its objects when it ends, or keeps what
     # a scratch scope inside it made.
