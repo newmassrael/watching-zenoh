@@ -3870,13 +3870,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Out of line: every hold's drop inlines the let-go, and only a hold that moved something
     // comes here.
     #[inline(never)]
-    fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>, inputs: LetGoInputs) {
-        let verdicts = core.publish_verdicts_at(inputs.verdicts, lock.published());
+    fn let_go_moved(
+        core: &EngineState<L, C, Abi>,
+        lock: &Session<L, C, Abi>,
+        mut inputs: LetGoInputs,
+    ) {
+        inputs.verdicts = core.publish_verdicts_at(inputs.verdicts, lock.published());
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         lock.due.leave(core);
-        core.engine
-            .let_go_at
-            .set(Some(LetGoInputs { verdicts, ..inputs }));
+        core.engine.let_go_at.set(Some(inputs));
         #[cfg(all(test, feature = "std"))]
         core.engine
             .let_go_runs
