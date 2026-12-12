@@ -43,6 +43,12 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   to the cargo environment that states them
     --emit image-policies:IMAGE   print the policies an image reads as Kconfig (<dir>/Kconfig.policies,
                                   written only while the declaration names one for the image)
+    --emit lane-forms             print scripts/lib/lane_forms_derived.toml, the forms of builds lanes
+                                  make that other files decide: the c ABI's capabilities on its
+                                  cooperative engine alone, the facade's domain-* bundles, and
+                                  wz's build of each of zenoh-pico's header arms
+                                  (scripts/lib/pico_header_arms.toml), from the config.h
+                                  zenoh-pico's CMake renders from the arm's options
     --write                       write every one of them
     --features ABI CONFIG         turn a Kconfig result (or a pico config.h) into the cargo arguments
     --features pico --engine coop CONFIG
@@ -262,6 +268,12 @@ Usage:
     wz_config.py --resolve-conformance-statement pico|c|core PRESET...
     wz_config.py --original-conformance-statement zenoh-pico|zenoh-c|zenoh
     wz_config.py --pico-config-h [--engine coop] FEATURES
+    wz_config.py --pico-arm-options ARM
+        the CMake options of a header arm of zenoh-pico (scripts/lib/pico_header_arms.toml),
+        one `-D<NAME>=<value>` a line: what scripts/build-zenoh-pico-cli.sh configures it with
+    wz_config.py --pico-arm-features ARM HEADER
+        the features of wz's pico C library (wz-capi-pico-lib) of the arm, read from the
+        config.h HEADER its CMake wrote: the list its row of lane_forms_derived.toml must say
     wz_config.py --print-preset-features coop [FEATURES]
     wz_config.py --build-cargo-args coop [FEATURES]
     wz_config.py --features pico|c|core CONFIG
@@ -286,6 +298,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Callable
+from typing import NamedTuple
 
 # The siblings this module imports where it needs them.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -4641,6 +4654,396 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
     return with_wz_limits(decl, env, with_wz_features(decl, enabled, rendered, platform))
 
 
+#: The CMake options of zenoh-pico's header arms, one set an arm (scripts/build-zenoh-pico-cli.sh
+#: configures each arm with its own, `--pico-arm-options`), the facts of the platform the arms are
+#: configured on, and the secure channel a build of an arm takes in place of the header's: what
+#: the forms of wz's builds of the arms are derived from (`lane_forms_derived`).
+PICO_HEADER_ARMS = ROOT / "scripts" / "lib" / "pico_header_arms.toml"
+#: The forms of the builds lanes make that other files decide (`--emit lane-forms`), read beside
+#: scripts/lib/lane_forms.toml (`row_table.FORMS_TABLES`).
+LANE_FORMS_DERIVED = ROOT / "scripts" / "lib" / "lane_forms_derived.toml"
+#: The facade's manifest, whose `domain-*` features are bundles a lane builds one by one.
+WZ_MANIFEST = ROOT / "crates" / "wz" / "Cargo.toml"
+#: The text of zenoh-pico where its switches are defined, read through to the `configure_file` that
+#: renders `config.h` (`cmake_configure`).
+PICO_FEATURE_CONFIG = ("cmake", "feature_config.cmake")
+
+
+class PicoArms(NamedTuple):
+    """The arms `scripts/lib/pico_header_arms.toml` declares (`pico_header_arms`)."""
+    #: arm -> {CMake variable: value}, what the arm is configured with
+    options: dict[str, dict[str, str]]
+    #: arm -> what it is
+    about: dict[str, str]
+    #: CMake variable -> value: what the platform profile the arms are configured on sets
+    facts: dict[str, str]
+    #: arm -> the feature its build takes in place of the header's `tls-mbedtls`
+    channel: dict[str, str]
+
+
+_CMAKE_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+
+
+def pico_header_arms(text: str) -> PicoArms:
+    """The arms of a table of header arms: `"arm <arm>" = "<what>"` with a row `"arm <arm>
+    <VARIABLE>" = "<value>"` for each CMake option, `"configure <VARIABLE>" = "<value>"` for what the
+    platform profile sets, and `"tls <arm>" = "<feature>"`. Any other row, an option or a fact that
+    is no CMake name or has no value, and a channel of no arm are a `ValueError`."""
+    import row_table
+
+    table = row_table.parse(text)
+    arms = row_table.grouped(table, "arm")
+    facts: dict[str, str] = {}
+    channel: dict[str, str] = {}
+    for row in table.rows:
+        words = row.key.split(" ")
+        if words[0] == "arm":
+            continue
+        if len(words) == 2 and words[0] == "configure" and _CMAKE_NAME.fullmatch(words[1]) and row.value:
+            facts[words[1]] = row.value
+        elif len(words) == 2 and words[0] == "tls" and words[1] in arms and row.value:
+            channel[words[1]] = row.value
+        else:
+            raise ValueError(f"the row {row.key!r} is no arm, option, platform fact or channel of an arm")
+    for arm, (_what, options) in arms.items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", arm):
+            raise ValueError(f"the arm {arm!r} is no name of a build directory's suffix")
+        for name, value in options.items():
+            if not _CMAKE_NAME.fullmatch(name) or not value:
+                raise ValueError(f"the option {name!r} of the arm {arm!r} is no CMake name with a value")
+    return PicoArms({arm: dict(options) for arm, (_, options) in arms.items()},
+                    {arm: what for arm, (what, _) in arms.items()}, facts, channel)
+
+
+class CMakeRefused(ValueError):
+    """A configure that stops (`message(FATAL_ERROR ...)`), or a CMake text `cmake_configure` does
+    not run as CMake would: a command, an operator or a variable it is not given."""
+
+
+_CMAKE_COMMAND = re.compile(r"([A-Za-z_]\w*)[ \t]*\(")
+_CMAKE_ARG = re.compile(r'"((?:[^"\\]|\\.)*)"|(\()|(\))|([^\s()"#]+)')
+_CMAKE_TRUE = {"1", "ON", "YES", "TRUE", "Y"}
+#: The operators of `if()` that `cmake_configure` does not evaluate: one met is refused by name.
+_CMAKE_UNREAD_OPERATORS = {
+    "DEFINED", "EXISTS", "COMMAND", "POLICY", "TARGET", "TEST", "IS_DIRECTORY", "IS_SYMLINK",
+    "IS_ABSOLUTE", "IS_READABLE", "IS_WRITABLE", "IS_EXECUTABLE", "MATCHES", "LESS", "GREATER",
+    "LESS_EQUAL", "GREATER_EQUAL", "STRLESS", "STRGREATER", "STRLESS_EQUAL", "STRGREATER_EQUAL",
+    "VERSION_LESS", "VERSION_GREATER", "VERSION_EQUAL", "VERSION_LESS_EQUAL",
+    "VERSION_GREATER_EQUAL", "IN_LIST", "PATH_EQUAL", "IS_NEWER_THAN",
+}
+
+
+def cmake_commands(text: str) -> list[tuple[str, list[tuple[str, bool]], int]]:
+    """Each command of a CMake text in order: its name in lower case, its arguments (each its
+    text and whether it was quoted, a parenthesis of a condition an argument of its own) and its
+    line. A bracket comment or argument, or text that is no command, is `CMakeRefused`."""
+    out: list[tuple[str, list[tuple[str, bool]], int]] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        line = text.count("\n", 0, i) + 1
+        if text[i] == "#":
+            if text.startswith("#[", i):
+                raise CMakeRefused(f"line {line}: a bracket comment, which this reader does not read")
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        command = _CMAKE_COMMAND.match(text, i)
+        if command is None:
+            raise CMakeRefused(f"line {line}: no command")
+        i, depth, args = command.end(), 1, []
+        while depth:
+            while i < len(text) and text[i].isspace():
+                i += 1
+            if i >= len(text):
+                raise CMakeRefused(f"line {line}: the command {command.group(1)} does not end")
+            if text[i] == "#":
+                end = text.find("\n", i)
+                i = len(text) if end < 0 else end
+                continue
+            if text.startswith("[[", i) or text.startswith("[=", i):
+                raise CMakeRefused(f"line {line}: a bracket argument, which this reader does not read")
+            arg = _CMAKE_ARG.match(text, i)
+            if arg is None:
+                raise CMakeRefused(f"line {line}: an argument this reader cannot split")
+            i = arg.end()
+            if arg.group(2):
+                depth += 1
+                args.append(("(", False))
+            elif arg.group(3):
+                depth -= 1
+                if depth:
+                    args.append((")", False))
+            elif arg.group(1) is not None:
+                args.append((re.sub(r"\\(.)", r"\1", arg.group(1)), True))
+            else:
+                args.append((arg.group(4), False))
+        out.append((command.group(1).lower(), args, line))
+    return out
+
+
+def cmake_configure(text: str, options: dict[str, str], facts: dict[str, str]) -> dict[str, str]:
+    """The variables a configure of `text` (zenoh-pico's switch configuration) holds where it
+    renders `config.h` (its `configure_file` of `config.h.in`), given the cache entries
+    `options` (`-D`) and the variables `facts` the configure has set before `text`.
+
+    As CMake runs it: a `set(<name> <value> CACHE ...)` sets an entry the cache does not hold
+    yet, and with `FORCE` any; `option()` likewise; a plain `set` binds a variable, which
+    hides the cache entry of its name; `if`/`elseif`/`else`/`endif` run the branch their
+    condition takes, a condition read with `NOT`, `AND`, `OR`, parentheses, `STREQUAL` and
+    `EQUAL`; `message(FATAL_ERROR ...)` in a branch taken stops the configure. A name a
+    condition reads that neither the cache nor a variable holds, any other operator or command,
+    and a text with no such `configure_file` are `CMakeRefused`: each is a place where what
+    this function says and what CMake writes could part without a word."""
+    import upstream_switch_map as usm
+
+    cache = dict(options)
+    variables = dict(facts)
+
+    def value(name: str) -> str | None:
+        return variables[name] if name in variables else cache.get(name)
+
+    def expand(word: str, line: int) -> str:
+        def one(m: re.Match) -> str:
+            got = value(m.group(1))
+            if got is None:
+                raise CMakeRefused(f"line {line}: `${{{m.group(1)}}}` names a variable the configure is not given")
+            return got
+        return re.sub(r"\$\{(\w+)\}", one, word)
+
+    def truth(word: str, quoted: bool, line: int) -> bool:
+        text = expand(word, line)
+        upper = text.upper()
+        if upper in _CMAKE_TRUE or (not quoted and re.fullmatch(r"-?[0-9]+(?:\.[0-9]*)?", text)
+                                    and float(text) != 0):
+            return True
+        if upper in usm.CMAKE_FALSE or upper.endswith("-NOTFOUND"):
+            return False
+        if quoted:
+            # A quoted string that is no constant is false, whatever variable it spells.
+            return False
+        held = value(text)
+        if held is None:
+            raise CMakeRefused(f"line {line}: the condition reads {text}, which the configure is not given")
+        return not (held.upper() in usm.CMAKE_FALSE or held.upper().endswith("-NOTFOUND"))
+
+    def operand(word: str, quoted: bool, line: int) -> str:
+        text = expand(word, line)
+        if quoted or value(text) is None:
+            if not quoted and _CMAKE_NAME.fullmatch(text):
+                raise CMakeRefused(f"line {line}: the condition reads {text}, which the configure is not given")
+            return text
+        return value(text) or ""
+
+    def condition(args: list[tuple[str, bool]], line: int) -> bool:
+        at = 0
+
+        def peek() -> str | None:
+            return args[at][0] if at < len(args) and not args[at][1] else None
+
+        def take() -> tuple[str, bool]:
+            nonlocal at
+            if at >= len(args):
+                raise CMakeRefused(f"line {line}: the condition ends early")
+            at += 1
+            return args[at - 1]
+
+        def either() -> bool:
+            got = both()
+            while peek() == "OR":
+                take()
+                right = both()
+                got = got or right
+            return got
+
+        def both() -> bool:
+            got = negated()
+            while peek() == "AND":
+                take()
+                right = negated()
+                got = got and right
+            return got
+
+        def negated() -> bool:
+            if peek() == "NOT":
+                take()
+                return not negated()
+            return compared()
+
+        def compared() -> bool:
+            if peek() == "(":
+                take()
+                got = either()
+                if peek() != ")":
+                    raise CMakeRefused(f"line {line}: a parenthesis of the condition is not closed")
+                take()
+                return got
+            word, quoted = take()
+            if not quoted and word in _CMAKE_UNREAD_OPERATORS:
+                raise CMakeRefused(f"line {line}: the condition uses {word}, which this reader does not evaluate")
+            op = peek()
+            if op in _CMAKE_UNREAD_OPERATORS:
+                raise CMakeRefused(f"line {line}: the condition uses {op}, which this reader does not evaluate")
+            if op in ("STREQUAL", "EQUAL"):
+                take()
+                left, right = operand(word, quoted, line), operand(*take(), line)
+                if op == "STREQUAL":
+                    return left == right
+                try:
+                    return int(left) == int(right)
+                except ValueError:
+                    raise CMakeRefused(f"line {line}: EQUAL of {left!r} and {right!r}, which are no numbers") from None
+            return truth(word, quoted, line)
+
+        got = either()
+        if at != len(args):
+            raise CMakeRefused(f"line {line}: the condition has words after its end")
+        return got
+
+    active = True
+    # Each open `if`: whether its enclosing branch runs, and whether one of its branches was taken.
+    stack: list[list[bool]] = []
+    for name, args, line in cmake_commands(text):
+        if name == "if":
+            taken = active and condition(args, line)
+            stack.append([active, taken])
+            active = taken
+            continue
+        if name in ("elseif", "else", "endif") and not stack:
+            raise CMakeRefused(f"line {line}: {name} of no if")
+        if name == "elseif":
+            outer, done = stack[-1]
+            active = outer and not done and condition(args, line)
+            stack[-1][1] = done or active
+            continue
+        if name == "else":
+            outer, done = stack[-1]
+            active = outer and not done
+            stack[-1][1] = True
+            continue
+        if name == "endif":
+            active = stack.pop()[0]
+            continue
+        if not active:
+            continue
+        if name == "configure_file":
+            if not args or not args[0][0].endswith("config.h.in"):
+                raise CMakeRefused(f"line {line}: a configure_file of another file than config.h.in")
+            if stack:
+                raise CMakeRefused(f"line {line}: config.h is rendered inside an if")
+            return {**cache, **variables}
+        words = [expand(word, line) for word, _ in args]
+        if name == "set":
+            plain = [word for word, quoted in args]
+            if not words or "PARENT_SCOPE" in plain:
+                raise CMakeRefused(f"line {line}: a set this reader does not run")
+            if "CACHE" in plain[1:]:
+                at = plain.index("CACHE", 1)
+                if words[0] not in cache or "FORCE" in plain[at + 2:]:
+                    cache[words[0]] = ";".join(words[1:at])
+            else:
+                variables[words[0]] = ";".join(words[1:])
+        elif name == "option":
+            if len(words) < 2:
+                raise CMakeRefused(f"line {line}: an option with no help text")
+            cache.setdefault(words[0], words[2] if len(words) > 2 else "OFF")
+        elif name == "message":
+            if args and not args[0][1] and args[0][0] in ("FATAL_ERROR", "SEND_ERROR"):
+                raise CMakeRefused(f"line {line}: the configure stops: {' '.join(words[1:])}")
+        else:
+            raise CMakeRefused(f"line {line}: {name}() is a command this reader does not run")
+    raise CMakeRefused("no configure_file renders config.h.in")
+
+
+def pico_arm_header(arms: PicoArms, arm: str, source: pathlib.Path = PICO_SOURCE) -> str:
+    """The `config.h` zenoh-pico's CMake renders for the arm `arm` of `arms` (`cmake_configure`
+    of its switch configuration, then `config.h.in` rendered as `configure_file` renders it)."""
+    config = source.joinpath(*PICO_FEATURE_CONFIG)
+    template = source / "include" / "zenoh-pico" / "config.h.in"
+    if not config.is_file() or not template.is_file():
+        raise ValueError(f"no zenoh-pico switch configuration under {source}: the submodule is not checked out")
+    values = cmake_configure(config.read_text(encoding="utf-8"), arms.options[arm], arms.facts)
+    return render_pico_config(template.read_text(encoding="utf-8"), values)
+
+
+def pico_header_cargo_features(decl: dict, text: str) -> list[str]:
+    """The features of the pico ABI crate's build on the cooperative engine of a pico header
+    `text` (`--features pico --engine coop`), the provider of a link the header states by its
+    switch alone."""
+    table = manifest_features(MANIFESTS["pico"])
+    stated = features_for(decl, "pico", engine_provided(decl, read_config(decl, text)))
+    return engine_features("pico", decl["base"]["pico"], stated, table)
+
+
+def pico_arm_lib_features(decl: dict, text: str, channel: str | None) -> str:
+    """The feature list of wz's pico C library (`wz-capi-pico-lib`, which forwards each as
+    `abi/<feature>`) built from the pico header `text`: `pico_header_cargo_features`, with
+    `channel` in the place of the header's Mbed TLS one where the arm declares one. A header the
+    pico ABI refuses is a `ValueError`."""
+    conflicts = pico_header_conflicts(decl, "pico", text)
+    if conflicts:
+        raise ValueError("; ".join(conflicts))
+    feats = pico_header_cargo_features(decl, text)
+    if channel:
+        feats = [channel if feature == "tls-mbedtls" else feature for feature in feats]
+    return ",".join(f"abi/{feature}" for feature in feats)
+
+
+def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_SOURCE
+                       ) -> dict[str, tuple[tuple[str, ...], str, dict[str, str]]]:
+    """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
+    a set that would hold no form is not one."""
+    coop = sorted(cid for cid, cap in decl["caps"].items() if "c" in cap.get("coop_only_abis", []))
+    bundles = sorted(feature for feature in manifest_features(WZ_MANIFEST) if feature.startswith("domain-"))
+    arms = pico_header_arms(arms_text)
+    sets = {
+        "capi-c-coop": (
+            ("# The capabilities the c ABI carries on its cooperative engine alone (`coop_only_abis` in",
+             "# deploy/wz-config.toml), which C1ch builds on `os-host`."),
+            "the c ABI's capabilities on its cooperative engine alone",
+            {"coop-only": ",".join(coop)} if coop else {}),
+        "pico-header-arms": (
+            ("# wz's pico C library of each header arm of zenoh-pico: the features the config.h",
+             "# zenoh-pico's CMake renders from the arm's options (scripts/lib/pico_header_arms.toml)",
+             "# states, as `wz-capi-pico-lib` forwards them. The lane that builds one holds the",
+             "# header its CMake wrote to this row."),
+            "wz's pico C library of each header arm of zenoh-pico",
+            {arm: pico_arm_lib_features(decl, pico_arm_header(arms, arm, source), arms.channel.get(arm))
+             for arm in sorted(arms.options)}),
+        "wz-domain-bundles": (
+            ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
+            "each domain bundle of the facade",
+            {bundle: bundle for bundle in bundles}),
+    }
+    # A set with no form is left out, not written empty: a lane that reads it fails on a set the
+    # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
+    return {name: held for name, held in sets.items() if held[2]}
+
+
+def emit_lane_forms(decl: dict) -> str:
+    """scripts/lib/lane_forms_derived.toml: `lane_forms_derived` as a table of lane forms
+    (`row_table`), in the form `row_table.parse` reads."""
+    import row_table
+
+    header = (
+        "# GENERATED by scripts/lib/wz_config.py --write (--emit lane-forms). Do not edit:",
+        "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
+        "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
+        "# deploy/wz-config.toml, crates/wz/Cargo.toml, scripts/lib/pico_header_arms.toml and the",
+        "# zenoh-pico submodule's CMake and config.h.in.",
+    )
+    rows = []
+    for name, (comments, what, members) in lane_forms_derived(
+            decl, PICO_HEADER_ARMS.read_text(encoding="utf-8")).items():
+        rows.append(row_table.Row(f"forms {name}", what, comments))
+        rows.extend(row_table.Row(f"forms {name} {member}", value) for member, value in members.items())
+    text = row_table.render(row_table.Table(header, tuple(sorted(rows, key=lambda row: row.key))))
+    row_table.forms(row_table.parse(text), "pico-header-arms")
+    return text
+
+
 def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
     """The wz-capi-pico capabilities a pico header rendered for `platform` states by a zenoh-pico
     `Z_FEATURE_*` switch: those a `maps` row reaches, less those with a switch the header states
@@ -7290,10 +7693,15 @@ GENERATED = {
 }
 
 
-def generated_files(decl: dict) -> dict[str, tuple[pathlib.Path, str]]:
+def generated_files(decl: dict, tree: bool = True) -> dict[str, tuple[pathlib.Path, str]]:
     """Every derived file, by the `--emit` kind that prints it: the host files and, for each
-    declared image, its axes' Kconfig and the CMake that maps them to cargo."""
+    declared image, its axes' Kconfig and the CMake that maps them to cargo. With `tree`, also
+    the files derived from the tree's other files beside the declaration (`lane-forms`), which a
+    declaration other than the tree's own does not derive.
+    """
     out = {kind: (path, emit(decl)) for kind, (path, emit) in GENERATED.items()}
+    if tree:
+        out["lane-forms"] = (LANE_FORMS_DERIVED, emit_lane_forms(decl))
     if global_axes(decl):
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
     if decl["policies"]:
@@ -8769,7 +9177,11 @@ def cmd_check() -> int:
         print(f"  wz-config FAIL: {DECL.name}: {exc}", file=sys.stderr)
         return 1
     findings: list[str] = []
-    files = generated_files(decl)
+    try:
+        files = generated_files(decl)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"  wz-config FAIL: a derived file cannot be derived: {exc}", file=sys.stderr)
+        return 1
     for kind, (path, text) in files.items():
         rel = path.relative_to(ROOT)
         if not path.is_file():
@@ -8877,7 +9289,12 @@ def cmd_check() -> int:
 
 def cmd_write() -> int:
     decl = load_decl()
-    for path, text in generated_files(decl).values():
+    try:
+        files = generated_files(decl)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"  wz-config FAIL: a derived file cannot be derived, so none is written: {exc}", file=sys.stderr)
+        return 1
+    for path, text in files.values():
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     return 0
@@ -9774,6 +10191,77 @@ def cmd_selftest() -> int:
                                features_for(decl, "pico", engine_provided(decl, read_config(decl, own))),
                                manifest_features(MANIFESTS["pico"]))
                == original_features("zenoh-pico"))
+        # Red if the switch configuration is read other than CMake runs it: a cache entry given
+        # (`-D`) that a later default overrides, a FORCE in a branch not taken that is applied, one
+        # in a branch taken that is not, or an `elseif`/`else` that runs beside the branch taken.
+        cm = ('set(A 1 CACHE STRING "a")\nset(B 0 CACHE STRING "b")\nset(C 1 CACHE STRING "c")\n'
+              'if(A AND NOT B)\n  set(C 0 CACHE STRING "c" FORCE)\nendif()\n'
+              'if(L STREQUAL "x")\n  set(D 1 CACHE STRING "d" FORCE)\nelseif(B)\n  set(D 2 CACHE STRING "d" FORCE)\n'
+              'else()\n  set(D 3 CACHE STRING "d" FORCE)\nendif()\n'
+              'configure_file(${X}/zenoh-pico/config.h.in ${Y}/config.h @ONLY)\nset(A 9 CACHE STRING "a" FORCE)\n')
+        got_cm = {k: v for k, v in cmake_configure(cm, {}, {"L": "y"}).items() if k != "L"}
+        expect("a configure runs its defaults, its FORCEs in the branches taken, and stops at config.h",
+               got_cm == {"A": "1", "B": "0", "C": "0", "D": "3"})
+        got_given = cmake_configure(cm, {"A": "0", "B": "1"}, {"L": "x"})
+        expect("an option given on the command line holds over a default, and a FORCE it disarms is not run",
+               (got_given["A"], got_given["B"], got_given["C"], got_given["D"]) == ("0", "1", "1", "1"))
+        # Red if a configure that stops, a name the configure is not given, or a command or an
+        # operator this reader does not run is read as anything but a refusal.
+        for what, text, facts in (
+                ("a FATAL_ERROR in a branch taken", 'set(A 1 CACHE STRING "a")\nif(A)\n  message(FATAL_ERROR "no")\n'
+                 'endif()\nconfigure_file(config.h.in o)\n', {}),
+                ("a name no one sets", 'if(NOPE)\nendif()\nconfigure_file(config.h.in o)\n', {}),
+                ("a command not run", 'include(other)\nconfigure_file(config.h.in o)\n', {}),
+                ("an operator not evaluated", 'if(DEFINED A)\nendif()\nconfigure_file(config.h.in o)\n', {}),
+                ("no rendering of config.h", 'set(A 1 CACHE STRING "a")\n', {})):
+            try:
+                cmake_configure(text, {}, facts)
+                refused = ""
+            except CMakeRefused as exc:
+                refused = str(exc)
+            expect(f"{what} is refused", bool(refused))
+        arms_text = PICO_HEADER_ARMS.read_text(encoding="utf-8")
+        arms = pico_header_arms(arms_text)
+        # Red if the configure of no option gives another header than zenoh-pico's defaults, which
+        # the reader of pico's own default build above reads.
+        bare = arms._replace(options={**arms.options, "bare": {}})
+        expect("an arm of no option renders zenoh-pico's own default header", pico_arm_header(bare, "bare") == own)
+        derived = lane_forms_derived(decl, arms_text)["pico-header-arms"][2]
+        # Red if an arm's form is not what its options make: the reference build's channel is the
+        # host's in the place of Mbed TLS, the single-threaded arm has no thread, the default arm no
+        # unstable API.
+        expect("each arm's form is the features its options' header states",
+               "abi/transport-link-tls" in derived["reference"].split(",")
+               and "abi/tls-mbedtls" not in derived["reference"].split(",")
+               and "abi/tls-mbedtls" in derived["local"].split(",")
+               and "abi/multi-thread" not in derived["st"].split(",")
+               and "abi/multi-thread" in derived["reference"].split(",")
+               and "abi/unstable-api" not in derived["default"].split(",")
+               and set(derived) == set(arms.options))
+        # Red if a switch a FORCE of zenoh-pico's turns back off is read as the option asked it.
+        forced = arms._replace(options={**arms.options, "forced": {"Z_FEATURE_CONNECTIVITY": "1"}})
+        expect("an option zenoh-pico's configuration forces off renders off",
+               "#define Z_FEATURE_CONNECTIVITY 0" in pico_arm_header(forced, "forced").splitlines())
+        for what, text in (("a row of no kind", arms_text + '"other x" = "y"\n'),
+                           ("an option that is no CMake name", arms_text.replace('"arm st Z_FEATURE_MULTI_THREAD"',
+                                                                               '"arm st z_multi"')),
+                           ("a channel of no arm", arms_text.replace('"tls reference"', '"tls zz"'))):
+            try:
+                pico_header_arms(text)
+                bad_arms = ""
+            except ValueError as exc:
+                bad_arms = str(exc)
+            # Red if a declaration a lane would read wrong is taken.
+            expect(f"{what} in the declaration of the arms is refused", bool(bad_arms))
+        no_coop = {**decl, "caps": {cid: {**cap, "coop_only_abis": []} for cid, cap in decl["caps"].items()}}
+        # Red if a set with no form is written, which a lane would read as nothing to build.
+        expect("a derived set with no form is left out", "capi-c-coop" not in lane_forms_derived(no_coop, arms_text))
+        import row_table
+
+        emitted = row_table.parse(emit_lane_forms(decl))
+        # Red if the derived file is not a table of lane forms that holds every derived set.
+        expect("the derived forms are a table of lane forms with each set",
+               set(row_table.grouped(emitted, "forms")) == {"capi-c-coop", "pico-header-arms", "wz-domain-bundles"})
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
         expect("a bench's cargo words name the preset's features on its engine, and what is asked over them",
@@ -12737,9 +13225,9 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            == [("wire-mode", "on"), ("wire-mode", "off"), ("eager-flush", "on")])
     expect("an image that reads no policy has no policy environment and no policy Kconfig",
            "wz_axes_policy_env" not in emit_image_cmake(gdecl, "img")
-           and "image-policies:img" not in generated_files(gdecl))
+           and "image-policies:img" not in generated_files(gdecl, tree=False))
     expect("an image that reads policies has its Kconfig.policies among the derived files",
-           "image-policies:img" in generated_files(ipdecl))
+           "image-policies:img" in generated_files(ipdecl, tree=False))
 
     def policy_image_refused(old: str, new: str, words: str) -> bool:
         return any(words in p for p in validate_decl(read_decl_toml(image_policy.replace(old, new))))
@@ -13391,7 +13879,8 @@ MODE_FLAGS = (
     "--default-on-engine", "--drop-in-forms", "--original-features", "--original-env", "--resolve-env",
     "--resolve-linked-env", "--resolve-stand-in-env", "--resolve-conformance-statement", "--original-conformance-statement",
     "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
-    "--bench-cargo-args", "--bench-config-h", "--pico-config-h",
+    "--bench-cargo-args", "--bench-config-h", "--pico-config-h", "--pico-arm-options",
+    "--pico-arm-features",
 )
 
 
@@ -13424,6 +13913,23 @@ def main() -> int:
             return usage()
         sys.stdout.write(files[w[0]][1])
         return 0
+    elif args.pico_arm_options or args.pico_arm_features:
+        if len(w) != (1 if args.pico_arm_options else 2):
+            return usage()
+        try:
+            arms = pico_header_arms(PICO_HEADER_ARMS.read_text(encoding="utf-8"))
+            if w[0] not in arms.options:
+                raise ValueError(f"{PICO_HEADER_ARMS.relative_to(ROOT)} declares no arm {w[0]!r}")
+            if args.pico_arm_options:
+                for name, value in sorted(arms.options[w[0]].items()):
+                    print(f"-D{name}={value}")
+            else:
+                print(pico_arm_lib_features(load_decl(), pathlib.Path(w[1]).read_text(encoding="utf-8"),
+                                            arms.channel.get(w[0])))
+        except (OSError, ValueError) as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
+        return 0
     elif args.features:
         if args.engine:
             if len(w) != 3 or w[0] != "pico" or w[1] not in PICO_ENGINES:
@@ -13436,10 +13942,7 @@ def main() -> int:
                 print(f"  wz-config FAIL: {path}: {conflict}", file=sys.stderr)
             if conflicts:
                 return 1
-            table = manifest_features(MANIFESTS["pico"])
-            stated = features_for(decl, "pico", engine_provided(decl, read_config(decl, text)))
-            feats = engine_features("pico", decl["base"]["pico"], stated, table)
-            print("--no-default-features --features " + ",".join(feats))
+            print("--no-default-features --features " + ",".join(pico_header_cargo_features(decl, text)))
             return 0
         if len(w) != 2 or w[0] not in ABIS:
             return usage()

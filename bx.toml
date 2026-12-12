@@ -1389,6 +1389,7 @@ paths  = [
     "docs/size/README.md",
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
+    "scripts/lib/lane_forms_derived.toml",
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]

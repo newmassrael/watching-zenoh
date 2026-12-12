@@ -98,6 +98,7 @@ deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
 deploy/zephyr-admin-node/wz_axes.cmake merge=wz-derived
 docs/size/README.md merge=wz-derived
+scripts/lib/lane_forms_derived.toml merge=wz-derived
 
 # The row tables of the logic census and of the tokio exit's note are cited by their rows' ids, and
 # lanes that each add a row meet at the end of a table as a text conflict though no row conflicts.

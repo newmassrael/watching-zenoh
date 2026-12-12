@@ -501,6 +501,10 @@ source scripts/lib/build-evidence.sh
 # lane reaches (scripts/lib/lane_digest.py), as it reads this script's own.
 # shellcheck source=scripts/lib/wz-builds.sh
 source scripts/lib/wz-builds.sh
+# `_runci_forms_into`, `_runci_form_of` and `_runci_form_holds`: the feature lists a lane builds,
+# read from the tables of lane forms.
+# shellcheck source=scripts/lib/lane-forms.sh
+source scripts/lib/lane-forms.sh
 # `wz_zenoh_c_provide`: the zenoh-c oracle, the `zenoh-c` fixture, for a lane that reads it where
 # the defaults below put it (`${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}` and its source
 # tree beside it).
@@ -8572,7 +8576,7 @@ layer_c1_cargo_test() {
 # cannot run one package's tests under another selection's resolution. Their
 # own tests stay in C1, at the union.
 layer_c1cap_capture_shard() {
-    local nostd feats="" member
+    local nostd feats member
     local -a selection=()
     nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do selection+=(--exclude "$member"); done
@@ -8589,20 +8593,20 @@ layer_c1cap_capture_shard() {
             --edges normal,build,dev --format '{p}|{f}' --prefix none) \
             | sed -e 's/ (\*)$//' | grep -F '|' | LC_ALL=C sort -u
     }
+    # The features wz-capture resolves to under Layer C1's selection, as its row of
+    # scripts/lib/lane_forms.toml states them: the shard tests that row, and `_c1cap_features` holds
+    # cargo's resolution to it, so the row cannot say one list while cargo resolves another.
+    _runci_form_of feats c1cap-capture wz-capture || return 1
     _c1cap_features() {
-        local out
+        local out resolved
         out="$(cd crates && cargo tree --workspace "${selection[@]}" -i wz-capture \
             --edges normal,build,dev --depth 0 --format '{f}' --prefix none)" || {
             echo "  C1cap FAIL: cargo could not resolve Layer C1's selection for wz-capture"
             return 1
         }
-        feats="${out%%$'\n'*}"
-        if [[ -z "$feats" || ! "$feats" =~ ^[a-z0-9_,-]+$ ]]; then
-            echo "  C1cap FAIL: cargo named no feature list for wz-capture under Layer C1's" \
-                "selection (read '${feats}'); a shard with no feature set would test the" \
-                "crate's defaults and call it C1's"
-            return 1
-        fi
+        resolved="${out%%$'\n'*}"
+        _runci_form_holds c1cap-capture wz-capture "$resolved" \
+            "cargo's resolution of wz-capture under Layer C1's selection" || return 1
         echo "  C1cap: wz-capture under Layer C1's selection: --features $feats"
     }
     _c1cap_partition() {
@@ -13328,6 +13332,10 @@ layer_c1ch_capi_c_config_surface() {
     # profiles, in a target of its own so neither engine's artifact replaces the other's, with
     # the features the pin reads from the declaration.
     local coop_target="$WZ_ARTIFACTS/crates/target/capi-c-coop/target"
+    # The capabilities the declaration gives the c ABI on its cooperative engine alone, derived from
+    # it into scripts/lib/lane_forms_derived.toml (`wz_config.py --write`, held by its `--check`).
+    local coop_features
+    _runci_form_of coop_features capi-c-coop coop-only || return 1
     # Every build of the drop-in a program's header can select, on each engine: the arm and what a
     # switch `carries` (deploy/wz-config.toml), read by `wz_config.py --drop-in-forms c`, the one
     # rule `_runci_build_capi_c_for_oracle` applies to the header it finds. Held to clippy with
@@ -13343,10 +13351,8 @@ layer_c1ch_capi_c_config_surface() {
         return 1
     }
     _c1ch_coop_build() {
-        local coop
-        coop="$(python3 scripts/lib/capi_c_abi_pin.py --coop-features)" || return 1
         (cd crates && cargo build -p wz-capi-c "$@" --quiet --no-default-features \
-            --features "os-host,$coop" --target-dir "$coop_target")
+            --features "os-host,$coop_features" --target-dir "$coop_target")
     }
     _c1ch_nm() {
         command -v nm >/dev/null 2>&1 || {
@@ -19167,27 +19173,6 @@ layer_c4_preset_matrix() {
     _runci_legs_close
 }
 
-# ─── the forms a lane builds in turn ────────────────────────────────
-#
-# _runci_forms_into NAMES FEATURES SET [BASE]: NAMES and FEATURES become the member and the
-# feature list of each form of SET in scripts/lib/lane_forms.toml, the features of BASE first
-# when it is given, in key order. The table is the one place a matrix's feature lists are
-# written: the lane builds them, and what reads a lane's builds without running it
-# (lane_digest.py, form_coverage_gate.py) reads the same rows, so a lane builds no form a reader
-# cannot name. A set or a base the table does not hold fails here, never as an empty matrix.
-# Loop over the forms with `for i in "${!FEATURES[@]}"; do`, the shape those readers unroll.
-_runci_forms_into() {
-    local -n _runci_forms_names_="$1" _runci_forms_features_="$2"
-    local _runci_forms_out _runci_forms_name _runci_forms_list
-    _runci_forms_out="$(python3 scripts/lib/row_table.py --forms scripts/lib/lane_forms.toml "${@:3}")" || return 1
-    _runci_forms_names_=()
-    _runci_forms_features_=()
-    while IFS=$'\t' read -r _runci_forms_name _runci_forms_list; do
-        _runci_forms_names_+=("$_runci_forms_name")
-        _runci_forms_features_+=("$_runci_forms_list")
-    done <<<"$_runci_forms_out"
-}
-
 # ─── Layer C4b — wz facade arbitrary-incomplete-subset matrix ────────
 #
 # R311ek: C4 builds the 7 named presets, each a COMPLETE coherent
@@ -20571,7 +20556,7 @@ layer_e_ap_demo_round_trip() {
     #   * `zenohd` -- the sweep above skips them for the reason it states: this job builds no
     #     zenohd.
     # The reference build of the library carries the host's secure channel, rustls
-    # (`transport-link-tls`, `pico_coop_reference_features`): the two TLS programs open `tls/`
+    # (`transport-link-tls`, `tls reference` in scripts/lib/pico_header_arms.toml): the two TLS programs open `tls/`
     # endpoints, and without the feature the scheme parses and then fails at bind and dial as
     # unsupported. Mbed TLS is held by C1co and by zenoh-pico's own programs over the release
     # profiles (`pico_upstream_programs.py`). The header arms below do not carry it, and the
@@ -21259,14 +21244,17 @@ _layer_g_target() {
     # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
     # atomics there was red only in the image. A resolution that names no feature is a FAIL,
     # as a build of the crate's defaults would not be the image's.
-    local _pico_core
-    _pico_core="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
+    # The row of scripts/lib/lane_forms.toml for the triple is what is built, and cargo's resolution
+    # is held to it, so the row cannot say one list while cargo resolves another.
+    local _pico_core _pico_core_resolved _pico_core_read=1
+    _runci_form_of _pico_core pico-image-session-core "$t" || _pico_core_read=0
+    _pico_core_resolved="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
         --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
-        --prefix none 2>/dev/null)" || _pico_core=""
-    _pico_core="${_pico_core%%$'\n'*}"
-    if [[ -z "$_pico_core" || ! "$_pico_core" =~ ^[a-z0-9_,-]+$ ]]; then
-        echo "  G.18 pico image session core $t FAIL: cargo resolved no feature of" \
-            "wz-session-core for deploy/zephyr-capi-pico (read '${_pico_core}')" >&2
+        --prefix none 2>/dev/null)" || _pico_core_resolved=""
+    _pico_core_resolved="${_pico_core_resolved%%$'\n'*}"
+    if [[ "$_pico_core_read" != 1 ]] || ! _runci_form_holds pico-image-session-core "$t" \
+        "$_pico_core_resolved" "cargo's resolution of wz-session-core for deploy/zephyr-capi-pico on $t"; then
+        echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     elif (cd crates && cargo build -p wz-session-core \
         --target "$t" --no-default-features --features "$_pico_core" --quiet); then
