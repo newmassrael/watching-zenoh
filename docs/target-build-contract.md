@@ -105,7 +105,11 @@ system, libc and triple within it): `id`, `triple`, `os`, `libc` (`glibc`, `bion
 `nto`), `network_stack` (QNX only), `std` (`prebuilt`, or `build-std` for a tier-3
 triple), the SDK variables beyond those the triple gives (`toolchain_env_extra`), the
 facilities the operating system provides (`os_provides`, T9), the system libraries the
-row ASSUMES a device has (`system_assumed`, see T5) and the lane that grades it. The
+row ASSUMES a device has (`system_assumed`, see T5), the oldest C library a device runs
+(`libc_floor`: a glibc release, or bionic's API level; left out where it is not known) and the
+lane that grades it. The floor decides what needs a newer loader: a C library packs its
+relative relocations (DT_RELR) only where the floor's loader reads them (glibc 2.36) and a probe
+link shows the platform's linker writes them (`wz_package.py` `packed_relocs_refusal`). The
 two QNX stacks are two rows with two triples (`aarch64-unknown-nto-qnx710_iosock` and
 `aarch64-unknown-nto-qnx710`): the consumer measured that their artifacts cannot be
 the same, because the io-sock network library is `libsocket.so.4` (under the io-sock

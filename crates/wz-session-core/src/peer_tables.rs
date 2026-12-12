@@ -1038,6 +1038,91 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
+/// What the peer declared and asked, handed over to another reader of its link.
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+impl<P: Storage> PeerTables<P> {
+    /// What the peer declared and asked, as the messages that say each of it again, under `form`,
+    /// and the tables keep none of it: its keyexpr aliases first, so a later message of the peer's
+    /// that names one is read by whoever reads these; each entity it declared, named by its whole
+    /// key and by the id it declared it under; the FUTURE half of each subscriber Interest it
+    /// asked, whose CURRENT half was answered; and the end of its initial declarations where it
+    /// sent one. What a reader that takes the face's link over from the session is handed, so that
+    /// each of these has one holder: the session's router, made over a face whose peer spoke to
+    /// the session first. What the tables keep of the session's own side (its id space, its zid)
+    /// and the queries the peer is owed stay.
+    pub fn hand_over(
+        &mut self,
+        form: crate::policy::DeclareQosExt,
+    ) -> alloc::vec::Vec<crate::network_message::NetworkMessage> {
+        use crate::declare_form::{GroupDeclaration, GroupKey};
+        use crate::network_message::NetworkMessage;
+        const KINDS: [DeclKind; 3] = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
+        let keys = &self.keys;
+        let mut said = alloc::vec::Vec::new();
+        let mut declare =
+            |declare| said.push(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
+        for (key, text) in self.subscribers.alias_entries(keys) {
+            let id = crate::wire_id::declared_expr_id(key);
+            // A text too long for a declaration was never kept: nothing fails here that the
+            // peer's own declaration did not pass.
+            if let Ok(message) = crate::declare_build::build_declare_kexpr(form, id, text) {
+                declare(message);
+            }
+        }
+        for kind in KINDS {
+            for (id, text, complete) in self.remote.iter_declared_info(keys, kind) {
+                let (what, id) = match kind {
+                    DeclKind::Subscriber => (GroupDeclaration::Subscriber, id),
+                    DeclKind::Queryable => (GroupDeclaration::Queryable { complete }, id),
+                    DeclKind::Token => (
+                        GroupDeclaration::Token,
+                        crate::declare::liveliness_subscriber::wire_token_id(id),
+                    ),
+                };
+                let key = GroupKey {
+                    mapping_id: 0,
+                    suffix: Some(text),
+                };
+                // A build with no plane of the kind keeps no row of it to say.
+                if let Ok(message) =
+                    crate::declare_build::build_group_announcement(form, what, id, key)
+                {
+                    declare(message);
+                }
+            }
+        }
+        #[cfg(feature = "declare-final")]
+        if self.remote.initial_declarations_final() {
+            declare(crate::declare_build::build_declare_final_reply(
+                form,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ));
+        }
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+        for (id, key, aggregate) in self.subscribers.interests_held(keys) {
+            if let Ok(interest) = crate::interest_build::build_interest_kinds_with_aggregate(
+                id,
+                crate::interest_build::InterestKinds::SUBSCRIBERS,
+                false,
+                true,
+                aggregate,
+                0,
+                Some(key),
+            ) {
+                said.push(NetworkMessage::Interest(interest));
+            }
+        }
+        self.subscribers.forget_aliases(keys);
+        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+        self.subscribers.forget_interests(keys);
+        for kind in KINDS {
+            self.remote.forget(keys, kind);
+        }
+        self.remote.final_forgotten();
+        said
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1127,7 +1212,7 @@ mod tests {
                 tables.subscribers.absorb_declare(
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, &key)),
-                    None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1257,7 +1342,7 @@ mod tests {
                 tables.subscribers.absorb_declare(
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
-                    None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1292,6 +1377,252 @@ mod tests {
         assert_eq!(tables.remote_subscribers().declared_count(), 0);
         assert_eq!(tables.remote_queryables().declared_count(), 0);
         assert_eq!(tables.tokens().count(), 0);
+    }
+    /// What a set of the peer's tables holds, in a stated order: its aliases, its subscribers, its
+    /// queryables with their completeness, its tokens, and whether it ended its initial
+    /// declarations.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[allow(clippy::type_complexity)]
+    fn held_by(
+        tables: &PeerTables,
+    ) -> (
+        std::vec::Vec<(u64, std::string::String)>,
+        std::vec::Vec<(u64, std::string::String)>,
+        std::vec::Vec<(u64, std::string::String, bool)>,
+        std::vec::Vec<(u64, std::string::String)>,
+        bool,
+    ) {
+        use std::string::ToString;
+        let mut aliases: std::vec::Vec<_> = tables
+            .subscribers
+            .alias_entries(&tables.keys)
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        let mut subscribers: std::vec::Vec<_> = tables
+            .remote_subscribers()
+            .iter_declared()
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        let mut queryables: std::vec::Vec<_> = tables
+            .remote_queryables()
+            .iter_declared_info()
+            .map(|(id, key, complete)| (id, key.to_string(), complete))
+            .collect();
+        let mut tokens: std::vec::Vec<_> = tables
+            .tokens()
+            .iter()
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        aliases.sort();
+        subscribers.sort();
+        queryables.sort();
+        tokens.sort();
+        (
+            aliases,
+            subscribers,
+            queryables,
+            tokens,
+            tables.remote_subscribers().initial_declarations_final(),
+        )
+    }
+
+    /// `tables` read `messages` of their peer, each by the table of its kind.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    fn hear(tables: &mut PeerTables, messages: &[crate::network_message::NetworkMessage]) {
+        use crate::network_message::NetworkMessage;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let mut queryables = crate::declare::queryable::RemoteQueryableTable::<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        >::default();
+        for message in messages {
+            let NetworkMessage::Declare(declare) = message else {
+                continue;
+            };
+            match &declare.body {
+                DeclareOwnedVariant::CodecZenohDeclKexpr(_) => {
+                    tables.subscribers.absorb_declare(
+                        &tables.keys,
+                        &declare.body,
+                        None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    );
+                }
+                DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
+                    queryables.dispatch_declare(
+                        tables.remote_queryables_mut(),
+                        &declare.body,
+                        &none,
+                    );
+                }
+                DeclareOwnedVariant::CodecZenohDeclToken(_) => {
+                    let mut news = crate::declare::liveliness_subscriber::TokenNews::default();
+                    tables
+                        .tokens_mut()
+                        .take_token(&declare.body, &none, false, &mut news);
+                }
+                _ => {}
+            }
+        }
+        crate::declare::subscriber::RemoteSubscriberTable::<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        >::default()
+        .dispatch_messages(tables.remote_subscribers_mut(), messages, &none);
+    }
+
+    /// A peer's declarations handed over are said again whole and the tables keep none of them:
+    /// read by another set of tables, the messages hold what the first set held (an alias, each
+    /// entity by its id and key, a queryable's completeness, the end of the initial
+    /// declarations), and the first keeps none of it. Tables of a peer that declared nothing hand
+    /// over nothing.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_peers_declarations_handed_over_are_said_again_and_kept_no_more() {
+        use crate::declare_form::{GroupDeclaration, GroupKey};
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use std::string::ToString;
+        use wz_session_core_test_support as fx;
+
+        let mut silent: PeerTables = PeerTables::default();
+        assert!(
+            silent.hand_over(DeclareQosExt::Stamped).is_empty(),
+            "a peer that declared nothing hands over nothing"
+        );
+
+        let queryable = crate::declare_build::build_group_announcement(
+            DeclareQosExt::Stamped,
+            GroupDeclaration::Queryable { complete: true },
+            2,
+            GroupKey {
+                mapping_id: 0,
+                suffix: Some("lab/q"),
+            },
+        )
+        .expect("a queryable of this build");
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, "lab/alias")),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(1, 0, Some("lab/sub"))),
+            queryable,
+            fx::declare_envelope_decl_token(fx::decl_token(3, 0, Some("lab/tok"))),
+            fx::declare_envelope_decl_final_with_interest(crate::extbound::INITIAL_INTEREST_ID),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let mut first: PeerTables = PeerTables::default();
+        hear(&mut first, &declared);
+        let before = held_by(&first);
+        assert_eq!(
+            before,
+            (
+                std::vec![(7, "lab/alias".to_string())],
+                std::vec![(1, "lab/sub".to_string())],
+                std::vec![(2, "lab/q".to_string(), true)],
+                std::vec![(3, "lab/tok".to_string())],
+                true,
+            ),
+            "CONTROL: the first tables hold what the peer declared"
+        );
+
+        let said = first.hand_over(DeclareQosExt::Stamped);
+        assert_eq!(
+            held_by(&first),
+            (std::vec![], std::vec![], std::vec![], std::vec![], false),
+            "the tables keep nothing they handed over, the end of the initial declarations too"
+        );
+        let mut second: PeerTables = PeerTables::default();
+        hear(&mut second, &said);
+        assert_eq!(
+            held_by(&second),
+            before,
+            "what was handed over says every declaration again"
+        );
+        assert!(
+            first.hand_over(DeclareQosExt::Stamped).is_empty(),
+            "handed over again, the tables say nothing"
+        );
+    }
+
+    /// A token the peer declared by its key (id `0`), which the tables hold under an id of their
+    /// own, is handed over by its key, as the peer said it: the id the tables gave it is theirs and
+    /// is not said. A token declared under an id of the peer's is handed over by that id.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-token"
+    ))]
+    #[test]
+    fn a_token_the_peer_declared_by_its_key_is_handed_over_by_its_key() {
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        let declared: std::vec::Vec<NetworkMessage> = [
+            fx::declare_envelope_decl_token(fx::decl_token(0, 0, Some("lab/sourced"))),
+            fx::declare_envelope_decl_token(fx::decl_token(3, 0, Some("lab/tok"))),
+        ]
+        .into_iter()
+        .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
+        .collect();
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let mut tables: PeerTables = PeerTables::default();
+        hear(&mut tables, &declared);
+        let held: std::vec::Vec<u64> = tables.tokens().iter().map(|(id, _)| id).collect();
+        assert!(
+            held.contains(&3) && held.iter().any(|id| *id > 3),
+            "CONTROL: the token by its key is held under an id of the tables' own: {held:?}"
+        );
+        let mut said: std::vec::Vec<(u64, std::string::String)> = tables
+            .hand_over(DeclareQosExt::Stamped)
+            .iter()
+            .filter_map(|message| match message {
+                NetworkMessage::Declare(declare) => Some(declare),
+                _ => None,
+            })
+            .filter_map(|declare| match &declare.body {
+                DeclareOwnedVariant::CodecZenohDeclToken(token) => {
+                    let key = crate::wireexpr_resolve::resolve_wireexpr_in(
+                        &token.keyexpr.body,
+                        (&none).into(),
+                    )?;
+                    Some((token.id, key))
+                }
+                _ => None,
+            })
+            .collect();
+        said.sort();
+        assert_eq!(
+            said,
+            std::vec![
+                (0, std::string::String::from("lab/sourced")),
+                (3, std::string::String::from("lab/tok")),
+            ],
+            "each token is said by the id the peer declared it under"
+        );
     }
 }
 
@@ -1823,7 +2154,7 @@ mod lent_tests {
         tables.subscribers.absorb_declare(
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
-            None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
     }
 
@@ -2450,7 +2781,7 @@ mod on_use_tests {
         tables.subscribers.absorb_declare(
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
-            None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
         let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
             crate::decl_sink::BoxedDeclSink,

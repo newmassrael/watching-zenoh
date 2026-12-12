@@ -19,7 +19,8 @@ describe what was built.
 `package` (the default) builds the named artifacts for the platform with cargo, copies each into
 `DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`, and a
 shared library its symbol table too; a C library is built by the ship rule, in the release form of
-its platform less the packed relocations (`library_form`), and held to `shipped_names.py`),
+its platform, its relative relocations packed only where the oldest C library the platform states
+loads them and its linker writes them (`library_form`), and held to `shipped_names.py`),
 measures every file from its own bytes (`elf_facts`) and writes `DIR/wz-target-manifest.json`: the
 one file a deployment tool reads. `--verify` is the gate on it: it re-measures every artifact the
 manifest names and compares, so a manifest that no longer says what the files are is a finding.
@@ -114,6 +115,7 @@ Exit 0 on success, 2 on a refusal, 1 on a failed `--verify` or a failure of the 
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -1313,7 +1315,7 @@ def linker_search_dirs(platform: dict) -> list[str]:
     """The directories the platform's linker searches for a library, in its order, as the linker
     driver itself states them, so no list of an SDK's library directories is kept beside the SDK.
     A refusal when the driver states none."""
-    variable = f"CARGO_TARGET_{platform['triple'].replace('-', '_').upper()}_LINKER"
+    variable = linker_variable(platform)
     command = os.environ.get(variable, "")
     if not command.strip():
         raise Refusal(f"{variable} is not set, so the SDK's library search cannot be read")
@@ -1416,10 +1418,18 @@ def through_dependency(row: dict, args: list[str]) -> list[str]:
     return out
 
 
-#: The configurations of the release form (`capi_library_build.RELEASE_FORM`) a package's C library
-#: is built without: packed relative relocations need glibc 2.36 (`GLIBC_ABI_DT_RELR`), and a
-#: platform row states no glibc of its own, while the aarch64 board's is 2.35 (its row's help).
-PACKAGE_FORM_WITHOUT = (capi_library_build.PACKED_RELOCS,)
+#: The first release of each C library whose dynamic loader reads packed relative relocations (DT_RELR),
+#: as its own release notes state it: glibc 2.36 ("Support for DT_RELR relative relocation format has
+#: been added to glibc", the NEWS of 2.36). A C library not named here is not known to read them, so a
+#: platform on it links its relocations unpacked.
+DT_RELR_LIBC = {"glibc": "2.36"}
+#: The machine `elf_facts.header_facts` names for the architecture a triple begins with.
+TRIPLE_MACHINE = {"x86_64": "x86_64", "aarch64": "aarch64", "i686": "x86", "i586": "x86"}
+#: A shared library of pointers to its own data: each a relative relocation, which the linker packs
+#: when it honours `-z pack-relative-relocs`. It calls the C library, as every C library wz ships does:
+#: a link `--as-needed` drops a C library nothing calls, and with it the version need the packing adds.
+RELR_PROBE_SOURCE = ("static int v[8];\nint *p[8] = {&v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]};\n"
+                     "int puts(const char *);\nint probe(void) { return puts(\"\"); }\n")
 #: The directory, under the workspace's target directory, a C library built in the release form is
 #: built in: the form's linker configurations are flags of every crate of its graph, so a build in
 #: the workspace's own directory would take the place of the library the profile alone builds there,
@@ -1427,14 +1437,100 @@ PACKAGE_FORM_WITHOUT = (capi_library_build.PACKED_RELOCS,)
 FORM_TARGET = "wz-package-form"
 
 
-def library_form(triple: str, own_list: bool = False) -> tuple[str, ...]:
-    """The configurations of the release form a package's C library is built in for `triple`, in
+def release_tuple(text: str) -> tuple[int, ...]:
+    """A C library's release (`2.36`) or API level (`30`) as numbers, compared part by part."""
+    return tuple(int(part) for part in text.split("."))
+
+
+def linker_variable(platform: dict) -> str:
+    """The variable that names the linker cargo links the platform's artifacts with."""
+    return f"CARGO_TARGET_{platform['triple'].replace('-', '_').upper()}_LINKER"
+
+
+def platform_linker(platform: dict) -> tuple[str, ...]:
+    """The linker driver cargo links the platform's artifacts with: the one `linker_variable` names,
+    else `cc`, which rustc runs for a GNU/Linux target that names none."""
+    command = os.environ.get(linker_variable(platform), "")
+    return tuple(shlex.split(command)) if command.strip() else ("cc",)
+
+
+@functools.lru_cache(maxsize=None)
+def linker_packs_relocations(linker: tuple[str, ...], flags: tuple[str, ...], machine: str, libc: str) -> str:
+    """Why the linker driver `linker`, given `flags`, does not pack the relative relocations of a
+    shared library for `machine`, or an empty text when it does. A probe library is linked with
+    `-z pack-relative-relocs` and read: a GNU ld older than 2.38 takes the option with a warning and
+    packs nothing, so what the file holds is the answer and the exit is not. Packed, it holds
+    `.relr.dyn`, and on glibc the need of `GLIBC_ABI_DT_RELR` by which an older glibc refuses to
+    load it rather than run it unrelocated."""
+    with tempfile.TemporaryDirectory(prefix="wz-relr-probe-") as work:
+        source = pathlib.Path(work) / "probe.c"
+        source.write_text(RELR_PROBE_SOURCE, encoding="utf-8")
+        library = pathlib.Path(work) / "libprobe.so"
+        try:
+            run = subprocess.run([*linker, *flags, "-shared", "-fPIC", capi_library_build.PACKED_RELOCS_LINK,
+                                  "-o", str(library), str(source)],
+                                 capture_output=True, text=True, check=False, cwd=work)
+        except OSError as err:
+            return f"the linker ({linker[0]}) cannot be run: {err}"
+        if run.returncode != 0 or not library.is_file():
+            said = (run.stderr or run.stdout).strip().splitlines()
+            return f"the linker ({linker[0]}) did not link the probe: {said[-1] if said else f'exit {run.returncode}'}"
+        data = library.read_bytes()
+    try:
+        made = elf_facts.header_facts(data)["machine"]
+        sections = {section.name for section in elf_facts.sections(data)}
+        tags = elf_facts.version_tags(data)
+    except elf_facts.ElfError as err:
+        return f"the probe the linker ({linker[0]}) made is no ELF file: {err}"
+    if made != machine:
+        return f"the linker ({linker[0]}) links for {made}, not {machine}: name it in the platform's linker variable"
+    if capi_library_build.PACKED_RELOCS_SECTION not in sections:
+        return (f"the linker ({linker[0]}) leaves relative relocations unpacked "
+                f"(no {capi_library_build.PACKED_RELOCS_SECTION})")
+    if libc == "glibc" and elf_facts.DT_RELR_NEED not in tags:
+        return (f"the linker ({linker[0]}) packs them without the need of {elf_facts.DT_RELR_NEED}, "
+                "so an older glibc would load the library unrelocated")
+    return ""
+
+
+def packed_relocs_refusal(platform: dict, probe=linker_packs_relocations) -> str:
+    """Why a C library built for `platform` in the release form leaves its relative relocations unpacked
+    (`capi_library_build.PACKED_RELOCS`, DT_RELR), or an empty text when it packs them. Each is read in
+    turn, and the linker only when the rest allow, so a platform that cannot have them runs no probe:
+    the form has them on the platform's triple; the platform states the oldest C library its devices run
+    (`libc_floor`), whose loader reads them (`DT_RELR_LIBC`); and its linker writes them (`probe`)."""
+    triple = platform["triple"]
+    items = capi_library_build.form_items(triple)
+    if capi_library_build.PACKED_RELOCS not in items:
+        return f"the release form packs no relocations on {triple}"
+    floor = platform.get("libc_floor")
+    if floor is None:
+        return f"platform {platform['id']} states no libc_floor, so the oldest loader it runs is not known"
+    least = DT_RELR_LIBC.get(platform["libc"])
+    if least is None:
+        return f"no release of {platform['libc']} is known to load packed relative relocations"
+    if release_tuple(floor) < release_tuple(least):
+        return f"its {platform['libc']} floor {floor} is older than {least}, the first whose loader reads them"
+    machine = TRIPLE_MACHINE.get(triple.split("-", 1)[0])
+    if machine is None:
+        return f"no machine is known for the architecture of {triple}, so its linker is not probed"
+    flags = (capi_library_build.GNU_LD,) if capi_library_build.DISCARD_UNWIND in items else ()
+    return probe(platform_linker(platform), flags, machine, platform["libc"])
+
+
+def library_form(platform: dict, own_list: bool = False, probe=linker_packs_relocations) -> tuple[str, ...]:
+    """The configurations of the release form a package's C library is built in for `platform`, in
     order: the one composition of the form (`capi_library_build.form_items`, which the size gate's
-    release cases and a pinning repository's `--release-form` read), less `PACKAGE_FORM_WITHOUT`,
-    and less the committed list where the library is laid out by a list of its own (`own_list`:
-    its first link, and the link by that list); none for a triple other than a GNU/Linux one."""
-    left_out = (*PACKAGE_FORM_WITHOUT, capi_library_build.RUN_TEXT) if own_list else PACKAGE_FORM_WITHOUT
-    return capi_library_build.form_items(triple, left_out)
+    release cases and a pinning repository's `--release-form` read), less the packed relocations where
+    the platform cannot have them (`packed_relocs_refusal`), and less the committed list where the
+    library is laid out by a list of its own (`own_list`: its first link, and the link by that list);
+    none for a triple other than a GNU/Linux one."""
+    left_out = set()
+    if packed_relocs_refusal(platform, probe):
+        left_out.add(capi_library_build.PACKED_RELOCS)
+    if own_list:
+        left_out.add(capi_library_build.RUN_TEXT)
+    return capi_library_build.form_items(platform["triple"], left_out)
 
 
 @dataclass(frozen=True)
@@ -1472,7 +1568,7 @@ def layout_refusal(layout: Layout, platform: dict, rows: list[dict], out: pathli
         return "a link by a list names the record of what it shipped (--run-text with --run-text-record)"
     if not any(row.get("cargo_profile") is not None for row in rows):
         return "a list of its own lays out a C library, and no artifact named is one"
-    if capi_library_build.RUN_TEXT not in library_form(platform["triple"]):
+    if capi_library_build.RUN_TEXT not in library_form(platform):
         return f"no list lays a library's code out on {platform['triple']}"
     return ""
 
@@ -1508,7 +1604,7 @@ def library_target_dir(row: dict, platform: dict, env: Mapping[str, str] | None 
     """Where the artifact `row` is built for `platform`: `FORM_TARGET` under the workspace's
     target directory (`workspace_target_dir`) for a C library built in a release form, `None` (the
     workspace's own) for any other build."""
-    if row.get("cargo_profile") is None or not library_form(platform["triple"]):
+    if row.get("cargo_profile") is None or not library_form(platform):
         return None
     return workspace_target_dir(build_cwd(row), env) / FORM_TARGET
 
@@ -1574,7 +1670,7 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
         # The release form's configurations by their files of the tree: cargo runs the linker in
         # `crates/`, where the linker scripts they name by a relative path are.
-        for name in library_form(platform["triple"], own_list):
+        for name in library_form(platform, own_list):
             argv += ["--config", str(ROOT / "crates" / ".cargo" / f"{name}.toml")]
         # The ship rule's configuration (`build_normalization.ship_remap`), which names the target's
         # table and so reaches the library's crates alone, the target being named below.
@@ -1883,6 +1979,10 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
     rustc, host = rustc_identity()
     cross = platform["triple"] != host
     check_toolchain_env(platform, cross)
+    if any(row.get("cargo_profile") is not None for row in rows) and capi_library_build.form_items(platform["triple"]):
+        unpacked = packed_relocs_refusal(platform)
+        print(f"  wz-package: {platform['id']}: the C library's relative relocations are "
+              + (f"unpacked: {unpacked}" if unpacked else "packed (DT_RELR)"), flush=True)
     objcopy = toolchain_objcopy() if cargo_profile == "release" else None
     if out.exists() and any(out.iterdir()):
         raise Refusal(f"{out} exists and is not empty; the entry does not overwrite")
@@ -1917,6 +2017,12 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
             want = f"lib{row['file']}.so" if row["kind"] == "shared-library" else row["file"]
             if built.name != want:
                 raise RuntimeError(f"cargo built {built.name} for {row['id']}, the declaration says {want}")
+            # A linker that drops the packing says so in no exit code: the file is the answer.
+            if row.get("cargo_profile") is not None and capi_library_build.PACKED_RELOCS in library_form(platform, own):
+                missed = capi_library_build.form_findings(
+                    built.read_bytes(), (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT))
+                if missed:
+                    raise RuntimeError(f"{built.name} was built to pack its relative relocations: " + "; ".join(missed))
             sub = "lib" if row["kind"] == "shared-library" else "bin"
             (out / sub).mkdir(exist_ok=True)
             if objcopy is None:
@@ -2992,7 +3098,7 @@ def _selftest_cases() -> int:
            and shipped_lib[-2:] == ["--features", "abi/os-host"])
     expect("the pico C library's configuration is a file of the tree",
            (ROOT / pico_row["cargo_config"]).is_file())
-    # On a GNU/Linux platform the library is built in the release form, less the packed relocations
+    # On a GNU/Linux platform the library is built in the release form, less the packed relocations, which
     # its glibc may not load, by the form's files of the tree, in a target directory of its own.
     aarch64 = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
     for plat, cross in ((host_plat, False), (aarch64, True)):
@@ -3000,7 +3106,7 @@ def _selftest_cases() -> int:
         where = library_target_dir(pico_row, plat)
         expect(f"the pico C library for {plat['id']} is built in the release form less its packed relocations, "
                "in a target directory of its own",
-               library_form(plat["triple"]) == (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)
+               library_form(plat) == (capi_library_build.DISCARD_UNWIND, capi_library_build.RUN_TEXT)
                and configs_of(formed) == [nostd, *form_files] and all(pathlib.Path(f).is_file() for f in form_files)
                and where is not None and where.name == FORM_TARGET
                and formed[formed.index("--target-dir") + 1] == str(where)
@@ -3012,9 +3118,9 @@ def _selftest_cases() -> int:
            == ["cargo", "build", "-p", "wz-capi-pico-lib", "--message-format=json-render-diagnostics", "--locked",
                "--profile", "capi-nostd", "--config", nostd, "--target", android["triple"],
                "--no-default-features", "--features", "abi/os-host"]
-           and library_form(android["triple"]) == () and library_target_dir(pico_row, android) is None
+           and library_form(android) == () and library_target_dir(pico_row, android) is None
            and all(library_target_dir(pico_row, p) is None and "--target-dir" not in cargo_argv(
-               p, True, pico_row, "release") for p in decl["platforms"] if not library_form(p["triple"])))
+               p, True, pico_row, "release") for p in decl["platforms"] if not library_form(p)))
     expect("an artifact without a profile of its own is built in the workspace's target directory",
            library_target_dir(demo_row, host_plat) is None
            and "--target-dir" not in cargo_argv(host_plat, False, demo_row, "release"))
@@ -3027,11 +3133,11 @@ def _selftest_cases() -> int:
                         pathlib.Path("/t/ship.toml"), own_list=True, laid_out=laid)
     expect("a first link leaves the committed list out, and the link by a list of its own is that link's "
            "compilation with the list handed to the library alone",
-           library_form(host_plat["triple"], True) == (capi_library_build.DISCARD_UNWIND,)
+           library_form(host_plat, True) == (capi_library_build.DISCARD_UNWIND,)
            and configs_of(first) == [nostd, form_files[0], str(pathlib.Path("/t/ship.toml"))]
            and first[1] == "build" and second[1] == "rustc" and second[2:-4] == first[2:]
            and second[-4:] == ["--lib", "--", *laid]
-           and library_form(android["triple"], True) == ())
+           and library_form(android, True) == ())
     refused_laid = []
     for lay_row, lay_own in ((demo_row, True), (pico_row, False)):
         try:
@@ -3192,6 +3298,7 @@ def _selftest_cases() -> int:
         os.environ.update(saved_y)
     _selftest_multilib(expect, refuses)
     _selftest_loaders(expect)
+    _selftest_packed_relocs(decl, expect)
 
     _selftest_bundle(decl, expect, refuses)
 
@@ -3394,6 +3501,108 @@ def _selftest_loaders(expect) -> None:
            and "assumes the loader ld-linux.so.2" in found[1])
     expect("a row that assumes no loader and a package of shared libraries is neither",
            assumed_loaders(manifest(None), {"system_assumed": ["libc.so"]}) == ([], []))
+
+
+def _selftest_packed_relocs(decl: dict, expect) -> None:
+    """Packed relative relocations are derived from a row's stated floor and its linker, never asked for."""
+    asked = []
+
+    def probe(answer: str):
+        def answers(linker, flags, machine, libc) -> str:
+            asked.append((linker, flags, machine, libc))
+            return answer
+        return answers
+
+    host = next(p for p in decl["platforms"] if p["id"] == "linux-x86_64-glibc")
+    board = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
+    android = next(p for p in decl["platforms"] if p["libc"] == "bionic")
+    packed, unwind, listed = (capi_library_build.PACKED_RELOCS, capi_library_build.DISCARD_UNWIND,
+                              capi_library_build.RUN_TEXT)
+    # Red when a row that states no floor, or one older than the first loader of DT_RELR, packs them.
+    expect("a row that states no floor leaves them unpacked, and its linker is not probed",
+           "states no libc_floor" in packed_relocs_refusal(host, probe("")) and asked == [])
+    expect("the board's glibc 2.35 is older than 2.36, and its linker is not probed",
+           board.get("libc_floor") == "2.35"
+           and "floor 2.35 is older than 2.36" in packed_relocs_refusal(board, probe("")) and asked == [])
+    expect("a row with no release form packs nothing, whatever its floor",
+           packed_relocs_refusal({**android, "libc_floor": "35"}, probe(""))
+           == f"the release form packs no relocations on {android['triple']}" and asked == [])
+    expect("a C library no release of which is known to load them leaves them unpacked",
+           "no release of nto" in packed_relocs_refusal({**host, "libc": "nto", "libc_floor": "9"}, probe(""))
+           and asked == [])
+    expect("an architecture with no known machine is not probed",
+           "no machine is known" in packed_relocs_refusal(
+               {**host, "triple": "riscv64gc-unknown-linux-gnu", "libc_floor": "2.36"}, probe("")) and asked == [])
+    saved = os.environ.pop(linker_variable(host), None)
+    try:
+        newer = {**host, "libc_floor": "2.36"}
+        # Red when a floor that loads them packs them without asking the linker, or the linker that writes
+        # them is not the one GNU ld the form links with.
+        expect("a floor that loads them packs them when the linker writes them, the linker probed as the form "
+               "links (GNU ld, cc where no linker is named)",
+               packed_relocs_refusal(newer, probe("")) == ""
+               and asked == [(("cc",), (capi_library_build.GNU_LD,), "x86_64", "glibc")]
+               and library_form(newer, probe=probe("")) == (packed, unwind, listed)
+               and library_form(newer, True, probe("")) == (packed, unwind))
+        expect("a linker that does not write them leaves them unpacked, by its own words",
+               packed_relocs_refusal(newer, probe("old ld")) == "old ld"
+               and library_form(newer, probe=probe("old ld")) == (unwind, listed))
+        os.environ[linker_variable(host)] = "gcc -m64"
+        asked.clear()
+        packed_relocs_refusal({**newer, "libc_floor": "2.40"}, probe(""))
+        expect("the linker the platform names is the one probed",
+               asked == [(("gcc", "-m64"), (capi_library_build.GNU_LD,), "x86_64", "glibc")])
+    finally:
+        os.environ.pop(linker_variable(host), None)
+        if saved is not None:
+            os.environ[linker_variable(host)] = saved
+    expect("every row of the catalogue derives a form, and none probes a linker today",
+           all(isinstance(library_form(p, probe=probe("")), tuple) for p in decl["platforms"])
+           and len(asked) == 1)
+
+    # The probe reads the file the linker made: a fake linker copies a prepared file to its `-o`.
+    with tempfile.TemporaryDirectory(prefix="wz-relr-selftest-") as work:
+        fake = pathlib.Path(work) / "fake_linker.py"
+        fake.write_text("import shutil, sys\n"
+                        "if sys.argv[1] == 'fail':\n"
+                        "    sys.exit('ld: unrecognized option')\n"
+                        "shutil.copyfile(sys.argv[1], sys.argv[sys.argv.index('-o') + 1])\n", encoding="utf-8")
+
+        def made(name: str, sections: list[str], tags: list[str], machine: int = 62) -> tuple[str, ...]:
+            path = pathlib.Path(work) / name
+            path.write_bytes(elf_facts.build_test_elf(
+                notes_=[(s, "x", 1, b"") for s in sections], machine=machine, soname="libprobe.so",
+                verneed=[("libc.so.6", tags)] if tags else None))
+            return (sys.executable, str(fake), str(path))
+
+        relr, need = capi_library_build.PACKED_RELOCS_SECTION, elf_facts.DT_RELR_NEED
+        # Red when a file without `.relr.dyn`, or packed without the glibc need, reads as packed.
+        expect("a probe that holds the packed table and the glibc need is packed",
+               linker_packs_relocations(made("good", [relr], ["GLIBC_2.34", need]), (), "x86_64", "glibc") == "")
+        expect("a probe without the packed table is unpacked",
+               "leaves relative relocations unpacked" in linker_packs_relocations(
+                   made("none", [".note.x"], ["GLIBC_2.34"]), (), "x86_64", "glibc"))
+        expect("a probe packed without the glibc need is refused on glibc, as an older glibc would run it",
+               "without the need of GLIBC_ABI_DT_RELR" in linker_packs_relocations(
+                   made("noneed", [relr], ["GLIBC_2.34"]), (), "x86_64", "glibc"))
+        expect("a probe linked for another machine says which",
+               "links for aarch64, not x86_64" in linker_packs_relocations(
+                   made("other", [relr], [need], 183), (), "x86_64", "glibc"))
+        expect("a linker that fails says its last word",
+               linker_packs_relocations((sys.executable, str(fake), "fail"), (), "x86_64", "glibc")
+               == f"the linker ({sys.executable}) did not link the probe: ld: unrecognized option")
+        expect("a linker that cannot be run says so",
+               "cannot be run" in linker_packs_relocations((str(pathlib.Path(work) / "absent"),), (),
+                                                           "x86_64", "glibc"))
+    # The real probe on an x86_64 GNU/Linux host: its own cc either packs with the need or says why it
+    # cannot. Red when the probe drops the C library and so reads a linker that packs as one that
+    # leaves an older glibc to run the library unrelocated.
+    if sys.platform.startswith("linux") and os.uname().machine == "x86_64" and shutil.which("cc"):
+        said = linker_packs_relocations(("cc",), (capi_library_build.GNU_LD,), "x86_64", "glibc")
+        print("  wz-package selftest: the host's cc "
+              + ("packs relative relocations" if not said else f"does not: {said}"))
+        expect("the host's linker packs the probe with the glibc need, or says it does not pack at all",
+               "without the need" not in said and "links for" not in said)
 
 
 def _selftest_bundle(decl: dict, expect, refuses) -> None:

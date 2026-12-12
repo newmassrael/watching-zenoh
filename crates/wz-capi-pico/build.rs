@@ -71,6 +71,18 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_publisher_record");
     }
+    // Whether the build has the extension interface's facts of a session
+    // (`zext_interface_session_facts`): for a door that asks a query of it, and for a transfer
+    // endpoint's binding to a session, which reads there what the session lets it put and receive.
+    println!("cargo:rustc-check-cfg=cfg(wz_session_facts)");
+    if feature("QUERY")
+        || (feature("TRANSFER_ENDPOINT")
+            && feature("PUBLICATION_OPTIONS")
+            && feature("LINK_PEER")
+            && feature("CONNECTIVITY"))
+    {
+        println!("cargo:rustc-cfg=wz_session_facts");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_sanitized)");
     if sanitized() {
         println!("cargo:rustc-cfg=wz_sanitized");
