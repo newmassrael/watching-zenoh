@@ -338,9 +338,19 @@ mod peer_tables {
             assert!(wz_session_core::table_view::TableView::inline(&peer)
                 .subscribers()
                 .has_matching("peer/1"));
-            assert!(!wz_session_core::table_view::TableView::inline(&peer)
-                .subscribers()
-                .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+            // Rows that miss a declaration reach every key, the refused one's and any other's,
+            // so a write on it is sent rather than lost.
+            for key in [
+                format!("peer/{}", caps::MAX_REMOTE_DECLS + 1),
+                "elsewhere/k".into(),
+            ] {
+                assert!(
+                    wz_session_core::table_view::TableView::inline(&peer)
+                        .subscribers()
+                        .has_matching(&key),
+                    "{key}"
+                );
+            }
         }
 
         #[test]
@@ -385,13 +395,15 @@ mod peer_tables {
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0),
                 "(flooded rows, flooded refusals, quiet rows, quiet refusals)"
             );
+            // The flooded peer's rows miss a declaration and reach every key; the quiet peer's
+            // hold its one and reach nothing the flooded peer declared.
             assert!(
                 wz_session_core::table_view::TableView::inline(&quiet)
                     .subscribers()
                     .has_matching("quiet/three")
-                    && !wz_session_core::table_view::TableView::inline(&flooded)
+                    && !wz_session_core::table_view::TableView::inline(&quiet)
                         .subscribers()
-                        .has_matching("quiet/three")
+                        .has_matching("peer/1")
             );
         }
     }

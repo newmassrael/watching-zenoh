@@ -497,6 +497,8 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// key `remote_decls`). Bounds each kind's [`crate::id_map::PeerDeclarations`] on the
 /// fixed backing: a `Decl*` for a NEW id with its table full is refused and counted and
 /// is not announced to the application, as one whose keyexpr does not resolve never was.
+/// The peer's table then misses a declaration, and until the link is lost it is read as
+/// reaching every key, so a write or a query is sent rather than lost.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest

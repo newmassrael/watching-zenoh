@@ -2256,7 +2256,17 @@ mod lent_tests {
             (1, 1, 1),
             "(declarations held, refused by the table, keys the arena refused)"
         );
-        assert!(!tables.remote_subscribers().has_matching("demo/k/2"));
+        assert!(
+            !tables
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/k/2"),
+            "the refused declaration is not held"
+        );
+        assert!(
+            tables.remote_subscribers().has_matching("demo/k/2"),
+            "rows that miss it reach its key, so a write on it is not lost"
+        );
         declare_alias(&mut tables, 5, "demo/k/5");
         assert_eq!(
             (
@@ -2275,7 +2285,10 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
         assert_eq!(tables.remote_subscribers().declared_count(), 1);
         assert!(
-            tables.remote_subscribers().has_matching("demo/k/2"),
+            tables
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/k/2"),
             "the block the withdrawal gave back holds the next key"
         );
     }
@@ -2511,7 +2524,17 @@ mod lent_tests {
             (2, 1, 1),
             "(held, refused by the face's table, refused by the pool)"
         );
-        assert!(!faces[3].remote_subscribers().has_matching("demo/3/3"));
+        assert!(
+            !faces[3]
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/3/3"),
+            "the refused declaration is not held"
+        );
+        assert!(
+            faces[3].remote_subscribers().has_matching("demo/3/3"),
+            "rows that miss it reach its key, so a write on it is not lost"
+        );
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
                 tables.remote_subscribers().declared_count(),
@@ -2528,7 +2551,10 @@ mod lent_tests {
         );
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert!(
-            faces[3].remote_subscribers().has_matching("demo/3/3"),
+            faces[3]
+                .remote_subscribers()
+                .iter_declared()
+                .any(|(_, key)| key == "demo/3/3"),
             "the row face 6's peer withdrew holds face 3's next subscriber"
         );
         assert_eq!(
