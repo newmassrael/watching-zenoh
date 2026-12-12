@@ -33,8 +33,10 @@ checked file by file.
   them, to this rule.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
-  machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
-  name as the export directory and the import library record it) are not a finding.
+  machines (`wz-<word>` standing alone), and the C surface of the tests' simulated world
+  (`zext_internal_sim_world_*`), which a library built for a deployer never compiles; a caller adds
+  its own. The library's own names (its file name as the export directory and the import library
+  record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
 * In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
@@ -190,7 +192,11 @@ UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word), and a
 #: vendor keyword in the core's name (`x-<core>-<word>`), whose public namespace is the extension's.
-INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])(?:x-)?wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+INTERNAL_PATTERNS: tuple[str, ...] = (
+    r"(?<![A-Za-z0-9_-])(?:x-)?wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",
+    # The C surface of the tests' simulated world, which only a test build compiles.
+    r"(?<![A-Za-z0-9_])zext_internal_sim_world_[A-Za-z0-9_]*",
+)
 
 
 #: The core's own names, which no file a package ships holds (`core_name_findings`), as the release
@@ -977,6 +983,11 @@ def selftest() -> int:
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
            and findings(b"\x00x-wz-refusals\x00", rule, "f") == ["f: an internal name: 'x-wz-refusals'"]
            and findings(b"\x00x-zext-refusals\x00", rule, "f") == [])
+    expect("the C surface of the tests' simulated world is internal, a shipped internal function is "
+           "not",
+           findings(b"\x00zext_internal_sim_world_new\x00", rule, "f")
+           == ["f: an internal name: 'zext_internal_sim_world_new'"]
+           and findings(b"\x00zext_internal_message_catalog_null\x00", rule, "f") == [])
     crate = Rule(internal=("ring",))
     expect("a crate's name inside a longer word is not that name, joined by a separator it is",
            findings(b"\x00the string during spring\x00", crate, "f") == []

@@ -458,6 +458,8 @@ fn every_function_and_value_of_the_transfer_closure_is_the_core_s() {
 fn every_function_and_value_of_the_time_base_is_the_core_s() {
     same_fn!(ext_interface::zext_interface_time_base_hold(_, _));
     same_fn!(ext_interface::zext_interface_time_base_now_ms32(_, _));
+    #[cfg(feature = "transfer-endpoint")]
+    same_fn!(ext_interface::zext_interface_time_base_now_ms64(_, _));
     same_fn!(time_base::zext_time_base_new(_, _));
     same_fn!(time_base::zext_time_base_loan(_));
     same_fn!(time_base::zext_time_base_move(_));
@@ -518,6 +520,8 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         querier_max_pending_queries,
         replay_depth_max,
         outbound_key_canon,
+        targeted_publication,
+        link_peer_carried,
         reserved_tail,
     );
     same_size!(
