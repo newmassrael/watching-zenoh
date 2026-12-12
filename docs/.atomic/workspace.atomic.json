@@ -5282,6 +5282,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5537": {
+      "decision_summary": "Compile the group-stack test helpers only where their readers are, and give the one-group tests a leg in the no-default form.",
+      "changes_bullets": [
+        "build(ci): Run the one-group refusal in the form without the defaults.",
+        "test(capi-coop): Build the group's turns only where a test steps them."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop no-default and default all-targets; tests one_group ran=2, one_thread ran=9; static gates 14; size-verdict nostd 0, api 0, pdef -16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
