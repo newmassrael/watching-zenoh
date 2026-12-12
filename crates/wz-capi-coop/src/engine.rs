@@ -9777,10 +9777,20 @@ struct RequestNow<'r, 'a> {
     /// The wait of the send and the name it goes by, which the passes after the take go on with.
     wait: SendWait,
     sender: u64,
-    /// Whether the link of the face sent to last had no room: what that face's `Self::told` notes.
+    /// Whether the link of the face sent to last had no room: what that face's `Self::told` reads.
     no_room_now: core::cell::Cell<bool>,
-    /// The faces whose links had none.
-    no_room: core::cell::Cell<DroppedOn>,
+    /// The place of the face told last, where its link had no room: the take reads it of the face
+    /// it just sent to (`Self::found_no_room`) and owes that face the passes after it, so the
+    /// faces short of room are kept once, in the set those passes go on from.
+    no_room_at: core::cell::Cell<Option<usize>>,
+}
+
+#[cfg(all(wz_one_lock, feature = "query"))]
+impl RequestNow<'_, '_> {
+    /// Whether the face at place `at`, which the take just sent the request to, had no room.
+    fn found_no_room(&self, at: usize) -> bool {
+        self.no_room_at.take() == Some(at)
+    }
 }
 
 #[cfg(all(wz_one_lock, feature = "query"))]
@@ -9795,11 +9805,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for RequestNow<
     }
 
     fn told(&self, at: usize, took: bool) {
-        if self.no_room_now.replace(false) {
-            let mut no_room = self.no_room.get();
-            no_room.insert(at);
-            self.no_room.set(no_room);
-        } else {
+        let no_room = self.no_room_now.replace(false);
+        self.no_room_at.set(no_room.then_some(at));
+        if !no_room {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, took);
         }
     }
@@ -22493,7 +22501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait: SendWait::of(false),
             sender: self.chain_sender(),
             no_room_now: core::cell::Cell::new(false),
-            no_room: core::cell::Cell::new(DroppedOn::none(0)),
+            no_room_at: core::cell::Cell::new(None),
         };
         // The request is written after the take, not through the take's legs.
         #[cfg(wz_send_lock)]
@@ -22746,7 +22754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let sent = core.up_wire(face).map(|link| {
                     if !self.told_owes(at) {
                         let took = legs.own(at, &link, &mut entry);
-                        let no_room = now.no_room.get().contains(at);
+                        let no_room = now.found_no_room(at);
                         if let (Some(took), false) = (took, no_room) {
                             return took;
                         }
