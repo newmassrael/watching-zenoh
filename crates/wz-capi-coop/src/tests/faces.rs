@@ -86,7 +86,7 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -335,7 +335,7 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -396,7 +396,7 @@ fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -421,7 +421,7 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
             lease_ms: 600,
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -434,34 +434,34 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
     });
 }
 
-/// The session's own close of two faces up tells a watcher of the faces the same events in the
-/// same order however the end lets go of the faces' links: none, since the watch ends with the
-/// session and the close tells the faces' departures to no watcher. CONTROL: each face stood
-/// and the watcher was told of none before the close. Turned red by a close that tells a
-/// departure of a face it let go of, or tells them in another order.
+/// The session's own close of two faces up tells a watcher of the faces nothing, as upstream's
+/// closes do: zenoh's takes its listeners of transports and links out before it closes a
+/// transport (`zenoh/src/api/session.rs` @
+/// `std::mem::take(&mut state.transport_events_listeners)`), and zenoh-pico's clears them before
+/// its transport goes (`vendor/zenoh-pico/src/session/utils.c` @
+/// `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);`).
+/// Each face is lost and let go of after its link's close is drained, so the end writes nothing
+/// on any link past what the close told, and no place of the table holds a link after. CONTROL:
+/// each face stood with its link, and the watcher was told of none before the close. Turned red
+/// by a close that tells a departure of a face it let go of (`FacePlane::close` after the
+/// links), that writes on a link as it loses its face, or that leaves a link held.
 #[cfg(feature = "listen")]
 #[test]
-fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
-    /// Where the second stand-in accepts, and the node it answers as.
-    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
-        7447,
-    );
-    const SECOND_ZID: u8 = 0xc5;
+fn the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _first = sim.stand_in(CatchAll::None);
-        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
-            dial_set: crate::DialSet::Every,
-            whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
-        });
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = open_to_both(&sim);
         assert_eq!(
             engine.faces_up(),
             2,
             "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        assert_eq!(
+            engine.links_held(),
+            2,
+            "CONTROL: seed {seed:#x}: each face holds its link"
         );
         let told: Arc<Mutex<Vec<(FaceEventKind, u8)>>> = Arc::default();
         let into = told.clone();
@@ -476,7 +476,175 @@ fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
             told.lock().unwrap().is_empty(),
             "CONTROL: seed {seed:#x}: no event before the close"
         );
+        sim.turns_to_rest();
+        let before = (sent(&first), sent(&second));
         wz_capi_port::SessionDrive::close(&*engine);
+        sim.turns_to_rest();
         assert_eq!(*told.lock().unwrap(), Vec::new(), "seed {seed:#x}");
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}");
+    });
+}
+
+/// Where the second stand-in accepts, and the node it answers as.
+#[cfg(feature = "listen")]
+const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+    7447,
+);
+#[cfg(feature = "listen")]
+const SECOND_ZID: u8 = 0xc5;
+
+/// What a stand-in was sent that the session's close could add to: every count it keeps.
+#[cfg(feature = "listen")]
+fn sent(stand_in: &super::sim::StandIn) -> [usize; 6] {
+    stand_in.seen(|seen| {
+        [
+            seen.declares,
+            seen.interests,
+            seen.pushes,
+            seen.undeclared_subscribers.len(),
+            seen.undeclared_keyexprs.len(),
+            seen.subscriber_changes.len(),
+        ]
+    })
+}
+
+/// A peer's session of `sim` that dials both stand-ins, the first's and the second's
+/// (`SECOND_AT`), each to a face of its own.
+#[cfg(feature = "listen")]
+fn open_to_both(sim: &Sim) -> EngineHold<super::sim::SimEngine> {
+    sim.open(CoopConfig {
+        endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
+        dial_set: crate::DialSet::Every,
+        whatami: wz_session_core::WhatAmI::Peer,
+        ..sim.config()
+    })
+}
+
+/// A read made in the window the close leaves between its drain of the links and its close of
+/// the rows, the session's lock let go of, as another thread's read may be: it reads the session
+/// closed, each link ended by the drain, and closes the rows itself, as the close does. The session was closed before the close took its lock, and the drain was told under it
+/// (`EngineHalf::released`), so the read finds both: no loss is counted, nothing is written on
+/// any link, and the close's own pass after it ends no life again. CONTROL: the read ran in the
+/// window and found the session closed with both links held. Turned red by a close that tells its
+/// drain only after it lets the lock go (the read leaves the links held), by a loss counted where
+/// the close ended the link, by a read that writes on a link as it closes it, and by a pass of
+/// the close that loses a link the read lost already.
+#[cfg(feature = "listen")]
+#[test]
+fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no_loss() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = open_to_both(&sim);
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        sim.turns_to_rest();
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        // Whether the read failed for a closed session, and the links held before and after it.
+        let window: Arc<Mutex<Option<(bool, usize, usize)>>> = Arc::default();
+        let into = window.clone();
+        *engine.takes.close_window.lock().unwrap() =
+            Some(Box::new(move |session: &dyn std::any::Any| {
+                let session = session
+                    .downcast_ref::<super::sim::SimEngine>()
+                    .expect("the sim's session");
+                let held = session.links_held();
+                let read = wz_capi_port::SessionDrive::step_once(session, 0);
+                *into.lock().unwrap() = Some((read.is_err(), held, session.links_held()));
+            }));
+        let before = (sent(&first), sent(&second));
+        wz_capi_port::SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        assert_eq!(
+            *window.lock().unwrap(),
+            Some((true, 2, 0)),
+            "seed {seed:#x}: the read found the session closed and closed both rows"
+        );
+        assert_eq!(
+            engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+            2,
+            "seed {seed:#x}: each face's link ended once"
+        );
+        assert_eq!(
+            engine.takes.losses_noted.load(SeqCst),
+            noted,
+            "seed {seed:#x}: no loss counted"
+        );
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}");
+    });
+}
+
+/// A close made while a reader sits in the reader's seat cannot close the rows there: the reader
+/// closes them as it stands up (`Session::hand_over_close`), before anything drops the session,
+/// by the one body the close's own pass runs. The reader's sitting is one turn of the test's own
+/// thread: the seat is taken, the close made, and the seat stood up from, in that order, as a
+/// reader of another thread would. CONTROL: the close found the seat taken and left both links
+/// held. Turned red by a stand-up that reads nothing of the close
+/// (the rows wait for the engine's drop), and by a hand-over that counts a loss or ends a link
+/// twice.
+#[cfg(all(feature = "listen", feature = "threads"))]
+#[test]
+fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_up() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = open_to_both(&sim);
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        sim.turns_to_rest();
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        let before = (sent(&first), sent(&second));
+        let held_after_the_close = engine.sit_as_reader(|| {
+            wz_capi_port::SessionDrive::close(&*engine);
+            engine.links_held()
+        });
+        assert_eq!(
+            held_after_the_close, 2,
+            "CONTROL: seed {seed:#x}: the close found the seat taken and left the rows"
+        );
+        assert_eq!(
+            engine.links_held(),
+            0,
+            "seed {seed:#x}: the reader closed the rows as it stood up"
+        );
+        assert_eq!(
+            engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+            2,
+            "seed {seed:#x}: each face's link ended once"
+        );
+        assert_eq!(
+            engine.takes.losses_noted.load(SeqCst),
+            noted,
+            "seed {seed:#x}: no loss counted"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
     });
 }

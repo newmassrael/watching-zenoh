@@ -459,6 +459,35 @@ typedef struct zext_moved_time_base_t {
   zext_owned_time_base_t _this;
 } zext_moved_time_base_t;
 
+/* ================================================ the entropy source
+ *
+ * The one source of the random bytes a session draws (zext/node.h holds its
+ * functions), when the program supplies one.
+ *
+ * The calls the program supplies. fill is required; drop may be NULL.
+ * struct_size is sizeof(zext_entropy_t) as the program's header declares it
+ * (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its context comes
+ * first, as the receiver. */
+typedef struct zext_entropy_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  void *context;
+  z_result_t (ZEXT_CALL *fill)(void *context, uint8_t *buf, size_t len);
+  void (ZEXT_CALL *drop)(void *context);
+} zext_entropy_t;
+
+/* The handle of an entropy source the library holds, made by
+ * zext_entropy_new (zext/node.h) from a zext_entropy_t: owned by the program
+ * until its drop, lent to the functions that draw from it. */
+typedef struct zext_owned_entropy_t {
+  void *_handle;
+} zext_owned_entropy_t;
+typedef struct zext_loaned_entropy_t {
+  void *_handle;
+} zext_loaned_entropy_t;
+typedef struct zext_moved_entropy_t {
+  zext_owned_entropy_t _this;
+} zext_moved_entropy_t;
+
 #ifdef __cplusplus
 }
 #endif
@@ -646,6 +675,16 @@ ZEXT_API struct zext_moved_time_base_t *ZEXT_CALL
 zext_time_base_move(struct zext_owned_time_base_t *this_);
 ZEXT_API void ZEXT_CALL
 zext_time_base_drop(struct zext_moved_time_base_t *this_);
+#endif
+
+/* entropy-source */
+#if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
+ZEXT_API const struct zext_loaned_entropy_t *ZEXT_CALL
+zext_entropy_loan(const struct zext_owned_entropy_t *this_);
+ZEXT_API struct zext_moved_entropy_t *ZEXT_CALL
+zext_entropy_move(struct zext_owned_entropy_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_entropy_drop(struct zext_moved_entropy_t *this_);
 #endif
 
 /* e2e-sender */
@@ -941,6 +980,32 @@ static inline void
 zext_internal_generic_time_base_drop(struct zext_moved_time_base_t *this_) {
 #if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1
   zext_time_base_drop(this_);
+#else
+  (void)this_;
+#endif
+}
+
+/* entropy source: entropy-source */
+static inline const struct zext_loaned_entropy_t *
+zext_internal_generic_entropy_loan(const struct zext_owned_entropy_t *this_) {
+#if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
+  return zext_entropy_loan(this_);
+#else
+  return (const struct zext_loaned_entropy_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_moved_entropy_t *
+zext_internal_generic_entropy_move(struct zext_owned_entropy_t *this_) {
+#if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
+  return zext_entropy_move(this_);
+#else
+  return (struct zext_moved_entropy_t *)(void *)this_;
+#endif
+}
+static inline void
+zext_internal_generic_entropy_drop(struct zext_moved_entropy_t *this_) {
+#if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
+  zext_entropy_drop(this_);
 #else
   (void)this_;
 #endif
@@ -1612,6 +1677,17 @@ inline struct zext_moved_time_base_t *zext_move(
 inline void zext_drop(struct zext_moved_time_base_t *x) {
   zext_internal_generic_time_base_drop(x);
 }
+inline const struct zext_loaned_entropy_t *zext_loan(
+    const struct zext_owned_entropy_t &x) {
+  return zext_internal_generic_entropy_loan(&x);
+}
+inline struct zext_moved_entropy_t *zext_move(
+    struct zext_owned_entropy_t &x) {
+  return zext_internal_generic_entropy_move(&x);
+}
+inline void zext_drop(struct zext_moved_entropy_t *x) {
+  zext_internal_generic_entropy_drop(x);
+}
 inline const struct zext_loaned_closure_supervision_t *zext_loan(
     const struct zext_owned_closure_supervision_t &x) {
   return zext_internal_generic_closure_supervision_loan(&x);
@@ -1875,6 +1951,8 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       const struct zext_owned_channel_reply_t *: zext_internal_generic_channel_reply_loan, \
       struct zext_owned_time_base_t *: zext_internal_generic_time_base_loan, \
       const struct zext_owned_time_base_t *: zext_internal_generic_time_base_loan, \
+      struct zext_owned_entropy_t *: zext_internal_generic_entropy_loan, \
+      const struct zext_owned_entropy_t *: zext_internal_generic_entropy_loan, \
       struct zext_owned_closure_supervision_t *: zext_internal_generic_closure_supervision_loan, \
       const struct zext_owned_closure_supervision_t *: zext_internal_generic_closure_supervision_loan, \
       struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_loan, \
@@ -1934,6 +2012,7 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       struct zext_owned_channel_query_t *: zext_internal_generic_channel_query_move, \
       struct zext_owned_channel_reply_t *: zext_internal_generic_channel_reply_move, \
       struct zext_owned_time_base_t *: zext_internal_generic_time_base_move, \
+      struct zext_owned_entropy_t *: zext_internal_generic_entropy_move, \
       struct zext_owned_closure_supervision_t *: zext_internal_generic_closure_supervision_move, \
       struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_move, \
       struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_move, \
@@ -1963,6 +2042,7 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
       struct zext_moved_channel_query_t *: zext_internal_generic_channel_query_drop, \
       struct zext_moved_channel_reply_t *: zext_internal_generic_channel_reply_drop, \
       struct zext_moved_time_base_t *: zext_internal_generic_time_base_drop, \
+      struct zext_moved_entropy_t *: zext_internal_generic_entropy_drop, \
       struct zext_moved_closure_supervision_t *: zext_internal_generic_closure_supervision_drop, \
       struct zext_moved_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_drop, \
       struct zext_moved_declaration_listener_t *: zext_internal_generic_declaration_listener_drop, \

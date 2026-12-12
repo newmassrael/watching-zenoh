@@ -97,8 +97,15 @@ unsafe impl Send for ArenaSource {}
 /// What a start asks of a memory ([`ArenaSource::Asked`]).
 const ASKED: Layout = match Layout::from_size_align(HOST_ARENA, 16) {
     Ok(layout) => layout,
-    Err(_) => panic!("the arena's layout"),
+    // Never taken: the assertion below stops the build that would take it.
+    Err(_) => Layout::new::<u8>(),
 };
+
+// The arena's size is a layout, or the build does not compile.
+const _: () = assert!(
+    Layout::from_size_align(HOST_ARENA, 16).is_ok(),
+    "the arena's size and alignment are a layout"
+);
 
 /// What became of memory placed before the start.
 #[derive(Clone, Copy)]

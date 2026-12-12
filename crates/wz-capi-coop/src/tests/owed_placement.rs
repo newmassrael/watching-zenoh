@@ -69,7 +69,7 @@ fn a_link_placed_while_a_send_holds_the_place_waits_for_the_reads_next_look() {
         let dials = Dials::new();
         let engine = sim.open_dialling(
             CoopConfig {
-                redial_ms: Some(REDIAL_MS),
+                redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
                 ..sim.config()
             },
             &dials,

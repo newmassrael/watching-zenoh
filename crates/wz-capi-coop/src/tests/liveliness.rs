@@ -505,7 +505,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -578,7 +578,7 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
             let engine = sim.open_ip(
                 CoopConfig {
                     whatami,
-                    redial_ms: Some(50),
+                    redial_ms: core::num::NonZeroU64::new(50),
                     open_timeout_ms: 300,
                     ..sim.config()
                 }

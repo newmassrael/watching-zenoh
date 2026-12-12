@@ -53,7 +53,9 @@ std = [
     "zenoh-keyexpr/std",
     "zenoh-result/std",
 ]
-test = ["rand", "zenoh-buffers/test"]
+# The generators draw from the thread's generator, which `rand` has under its `std` and `std_rng`:
+# named here, as `zenoh-buffers` names them, where upstream leaves them to `std`.
+test = ["rand", "rand/std", "rand/std_rng", "zenoh-buffers/test"]
 unstable = []
 
 # The requirements are upstream's, at its semver lines: `ZenohIdProto` and `Encoding` are `Serialize`

@@ -470,6 +470,13 @@ open's turn that never came to rest, fails the next wait. The links over the tra
 engine's own (`wz_runtime_coop::app_link`), so nothing of the subject is replaced; its clock is
 still the host's, which none of the tests it serves reads (the program's time base,
 `time-base`, is the door for one that does). `connectivity::history_tests` runs over it.
+With `entropy-source` the world gives each session a seeded source of its own
+(`World::on_program_entropy`), as a program does with `zext_config_set_entropy`, and
+`entropy::tests` runs it with the system's randomness refused; a package profile carries the door
+with `CONFIG_WZ_CAP_ENTROPY_SOURCE=y`, as `configs/profiles/host-peer-ext-admin.conf` does.
+A `tls/` link is the one draw that source does not cover: Mbed TLS takes its random bytes from
+the process's own generator (its PSA generator, one for the process), so a TLS link draws from
+the process and a world that runs on the program's entropy alone carries none.
 
 **What the world does not cover**: the host's sockets and their buffers, the scheduling of
 threads the engine starts, the wall clock, and other implementations of the protocol. Those are

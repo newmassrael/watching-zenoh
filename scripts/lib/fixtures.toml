@@ -43,6 +43,9 @@ inputs = [
     "scripts/install-mbedtls.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/lib/artifact-root.sh",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/pico_header_arms.toml",
 ]
 sources = ["vendor/zenoh-pico"]
 tools = ["cc --version", "cmake --version", "tar --version"]
@@ -190,63 +193,108 @@ products = ["target/zenohd-stats/zenohd"]
 name = "wz-ap-demo"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo", "--where"]
 
 [[fixture]]
 name = "wz-e2e-pubsub"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-pubsub", "--where"]
 
 [[fixture]]
 name = "wz-e2e-queryable"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-queryable", "--where"]
 
 [[fixture]]
 name = "wz-e2e-silent-peer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-silent-peer", "--where"]
 
 [[fixture]]
 name = "wz-e2e-admin-probe"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-admin-probe", "--where"]
 
 [[fixture]]
 name = "wz-e2e-zget"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-zget", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness", "--where"]
 
 [[fixture]]
 name = "wz-e2e-liveliness-token"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-liveliness-token", "--where"]
 
 [[fixture]]
 name = "wz-e2e-declare-observer"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-observer", "--where"]
 
 # The shared libraries a test loads at run time, each in a target directory of its own. Its file
@@ -256,14 +304,24 @@ locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-e2e-declare-obse
 name = "wz-plugin-example"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-plugin-example"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-plugin-example", "--where"]
 
 [[fixture]]
 name = "wz-volume-example"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example", "--where"]
 
 # The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
@@ -274,28 +332,49 @@ locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example", 
 name = "wz-capi-c-oracle"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "oracle"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/lane-forms.sh",
+]
 locate = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "oracle", "--where"]
 
 [[fixture]]
 name = "wz-capi-c-default"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "default"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/wz-capi-c-default/debug/libwz_capi_c.so"]
 
 [[fixture]]
 name = "wz-capi-c-lifecycle"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "lifecycle"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/wz-capi-c-lifecycle/debug/libwz_capi_c.so"]
 
 [[fixture]]
 name = "wz-capi-c-release"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "capi-c", "release"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
 
 # The node the `slot-group` declaration names, packaged as a deployer receives it: a member of a
@@ -304,7 +383,13 @@ products = ["crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so"]
 name = "wz-declared-node-slot-group"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "declared-node", "slot-group"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_package.py"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/wz_package.py",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/declared-node/slot-group/bin/declared-node"]
 
 # The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
@@ -312,7 +397,12 @@ products = ["crates/target/fixtures/declared-node/slot-group/bin/declared-node"]
 name = "wz-hold-a-listener"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "hold-a-listener"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/hold-a-listener/debug/examples/hold_a_listener"]
 
 # The wz session that dials a zenoh-pico node that listens (Layer C1co).
@@ -320,7 +410,12 @@ products = ["crates/target/fixtures/hold-a-listener/debug/examples/hold_a_listen
 name = "wz-dial-a-listener"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "dial-a-listener"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/fixtures/dial-a-listener/debug/examples/dial_a_listener"]
 
 # The two forms of the pico C library (`PicoLibraryForm` in wz-integration-tests), in the
@@ -331,14 +426,29 @@ name = "wz-capi-pico-reference"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-library", "reference"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-coop"]
 
 [[fixture]]
 name = "wz-capi-pico-default"
 store = "cargo"
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-library", "default"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
 products = ["crates/target/wz-capi-pico-default-nostd"]
 
 # wz's pico C library of each of zenoh-pico's header arms (`PicoHeaderArm` in
@@ -349,7 +459,17 @@ name = "wz-capi-pico-arm-st"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "st"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-st-coop"]
 
 [[fixture]]
@@ -357,7 +477,17 @@ name = "wz-capi-pico-arm-default"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "default"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-default-coop"]
 
 [[fixture]]
@@ -365,7 +495,17 @@ name = "wz-capi-pico-arm-local"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "local"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-local-coop"]
 
 [[fixture]]
@@ -373,7 +513,17 @@ name = "wz-capi-pico-arm-mcdecl"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "mcdecl"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-mcdecl-coop"]
 
 [[fixture]]
@@ -381,7 +531,17 @@ name = "wz-capi-pico-arm-reth"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "reth"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-reth-coop"]
 
 [[fixture]]
@@ -389,7 +549,17 @@ name = "wz-capi-pico-arm-integration"
 store = "cargo"
 requires = ["zenoh-pico"]
 recipe = ["bash", "scripts/build-wz-fixture.sh", "pico-arm", "integration"]
-inputs = ["scripts/build-wz-fixture.sh", "scripts/lib/wz-builds.sh", "scripts/lib/artifact-root.sh"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+    "scripts/lib/row_table.py",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/pico_header_arms.toml",
+]
 products = ["crates/target/wz-capi-pico-integration-coop"]
 
 # The two forms of wz's own pico library, the one library and the core with the doors' library

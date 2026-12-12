@@ -400,13 +400,13 @@ impl SessionLinks<LinkCount> for Refusals {
     }
 }
 
-/// A session of the world dialling its stand-in again `redial_ms` 0 after a loss, over links
+/// A session of the world dialling its stand-in again at the smallest wait after a loss, over links
 /// whose dials meet what `dials` plans, and the stand-in.
 fn redialling(sim: &Sim, dials: &Dials) -> (StandIn, EngineHold<DialEngine>) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open_dialling(
         CoopConfig {
-            redial_ms: Some(0),
+            redial_ms: Some(core::num::NonZeroU64::MIN),
             ..sim.config()
         },
         dials,
@@ -432,6 +432,8 @@ fn a_session_that_dials_its_lost_link_again_allocates_nothing() {
         let sim = Sim::new(seed);
         let dials = Dials::new();
         let (router, engine) = redialling(&sim, &dials);
+        // Each round after a loss waits the smallest redial wait, which the reads' waits spend.
+        sim.spend_idle_waits();
         lose(router, &dials);
         // The loss is told and the first rounds are dialled before anything is counted: what the
         // loss itself lets go of and tells is not a dial.

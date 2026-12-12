@@ -26,7 +26,7 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });

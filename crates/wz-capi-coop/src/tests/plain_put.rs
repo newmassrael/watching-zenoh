@@ -4,12 +4,15 @@
 //! What a plain put through a publisher's write filter costs the session: the takes of its lock and
 //! the searches of what its peers declared, counted through the engine's test seams
 //! (`Session::takes`, `Session::peer_looks`). Each test runs in the simulated world (`tests::sim`)
-//! under each seed of its list.
+//! under each seed of its list; those of two threads (`searches`) under every schedule the model
+//! checker runs of them.
 
 use std::sync::atomic::Ordering;
 
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 use wz_capi_port::BatchStep;
+#[cfg(wz_prepared_puts)]
+use wz_capi_port::SubscriberSink;
 use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
@@ -17,6 +20,8 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
+#[cfg(wz_prepared_puts)]
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{CatchAll, Command};
@@ -198,7 +203,7 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -256,7 +261,7 @@ fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -870,6 +875,160 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
+/// Every write of a table a prepared put reads makes the put kept before it stale: the hold that
+/// wrote forgets it as it lets go, and the next bare put is not sent as prepared but takes the
+/// session. One row a kind of write, each made through the engine as a program makes it. Turned
+/// red by a kind whose write moves none of the counts a plan stands on (`PlanInputs`: the faces'
+/// links, their peers' declarations, the session's own subscribers), or by a let-go of such a hold
+/// that leaves the prepared puts kept (`Declarations::publish_verdicts_at`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
+    // Where a second router accepts, a node of its own.
+    #[cfg(feature = "listen")]
+    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare_put = || {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        let subscriber = std::cell::Cell::new(None);
+        #[cfg(feature = "listen")]
+        let second = std::cell::RefCell::new(None);
+        let writes: &[(&str, &dyn Fn())] = &[
+            ("a subscriber of the session declared", &|| {
+                let row = engine
+                    .declare_entity_on_wire(
+                        "other/s",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with rows left declares");
+                subscriber.set(Some(row.id));
+            }),
+            ("a subscriber of the session undeclared", &|| {
+                let row = subscriber.take().expect("declared by the row before");
+                engine.undeclare_entity(row);
+            }),
+            ("a peer declared a subscriber", &|| {
+                let (_, written, _) = engine.epoch_parts();
+                router.send(Command::DeclareSubscriber(7, "demo/**"));
+                sim.reads_until(&engine, "the peer's declaration to be read", || {
+                    engine.epoch_parts().1 != written
+                });
+            }),
+            #[cfg(feature = "listen")]
+            ("a face came up", &|| {
+                let stand_in = sim.stand_in_as(SECOND_AT, 0xc4, CatchAll::None);
+                engine
+                    .attach_face(&format!("udp/{SECOND_AT}"))
+                    .expect("the second router is dialled");
+                sim.reads_until(&engine, "both faces to be up", || engine.faces_up() == 2);
+                *second.borrow_mut() = Some(stand_in);
+            }),
+            #[cfg(feature = "listen")]
+            ("a face went", &|| {
+                let stand_in = second.borrow_mut().take().expect("up by the row before");
+                stand_in.send(Command::Close);
+                drop(stand_in);
+                sim.reads_until(&engine, "the second face to be lost", || {
+                    engine.faces_up() == 1
+                });
+            }),
+        ];
+        for &(what, write) in writes {
+            for _ in 0..3 {
+                bare_put();
+            }
+            assert!(
+                engine.prepared_stands(filter),
+                "CONTROL: {what}: nothing written yet"
+            );
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: {what}: a put before the write is sent as prepared"
+            );
+            write();
+            assert!(!engine.prepared_stands(filter), "{what}: the put forgotten");
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine),
+                ready,
+                "{what}: the put after the write takes the session"
+            );
+        }
+    });
+}
+
+/// A hold that writes what a plan stands on leaves no plan for the put after it: the plan is
+/// forgotten with the put prepared from it as that hold lets go, so the next bare put is neither
+/// sent as prepared nor from the plan. A put decided under the same hold after the write does not
+/// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
+/// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
+/// `forget`) or the prepared put (`PreparedPuts::forget_all`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare_put = || {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        for _ in 0..3 {
+            bare_put();
+        }
+        let ready = prepared(&engine);
+        bare_put();
+        assert_eq!(
+            prepared(&engine) - ready,
+            1,
+            "CONTROL: a put before the hold is sent as prepared"
+        );
+        assert!(
+            engine.write_a_plan_stands_on(filter),
+            "CONTROL: the plan stands before the write"
+        );
+        assert!(
+            !engine.plan_state(filter).1,
+            "the hold that wrote forgot the plan as it let go"
+        );
+        assert!(
+            !engine.prepared_stands(filter),
+            "the hold forgot the prepared put as it let go"
+        );
+        let ready = prepared(&engine);
+        bare_put();
+        assert_eq!(
+            prepared(&engine),
+            ready,
+            "the put after the hold takes the session"
+        );
+    });
+}
+
 /// The bare puts of a filter its entity lifted are planned and prepared as an opened filter's are,
 /// with no subscriber declared: zenoh-c's publisher puts so. Turned red by a lifted filter whose
 /// puts no plan stands for.
@@ -917,9 +1076,12 @@ fn joined(engine: &IpEngine) -> usize {
 
 /// A publisher's bare puts sent as prepared, while the program's batch window is open, are
 /// appended to the frame the first of them opened, and every put of the window reaches the router
-/// once the window stops. CONTROL: the puts before the window and after it join none. Turned red
-/// by a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), or by
-/// one that joins a frame outside a window.
+/// once the window stops, in a build that counts the network's messages as in one that does not:
+/// there each put of the window is counted once, the joined ones as the one that opened the frame.
+/// CONTROL: the puts before the window and after it join none. Turned red by a put that asks the
+/// link as any send does while a frame is open (`LinkLeg::joins`), by one that joins a frame
+/// outside a window, by a build whose counters keep a put from joining, or by a joined put the
+/// counters miss (`SessionLinkActions::count_joined_push`).
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open() {
@@ -939,10 +1101,18 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
         bare_puts(3);
         assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
         let ready = prepared(&engine);
+        #[cfg(feature = "transport-stats")]
+        let counted = engine.transport_stats().tx.n_msgs_total();
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
         bare_puts(6);
         assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
         assert_eq!(joined(&engine), 5, "the first opens the frame");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            engine.transport_stats().tx.n_msgs_total() - counted,
+            6,
+            "each put of the window is counted once"
+        );
         assert_eq!(engine.batch_all(BatchStep::Stop), 1);
         sim.reads_until(&engine, "the router to receive the window's puts", || {
             router.seen(|s| s.pushes) == 9
@@ -1255,7 +1425,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -1529,4 +1699,82 @@ fn a_put_its_write_filter_holds_back_is_counted() {
         );
         assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
     });
+}
+
+/// A session's calls on two threads, every schedule of them run by the model checker in the
+/// simulated world of its first seed.
+#[cfg(all(feature = "threads", feature = "model", wz_prepared_puts))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use wz_host_sync::model::scope;
+
+    /// A put after another thread's hold that wrote: that hold forgot the prepared put as it let
+    /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
+    /// the session rather than send what was prepared before the write. Turned red by a prepared
+    /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
+    /// (`Declarations::publish_verdicts_at`).
+    #[test]
+    fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let (_hold, filter) = way_on(sim, &engine, &router, "demo/x");
+            let bare_put = || {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            for _ in 0..3 {
+                bare_put();
+            }
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: a put before the other thread's hold is sent as prepared"
+            );
+            scope(|threads| {
+                threads
+                    .spawn(|| {
+                        engine
+                            .declare_entity_on_wire(
+                                "other/s",
+                                WireKey::literal(),
+                                None,
+                                wz_capi_port::EntityOrder::subscriber(
+                                    Locality::Any,
+                                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                                ),
+                            )
+                            .map(|_| ())
+                            .expect("a session with rows left declares");
+                    })
+                    .join();
+            });
+            assert!(
+                !engine.prepared_stands(filter),
+                "the other thread's hold forgot the prepared put"
+            );
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine),
+                ready,
+                "the put after the other thread's hold takes the session"
+            );
+            for _ in 0..2 {
+                bare_put();
+            }
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: the takes after it prepared the put again"
+            );
+        });
+    }
 }

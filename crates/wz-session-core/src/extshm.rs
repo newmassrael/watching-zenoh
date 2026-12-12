@@ -1189,7 +1189,7 @@ unsafe impl crate::bounded::ZeroEmpty for ShmReceiveState {}
 /// Whether a buffer of shared-memory `protocol` is sent to a peer as its descriptor: the session
 /// negotiated shared memory with it and its reader resolves the protocol, a reader whose list
 /// (`protocols`) is not known resolving every one. The one rule a link's leg chooses the descriptor
-/// by ([`crate::session_actions::SessionLinkActions::shm_admits`]) and a put counts the
+/// by (`crate::session_actions::SessionLinkActions::shm_admits`) and a put counts the
 /// references its legs take by ([`ShmReceiveState::admits`]), so the two cannot part.
 pub fn admits_protocol(negotiated: bool, protocols: Option<&[u32]>, protocol: u32) -> bool {
     negotiated && protocols.is_none_or(|list| list.contains(&protocol))

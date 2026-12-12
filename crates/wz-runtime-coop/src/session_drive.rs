@@ -104,6 +104,36 @@ pub enum CloseTurn {
     Held,
 }
 
+/// The clock a close's turns are read on ([`CloseTurn`]), in microseconds from naught at the
+/// close's first turn: the time the waits between the turns took, each counted at least a tick.
+/// The session's clock is not read: it can stand still for the whole close (a program's time
+/// base, which no call of the program's moves while the program waits in its close), and a due
+/// read off it would never come. Whoever closes reads it, a link's own close and the drain of a
+/// session's links side by side alike, so a close's wait has one source.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloseClock {
+    now_us: u64,
+}
+
+impl CloseClock {
+    /// The least a wait between two turns counts: a millisecond, the shortest wait a platform
+    /// that counts in milliseconds makes, as a look is.
+    pub const TICK_US: u64 = 1_000;
+
+    /// The clock's reading.
+    pub const fn now_us(&self) -> u64 {
+        self.now_us
+    }
+
+    /// A wait between two turns took `took_us`, as its stack says, counted at least a tick: a wait
+    /// that ends at once on an answer its turn does not bear out still runs the clock on. A
+    /// compare and an add, no larger than a call to it: kept in each close that reads it.
+    #[inline]
+    pub fn waited(&mut self, took_us: u64) {
+        self.now_us = self.now_us.wrapping_add(took_us.max(Self::TICK_US));
+    }
+}
+
 /// What a holder of a face's place asks of the link with no step of it: whether a write it left is
 /// owed, a write of what the link owes, and its close's turns. A place keeps its link behind this
 /// table alone (`crate::faces::WireParts`), so a link of a closed set is reached by its place

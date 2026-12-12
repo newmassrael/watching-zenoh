@@ -14,7 +14,8 @@
 //! stdin and runs nothing; with no argument it refuses, as the script does, so its check is its
 //! selftest, the run `scripts/run-ci.sh` makes of it over the tree. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
 //! `nondefault-tests-gate.sh` lists them) in place of whole members: a unit weighs the sum of its
-//! keys' rows, and a key with no row takes its crate's row over the crate's number of keys.
+//! keys' rows, and a key with no row takes the largest row of its kind (a population, a leg) in
+//! its crate, else in any crate, else its crate's row over the crate's number of keys.
 //!
 //! Deliberate differences:
 //!
@@ -26,7 +27,7 @@
 //! 3. A failed selftest assertion prints `AssertionError: <message>` on stderr and exits 1 where
 //!    Python prints a traceback.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
@@ -207,6 +208,9 @@ fn deal(mut cost: Vec<(String, f64)>, shards: usize) -> Vec<Vec<String>> {
 /// A census unit: its name, its crate and its keys.
 type Unit = (String, String, Vec<String>);
 
+/// The suffix of the key a crate's population is weighed by.
+const POPULATION: &str = ":population";
+
 /// `<unit> <crate> <key>...` lines, or the `ValueError`'s text: a unit named twice, or a key in two
 /// units or twice in one, would make the partition pay or list something twice.
 fn read_units(text: &str) -> Result<Vec<Unit>, String> {
@@ -259,15 +263,26 @@ fn read_units(text: &str) -> Result<Vec<Unit>, String> {
     Ok(units)
 }
 
-/// The census units of each shard. `narrowed` is a census of some members only, whose units leave
-/// the other crates' rows unread without making them stale.
-fn plan_units(
+/// A key's kind: a crate's population, or a leg.
+fn kind(key: &str) -> &'static str {
+    if key.ends_with(POPULATION) {
+        POPULATION
+    } else {
+        "leg"
+    }
+}
+
+/// The cost of each census unit, the sum of its keys' rows, in the units' order. A key with no row
+/// takes the largest row of its kind in its crate, else in any crate, and only when no key of its
+/// kind has a row its crate's row over the crate's number of keys (the script's `unit_costs`, whose
+/// docstring says why a guess takes the largest). `narrowed` is a census of some members only,
+/// whose units leave the other crates' rows unread without making them stale.
+fn unit_costs(
     units: &[Unit],
     weights: &Weights,
-    shards: usize,
     notes: &mut Vec<String>,
     narrowed: bool,
-) -> Vec<Vec<String>> {
+) -> Vec<(String, f64)> {
     // Each crate's keys, the crates in the order they first come.
     let mut keys_of: Vec<(&str, Vec<&str>)> = Vec::new();
     for (_, krate, keys) in units {
@@ -280,6 +295,18 @@ fn plan_units(
         };
         keys_of[at].1.extend(keys.iter().map(String::as_str));
     }
+    let mut largest: BTreeMap<(String, &'static str), i128> = BTreeMap::new();
+    let mut widest: BTreeMap<&'static str, i128> = BTreeMap::new();
+    for (krate, keys) in &keys_of {
+        for key in keys {
+            if let Some(row) = weight(weights, key) {
+                let most = largest.entry((krate.to_string(), kind(key))).or_insert(0);
+                *most = (*most).max(*row);
+                let most = widest.entry(kind(key)).or_insert(0);
+                *most = (*most).max(*row);
+            }
+        }
+    }
     let known: Vec<i128> = keys_of
         .iter()
         .filter_map(|(krate, _)| weight(weights, krate).copied())
@@ -287,26 +314,39 @@ fn plan_units(
     let fallback = if known.is_empty() { 1 } else { median(&known) };
     let mut sorted: Vec<&(&str, Vec<&str>)> = keys_of.iter().collect();
     sorted.sort_by_key(|(krate, _)| *krate);
-    let mut total: Vec<(&str, i128)> = Vec::new();
+    let mut share: BTreeMap<&str, f64> = BTreeMap::new();
     for (krate, keys) in sorted {
-        let row = match weight(weights, krate) {
-            Some(row) => *row,
-            None => {
-                notes.push(format!(
-                    "{krate} has no weight; its units share the median, {fallback} s"
-                ));
-                fallback
-            }
-        };
-        total.push((*krate, row));
         let unweighed = keys
             .iter()
             .filter(|key| weight(weights, key).is_none())
             .count();
-        if unweighed > 0 {
+        let guessed = keys
+            .iter()
+            .filter(|key| weight(weights, key).is_none() && !widest.contains_key(kind(key)))
+            .count();
+        if guessed > 0 {
+            let row = match weight(weights, krate) {
+                Some(row) => *row,
+                None => {
+                    notes.push(format!(
+                        "{krate} has no weight; its units share the median, {fallback} s"
+                    ));
+                    fallback
+                }
+            };
+            share.insert(krate, row as f64 / keys.len() as f64);
             notes.push(format!(
-                "{krate}: {unweighed} of {} key(s) have no weight; each takes {row} s / {}",
+                "{krate}: {guessed} of {} key(s) have no row and no key of their kind has one; \
+                 each takes {row} s / {}",
                 keys.len(),
+                keys.len()
+            ));
+        }
+        if guessed < unweighed {
+            notes.push(format!(
+                "{krate}: {} of {} key(s) have no row; each takes the largest row of its kind, \
+                 its crate's or else any",
+                unweighed - guessed,
                 keys.len()
             ));
         }
@@ -327,30 +367,37 @@ fn plan_units(
             ));
         }
     }
-    let share = |krate: &str, key: &str| -> f64 {
-        match weight(weights, key) {
-            Some(row) => *row as f64,
-            None => {
-                let row = total
-                    .iter()
-                    .find(|(k, _)| *k == krate)
-                    .map_or(0, |(_, r)| *r);
-                let count = keys_of
-                    .iter()
-                    .find(|(k, _)| *k == krate)
-                    .map_or(1, |(_, keys)| keys.len());
-                row as f64 / count as f64
-            }
+    let cost_of = |krate: &str, key: &str| -> f64 {
+        if let Some(row) = weight(weights, key) {
+            *row as f64
+        } else if let Some(row) = largest.get(&(krate.to_string(), kind(key))) {
+            *row as f64
+        } else if let Some(row) = widest.get(kind(key)) {
+            *row as f64
+        } else {
+            share.get(krate).copied().unwrap_or(0.0)
         }
     };
-    let cost = units
+    units
         .iter()
         .map(|(name, krate, keys)| {
-            let sum = keys.iter().fold(0.0f64, |sum, key| sum + share(krate, key));
+            let sum = keys
+                .iter()
+                .fold(0.0f64, |sum, key| sum + cost_of(krate, key));
             (name.clone(), sum)
         })
-        .collect();
-    deal(cost, shards)
+        .collect()
+}
+
+/// The census units of each shard, dealt by their cost (`unit_costs`).
+fn plan_units(
+    units: &[Unit],
+    weights: &Weights,
+    shards: usize,
+    notes: &mut Vec<String>,
+    narrowed: bool,
+) -> Vec<Vec<String>> {
+    deal(unit_costs(units, weights, notes, narrowed), shards)
 }
 
 /// A committed table's text from the corpus, or the `OSError` line.
@@ -434,24 +481,69 @@ fn unit_assertions() -> Result<(), String> {
     )?;
     let rows = read_weights("a 100\na:z 60\nstale 3\n")?;
     let mut notes = Vec::new();
-    // a: 100 s over its four keys, 25 each, but a:z has its own 60. b has no row: the median of
-    // the crate rows (a's 100) over its two keys, 50 each.
-    let parts = plan_units(&units, &rows, 2, &mut notes, false);
+    // a:z has a row, 60, the largest of a's legs, so a:x and a:y take it too. No population has a
+    // row, so each takes its crate's row over its keys: a's 100 / 4, and b, with no row, the
+    // median of the crate rows (a's 100) / 2. b's leg has no leg of b with a row, so it takes the
+    // largest leg of any crate, a:z's 60.
+    let costs = unit_costs(&units, &rows, &mut notes, false);
+    let named = |pairs: &[(&str, f64)]| -> Vec<(String, f64)> {
+        pairs
+            .iter()
+            .map(|(name, cost)| (name.to_string(), *cost))
+            .collect()
+    };
+    ensure!(
+        costs
+            == named(&[
+                ("pop-a", 25.0),
+                ("legs-a-0", 120.0),
+                ("legs-a-2", 60.0),
+                ("pop-b", 50.0),
+                ("legs-b-3", 60.0)
+            ]),
+        "{costs:?}"
+    );
+    let parts = plan_units(&units, &rows, 2, &mut Vec::new(), false);
     let mut names: Vec<String> = units.iter().map(|(name, _, _)| name.clone()).collect();
     names.sort();
     ensure!(sorted_flat(&parts) == names, "{parts:?}");
-    // legs-a-2 at 60, then legs-a-0, legs-b-3 and pop-b at 50 by name, then pop-a at 25.
+    // legs-a-0 at 120, legs-a-2 and legs-b-3 at 60 to the other, pop-b at 50 to the first on the
+    // tie, pop-a at 25 to the lighter second.
     ensure!(
         parts
             == [
-                vec!["legs-a-2", "pop-b"],
-                vec!["legs-a-0", "legs-b-3", "pop-a"]
+                vec!["legs-a-0", "pop-b"],
+                vec!["legs-a-2", "legs-b-3", "pop-a"]
             ],
         "{parts:?}"
     );
-    for start in ["b has no weight", "a: 3 of 4 key(s)", "stale has a weight"] {
+    for start in [
+        "b has no weight",
+        "a: 1 of 4 key(s) have no row and no key",
+        "a: 2 of 4 key(s) have no row; each takes the largest",
+        "stale has a weight",
+    ] {
         ensure!(notes.iter().any(|n| n.starts_with(start)), "{notes:?}");
     }
+    // A population with a row is the largest of its kind, so a crate whose population no run
+    // measured takes it, and a leg takes its own crate's largest before any other crate's.
+    let measured = unit_costs(
+        &units,
+        &read_weights("a:population 40\na:x 70\nb:w 10\n")?,
+        &mut Vec::new(),
+        false,
+    );
+    ensure!(
+        measured
+            == named(&[
+                ("pop-a", 40.0),
+                ("legs-a-0", 140.0),
+                ("legs-a-2", 70.0),
+                ("pop-b", 40.0),
+                ("legs-b-3", 10.0)
+            ]),
+        "{measured:?}"
+    );
     // A census narrowed to some members reads no other crate's row, and calls none of them stale.
     let mut narrowed_notes = Vec::new();
     ensure!(

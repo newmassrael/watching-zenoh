@@ -34,11 +34,14 @@ path = "src/lib.rs"
 
 # Upstream's features by their names. `shared-memory` adds the kind a slice carries (`ZSliceKind`);
 # `test` adds the doc-hidden random constructors and is what a crate that tests with them depends on.
+# They draw from the thread's generator, which `rand` has under its `std` and `std_rng`: upstream's
+# `test` leaves those to a crate that turns them on beside it, so here it names them itself, and
+# builds by itself in every form.
 [features]
 default = ["std"]
 shared-memory = []
 std = []
-test = ["rand"]
+test = ["rand", "rand/std", "rand/std_rng"]
 
 # `zenoh-collections` is what a `ZBuf` keeps its slices in, with its own `std` off as upstream's is
 # (`SingleOrVec` needs no std), and `rand` is what the random constructors draw from.

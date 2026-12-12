@@ -1552,8 +1552,9 @@ pub enum HoldRank {
 const RANKS: usize = 4;
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
-/// [`HoldRank`]: what the lockset check's report names a failed take's holders by.
-#[cfg(all(debug_assertions, feature = "std"))]
+/// [`HoldRank`]: what the lockset check's report names a failed take's holders by, which a build
+/// without a runtime makes none of.
+#[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
 pub(crate) fn ranks_held() -> [usize; RANKS] {
     ranks_held::HELD.with(core::cell::Cell::get)
 }

@@ -282,21 +282,6 @@ pub(crate) unsafe fn hold_into(
     Z_OK
 }
 
-/// A hold of the time base `time_base` lends; `None` for a null loan or the gravestone.
-///
-/// # Safety
-/// `time_base` is null or a loan of a live time base.
-#[cfg(all(
-    not(wz_additional_apart),
-    feature = "transfer-endpoint",
-    feature = "publication-options",
-    feature = "link-peer",
-    feature = "connectivity"
-))]
-pub(crate) unsafe fn held(time_base: *const zext_loaned_time_base_t) -> Option<TimeBaseHold> {
-    hold_of(time_base).cloned()
-}
-
 /// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
 /// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
 /// 32 bits reads, derived here so that every reader of one time base judges one time.
@@ -323,6 +308,26 @@ pub(crate) unsafe fn now_ms32_into(
         return Z_ERR_NULL;
     };
     *out = hold.now_ms32();
+    Z_OK
+}
+
+/// The time of `time_base` in whole milliseconds kept in 64 bits, written to `out`: the extension
+/// interface's `zext_interface_time_base_now_ms64`, derived here as the 32-bit reading is.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(feature = "transfer-endpoint")]
+pub(crate) unsafe fn now_ms64_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut u64,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = hold.now_ns() / 1_000_000;
     Z_OK
 }
 
@@ -699,5 +704,68 @@ mod tests {
             assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
+    }
+
+    /// The bound a session on a time base gives its links is the clock every bounded wait of theirs
+    /// counts on: it reads the program's time, and the waker it watches with is woken at each of
+    /// the program's words that its time moved, the last named in place of an earlier, until the
+    /// bound goes. Turned red by a bound that reads another clock, a watch the room has no slot
+    /// for, or a watch kept for a waker named before.
+    #[cfg(feature = "app-transport")]
+    #[test]
+    fn the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on() {
+        const STEP_NS: u64 = 1_000_000;
+        struct Woken(AtomicUsize);
+        impl std::task::Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let program = Program::default();
+        let context = &program as *const Program as *mut c_void;
+        // SAFETY: `program` outlives the clock and every hold of its time base.
+        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
+        let bound = open_bound(Some(&time_base))
+            .expect("the heap gives the slots of the sleep and the watch")
+            .expect("a session on a time base bounds its waits by it");
+        program.now_ns.store(7 * STEP_NS, Ordering::SeqCst);
+        assert_eq!(
+            bound.now_ns(),
+            7 * STEP_NS,
+            "the bound reads the program's time"
+        );
+
+        let first = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
+        let second = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
+        bound.watch_moves(core::task::Waker::from(first.clone()));
+        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
+        time_base.advanced();
+        assert_eq!(first.0.load(Ordering::SeqCst), 1, "a move wakes the watch");
+
+        bound.watch_moves(core::task::Waker::from(second.clone()));
+        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
+        time_base.advanced();
+        assert_eq!(
+            (
+                first.0.load(Ordering::SeqCst),
+                second.0.load(Ordering::SeqCst)
+            ),
+            (1, 1),
+            "the waker named last is the one woken"
+        );
+        assert_eq!(
+            time_base.refused(),
+            0,
+            "the open set aside the watch's slot"
+        );
+
+        drop(bound);
+        program.now_ns.fetch_add(STEP_NS, Ordering::SeqCst);
+        time_base.advanced();
+        assert_eq!(
+            second.0.load(Ordering::SeqCst),
+            1,
+            "a bound gone wakes nothing more"
+        );
     }
 }

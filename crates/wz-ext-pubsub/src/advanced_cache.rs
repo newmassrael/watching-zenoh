@@ -315,7 +315,7 @@ use wz_session_core::reply_stage::ReplyEncoding;
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
 /// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a
 /// [`CachedSample`]. The stamps a put takes only once the sample is known to fit go to
-/// [`CacheStore::retain`] beside it.
+/// `CacheStore::retain` beside it.
 pub struct SampleBody<'a> {
     /// The key the sample was published on.
     pub keyexpr: &'a str,

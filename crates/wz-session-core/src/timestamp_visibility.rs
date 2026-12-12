@@ -18,7 +18,7 @@
 //!
 //! A sample's or a reply's record is handed on with its timestamp cleared and every other field as
 //! it is ([`crate::sink::SampleRef::without_timestamp`],
-//! [`crate::reply_sink::ReplyRef::without_timestamp`]): the record is a few borrows, so nothing is
+//! `crate::reply_sink::ReplyRef::without_timestamp`): the record is a few borrows, so nothing is
 //! allocated, and the payload and every other field are the sample's own.
 //!
 //! # A time given to a publisher

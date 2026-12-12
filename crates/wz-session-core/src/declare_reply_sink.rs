@@ -3,7 +3,7 @@
 
 //! The writer an answer to a peer's Interest is written into where it is made: the declarations
 //! that answer it and the `Final` that ends it. Apart from the reply sinks of
-//! [`crate::response_sink`], which re-exports it, because what it carries is ids and keys alone and
+//! `crate::response_sink`, which re-exports it, because what it carries is ids and keys alone and
 //! an answer is made in every build that answers an Interest, whatever its storage profile.
 
 /// What the send of one message of an answer came to: `Ok` where its link took it, or where it was

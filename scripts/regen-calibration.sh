@@ -20,9 +20,10 @@
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
-cd "$repo_root/crates"
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$repo_root/scripts/lib/guarded-test.sh"
 
-WZ_BLESS_CALIBRATION=1 cargo test --no-fail-fast -p wz-capture \
+_runci_guarded_test "regen-calibration" env WZ_BLESS_CALIBRATION=1 cargo test --no-fail-fast -p wz-capture \
     --features dissect,reassembly,compression \
     the_generated_calibration_is_current
 

@@ -21,10 +21,12 @@
 
 extern crate std;
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
+// What the values a runtime lends are checked with; a build without one keeps the set alone.
 #[cfg(feature = "runtime")]
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::cell::UnsafeCell;
+#[cfg(feature = "runtime")]
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The most locks a thread is inside at once, and so the most a value's set holds.
 const MOST_HELD: usize = 8;

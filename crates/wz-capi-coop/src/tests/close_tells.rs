@@ -16,9 +16,10 @@ use crate::CoopConfig;
 
 /// A session's close tells the router of its link so with a Close in zenoh's dialect, as a client
 /// and as a peer that dialled it, and tells it nothing in zenoh-pico's, whose close writes nothing
-/// on its links. The CONTROL is the router's session before the close, which runs. Turned red by a
-/// close that tells the peers whatever the dialect (`end_links` in `engine.rs`), or one that
-/// tells none.
+/// on its links; either way the close leaves no link held in the session's table of faces. The
+/// CONTROL is the router's session before the close, which runs over the link the table holds.
+/// Turned red by a close that tells the peers whatever the dialect (`end_links` in `engine.rs`),
+/// one that tells none, or one that leaves the link held (`EndIo`).
 #[test]
 fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
     let cases = [
@@ -42,8 +43,10 @@ fn a_close_tells_the_peer_of_each_link_as_the_dialect_says() {
                 !router.ended(),
                 "CONTROL: the router's session runs while the session is open"
             );
+            assert_eq!(engine.links_held(), 1, "CONTROL: the face holds its link");
             SessionDrive::close(&*engine);
             sim.turns_to_rest();
+            assert_eq!(engine.links_held(), 0, "{dialect:?} as {whatami:?}");
             assert_eq!(
                 router.ended(),
                 told,

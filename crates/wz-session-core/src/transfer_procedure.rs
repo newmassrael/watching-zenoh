@@ -12,7 +12,7 @@
 //!
 //! Each is driven by an event and gives back the duties it asks for, so it performs no I/O and
 //! reads no clock. Who raises the events, and what a protocol says in which bytes, is the
-//! endpoint's (`wz_app_frame::transfer_endpoint`).
+//! transfer endpoint's, in the application frame above this crate.
 
 use sce_rust_runtime::helpers::session_id::SessionId;
 use sce_rust_runtime::ActionRealization;

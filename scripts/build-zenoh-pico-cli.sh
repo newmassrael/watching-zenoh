@@ -234,6 +234,18 @@ stage_pico_source() {
 }
 stage_pico_source
 
+# pico_arm_options <arm> <array>: <array> becomes the CMake options of zenoh-pico's header arm
+# <arm>, one `-D<NAME>=<value>` a word, as scripts/lib/pico_header_arms.toml declares them
+# (`wz_config.py --pico-arm-options`). The forms of wz's builds of each arm are derived from the
+# same rows (scripts/lib/lane_forms_derived.toml), so what CMake is given and what those forms say
+# it renders cannot part; the build of each arm's library holds the header CMake wrote to its form.
+pico_arm_options() {
+    local -n _pico_arm_options_out="$2"
+    local text
+    text="$(python3 "$ROOT/scripts/lib/wz_config.py" --pico-arm-options "$1")" || return 1
+    mapfile -t _pico_arm_options_out <<<"$text"
+}
+
 # R2326 — the provenance token, taken HERE and not beside the write.
 #
 # The token reads the submodule, which this script no longer writes, so it is the
@@ -557,15 +569,8 @@ export PKG_CONFIG_PATH="$MBEDTLS_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CO
 # — UNSTABLE_API is ON directly above — but "satisfied today" is exactly the
 # thing a read-back exists to keep true, because the failure is a warning in a
 # build log and a silently stubbed binary downstream.
-cmake -B "$BUILD_DIR" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 >&2
+pico_arm_options reference arm_options || exit 1
+cmake -B "$BUILD_DIR" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 # Read back what was actually COMPILED, not what was requested. Every
 # mechanism that turns a requested pico feature into a compiled-out one is
@@ -639,16 +644,8 @@ done
 # Configure-only is deliberate: `cmake -B` writes the generated config.h during
 # the configure step, and building the arm would cost a second full pico compile
 # for headers we already have.
-cmake -B "${BUILD_DIR}-st" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_MULTI_THREAD=0 >&2
+pico_arm_options st arm_options || exit 1
+cmake -B "${BUILD_DIR}-st" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 # Same read-back discipline as the primary arm, and for a sharper reason: this
 # arm's ENTIRE purpose is one `#define`, so a request that silently failed to
@@ -678,9 +675,8 @@ fi
 # arm's own config.h (`wz_config.py --features pico`), and the layout
 # legs link that build against these headers. TLS is off here, as it is by
 # default, so the arm needs no Mbed TLS.
-cmake -B "${BUILD_DIR}-default" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release >&2
+pico_arm_options default arm_options || exit 1
+cmake -B "${BUILD_DIR}-default" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 # Read back the switch this arm exists for: an arm whose config.h still defined
 # the unstable API would be a second copy of the reference arm, and every leg
@@ -703,17 +699,8 @@ fi
 # upstream's own tests of the switches (`tests/z_api_local_subscriber_test.c`,
 # `tests/z_api_local_queryable_test.c`) have a body only under it. wz builds the drop-in
 # for this arm from its config.h, as for the other arms (open-debt item 914).
-cmake -B "${BUILD_DIR}-local" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_LOCAL_SUBSCRIBER=1 \
-    -DZ_FEATURE_LOCAL_QUERYABLE=1 >&2
+pico_arm_options local arm_options || exit 1
+cmake -B "${BUILD_DIR}-local" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 GENERATED_CONFIG_LOCAL="${BUILD_DIR}-local/zenohpico/include/zenoh-pico/config.h"
 if [[ ! -f "$GENERATED_CONFIG_LOCAL" ]]; then
@@ -738,16 +725,8 @@ done
 # upstream's own CI runs `tests/z_test_peer_multicast` at both values of the switch
 # (`vendor/zenoh-pico/.github/workflows/ci.yml` @
 # `Z_FEATURE_MULTICAST_DECLARATIONS: ${{ matrix.feature_declarations }}`).
-cmake -B "${BUILD_DIR_MCDECL}" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_MULTICAST_DECLARATIONS=1 >&2
+pico_arm_options mcdecl arm_options || exit 1
+cmake -B "${BUILD_DIR_MCDECL}" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 GENERATED_CONFIG_MCDECL="${BUILD_DIR_MCDECL}/zenohpico/include/zenoh-pico/config.h"
 if [[ ! -f "$GENERATED_CONFIG_MCDECL" ]]; then
@@ -773,16 +752,8 @@ MCDECL_TARGETS=(z_pub z_sub z_queryable z_liveliness z_get z_info)
 # programs are built here and the legs that run them raise the privilege themselves. At the pin
 # the library cannot run that scenario at all; its build carries two patches to the library,
 # applied for this arm's build alone (`patch_raweth_library`, below).
-cmake -B "${BUILD_DIR_RETH}" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_RAWETH_TRANSPORT=1 >&2
+pico_arm_options reth arm_options || exit 1
+cmake -B "${BUILD_DIR_RETH}" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 GENERATED_CONFIG_RETH="${BUILD_DIR_RETH}/zenohpico/include/zenoh-pico/config.h"
 if [[ ! -f "$GENERATED_CONFIG_RETH" ]]; then
@@ -807,16 +778,8 @@ RETH_TARGETS=(z_pub z_sub z_info)
 # peer is reachable from a real program only through this build. The same switch also removes
 # pico's check of that answer (`src/transport/unicast/transport.c` @ the InitAck `_patch`
 # comparison), which is why the leg reads the answer off the wire instead of from pico's verdict.
-cmake -B "${BUILD_DIR_NOFRAG}" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_FRAGMENTATION=0 >&2
+pico_arm_options nofrag arm_options || exit 1
+cmake -B "${BUILD_DIR_NOFRAG}" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 GENERATED_CONFIG_NOFRAG="${BUILD_DIR_NOFRAG}/zenohpico/include/zenoh-pico/config.h"
 if [[ ! -f "$GENERATED_CONFIG_NOFRAG" ]]; then
@@ -848,21 +811,8 @@ NOFRAG_TARGETS=(z_put)
 # `cmake/feature_config.cmake`'s 4096 and 2048. `tests/z_client_test.c` sends messages of
 # 100,000 bytes in fragments, which a build at 4096 drops whole. wz's build of this arm takes
 # the same numbers from this config.h (`wz_config.py --env pico`).
-cmake -B "${BUILD_DIR_INTEG}" -S "$EXAMPLES_DIR" \
-    -DCMAKE_C_STANDARD=11 \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DZ_FEATURE_UNSTABLE_API=ON \
-    -DZ_FEATURE_ADVANCED_PUBLICATION=1 \
-    -DZ_FEATURE_ADVANCED_SUBSCRIPTION=1 \
-    -DZ_FEATURE_LINK_SERIAL=1 \
-    -DZ_FEATURE_LINK_TLS=1 \
-    -DZ_FEATURE_CONNECTIVITY=1 \
-    -DZ_FEATURE_LOCAL_SUBSCRIBER=1 \
-    -DZ_FEATURE_LOCAL_QUERYABLE=1 \
-    -DZ_FEATURE_ADMIN_SPACE=1 \
-    -DFRAG_MAX_SIZE=300000 \
-    -DBATCH_UNICAST_SIZE=65535 \
-    -DBATCH_MULTICAST_SIZE=8192 >&2
+pico_arm_options integration arm_options || exit 1
+cmake -B "${BUILD_DIR_INTEG}" -S "$EXAMPLES_DIR" "${arm_options[@]}" >&2
 
 GENERATED_CONFIG_INTEG="${BUILD_DIR_INTEG}/zenohpico/include/zenoh-pico/config.h"
 if [[ ! -f "$GENERATED_CONFIG_INTEG" ]]; then

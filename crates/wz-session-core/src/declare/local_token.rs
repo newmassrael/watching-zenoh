@@ -123,7 +123,7 @@ struct LocalToken<P: Storage = Profile> {
 /// of them ([`LocalTokenRegistry`]) the tables of the storage policies keep, or the session's one
 /// table set, whose tokens are rows of it (`crate::session_tables::SessionTables`). The
 /// application's tables answer which (`crate::slot_observer::ObserverTables::held_tokens`); the
-/// peer's answers are written from it ([`answer_record`]), which holds no token itself.
+/// peer's answers are written from it (`answer_record`), which holds no token itself.
 pub trait HeldTokens {
     /// Call `each` with the id and the key of every token held that the face of `to` may be told
     /// of: a token whose links do not admit it is skipped, and tokens that keep no links are told

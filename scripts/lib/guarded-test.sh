@@ -19,9 +19,9 @@
 # tests and once running them, both as `scripts/lib/test_legs.py --argv-list` and `--argv-run` write them.
 # The names the run printed must be the names the listing gave, none failed, at
 # least one listed and one passed (`test_legs.py --verdict`). Inside a layer of
-# `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
-# the layer's record, which `run_layer` holds them to when the layer ends; outside
-# one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
+# `run-ci.sh` (`_RUNCI_TEST_LAYER`, in the environment of a script the layer runs too)
+# the names are left in `_RUNCI_TEST_SETS` for the layer's record, which `run_layer`
+# holds them to when the layer ends; outside one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
 # leg ran as listed, for a lane that reports its evidence, and `_RUNCI_GUARDED_LISTED` the
 # number its listing selected: a red leg ran none either way, and only the second tells a
 # filter that selected nothing from a test that failed.

@@ -29,6 +29,7 @@
 //! [`FacePlane::place_in`]: crate::face_plane::FacePlane::place_in
 
 use alloc::sync::Arc;
+use core::mem::ManuallyDrop;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, CapacityFull, LendRefused};
@@ -56,7 +57,9 @@ const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
     last: u64,
-    sinks: WatcherSinks,
+    /// Let go of by the plane's close alone ([`FacePlane::close`]), which the plane's drop runs
+    /// too: one body lets a sink go, with no lock held.
+    sinks: ManuallyDrop<WatcherSinks>,
 }
 
 /// What one place of the faces (a face's place in the face table, a member's row of a group)
@@ -252,7 +255,7 @@ impl<K: LockFamily> FacePlane<K> {
     fn no_watcher() -> Watchers {
         Watchers {
             last: 0,
-            sinks: heapless::Vec::new(),
+            sinks: ManuallyDrop::new(heapless::Vec::new()),
         }
     }
 
@@ -278,6 +281,24 @@ impl<K: LockFamily> FacePlane<K> {
             watchers.sinks.retain(|(held, _)| *held != id);
             watchers.sinks.len() != before
         })
+    }
+
+    /// Close the plane with its session: every watcher is stopped, as zenoh's close takes its
+    /// listeners of transports and links out before it closes a transport
+    /// (`zenoh/src/api/session.rs` @
+    /// `std::mem::take(&mut state.transport_events_listeners)`) and zenoh-pico's clears them
+    /// before its transport goes (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);`),
+    /// so no face the close ends is told. Each sink is taken out alone and let go of with no lock
+    /// of the plane held, so a sink whose end reaches back into the plane finds it free; the
+    /// caller holds none of its own (`Session::close`, before its session's lock). A plane
+    /// dropped unclosed is closed as it drops.
+    // Never inlined: the session's close and the plane's drop share the one body.
+    #[inline(never)]
+    pub fn close(&self) {
+        while let Some((_, sink)) = K::with(&self.watchers, |watchers| watchers.sinks.pop()) {
+            drop(sink);
+        }
     }
 
     /// Whether anything watches, which is whether a face's change is worth holding.
@@ -412,6 +433,12 @@ impl<K: LockFamily> FacePlane<K> {
                 .find(|(id, _)| *id > after && *id <= last)
                 .map(|(id, sink)| (*id, sink.clone()))
         })
+    }
+}
+
+impl<K: LockFamily> Drop for FacePlane<K> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -912,6 +939,80 @@ mod tests {
         );
         assert!(plane.unwatch(second));
         assert!(!plane.watched());
+    }
+
+    /// The close stops every watcher and lets go of its sink with no lock of the plane held, so a
+    /// face the close ends is told to none and a sink whose end reaches back into the plane finds
+    /// it free. CONTROL: both watchers stood and held their sinks. Turned red by a close that
+    /// leaves a watcher or a sink held, and, by a test that never ends, by one that lets a sink go
+    /// under the plane's lock.
+    #[test]
+    fn the_close_stops_every_watcher_and_lets_go_of_their_sinks_with_no_lock_held() {
+        /// What a sink's end reads of the plane: whether anything still watches it.
+        struct ReachesBack {
+            plane: *const FacePlane<StdLocks>,
+            read: Arc<Mutex<Vec<bool>>>,
+        }
+        // SAFETY: the plane outlives every sink of this test, each let go of in its close, on the
+        // test's own thread.
+        unsafe impl Send for ReachesBack {}
+        // SAFETY: as above; the pointer is only read.
+        unsafe impl Sync for ReachesBack {}
+        impl Drop for ReachesBack {
+            fn drop(&mut self) {
+                // SAFETY: the plane is alive while its close lets go of this sink.
+                let watched = unsafe { &*self.plane }.watched();
+                self.read.lock().unwrap().push(watched);
+            }
+        }
+
+        let plane = plane::<StdLocks>();
+        let told = Arc::default();
+        let read = Arc::default();
+        plane.watch(counting(&told)).unwrap();
+        let back = ReachesBack {
+            plane: &*plane,
+            read: Arc::clone(&read),
+        };
+        plane
+            .watch(shared_sink(move |_, _| {
+                let _held = &back;
+            }))
+            .unwrap();
+        assert!(plane.watched(), "CONTROL: watched");
+        assert_eq!(
+            Arc::strong_count(&told),
+            2,
+            "CONTROL: the counting sink holds the count"
+        );
+        plane.close();
+        assert!(!plane.watched());
+        assert_eq!(Arc::strong_count(&told), 1, "the close let go of the sinks");
+        assert_eq!(
+            *read.lock().unwrap(),
+            [true],
+            "the last watcher's end read the plane, the first still watching, with no lock held"
+        );
+        plane.tell(FaceEventKind::Up, &numbered(1));
+        assert_eq!(told.load(Ordering::Relaxed), 0, "no watcher is told");
+    }
+
+    /// A plane dropped unclosed lets go of each sink it holds as it drops, by its close: the sinks
+    /// are no field's own to drop. CONTROL: both sinks held the count while the plane stood.
+    /// Turned red by a drop that leaves the sinks held (the plane's `Drop`).
+    #[test]
+    fn a_plane_dropped_unclosed_lets_go_of_its_sinks() {
+        let plane = plane::<StdLocks>();
+        let told = Arc::default();
+        plane.watch(counting(&told)).unwrap();
+        plane.watch(counting(&told)).unwrap();
+        assert_eq!(
+            Arc::strong_count(&told),
+            3,
+            "CONTROL: each sink holds the count"
+        );
+        drop(plane);
+        assert_eq!(Arc::strong_count(&told), 1, "the drop let go of the sinks");
     }
 
     /// The host's mutex, counting each time a lock of the family is taken.

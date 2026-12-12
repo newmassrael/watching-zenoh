@@ -2,51 +2,21 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # A repository that pins wz and ships the pico C library under its own name, as small as it can be:
-# this manifest, a build script of one call and a library root of three items. Everything else of
-# the build is wz's, named by its path in the pinned checkout by the command
-# `scripts/lib/capi_library_build.py --print` prints (README.md). It has no profile, no patch table,
-# no cargo configuration and no linker script of its own, which `scripts/lib/pinned_library_gate.py`
-# holds, and its library is held to wz's own of the same presets.
+# this workspace manifest, the library's crate (`library/`) and wz itself under the root at `wz/`,
+# the repository's submodule (`git submodule add <wz> wz`), a workspace and a lock of its own.
 #
-# A workspace of its own, as a pinning repository is. In this tree the dependency is a path, which
-# stands for the git pin a repository writes (`git = "<wz>", rev = "<commit>"`); the gate also
-# builds it through a git source once.
+# wz lies under the workspace's root: cargo names a path package outside the root by its absolute
+# path in every crate's `-C metadata`, which the library's symbols carry and no
+# `--remap-path-prefix` maps, so a repository checked out in another directory would build other
+# bytes. This tree carries no `wz/` here, since a link to the checkout's own root would be a cycle
+# for every tool that follows links; a tool that has cargo read this workspace lays it out first,
+# with wz under its root (scripts/lib/pinning_layout.py). A repository that pins wz by git
+# (`git = "<wz>", rev = "<commit>"` in `library/Cargo.toml`) has no `wz/`, and cargo names that
+# source by its URL; the gate builds it through a git source once.
 
 [workspace]
-
-[package]
-name = "wz-example-pinned-library"
-version = "0.1.0"
-edition = "2021"
-rust-version = "1.95"
-license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
-publish = false
-description = "A pinning repository's pico C library over wz-capi-pico under its own name, built by reference to wz alone."
-
-[lib]
-# The library's name: the file a C program links (`libpinned_pico.so`, `pinned_pico.dll`), which
-# the import library and the export directory record.
-name = "pinned_pico"
-path = "src/lib.rs"
-crate-type = ["cdylib", "staticlib"]
-test = false
-doctest = false
-bench = false
-
-[features]
-# Never built: it names `wz-capi-pico`'s `pinning-lock`, which reaches every feature of the ABI
-# crate, so the lockfile, which cargo resolves with the features of this crate alone, holds every
-# package a preset's build can bring, at the versions wz's own lock holds when this lock was started
-# from it (README.md). Without it a build's features would bring packages the lock does not hold,
-# which cargo resolves at their newest versions and never writes down. The list of the ABI crate's
-# features is wz's, so this line stays as it is when wz gains one. `capi_library_build.py` refuses
-# a crate whose `wz-lock` does not name it.
-wz-lock = ["abi/pinning-lock"]
-
-[dependencies]
-# The ABI crate, under the key the build's features are named through (`abi/<feature>`); no
-# default feature, since the presets name every one.
-abi = { package = "wz-capi-pico", path = "../../crates/wz-capi-pico", default-features = false }
-
-[build-dependencies]
-wz-cdylib-build = { path = "../../crates/wz-cdylib-build" }
+members = ["library"]
+# wz's crates are path dependencies under the root, which cargo would take in as members of this
+# workspace; they are members of wz's own.
+exclude = ["wz"]
+resolver = "2"

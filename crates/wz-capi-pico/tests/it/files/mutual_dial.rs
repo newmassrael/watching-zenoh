@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! A node that restarts and dials the peer that had dialled it ends with ONE transport on each
-//! side, opened by the restarted node's dial, and what each puts reaches the other.
+//! side, and what each puts reaches the other.
 //!
 //! A pico config carrying `listen` and `connect` opens a session that is a peer. Session `a`
-//! listens and dials `b`, a plain listener; `b` goes, and `a`, a peer, dials the lost node no
-//! more: zenoh-pico's lease task only drops a peer it lost
-//! (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-//! `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`), and the task that reopens every
-//! second is the client's alone (`f._fut_fn = _z_client_reopen_task_fn;`). A node that listens on
-//! `b`'s port meanwhile is reached by nothing, which the test reads before going on. `b` then
-//! comes back, a node of a new zid on the same port, and dials `a`: that dial is the one link
-//! between the pair, and each lists the other as its one transport.
+//! listens and dials `b`, a plain listener, and `b` goes. With nothing stated `a` dials the lost
+//! node again every second, as `zext/transport.h` promises a dialled session and as zenoh's peer
+//! does: a node that listens on `b`'s port meanwhile is reached by that redial. Under the
+//! `no-redial` policy `a` dials the lost node no more, as zenoh-pico's lease task only drops
+//! a peer it lost (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`): such a node is reached by
+//! nothing. `b` then comes back, a node of a new zid on the same port, and dials `a`; where `a`
+//! still redials, the two ends are each other's dialler and, admitting their links under the
+//! `link-admission` policy, must keep the SAME one link, or each closes the link the other kept.
+//! Either way each lists the other as its one transport.
 //!
 //! Two sessions cannot be opened at one moment to dial each other: a `z_open` that dials a port
 //! nothing listens on yet fails, one attempt, as pico's does, and whichever opens first dials a
@@ -28,6 +30,7 @@
 
 use std::ffi::{CStr, CString};
 
+use wz_capi_pico::abi::z_loaned_config_t;
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
@@ -37,12 +40,22 @@ use wz_capi_pico::{
 };
 use wz_host_test_support::free_port;
 
-/// A session that listens on `listen` and, when `connect` names a port, dials it.
 /// A session that listens on `listen`, dials `connect` when given, and opens on `zid`: the id
 /// `Z_CONFIG_SESSION_ZID_KEY` names, as a UUID.
 unsafe fn open(listen: u16, connect: Option<u16>, zid: &CStr) -> z_owned_session_t {
+    open_stating(listen, connect, zid, |_| {})
+}
+
+/// [`open`] of a config `state` writes in before the open, handed it loaned.
+unsafe fn open_stating(
+    listen: u16,
+    connect: Option<u16>,
+    zid: &CStr,
+    state: impl FnOnce(*mut z_loaned_config_t),
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    state(z_config_loan_mut(&mut cfg));
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
@@ -86,8 +99,9 @@ unsafe fn close_session(session: &mut z_owned_session_t) {
 }
 
 /// The restart race and the reads it makes: the transports each session lists and the samples
-/// each hears, built where the test is (its own comment says which builds keep one link a node).
-#[cfg(feature = "link-admission")]
+/// each hears, built where the test is: a build that admits its links, and whose config states
+/// the policies each round opens under.
+#[cfg(all(feature = "link-admission", feature = "config-policy"))]
 mod restart {
     use super::*;
 
@@ -242,17 +256,33 @@ mod restart {
         panic!("timed out waiting for {what}");
     }
 
-    /// `a` listens and dials `b`; `b` goes, a listener on its port is reached by no redial of
-    /// `a`'s, and a node of a new zid takes the port and dials `a`. The pair keeps the one
-    /// transport that dial opened on each side, and the link carries what each puts.
+    /// `a` listens and dials `b`; `b` goes, and with nothing stated of its redial `a` dials again a
+    /// node that listens on `b`'s port; a node of a new zid then takes the port and dials `a` while
+    /// `a` redials it. Both ends dial, so the pair admits its links (`link-admission` on, as
+    /// zenoh's sessions do), and keeps one transport on each side that carries what each puts.
     ///
-    /// Built only where the cooperative engine admits its links (`link-admission`), the form this
-    /// test is held in.
+    #[test]
+    fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
+        restart_rounds(&[(c"link-admission", c"on")], true);
+    }
+
+    /// `a`, under `no-redial`, listens and dials `b`; `b` goes, a listener on its port is
+    /// reached by no redial of `a`'s, and a node of a new zid takes the port and dials `a`. The
+    /// pair keeps the one transport that dial opened on each side, and the link carries what each
+    /// puts.
     #[test]
     fn a_restarted_peer_that_dials_back_opens_the_one_transport_its_old_dialler_dials_no_more() {
+        restart_rounds(&[(c"no-redial", c"on")], false);
+    }
+
+    /// Eight rounds of the restart, `a` opened under the policies `stated` names, each `(policy,
+    /// value)`, which have it dial the node it lost again when `redials`, and no more otherwise.
+    fn restart_rounds(stated: &[(&CStr, &CStr)], redials: bool) {
         let _program = crate::programs::admit();
         // The zids are stated: the restarted node's is lower than `a`'s on the even rounds and
-        // higher on the odd ones, so the one link is admitted whichever end holds the lower zid.
+        // higher on the odd ones, which is the rule's two arms (a link refused, a held link
+        // replaced) where both ends dial, and admits the one link whichever end holds the lower
+        // zid where one does.
         const A: &CStr = c"80000000-0000-0000-0000-000000000001";
         const B: &CStr = c"40000000-0000-0000-0000-000000000002";
         const B_QUIET: &CStr = c"20000000-0000-0000-0000-000000000004";
@@ -267,8 +297,24 @@ mod restart {
             };
             // SAFETY: fresh configs and sessions, each closed before the round ends.
             unsafe {
-                let mut b = open(b_port, None, B);
-                let mut a = open(a_port, Some(b_port), A);
+                // Every node of the round opens under `stated`: a link is admitted at both ends.
+                let opened = |listen: u16, connect: Option<u16>, zid: &CStr| {
+                    open_stating(listen, connect, zid, |config| {
+                        for (policy, value) in stated {
+                            let set = wz_capi_pico::config_policy::zext_config_set_policy(
+                                config,
+                                policy.as_ptr(),
+                                value.as_ptr(),
+                            );
+                            assert_eq!(
+                                set, Z_OK,
+                                "a test build's domain holds {policy:?} {value:?}"
+                            );
+                        }
+                    })
+                };
+                let mut b = opened(b_port, None, B);
+                let mut a = opened(a_port, Some(b_port), A);
                 let a_zid = z_info_zid(z_session_loan(&a)).id;
                 let b_zid = z_info_zid(z_session_loan(&b)).id;
                 assert_eq!(
@@ -283,20 +329,28 @@ mod restart {
                     transports(&a) == [b_zid]
                 });
 
-                // The node goes, and `a`, a peer, dials it no more: a node listening on its port
-                // for longer than a client's reopen period (a second) is reached by nothing.
+                // The node goes, and a node listens on its port for longer than the redial period
+                // (a second): `a`'s redial reaches it, or under the policy nothing does.
                 close_session(&mut b);
                 eventually("a to see the node go", || transports(&a).is_empty());
-                let mut b_quiet = open(b_port, None, B_QUIET);
-                std::thread::sleep(Duration::from_millis(1500));
-                assert!(
-                    transports(&b_quiet).is_empty() && transports(&a).is_empty(),
-                    "round {round}: a peer dialled the node it lost again"
-                );
+                let mut b_quiet = opened(b_port, None, B_QUIET);
+                let b_quiet_zid = z_info_zid(z_session_loan(&b_quiet)).id;
+                if !redials {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    assert!(
+                        transports(&b_quiet).is_empty() && transports(&a).is_empty(),
+                        "round {round}: a peer under no-redial dialled the node it lost again"
+                    );
+                } else {
+                    eventually("a's redial to reach the node on the lost port", || {
+                        transports(&a) == [b_quiet_zid] && transports(&b_quiet) == [a_zid]
+                    });
+                }
                 close_session(&mut b_quiet);
+                eventually("a to see the quiet node go", || transports(&a).is_empty());
 
                 // A node of a new zid takes the port and dials `a` at once.
-                let mut b_again = open(b_port, Some(a_port), b_again_text);
+                let mut b_again = opened(b_port, Some(a_port), b_again_text);
                 let b_again_zid = z_info_zid(z_session_loan(&b_again)).id;
                 assert_eq!(
                     b_again_zid[0],

@@ -56,8 +56,8 @@
 //! deliver_in_upstream_order` rather than firing per-Hello, which would have been a
 //! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
 
+use crate::lent::{Lent, Unfit};
 use core::ffi::c_void;
-use wz_capi_port::lent::{Lent, Unfit};
 use wz_capi_port::ScoutAsk;
 
 use crate::prelude::*;
@@ -128,7 +128,7 @@ mod window {
         use core::mem::{align_of, size_of};
         use core::ptr::NonNull;
 
-        use wz_capi_port::lent::Lent;
+        use crate::lent::Lent;
         use wz_session_core::caps;
         use wz_session_core::limits::SessionLimits;
         use wz_session_core::scouting_host::hello_table::HelloTable;

@@ -146,7 +146,7 @@ fn a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps() {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(CoopConfig {
         lease_ms: 600,
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..sim.config()
     });

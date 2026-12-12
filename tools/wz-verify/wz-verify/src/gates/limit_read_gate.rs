@@ -166,6 +166,11 @@ pub const ALLOWED: &[Site] = &[
         "the words of the refusal of an endpoint's text longer than the build's storage of one, which state that bound",
     ),
     Site::new(
+        "crates/wz-session-core/src/session_tables.rs",
+        "BUILD",
+        "the build's bound of each table, under which a table keeps its own bound as a gap, so zero is the build's; the bound itself is what the session's limits resolve under it, which the creator hands the tables",
+    ),
+    Site::new(
         "crates/wz-session-core/src/session_tables/told.rs",
         "KEYEXPR_PLACE_WORDS",
         "a constant that sizes the words of a set of a table's rows, one bit a row of the build's declared key expressions; a session's limits hold the rows it admits to fewer",

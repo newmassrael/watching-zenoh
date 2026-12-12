@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Verdict freshness -- every unit, lane and leg the tree declares holds a fresh verdict on main, or
+# the commit at main's head gets a status that names how many do not, and this run fails
+# (scripts/lib/verdict_ledger.py, "Freshness").
+#
+# WHY. From 2026-12-07 to 2026-12-11 no shard of Layer C1bnl gave a verdict (a table that did not
+# validate, then every shard cancelled at its timeout), and the legs that failed in them stayed
+# unseen: each reader of the runs passes over a run that judged nothing. No verdict is red (owner,
+# 2026-12-12). This reads each row's newest observation across the runs of main and fails, naming
+# each row that has no verdict, whose newest run judged nothing (a cancelled shard names the legs it
+# planned and never ran) or whose verdict is older than its window.
+#
+# WHEN IT RUNS. When a night ends, and every six hours: the windows are a day or more, so a stale
+# row is named within six hours of its window passing. It reads the runs of the last two days, the
+# longest window, so a verdict it cannot see is one too old to count.
+#
+# WHAT IT KEEPS. What it read of each completed run, by the run's id, attempt and last update, in an
+# Actions cache entry saved under this run's id (class `verdict-ledger-runs`): a run is asked of
+# GitHub once, whichever reading reads it first. A record four days old is dropped before the save.
+#
+# WHAT IT HOLDS. `actions: read` (the runs, their jobs, their plans and the logs of the legs' jobs),
+# `contents: read` (the checkout and its history: a run is read by the workflow file at its head)
+# and `statuses: write` (the status `verdicts fresh` on the commit read); the workflow-level token
+# is empty. It is never triggered by `push` or `pull_request`.
+name: Verdict freshness
+
+on:
+  workflow_run:
+    workflows: [Nightly]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: verdict-freshness
+  cancel-in-progress: false
+
+jobs:
+  fresh:
+    name: name each row with no fresh verdict on main
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout main with its history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Restore the runs already read
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/plan-store/verdict-ledger
+          key: verdict-ledger-runs-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            verdict-ledger-runs-
+
+      - name: Name each row with no fresh verdict
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WZ_PLAN_STORE: ${{ runner.temp }}/plan-store
+        shell: bash
+        run: |
+          rc=0
+          python3 scripts/lib/verdict_ledger.py --fresh --apply --no-dll --at HEAD --days 2 \
+            --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/fresh.txt" || rc=$?
+          cat "$RUNNER_TEMP/fresh.txt" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            case "$line" in
+              STALE*) echo "::error title=no fresh verdict::$line" ;;
+            esac
+          done < "$RUNNER_TEMP/fresh.txt"
+          cat "$RUNNER_TEMP/fresh.txt"
+          exit "$rc"
+
+      - name: Drop the readings four days old
+        # A stale row fails the reading, and the runs it read are kept all the same.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.fresh.outcome != 'skipped' }}
+        shell: bash
+        run: find "$RUNNER_TEMP/plan-store/verdict-ledger" -type f -mtime +4 -delete 2>/dev/null || true
+      - name: Keep the runs read
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.fresh.outcome != 'skipped' && hashFiles(format('{0}/plan-store/verdict-ledger/**', runner.temp)) != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/plan-store/verdict-ledger
+          key: verdict-ledger-runs-${{ github.run_id }}-${{ github.run_attempt }}

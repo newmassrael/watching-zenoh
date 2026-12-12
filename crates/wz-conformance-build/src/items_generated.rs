@@ -115,6 +115,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("proto-text", &["core", "pico"]),
     ("app-transport", &["core", "pico", "c"]),
     ("time-base", &["core", "pico", "c"]),
+    ("entropy-source", &["core", "pico"]),
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
     ("memory-provider", &["core", "pico"]),
@@ -939,6 +940,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
+    ("no-redial", "WZ_POLICY_NO_REDIAL", &["off", "on"], "off"),
     (
         "listen-in-background",
         "WZ_POLICY_LISTEN_IN_BACKGROUND",

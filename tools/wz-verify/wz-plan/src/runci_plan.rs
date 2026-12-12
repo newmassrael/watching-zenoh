@@ -769,6 +769,14 @@ pub fn lane_asks(
         let mut tools = given(&tables.tools, &lane);
         let modules = given(&tables.modules, &lane);
         for flag in armings(&body) {
+            // A tree read beside this one (a base, an older commit's digest) may arm a flag the
+            // census has since dropped: the arming itself is the need, as in the Python.
+            if !CENSUS_ROWS.iter().any(|(f, _, _)| *f == flag) {
+                needs.insert(format!(
+                    "{flag} (armed, and no row of armed_oracle_census.py names its oracles)"
+                ));
+                continue;
+            }
             let (progs, pkgs) = requirements(&flag)?;
             needs.extend(progs);
             packages.extend(pkgs);
@@ -1317,6 +1325,18 @@ mod tests {
         assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
         // Red if it leaves out the kernel modules: the lane fails on a machine without them.
         assert_eq!(unit.get("modules"), Some(&J::strs(["vsock_loopback"])));
+    }
+
+    /// Red if a tree that arms a flag the census no longer has cannot be read (an older commit's
+    /// unit, read for a comparison), or reads as one that arms nothing.
+    #[test]
+    fn runci_plan_an_arming_no_census_row_names_is_its_own_need() {
+        let text = "layer_g() {\n    WZ_GONE_PROBE_REQUIRE=1 cargo test -p x\n}\nrun_layer G layer_g || overall=1\n";
+        let asks = lane_asks(text, &LaneTables::default(), &[]).expect("the asks");
+        assert_eq!(
+            asks["G"].needs,
+            vec!["WZ_GONE_PROBE_REQUIRE (armed, and no row of armed_oracle_census.py names its oracles)".to_string()]
+        );
     }
 
     /// Red if a unit loses the resources its lane declares, writes them under other names than

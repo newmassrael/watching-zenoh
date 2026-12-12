@@ -52,7 +52,7 @@
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
 //!
-//! [`std_thread`] starts a thread of `std`'s (the `std-thread` feature), named and as many as
+//! `std_thread` starts a thread of `std`'s (the `std-thread` feature), named and as many as
 //! the host gives, for a library with `std` whose thread is not one of the pool's.
 //!
 //! A build with the model checker (the `model` feature, which a crate's tests turn on) answers

@@ -70,7 +70,7 @@ fn reconnected_after(
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&first)
     });
@@ -370,7 +370,7 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&first)
     });
@@ -494,7 +494,7 @@ fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, Eng
     let first = peer_on(router_port());
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..peer_config(&first, true)
     });
@@ -1065,7 +1065,7 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&first)
     });
@@ -1118,7 +1118,7 @@ fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_s
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&first)
     });
@@ -1164,7 +1164,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     let first = Router::start(CatchAll::None);
     let port = first.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&first)
     });

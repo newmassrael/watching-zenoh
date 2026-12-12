@@ -10,6 +10,11 @@
 //! refusal to the code its header states.
 //!
 //! Regions two doors are lent must not overlap: that is the program's to keep, as the header says.
+//!
+//! Nothing here names the rest of this crate, so the doors' library (`wz-capi-pico-ext`), which
+//! links no Rust crate of the core, compiles this file by its path for its own doors, and the
+//! core's doors name it as `crate::lent` there and here alike. The definition stays in this
+//! crate: what the core's library inlines of it is decided at the crate's edge, as before.
 
 use core::alloc::Layout;
 use core::ffi::c_void;

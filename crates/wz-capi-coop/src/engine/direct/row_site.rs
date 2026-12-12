@@ -11,9 +11,15 @@
 //! In every other form the place is a lock of its own, or a flag of the program's one thread: the
 //! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
 
-#[cfg(wz_one_lock)]
+#[cfg(all(
+    wz_one_lock,
+    any(feature = "queryable", feature = "group", wz_joins_apart)
+))]
 use super::super::CoreGuard;
-#[cfg(wz_send_lock)]
+#[cfg(all(
+    wz_send_lock,
+    any(feature = "queryable", feature = "group", wz_joins_apart)
+))]
 use super::super::SendHeld;
 use super::*;
 
@@ -175,6 +181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
 /// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
 /// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
 /// the place.
+#[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
 pub(in crate::engine) struct PlaceTurn<
     's,
     L: CoopLinks + 'static,
@@ -202,15 +209,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Take what a face's send place is taken after, to let go of the link it holds
-    /// ([`PlaceTurn`]): the send lock only where a link that joined another row's face goes under
-    /// that face's place, waited for (`DirectFace::let_go`).
+    /// ([`PlaceTurn`]), where a link that joined another row's face goes under that face's place,
+    /// waited for (`DirectFace::let_go`): elsewhere the row's close lets go of it under the
+    /// session's lock.
+    #[cfg(wz_joins_apart)]
     pub(super) fn let_go_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
-            cfg!(wz_joins_apart).then(|| self.send_held()),
+            Some(self.send_held()),
         )
     }
 
+    #[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
     fn turn_of<'s>(
         &'s self,
         #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,
@@ -227,6 +237,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+#[cfg(any(feature = "queryable", feature = "group", wz_joins_apart))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {

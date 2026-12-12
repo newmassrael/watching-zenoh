@@ -16,7 +16,7 @@
 //!
 //! Here the observer's rows are keyed by both too: every record a member sent reaches the observer
 //! under the member's tag, the subscriber, queryable and token ids of it with the tag in the high
-//! half ([`scoped`]), and the keyexpr ids read and bound under it
+//! half (`scoped`), and the keyexpr ids read and bound under it
 //! ([`crate::wire_id::sender_peer_key`]). Upstream numbers an entity in 32 bits, so the low half
 //! is the id whole. The rows are the one record of what a member declared: when it leaves, the
 //! observer walks them by the member's tag ([`MemberRows`]) and is handed the undeclaration of
@@ -25,7 +25,7 @@
 //!
 //! What a member may hold of one kind is what the table its rows are in lets one peer hold. Its
 //! keyexprs are `MAX_MEMBER_KEYEXPRS` at most, so one member cannot take the room of the others
-//! ([`past_member_keyexprs`]).
+//! (`past_member_keyexprs`).
 
 use crate::driver_loop::InPlaceRecord;
 

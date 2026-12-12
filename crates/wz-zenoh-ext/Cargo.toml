@@ -90,3 +90,12 @@ wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["unstable"]
+one-of = ["zenoh/engine-tokio", "zenoh/engine-coop"]
+says = "is a door of an engine, and this build has none"

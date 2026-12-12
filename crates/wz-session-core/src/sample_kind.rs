@@ -3,10 +3,10 @@
 
 //! Sample kind discriminant (`SampleKind`).
 //!
-//! R311gb-2 — hoisted out of the `alloc`-gated [`crate::sample`] module
+//! R311gb-2 — hoisted out of the `alloc`-gated `crate::sample` module
 //! to an unconditional home: it is a pure `Copy` enum (no allocation), and
 //! the no-alloc [`crate::sink::SampleRef`] record needs to
-//! name it on every profile (`SampleRef::kind`). [`crate::sample`]
+//! name it on every profile (`SampleRef::kind`). `crate::sample`
 //! re-exports it (`pub use crate::sample_kind::SampleKind`) so existing
 //! `crate::sample::SampleKind` paths are unaffected. Sibling rationale to
 //! [`crate::reliability`] (hoisted at R226 for the same reason).

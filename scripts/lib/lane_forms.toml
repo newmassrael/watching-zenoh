@@ -1,0 +1,126 @@
+# The feature lists of the builds a lane makes in turn, one form a row: what the lane builds
+# (`_runci_forms_into` in scripts/run-ci.sh, through `row_table.py --forms`) and what reads
+# its builds' forms (`lane_digest.py`, `form_coverage_gate.py`) read this one table, so a
+# lane's forms are read without running it and cannot drift from what it builds.
+#
+# `"base <name>" = "<features>"`: features a set's forms are built on.
+# `"forms <set>" = "<what it is>"` and `"forms <set> <member>" = "<features>"`: a form of
+# the set, named by its member, the base's features first when the lane names one.
+# A form cargo resolves (a crate's features under another selection) is written here too, and the
+# lane that builds it holds cargo's answer to its row (`_runci_form_holds`): a resolution that
+# moves fails that lane with the row to write. The forms other files decide are derived into
+# scripts/lib/lane_forms_derived.toml.
+
+# The facade with its runtime and nothing else: the transport axis is added to it whole.
+"base facade-runtime" = "runtime-tokio"
+
+# The facade over a unicast handshake: the tokio crate's base, the runtime the facade must select,
+# and the facade's forwarding markers `keyexpr-literal` and `transport-keepalive`.
+"base facade-unicast" = "runtime-tokio,transport-unicast,transport-link-tcp,transport-keepalive,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-literal,keyexpr-canon"
+
+# A session that hands its own puts to its own subscribers (`pubsub-allow-loop` is what compiles
+# the loopback sample), with every metadata feature off.
+"base loopback" = "transport-unicast,codec-push,pubsub-put,pubsub-allow-loop"
+
+# The pico ABI as a client that dials a listener, with no policy doors: its own put and get reach
+# its own subscribers and queryables by its `local-subscriber` and `local-queryable` policies.
+"base pico-client" = "os-host,link-udp,link-tcp,query,liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool"
+
+# The tokio crate over a unicast handshake. `transport-unicast` is on because each consumer plane
+# hangs off the unicast session; the multicast transport without it is the transport axis. The
+# four policy features (`local-subscriber`, `local-queryable`, `interest-future`,
+# `interest-answer`) compile no code: without them a session the tests open as zenoh's would
+# run as zenoh-pico's default build, which no subset here is about.
+"base tokio-unicast" = "transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
+
+# wz-capture as Layer C1's selection resolves it, which its shard tests (C1cap).
+"forms c1cap-capture" = "wz-capture under Layer C1's selection"
+"forms c1cap-capture wz-capture" = "compression,default,dissect,filter-regex,filter-wildcards,fixtures,keyexpr-relation,network-codecs,reassembly"
+
+# The zenoh-c ABI crate's `cfg` surface is two independent axes, and its advanced and shared
+# memory modules sit behind different combinations of them: an arm no build compiles is one
+# whose `cfg` can stop building unseen.
+"forms capi-c-arms" = "the four arms of the zenoh-c ABI crate's two independent cfg axes"
+"forms capi-c-arms default" = ""
+"forms capi-c-arms zenoh-c-no-unstable-api" = "zenoh-c-no-unstable-api"
+"forms capi-c-arms zenoh-c-no-unstable-api.zenoh-c-shared-memory" = "zenoh-c-no-unstable-api,zenoh-c-shared-memory"
+"forms capi-c-arms zenoh-c-shared-memory" = "zenoh-c-shared-memory"
+
+# Each form is one deliberately incomplete consumer plane over the handshake core: the facade
+# build (C4b, on `facade-unicast`) and the tokio crate's build, behaviour and clippy (C4c, C1j
+# and C4d, on `tokio-unicast`) read the one set, so none of them drifts from another.
+"forms consumer-planes" = "one consumer plane each, on a handshake core"
+"forms consumer-planes declare-observer" = "codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
+"forms consumer-planes handshake-only" = ""
+
+# The liveliness getter with no query getter: it installs the same deferred reply sink the
+# getter does, and only this subset compiles that sink on the liveliness plane alone.
+"forms consumer-planes liveliness-get-only" = "liveliness-get"
+"forms consumer-planes liveliness-sub-only" = "codec-declare,declare-interest,liveliness-subscriber"
+"forms consumer-planes liveliness-token-only" = "liveliness-token"
+"forms consumer-planes pubsub-only" = "codec-push,pubsub-put,pubsub-delete"
+"forms consumer-planes queryable-only" = "codec-request,codec-response,codec-response-final,query-queryable,query-reply-err"
+
+# The routed subscriber and queryable declarations without the liveliness token, which the
+# observer keeps on: the subset that compiles the declarations' error paths without it.
+"forms consumer-planes routed-declare-no-liveliness" = "codec-declare,declare-subscriber,declare-queryable,declare-undeclare,query-queryable,codec-request,codec-response,codec-response-final,query-reply-err"
+
+# The switchboard reacts to inbound pushes with no put of its own: the subset that holds the
+# data callback and the switchboard's injection independently composable.
+"forms consumer-planes switchboard-only" = "switchboard"
+
+# The getter without its send-side metadata features: the subset whose tests hold each
+# metadata setter to the bare wire when its feature is off, and the reply deadline unarmed.
+"forms consumer-planes zget-reply-only" = "codec-response,codec-response-final,query-get,query-reply"
+
+# Each named preset of the facade, built alone: a preset that names a feature no longer there, or
+# a combination that no longer compiles, fails here (C4).
+"forms facade-presets" = "each named preset of the facade"
+"forms facade-presets preset-ap-client" = "preset-ap-client"
+"forms facade-presets preset-ap-full" = "preset-ap-full"
+"forms facade-presets preset-ap-router" = "preset-ap-router"
+"forms facade-presets preset-cortex-m0-minimal" = "preset-cortex-m0-minimal"
+"forms facade-presets preset-cortex-m4-default" = "preset-cortex-m4-default"
+"forms facade-presets preset-mcu-extended" = "preset-mcu-extended"
+"forms facade-presets preset-mcu-minimal" = "preset-mcu-minimal"
+"forms facade-presets preset-zenoh-cpp" = "preset-zenoh-cpp"
+
+# The loopback drops each metadata feature off in turn, then all of them off (`none`): the drops
+# compile only in a build that omits their feature (C1bj).
+"forms loopback-metadata" = "each metadata feature off in turn, then all of them"
+"forms loopback-metadata none" = ""
+"forms loopback-metadata pubsub-encoding.pubsub-source-info.pubsub-attachment.pubsub-qos" = "pubsub-encoding,pubsub-source-info,pubsub-attachment,pubsub-qos"
+"forms loopback-metadata pubsub-timestamp.pubsub-encoding.pubsub-attachment.pubsub-qos" = "pubsub-timestamp,pubsub-encoding,pubsub-attachment,pubsub-qos"
+"forms loopback-metadata pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-attachment" = "pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment"
+"forms loopback-metadata pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-qos" = "pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos"
+"forms loopback-metadata pubsub-timestamp.pubsub-source-info.pubsub-attachment.pubsub-qos" = "pubsub-timestamp,pubsub-source-info,pubsub-attachment,pubsub-qos"
+
+# The client with the answering end and the admin space, which is a queryable, and without (C1co).
+"forms pico-client-answering" = "the client with and without the answering end"
+"forms pico-client-answering none" = ""
+"forms pico-client-answering queryable" = "queryable,admin-space"
+
+# The session core as the pico C ABI image (deploy/zephyr-capi-pico) resolves it on each Phase W
+# triple, which G.18 builds.
+"forms pico-image-session-core" = "the session core of the pico C ABI image on each Phase W triple"
+"forms pico-image-session-core riscv32imac-unknown-none-elf" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv6m-none-eabi" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv7em-none-eabihf" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv7m-none-eabi" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv8m.base-none-eabi" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv8m.main-none-eabi" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+"forms pico-image-session-core thumbv8m.main-none-eabihf" = "alloc,attachment-bytes,codec-close,codec-declare,codec-fragment,codec-frame,codec-hello,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,codec-scout,connect-endpoints,declare-final,declare-interest,declare-keyexpr,declare-queryable,declare-subscriber,declare-token,declare-undeclare,heap-tables-refused,keyexpr-dollar-star,keyexpr-includes,keyexpr-wildcard-double,keyexpr-wildcard-single,limits-lent-at-open,link-dial-walk,liveliness-subscriber,liveliness-token,no_std,original-zenoh-pico,process-runtime,pubsub-attachment,pubsub-congestion-control,pubsub-delete,pubsub-encoding,pubsub-express,pubsub-priority,pubsub-put,pubsub-qos,pubsub-timestamp,query-attachment,query-queryable,query-reply-err,query-selector-parameters,query-source-info,query-value,reassembly,reply-source-info,request-put-del,rx-control,rx-in-place,rx-lent-only,rx-push,scouting-active,session-fixed-storage,session-keeps-keyexprs,session-matching,session-unicast,session-unicast-open,storage-profile,transport-batching,transport-fragmentation,transport-keepalive,transport-tx-lend,tx-lend-only"
+
+# Each listening link with the default build; quic's connections link `std`, so its build is the
+# host's explicit `host-std` one (C1bm).
+"forms pico-listen-links" = "each listening link of the pico ABI"
+"forms pico-listen-links quic" = "host-std,transport-link-quic"
+"forms pico-listen-links unixpipe" = "transport-link-unixpipe"
+
+# The multicast transport without unicast, which the consumer planes cannot express: the beacon
+# and lease alone, with a push data plane, and over a real UDP socket (C4e, the facade on
+# `facade-runtime` and the tokio crate alone).
+"forms transport-axis" = "the multicast transport without unicast"
+"forms transport-axis multicast-data" = "transport-multicast,codec-push,pubsub-put"
+"forms transport-axis multicast-join-only" = "transport-multicast"
+"forms transport-axis multicast-udp-deploy" = "transport-multicast,transport-link-udp"

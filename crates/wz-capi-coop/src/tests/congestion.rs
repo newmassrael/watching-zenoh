@@ -489,7 +489,7 @@ fn a_link_that_has_gone_is_not_asked() {
         Room::Free,
         "the face's last link alone"
     );
-    rooms.forget_all();
+    rooms.forget(0);
     assert_eq!(rooms.within(1_000), Room::Unasked);
 }
 
@@ -518,7 +518,7 @@ fn a_faces_room_lies_at_its_own_place() {
 /// the one face held, still one once it is let go of and its place held again, none past the
 /// table, and the place made is the one a publish asks. Turned red by rooms that make every row's
 /// place when made (`RoomTable::over` making a place for each row, as the forms that lay the
-/// places out write one), by a `forget` or `forget_all` that makes a place (`RoomTable::held`
+/// places out write one), by a `forget` that makes a place (`RoomTable::held`
 /// reading through `made_mut`), or by a hold that makes no place (`RoomTable::taken` reading
 /// through `row_mut`).
 #[cfg(wz_on_use)]
@@ -533,7 +533,6 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
         "CONTROL: four rows, no place made"
     );
     rooms.forget(2);
-    rooms.forget_all();
     assert_eq!(rooms.places_made(), (0, 4), "letting go makes no place");
     rooms.hold(2, answers.face(20, true));
     assert_eq!(rooms.places_made(), (1, 4), "the face's place alone");
@@ -769,8 +768,11 @@ fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
         "the face's going ends the wait on it"
     );
     let ended = waiting_on(&rooms, &only(0));
-    rooms.forget_all();
-    assert!(!rooms.behind(0, None), "the session's end ends every wait");
+    rooms.forget(0);
+    assert!(
+        !rooms.behind(0, None),
+        "the last face's going ends its wait"
+    );
     #[cfg(any(wz_one_lock, wz_send_lock))]
     assert!(rooms.waited().is_empty(), "and no face is waited on");
     assert_eq!(
@@ -821,11 +823,11 @@ fn a_faces_line_ends_with_the_face() {
         "the earlier sends' ends count nothing out of the later face's line"
     );
     let on_one = waiting_on(&rooms, &only(1));
-    rooms.forget_all();
+    rooms.forget(1);
     assert_eq!(
         counted(&rooms, 1),
         (0, 0),
-        "the session's end ends every line"
+        "the other face's going ends its line"
     );
     drop(on_one);
     drop(next);

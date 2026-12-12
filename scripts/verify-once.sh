@@ -350,24 +350,14 @@ fi
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
 
-# A passing lane whose output bx kept only part of, so that the tests it ran cannot all be read,
-# is refused: its pass is written as no verdict (`gate_ledger.py record --unjudged`), since a
-# pass is not run again and nothing would compare those tests with the record.
-unjudged_rc=0
-python3 -I scripts/lib/test_sets.py --unjudged --log "$work/bx.out" >"$work/unjudged" || unjudged_rc=$?
-if [[ $unjudged_rc -ne 0 ]]; then
-    echo "verify-once: the tests the lanes ran could not be read from bx's report (above);" \
-        "no receipt is written" >&2
-    exit 2
-fi
-while IFS=$'\t' read -r unjudged_id unjudged_why; do
-    echo "verify-once: $unjudged_id passed and is refused: $unjudged_why" >&2
-done <"$work/unjudged"
-
+# The receipts keep bx's report as the run's log, and a pass whose tests it does not show whole (a
+# block cut or lost, or no block of a layer with a guarded leg) is written as no verdict
+# (`gate_ledger.py record`, `test_sets.unread_tests`): a pass is not run again, and nothing would
+# compare those tests with the record.
 # The receipts are written while HEAD is the commit the lanes ran on and the tree is clean, so
 # before the pending records below are written and committed.
 record_args=(record --mode "$mode" --head "$head" --started "$started"
-    --results "$work/results.jsonl" --ids "$ids" --unjudged "$work/unjudged")
+    --results "$work/results.jsonl" --ids "$ids" --log "$work/bx.out")
 # A narrowed run ran, of each lane it narrowed, only the tests the change moved: its receipts say
 # so, and such a pass stands on a pass at the lane's digest at the merge base
 # (`gate_ledger.py stood`, docs/design/test-fixtures.md, "Receipts").

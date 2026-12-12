@@ -521,6 +521,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | [steps/s2-s3-declare-and-put.md](steps/s2-s3-declare-and-put.md) | S2 and S3: one writer of the declarations, one walk of a put | - |
 | [steps/s3-1-one-put-record.md](steps/s3-1-one-put-record.md) | S3-1 at the level of code: one record of a put | - |
 | [steps/s3-5-one-walk-of-a-put.md](steps/s3-5-one-walk-of-a-put.md) | S3-5: a put as one walk of its links, against zenoh-pico's line by line | - |
+| [steps/s3-6-put-lane.md](steps/s3-6-put-lane.md) | S3-6: the put lane, a put that writes what its take decided | - |
 | [steps/session-row.md](steps/session-row.md) | Migration lane session-row: one session, one row | - |
 | [steps/size-steps.md](steps/size-steps.md) | Size steps: the client cases' areas broken into body-level steps, and every cell above 1 after them | - |
 | [steps/stream-read.md](steps/stream-read.md) | the stream carriage's read, read by line, and its steps | - |

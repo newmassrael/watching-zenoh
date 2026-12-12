@@ -138,6 +138,33 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
     assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
+/// A close lets go of every link of the session's table of faces: the group's link goes with its
+/// group, which its owner lets go of (its stack leaves the group), and no place of the table holds
+/// a link or a dial after, as the close's let-go of each face leaves none (`links_held`).
+/// CONTROL: the members learned each other, so the group stood and left nothing before the close.
+/// Turned red by a close that leaves a place holding a link, or a group whose stack it does not
+/// let leave.
+#[test]
+fn a_close_leaves_no_link_in_the_table_and_its_group_left() {
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        0,
+        "CONTROL: no stack left the group before the close"
+    );
+    SessionDrive::close(&*first);
+    assert_eq!(first.links_held(), 0, "the closed session holds no link");
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    SessionDrive::close(&*second);
+    assert_eq!(second.links_held(), 0);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
+}
+
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
 /// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
 /// chain is heard. Turned red by a chain the other member drops, or hands out in part.
@@ -191,7 +218,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
     let config = CoopConfig {
-        redial_ms: Some(60_000),
+        redial_ms: core::num::NonZeroU64::new(60_000),
         ..member_config(1, GROUP)
     };
     let member = open_member(&network, 1, config).expect("the member joins");
@@ -716,7 +743,7 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -757,7 +784,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -1087,6 +1114,146 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
+/// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
+/// go, and the next bare put takes the session: a declaration of the session's own, and a
+/// member's declaration or retraction that moves a filter's verdict, its own filter's or
+/// another's, as every verdict published forgets every kept put. A member that joins leaves it
+/// kept: its key, its way and the groups it goes to are the session's alone. Each member is
+/// stepped by its read task. Turned red by a write that moves none of the inputs the let-go
+/// compares (`VerdictInputs`), by a let-go that leaves the put kept after one
+/// (`Declarations::publish_verdicts_at`), or by a member's join that forgets it.
+#[cfg(all(wz_face_places, feature = "std"))]
+#[test]
+fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
+    use wz_capi_port::FilteredPut;
+
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    let subscriber = |member: &Engine, key: &str| {
+        member
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let write_filter = |key: &str| {
+        first
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let filter = write_filter("demo/group/x");
+    // A filter a member's declaration elsewhere opens.
+    let elsewhere = write_filter("other/group/x");
+    let wanted = std::cell::Cell::new(Some(subscriber(&second, "demo/group/**")));
+    eventually("the announcement to open the first's filter", || {
+        !first.write_filter_active(filter)
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        first.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    first.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    let prepared = || first.takes.prepared.load(Ordering::SeqCst);
+    let bare_put = || first.publish_filtered(filter, b"v", super::bare());
+    let kept_now = |what: &str| {
+        for _ in 0..3 {
+            assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
+        }
+        assert!(
+            first.prepared_stands(filter),
+            "CONTROL: {what}: a put is kept before the write"
+        );
+    };
+    let sent_as_kept = |what: &str| {
+        let ready = prepared();
+        assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "{what}");
+        prepared() - ready == 1
+    };
+
+    let forgetting: &[(&str, &dyn Fn())] = &[
+        ("a subscriber of the session declared", &|| {
+            let _ = subscriber(&first, "other/own/**");
+        }),
+        ("a write filter of the session declared", &|| {
+            let _ = write_filter("other/own/x");
+        }),
+        (
+            "a member's declaration moved another filter's verdict",
+            &|| {
+                let _ = subscriber(&second, "other/group/**");
+                eventually(
+                    "the declaration elsewhere to open the first's filter",
+                    || !first.write_filter_active(elsewhere),
+                );
+            },
+        ),
+        (
+            "a member's retraction moved the put's own filter's verdict",
+            &|| {
+                second.undeclare_entity(wanted.take().expect("declared at the start"));
+                eventually("the retraction to shut the first's filter", || {
+                    first.write_filter_active(filter)
+                });
+            },
+        ),
+    ];
+    for &(what, write) in forgetting {
+        kept_now(what);
+        write();
+        assert!(
+            !first.prepared_stands(filter),
+            "{what}: the hold that wrote forgot the put as it let go"
+        );
+        assert!(
+            !sent_as_kept(what),
+            "{what}: the put after the write takes the session"
+        );
+    }
+
+    // A member that joins writes the groups' member table alone.
+    kept_now("a third member joined");
+    let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+    SessionDrive::start_read_task(&*third).expect("the third's read task starts");
+    eventually("the first to list the third", || {
+        first.group_member_zids().len() == 2
+    });
+    assert!(
+        first.prepared_stands(filter),
+        "a third member joined: the put stays kept"
+    );
+    assert!(
+        sent_as_kept("a third member joined"),
+        "a third member joined: the put after it is sent as kept"
+    );
+
+    SessionDrive::close(&*third);
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
@@ -1338,7 +1505,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     // nothing before it reads.
     // A session that redials nothing joins nothing again: this one redials every 100 ms.
     let mut config = CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(1, GROUP)
     };
     config.groups[0].profile.lease_ms = 180_000;
@@ -1657,7 +1824,7 @@ fn a_group_is_not_counted_among_max_faces() {
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
     let network = Arc::new(Network::default());
     let redialling = |member: u8| CoopConfig {
-        redial_ms: Some(100),
+        redial_ms: core::num::NonZeroU64::new(100),
         ..member_config(member, GROUP)
     };
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -2786,7 +2953,7 @@ mod watched {
     fn each_members_departure_is_told_once() {
         let network = Arc::new(Network::default());
         let redialling = |member: u8| CoopConfig {
-            redial_ms: Some(100),
+            redial_ms: core::num::NonZeroU64::new(100),
             ..member_config(member, GROUP)
         };
         let first = open_member(&network, 1, redialling(1)).expect("the first joins");
@@ -2940,7 +3107,7 @@ mod alive {
         const KEY: &str = "demo/alive/again/**";
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.redial_ms = Some(0);
+        config.redial_ms = Some(core::num::NonZeroU64::MIN);
         let member = open_member(&network, 1, config).expect("the member joins");
         let asked = || {
             network
@@ -3459,7 +3626,7 @@ mod mapped {
         let redialling = |member: u8| {
             let mut config: CoopConfig = member_config(member, GROUP);
             config.groups[0].declarations = GroupDeclarations::Mapped;
-            config.redial_ms = Some(100);
+            config.redial_ms = core::num::NonZeroU64::new(100);
             config
         };
         let network = Arc::new(Network::default());
@@ -3535,7 +3702,7 @@ mod mapped {
             config.groups[0].declarations = GroupDeclarations::Mapped;
             // Long enough that the keys change while the join has ended, well before it is
             // joined again.
-            config.redial_ms = Some(1_000);
+            config.redial_ms = core::num::NonZeroU64::new(1_000);
             config
         };
         let network = Arc::new(Network::default());
@@ -5580,7 +5747,7 @@ mod in_place {
     fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
-        config.redial_ms = Some(0);
+        config.redial_ms = Some(core::num::NonZeroU64::MIN);
         let member = open_member(&network, 1, config).expect("the member joins");
         network.cut(1);
         SessionDrive::read(&*member, false).expect("the session reads");

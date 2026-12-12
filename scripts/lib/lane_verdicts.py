@@ -950,6 +950,10 @@ def parts_reader(co: Checkout, table: Table | None = None) -> Callable[[dict, st
         for lane, (part_key, _) in runci_plan.PARTED_LANES.items():
             m = MATRIX_REF.fullmatch(str(env.get(part_key, "")).strip())
             if m and m.group(1) == key:
+                # Only the judge a product is made with lists such a lane, and no reader of a
+                # checkout builds it (`product_lane_findings`).
+                if lane in runci_plan.PRODUCT_PARTED:
+                    return None
                 if lane not in cache:
                     with _phase("parts", co.clock):
                         got = table.lanes({lane}) if table is not None else co.lanes({lane})
@@ -1273,6 +1277,35 @@ def record_run(manifest: Manifest, repo: str, run: str, attempt: int, plan: dict
     for line in reds:
         print(f"::error::{line}")
     return new, 1 if reds else 0
+
+
+def product_lane_findings(docs: dict[str, dict], product_lanes: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(findings, notes) of each lane parted by a product (`product_lanes`, the lane to its part key):
+    only the judge its product is made with lists its units, which neither a plan nor this check
+    builds, so the jobs that build that judge and run the lane list and judge them, each a static
+    shard of them. A job whose dynamic matrix takes such a lane's part key is a finding (its rows
+    could be written only by making the product), and so is such a lane no job runs (its units
+    would be judged by none); the notes name the jobs that judge each."""
+    bad: list[str] = []
+    notes: list[str] = []
+    for lane, part_key in sorted(product_lanes.items()):
+        judges: list[str] = []
+        for wf, doc in sorted(docs.items()):
+            for job_id, job in ((str(k), v or {}) for k, v in (doc.get("jobs") or {}).items()):
+                if MATRIX_REF.fullmatch(str((job.get("env") or {}).get(part_key, "")).strip()):
+                    bad.append(f"{wf} [{job_id}]: its matrix takes the parts of lane {lane} ({part_key}), which only "
+                               "the judge its product is made with lists: shard the lane by a static matrix in "
+                               "the jobs that build that judge")
+                if any(lane in LANE.findall(str(step.get("run") or "")) for step in job.get("steps") or []
+                       if isinstance(step, dict)):
+                    judges.append(f"{wf} [{job_id}]")
+        if judges:
+            notes.append(f"lane {lane}: its units are listed by the judge its product is made with, which this "
+                         f"check does not build; its rows are judged by {', '.join(judges)}")
+        else:
+            bad.append(f"lane {lane} is parted by a product and no job of {WORKFLOW_DIR} runs it, so its units "
+                       "are judged by none")
+    return bad, notes
 
 
 def check_guards(docs: dict[str, dict]) -> tuple[list[str], list[str]]:
@@ -2376,6 +2409,12 @@ def cmd_check() -> int:
     for path in sorted((ROOT / WORKFLOW_DIR).glob("*.yml")):
         if path.name not in callers:
             callers[path.name] = yaml.safe_load(path.read_text())
+    import runci_plan
+
+    judged, judged_by = product_lane_findings(
+        callers, {lane: runci_plan.PARTED_LANES[lane][0] for lane in runci_plan.PRODUCT_PARTED})
+    bad += judged
+    notes += judged_by
     parts = parts_reader(checkout_at(ROOT, "HEAD"))
     bad += check_calls(callers, parts)
     bad += check_runs(docs, parts)
@@ -2503,6 +2542,8 @@ def cmd_simulate(bases: str, head: str) -> int:
 def selftest() -> int:
     import io
     import tempfile
+
+    import runci_plan
 
     failed = total = 0
 
@@ -2842,6 +2883,23 @@ def selftest() -> int:
     check("a lane step without its guard, a job not needing the plan and one without its guard are named",
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
+    # A lane parted by a product. Red if a dynamic matrix of it passes, a lane no job runs passes,
+    # or the jobs that run it are not named as its judges.
+    fm_job = {"strategy": {"matrix": {"shard": [0, 1]}}, "env": {"WZ_F_SHARD": "${{ matrix.shard }}"},
+              "steps": [{"run": "bash scripts/run-ci.sh --layer F"}]}
+    bad, said = product_lane_findings({"n.yml": {"jobs": {"f": fm_job, "g": {"steps": [{"run": "make"}]}}}},
+                                      {"F": "WZ_F_PART"})
+    check("a lane parted by a product that a static shard runs is judged there, and the note says where",
+          bad == [] and said == ["lane F: its units are listed by the judge its product is made with, which this "
+                                 "check does not build; its rows are judged by n.yml [f]"], (bad, said))
+    dynamic = {**fm_job, "strategy": {"matrix": {"part": "${{ fromJSON(needs.plan.outputs.matrices).f }}"}},
+               "env": {"WZ_F_PART": "${{ matrix.part }}"}}
+    bad, _ = product_lane_findings({"n.yml": {"jobs": {"f": dynamic}}}, {"F": "WZ_F_PART"})
+    check("a dynamic matrix of a lane parted by a product is a finding",
+          len(bad) == 1 and "n.yml [f]: its matrix takes the parts of lane F" in bad[0], bad)
+    bad, said = product_lane_findings({"n.yml": {"jobs": {"g": {"steps": [{"run": "make"}]}}}}, {"F": "WZ_F_PART"})
+    check("a lane parted by a product that no job runs is judged by none", said == [] and len(bad) == 1
+          and "lane F is parted by a product and no job" in bad[0], bad)
     call = ("python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out p --manifest m.json "
             "--run \"$GITHUB_RUN_ID\" --rev \"$WZ_JUDGED_SHA\" --apply ${{ inputs.night && '--audit' || '' }}")
     check("a choice of two words is two calls, each read up to the command's end",
@@ -2962,6 +3020,11 @@ def selftest() -> int:
                    images, {}, {}, {"N"}, None)(step._replace(lane="N"))
     check("with no table the lanes asked are read from the tree",
           absent[2] == "its lane is not a unit of the declaration" and asked_lanes == [{"N"}], (absent, asked_lanes))
+    product_asked: list[object] = []
+    reader = parts_reader(checkout(lanes=lambda only: product_asked.append(only) or []))
+    check("the parts of a lane parted by a product are not read from a checkout, which would make the product",
+          reader({"env": {runci_plan.PARTED_LANES["FM"][0]: "${{ matrix.part }}"}}, "part") is None and product_asked == [],
+          product_asked)
     rows = [{k: v for k, v in u.items() if k != "digest"} for u in table_doc["units"]]
     digests = {u["id"]: u["digest"] for u in table_doc["units"]}
     with __import__("tempfile").TemporaryDirectory() as tmp:

@@ -1,0 +1,111 @@
+# The header arms of zenoh-pico that scripts/build-zenoh-pico-cli.sh configures, each with the
+# CMake options of its rows (`wz_config.py --pico-arm-options`): `"arm <arm>" = "<what>"` and
+# `"arm <arm> <VARIABLE>" = "<value>"`. The forms of wz's pico C library of each arm
+# (scripts/lib/lane_forms_derived.toml) are derived from these rows through zenoh-pico's CMake
+# (`wz_config.py --write`), and the lane that builds one holds the header CMake wrote to that row.
+# `"configure <VARIABLE>"`: what the platform profile sets; `"tls <arm>"`: the feature the arm's
+# build takes in place of the header's Mbed TLS channel.
+
+# The upstream default: no unstable API, so its layout is upstream's own (the default-arm legs).
+"arm default" = "zenoh-pico configured with no switch: its own default build"
+"arm default CMAKE_BUILD_TYPE" = "Release"
+"arm default CMAKE_C_STANDARD" = "11"
+
+# zenoh-pico's own integration tests: local delivery, the admin space, and fragments and batches
+# as large as those tests send.
+"arm integration" = "the reference arm with local delivery, the admin space and the sizes zenoh-pico's own tests hold a session to"
+"arm integration BATCH_MULTICAST_SIZE" = "8192"
+"arm integration BATCH_UNICAST_SIZE" = "65535"
+"arm integration CMAKE_BUILD_TYPE" = "Release"
+"arm integration CMAKE_C_STANDARD" = "11"
+"arm integration FRAG_MAX_SIZE" = "300000"
+"arm integration Z_FEATURE_ADMIN_SPACE" = "1"
+"arm integration Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm integration Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm integration Z_FEATURE_CONNECTIVITY" = "1"
+"arm integration Z_FEATURE_LINK_SERIAL" = "1"
+"arm integration Z_FEATURE_LINK_TLS" = "1"
+"arm integration Z_FEATURE_LOCAL_QUERYABLE" = "1"
+"arm integration Z_FEATURE_LOCAL_SUBSCRIBER" = "1"
+"arm integration Z_FEATURE_UNSTABLE_API" = "ON"
+
+# A session's own puts and gets delivered to its own subscribers and queryables.
+"arm local" = "the reference arm with local delivery"
+"arm local CMAKE_BUILD_TYPE" = "Release"
+"arm local CMAKE_C_STANDARD" = "11"
+"arm local Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm local Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm local Z_FEATURE_CONNECTIVITY" = "1"
+"arm local Z_FEATURE_LINK_SERIAL" = "1"
+"arm local Z_FEATURE_LINK_TLS" = "1"
+"arm local Z_FEATURE_LOCAL_QUERYABLE" = "1"
+"arm local Z_FEATURE_LOCAL_SUBSCRIBER" = "1"
+"arm local Z_FEATURE_UNSTABLE_API" = "ON"
+
+# Resource declarations sent over the multicast transport.
+"arm mcdecl" = "the reference arm with declarations over multicast"
+"arm mcdecl CMAKE_BUILD_TYPE" = "Release"
+"arm mcdecl CMAKE_C_STANDARD" = "11"
+"arm mcdecl Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm mcdecl Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm mcdecl Z_FEATURE_CONNECTIVITY" = "1"
+"arm mcdecl Z_FEATURE_LINK_SERIAL" = "1"
+"arm mcdecl Z_FEATURE_LINK_TLS" = "1"
+"arm mcdecl Z_FEATURE_MULTICAST_DECLARATIONS" = "1"
+"arm mcdecl Z_FEATURE_UNSTABLE_API" = "ON"
+
+# No fragmentation: a put larger than a batch is refused.
+"arm nofrag" = "the reference arm without fragmentation"
+"arm nofrag CMAKE_BUILD_TYPE" = "Release"
+"arm nofrag CMAKE_C_STANDARD" = "11"
+"arm nofrag Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm nofrag Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm nofrag Z_FEATURE_CONNECTIVITY" = "1"
+"arm nofrag Z_FEATURE_FRAGMENTATION" = "0"
+"arm nofrag Z_FEATURE_LINK_SERIAL" = "1"
+"arm nofrag Z_FEATURE_LINK_TLS" = "1"
+"arm nofrag Z_FEATURE_UNSTABLE_API" = "ON"
+
+# The primary build: the unstable API, the advanced planes, serial and TLS links and the
+# connectivity events (each flag's reason is at its configure in scripts/build-zenoh-pico-cli.sh).
+"arm reference" = "the reference header the drop-in legs compile against"
+"arm reference CMAKE_BUILD_TYPE" = "Release"
+"arm reference CMAKE_C_STANDARD" = "11"
+"arm reference Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm reference Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm reference Z_FEATURE_CONNECTIVITY" = "1"
+"arm reference Z_FEATURE_LINK_SERIAL" = "1"
+"arm reference Z_FEATURE_LINK_TLS" = "1"
+"arm reference Z_FEATURE_UNSTABLE_API" = "ON"
+
+# The raw Ethernet transport.
+"arm reth" = "the reference arm with the raw Ethernet transport"
+"arm reth CMAKE_BUILD_TYPE" = "Release"
+"arm reth CMAKE_C_STANDARD" = "11"
+"arm reth Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm reth Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm reth Z_FEATURE_CONNECTIVITY" = "1"
+"arm reth Z_FEATURE_LINK_SERIAL" = "1"
+"arm reth Z_FEATURE_LINK_TLS" = "1"
+"arm reth Z_FEATURE_RAWETH_TRANSPORT" = "1"
+"arm reth Z_FEATURE_UNSTABLE_API" = "ON"
+
+# The single-threaded arm: no multi-thread, which changes the size of structs a program allocates.
+"arm st" = "the reference arm on one thread"
+"arm st CMAKE_BUILD_TYPE" = "Release"
+"arm st CMAKE_C_STANDARD" = "11"
+"arm st Z_FEATURE_ADVANCED_PUBLICATION" = "1"
+"arm st Z_FEATURE_ADVANCED_SUBSCRIPTION" = "1"
+"arm st Z_FEATURE_CONNECTIVITY" = "1"
+"arm st Z_FEATURE_LINK_SERIAL" = "1"
+"arm st Z_FEATURE_LINK_TLS" = "1"
+"arm st Z_FEATURE_MULTI_THREAD" = "0"
+"arm st Z_FEATURE_UNSTABLE_API" = "ON"
+
+# What zenoh-pico's platform profile of the host the arms are configured on sets before its switch
+# configuration reads it (cmake/platforms/linux.cmake).
+"configure ZP_SYSTEM_LAYER" = "linux"
+
+# The reference build's secure channel is the host's, rustls, in the place of the Mbed TLS one
+# the header's `Z_FEATURE_LINK_TLS` maps to (scripts/lib/wz-builds.sh, `pico_build_coop_reference`).
+"tls reference" = "transport-link-tls"

@@ -139,6 +139,7 @@ capabilities! {
     134 "transfer-endpoint"
     135 "publisher-metadata"
     136 "publication-targets"
+    137 "entropy-source"
 }
 
 retired_capabilities! {

@@ -241,7 +241,7 @@ impl<'a> ReplyParts<'a> {
 
     /// The Err that stands in the place of this reply where its own bytes cannot be written: of
     /// the same envelope (request, key, responder, QoS), its payload
-    /// [`Self::UNWRITABLE_PAYLOAD`], so the query's requester reads a failure rather than a reply
+    /// `Self::UNWRITABLE_PAYLOAD`, so the query's requester reads a failure rather than a reply
     /// that never comes. `None` for an Err,
     /// in whose place nothing stands, and in a build that writes no Err (`query-reply-err`).
     pub fn err_in_place(self) -> Option<Self> {

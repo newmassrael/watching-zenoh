@@ -10,6 +10,7 @@
 //! what it carries and how a plan's values become its config. Where the engine runs a value of
 //! the plan otherwise than zenoh's runtime does, the field that takes it says so.
 
+use core::num::NonZeroU64;
 #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
@@ -266,8 +267,11 @@ impl PlannedOpen {
         // A session that looked its node up dials it no more after a loss, as zenoh's client
         // redials only the endpoints its config states
         // (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`),
-        // unless it looks again under the session's `lookup-after-loss` policy.
-        let redials = lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss();
+        // unless it looks again under the session's `lookup-after-loss` policy. A session
+        // re-dials a lost session's endpoints as zenoh's does whatever its mode, unless its
+        // `no-redial` policy drops a lost peer as zenoh-pico's lease task does.
+        let redials = (lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss())
+            && !plan.session_policy.no_redial();
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
@@ -370,7 +374,7 @@ impl PlannedOpen {
                 connect_required: connect.policy.exit_on_failure,
                 listen: retry_of(listen.policy.budget),
                 listen_required: listen.policy.exit_on_failure,
-                connect_pace: PaceRule::of(connect.schedule),
+                connect_pace: redial_pace(connect.schedule),
                 listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
@@ -396,7 +400,7 @@ impl PlannedOpen {
             redial_ms: connect
                 .redial
                 .filter(|_| redials)
-                .map(|schedule| schedule.period_init_ms),
+                .map(|schedule| redial_wait(schedule.period_init_ms)),
             dial_from,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
@@ -741,6 +745,29 @@ fn engine_texts(endpoints: Vec<String>) -> Vec<String> {
         .iter()
         .map(|endpoint| crate::endpoint_tails::engine_text(endpoint).into_owned())
         .collect()
+}
+
+/// The first wait between the rounds of a session that dials its lost endpoints again, from the
+/// first period of its re-dial schedule. zenoh takes a first period of 0 and then dials again with
+/// no wait, every round, whatever the factor (`commons/zenoh-config/src/connection_retry.rs` @
+/// `if self.conf.period_init_ms == 0 {`, slept by `zenoh/src/net/runtime/orchestrator.rs` @
+/// `let wait_time = period.next_duration();`). The engine counts this wait in whole milliseconds
+/// and holds none of 0, so such a schedule waits the smallest it counts, which [`redial_pace`]
+/// keeps from growing.
+fn redial_wait(period_init_ms: u64) -> NonZeroU64 {
+    NonZeroU64::new(period_init_ms).unwrap_or(NonZeroU64::MIN)
+}
+
+/// The rule the waits of the connect phase grow by, which the rounds of a session that dials
+/// again grow by too: the schedule's own, but one whose first period is 0 holds every wait at its
+/// first, as zenoh does whatever the factor, so the re-dial raised to the smallest wait
+/// ([`redial_wait`]) stays there. The open's own retries wait 0 under either rule.
+fn redial_pace(schedule: RetryPolicy) -> PaceRule {
+    if schedule.period_init_ms == 0 {
+        PaceRule::of(RetryPolicy::constant(0))
+    } else {
+        PaceRule::of(schedule)
+    }
 }
 
 /// `duration` in whole milliseconds, held to `u64::MAX`.
@@ -1248,6 +1275,39 @@ mod tests {
         assert!(config.redial_ms.is_some(), "a client redials its endpoints");
     }
 
+    /// A session dials the endpoints it states again after a loss whatever its mode, as zenoh's do,
+    /// and dials a lost one no more under `no-redial`. Turned red by the policy left unread, or
+    /// read for one mode alone.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_session_redials_its_endpoints_unless_no_redial_drops_them() {
+        let redial_ms = |document: &str, mode: &str| {
+            let plan = plan(document, Some(mode), ROUTER).expect("a document this engine reads");
+            PlannedOpen::of(plan, choices())
+                .expect("a plan this engine opens")
+                .config
+                .redial_ms
+        };
+        let dropped = r#"zext: { policies: { "no-redial": "on" } }"#;
+        for mode in ["peer", "client"] {
+            assert!(
+                redial_ms(&format!(r#"{{ mode: "{mode}" }}"#), mode).is_some(),
+                "a {mode} redials what it states"
+            );
+            assert_eq!(
+                redial_ms(&format!(r#"{{ mode: "{mode}", {dropped} }}"#), mode),
+                None,
+                "a {mode} under the policy dials a lost endpoint no more"
+            );
+        }
+        #[cfg(feature = "router")]
+        {
+            let router = |extra: &str| redial_ms(&alone("router", extra), "router");
+            assert!(router("").is_some(), "a router redials what it states");
+            assert_eq!(router(dropped), None, "and dials no more under the policy");
+        }
+    }
+
     /// A client that states no endpoint and scouts looks its node up in its dial walk: zenoh's
     /// lookup, over the host's sockets, within `scouting/timeout`, its open holding no face beside
     /// the dial role's. It redials nothing after a loss, as zenoh's client, unless the
@@ -1340,6 +1400,52 @@ mod tests {
             silent.config.persistence.connect_pace,
             PaceRule::of(wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT),
             "a document that states no schedule is paced by zenoh's"
+        );
+    }
+
+    /// A re-dial schedule whose first period is 0, which zenoh dials again with no wait every
+    /// round whatever its factor, waits the smallest wait the engine counts, 1 ms, held there
+    /// round after round; the open's own retries wait 0 under that rule as under the schedule's.
+    /// A first period of 0 in an endpoint's tail is read so too. The CONTROL is a first period
+    /// above 0, the first wait as stated, grown by the schedule. Turned red by a first period of
+    /// 0 read as no re-dial (`redial_wait`), or by rounds that grow from the raised wait
+    /// (`redial_pace` answering the schedule's rule).
+    #[test]
+    fn a_redial_schedule_with_no_first_wait_waits_the_smallest_one_each_round() {
+        let stated =
+            |document: &str, connect: &[&str]| opened(document, Some("client"), connect).config;
+        let held = PaceRule::of(RetryPolicy::constant(0));
+        let zero = stated(
+            r#"{ mode: "client",
+                 connect: { retry: { period_init_ms: 0, period_max_ms: 4000, period_increase_factor: 2 } } }"#,
+            ROUTER,
+        );
+        assert_eq!(zero.redial_ms, Some(NonZeroU64::MIN));
+        assert_eq!(zero.persistence.connect_pace, held);
+        let tail = stated(
+            r#"{ mode: "client" }"#,
+            &["tcp/127.0.0.1:7447#retry_period_init_ms=0"],
+        );
+        assert_eq!(tail.redial_ms, Some(NonZeroU64::MIN));
+        assert_eq!(tail.persistence.connect_pace, held);
+        let control = stated(
+            r#"{ mode: "client",
+                 connect: { retry: { period_init_ms: 250, period_max_ms: 4000, period_increase_factor: 2 } } }"#,
+            ROUTER,
+        );
+        assert_eq!(
+            control.redial_ms,
+            NonZeroU64::new(250),
+            "CONTROL: the wait stated"
+        );
+        assert_eq!(
+            control.persistence.connect_pace,
+            PaceRule::of(RetryPolicy {
+                period_init_ms: 250,
+                period_max_ms: 4000,
+                period_increase_factor: 2.0,
+            }),
+            "CONTROL: grown by the schedule"
         );
     }
 

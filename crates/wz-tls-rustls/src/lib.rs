@@ -4,8 +4,8 @@
 //! `wz-tls-rustls` -- a secure channel over rustls for the cooperative runtime's stream port.
 //!
 //! The stream, its dial and its listener are `wz_runtime_coop::tls_stream`'s, written once for
-//! every library that seals records. This crate gives what they run over: [`RustlsChannel`], one
-//! rustls session and the ciphertext it holds on each side, and [`RustlsPolicy`], what makes one
+//! every library that seals records. This crate gives what they run over: `RustlsChannel`, one
+//! rustls session and the ciphertext it holds on each side, and `RustlsPolicy`, what makes one
 //! for a dial or an accept. The peer is verified by its certificate chain against roots
 //! ([`Roots`]), as zenoh's TLS link verifies it: the dates are held to a wall clock
 //! ([`Clock`]), the name the dial states is checked unless the policy turns the check off, and a

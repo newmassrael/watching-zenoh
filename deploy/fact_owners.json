@@ -268,9 +268,10 @@
         "wz-capi-coop::engine::direct::ReaderOwn",
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
-        "wz-capi-coop::engine::direct::KeptWaits",
+        "wz-capi-coop::engine::direct::kept::KeptWaits",
         "wz-capi-coop::engine::direct::RefusedFinals",
-        "wz-capi-coop::engine::EngineParts.taken"
+        "wz-capi-coop::engine::EngineParts.taken",
+        "wz-capi-coop::engine::repeats"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:234",
@@ -282,8 +283,8 @@
       "owner": "L0",
       "what": "the wait set: the waits of the links, the idle wait and the clock's wake",
       "modules": [
-        "wz-runtime-coop::faces::IdleWait",
-        "wz-runtime-coop::faces::WaitRoom",
+        "wz-runtime-coop::faces::wait::IdleWait",
+        "wz-runtime-coop::faces::wait::WaitRoom",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
@@ -340,7 +341,8 @@
         "wz-runtime-posix::interfaces",
         "wz-runtime-posix::net",
         "wz-capi-coop::tls",
-        "wz-runtime-posix::scouting"
+        "wz-runtime-posix::scouting",
+        "wz-capi-coop::look_up"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:245",
@@ -504,6 +506,9 @@
       "modules": [
         "wz-capi-pico::string_array",
         "wz-capi-pico::transfer_receiver",
+        "wz-capi-pico::transfer_endpoint",
+        "wz-capi-pico::message_payload",
+        "wz-capi-pico::config_plan",
         "wz-capi-pico::log_sink",
         "wz-capi-pico::session_places",
         "wz-capi-c::string_array",
@@ -1106,8 +1111,15 @@
       "fact": "link-lifecycle",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
-        "LinkSupervisor.listeners",
-        "LinkSupervisor.unbound"
+        "ListenRows.0"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::faces::ports",
+      "fact": "link-lifecycle",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "Ports.rows"
       ]
     },
     {

@@ -191,6 +191,7 @@ from typing import Iterator
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex  # noqa: E402
+import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -587,6 +588,15 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
     return Outcome(text)
 
 
+def lay_out_in_place(tree: pathlib.Path, workspace: str) -> None:
+    """A pinning repository's workspace of `tree` (`pinning_layout`) with wz under its root, a link to
+    `tree` itself, so that cargo reads its lock as the repository's own build does; any other
+    workspace as it is."""
+    directory = tree / workspace
+    if pinning_layout.needs_layout(directory):
+        pinning_layout.link_wz(directory, tree)
+
+
 class GitHost:
     """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
 
@@ -756,6 +766,7 @@ class GitHost:
             seen.add(blob)
             tree = scratch / f"side-{number}"
             missing += [f"{side}: {sub}" for sub in self._write_tree(f"{commit}^{{tree}}", tree)]
+            lay_out_in_place(tree, workspace)
             manifests.append(tree / workspace / "Cargo.toml")
             places.append((str(tree), f"<{side} tree>"))
         if not manifests:
@@ -791,6 +802,7 @@ class GitHost:
         home = root.parent / "cargo-home"
         home.mkdir(exist_ok=True)
         config = [] if pinned is None else ["--config", str(pinned)]
+        lay_out_in_place(root, workspace)
         run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
                               "--manifest-path", str(lock.parent / "Cargo.toml")],
                              cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
@@ -1309,6 +1321,51 @@ def _cargo_case(expect) -> bool:
         # Red if a side whose lock its own manifests move is fetched by what cargo would choose now.
         expect("a side's lock its own manifests do not hold is refused, named",
                (out.refused or "").startswith("fetch failed: the theirs copy of ws/Cargo.lock"), out)
+
+        # A pinning repository's workspace, which excludes wz and does not carry it (pinning_layout):
+        # its lock resolves only with wz laid out under its root, here a link to the tree's root.
+        pin = top / "pinning"
+        pin.mkdir()
+        run(pin, "git", "init", "-q")
+        run(pin, "git", "config", "merge.wz-derived.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(pathlib.Path(__file__).resolve()))} --merge %O %A %B %P")
+
+        def library(*names: str) -> str:
+            return manifest("library", deps="".join(f'{n} = {{ path = "../{pinning_layout.WZ}/crates/{n}" }}\n'
+                                                    for n in names))
+
+        def pin_commit(texts: dict) -> str:
+            files(pin, texts)
+            link = pinning_layout.link_wz(pin / "ex", pin)
+            try:
+                run(pin / "ex", "cargo", "generate-lockfile", "--offline", home=author)
+            finally:
+                link.unlink()
+            run(pin, "git", "add", "-A")
+            run(pin, "git", "commit", "-q", "-m", "fixture")
+            return run(pin, "git", "rev-parse", "HEAD").strip()
+
+        crates = {f"crates/{n}/{f}": (manifest(n) if f == "Cargo.toml" else "")
+                  for n in ("wzfx-core", "wzfx-left", "wzfx-right") for f in ("Cargo.toml", "src/lib.rs")}
+        pin_base = pin_commit({".gitattributes": "ex/Cargo.lock merge=wz-derived\n",
+                               "ex/Cargo.toml": f'[workspace]\nmembers = ["library"]\n'
+                                                f'exclude = ["{pinning_layout.WZ}"]\nresolver = "2"\n',
+                               "ex/library/Cargo.toml": library("wzfx-core"), "ex/library/src/lib.rs": "",
+                               **crates})
+        pin_theirs = pin_commit({"crates/wzfx-core/Cargo.toml": manifest(
+            "wzfx-core", deps='wzfx-right = { path = "../wzfx-right" }\n')})
+        run(pin, "git", "checkout", "-q", pin_base)
+        pin_commit({"ex/library/Cargo.toml": library("wzfx-core", "wzfx-left")})
+        host = GitHost.__new__(GitHost)
+        host.env = {**env, "CARGO_HOME": str(home("machine-4")), f"GITHEAD_{pin_theirs}": "theirs"}
+        host.top, host.marker_size, host.missing = pin, MARKER_SIZE, []
+        texts = [run(pin, "git", "show", f"{rev}:ex/Cargo.lock") for rev in (pin_base, "HEAD", pin_theirs)]
+        out = merge_path("ex/Cargo.lock", *texts, host)
+        # Red if the merged tree's pinning workspace is resolved without wz under its root: cargo
+        # finds no ../wz/crates and the merge is refused.
+        expect("a pinning workspace's lock resolves with wz laid out under its root in the merged tree",
+               out.text is not None and 'name = "wzfx-left"' in out.text and 'name = "wzfx-right"' in out.text,
+               out)
     return True
 
 

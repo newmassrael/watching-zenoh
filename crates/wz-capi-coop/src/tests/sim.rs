@@ -3103,7 +3103,11 @@ impl Sim {
     /// network whose path to that end is slower than the others: its reader finds neither bytes
     /// nor the end of the stream for the rest of the test, so what the peer sends over its other
     /// links reaches the session first. Writes from the end are carried as before.
-    #[cfg(all(wz_face_joins, feature = "connectivity"))]
+    #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
         let held = net
@@ -4183,7 +4187,7 @@ fn a_session_dials_again_over_a_dial_answered_later() {
     let engine = sim.open_dialling(
         CoopConfig {
             lease_ms: 600,
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         },
@@ -5090,7 +5094,7 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // first round after the loss is dialled with no stand-in to answer, so the link comes up again
     // past that round's deadline and the redial wait, each short here.
     let config = |sim: &Sim| CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..sim.config()
     };

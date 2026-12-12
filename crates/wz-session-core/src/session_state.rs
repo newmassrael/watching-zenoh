@@ -23,6 +23,7 @@ use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{FaceReports, Untold};
 use crate::replay_pacing::ReplayPacing;
+use crate::rising_count::RisingCount;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
 use crate::wire_id::{EntityId, RequestId};
 
@@ -237,14 +238,14 @@ impl LocalRequests {
 /// them write no declaration and move it not, so a stream of samples owes the step no bookkeeping.
 #[derive(Debug, Default)]
 pub struct MatchingRead {
-    written: Cell<u64>,
+    written: RisingCount,
     at: Cell<u64>,
 }
 
 impl MatchingRead {
     /// A face's peer tables may be written from here on, or a face came or went.
     pub fn wrote(&self) {
-        self.written.set(self.written.get().wrapping_add(1));
+        self.written.wrote();
     }
 
     /// The count of the faces' writes: an answer read off what the peers declared holds for as

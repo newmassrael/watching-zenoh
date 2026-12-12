@@ -78,7 +78,7 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
+use crate::session_drive::{CloseClock, CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 #[cfg(feature = "handshake-sieve")]
 use wz_session_core::handshake_sieve::HandshakeSieve;
@@ -3478,15 +3478,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
         }
         // A turn answers a wait only before its due, and the clock starts at naught and moves by
-        // the waits alone, so neither step of it below wraps.
-        let mut now_us = 0u64;
+        // the waits alone (`CloseClock`), so neither step of it below wraps.
+        let mut clock = CloseClock::default();
         loop {
-            let step_us = match self.close_turn(now_us) {
-                CloseTurn::Owes { due_us } => self
-                    .socket
-                    .wait_writable(due_us.wrapping_sub(now_us))
-                    .1
-                    .max(SERVICE_WAIT_US),
+            let took_us = match self.close_turn(clock.now_us()) {
+                CloseTurn::Owes { due_us } => {
+                    self.socket
+                        .wait_writable(due_us.wrapping_sub(clock.now_us()))
+                        .1
+                }
                 CloseTurn::Reads { .. } => {
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     SERVICE_WAIT_US
@@ -3495,7 +3495,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // turn's dispatch a table, with a copy of the clock's step behind each wait.
                 _ => return,
             };
-            now_us = now_us.wrapping_add(step_us);
+            clock.waited(took_us);
         }
     }
 

@@ -1,0 +1,20 @@
+# What a job of a workflow that runs no lane step builds where its steps' cargo calls do not say
+# (scripts/lib/lane_digest.py, `JOB_DECL`): the job's key holds these packages in place of the calls
+# the reader cannot read, as a lane's `packages` in scripts/lib/lanes.toml stand for its own.
+# verdict_ledger.py --check refuses a job the reader cannot read whole, an entry that names no job
+# of the ledger and one the reader no longer needs.
+#
+# id: <workflow file>:<job id>. packages: specs as lanes.toml's ("<workspace root>:*" every member
+# of that workspace). reason: why the reader cannot read what the job builds.
+
+schema = "wz-job-reads/1"
+
+[[job]]
+id = "fuzz.yml:fuzz"
+packages = ["crates/wz-fuzz:*"]
+reason = "scripts/fuzz.sh builds each package fuzz_seeds.py lists at run time, as lane Fzl declares"
+
+[[job]]
+id = "fuzz.yml:tonight"
+packages = ["crates/wz-fuzz:*"]
+reason = "scripts/fuzz.sh builds each package fuzz_seeds.py lists at run time, as lane Fzl declares"

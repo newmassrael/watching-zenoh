@@ -52,10 +52,14 @@ wz_push_ref_kind() {
 wz_queue_push_range() {
     local kind="$1" remote="$2" tip="$3" zero="$4" trunk="$5"
     if [[ "$kind" == "queue-items" ]]; then
-        # An item is a commit that descends from where its author branched: what it adds to
-        # the remote is everything not already on the branch.
-        if [[ -n "$trunk" ]]; then
-            echo "$trunk..$tip"
+        # An item is a commit that descends from where its author branched: what it adds is
+        # what it holds past the commit it shares with the branch. The gates read a range as a
+        # diff of two trees, so the range starts at that commit and not at the branch's tip:
+        # from the tip, an item on an older branch would be graded for every line the branch
+        # changed since, read backwards.
+        local base
+        if [[ -n "$trunk" ]] && base="$(git merge-base "$trunk" "$tip" 2>/dev/null)" && [[ -n "$base" ]]; then
+            echo "$base..$tip"
             return 0
         fi
         return 1

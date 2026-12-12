@@ -18,17 +18,17 @@
 //! # The rules it states once
 //!
 //! * An id the dictionary holds is reserved in this node's own space: the node declares no key
-//!   expression under it ([`KeyIds::next_free_id`]), so an `M=0` id the dictionary holds cannot
+//!   expression under it (`KeyIds::next_free_id`), so an `M=0` id the dictionary holds cannot
 //!   name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
 //!   (`MappingSpaces::with_shared` in `wireexpr_resolve`). A peer's own declaration of an id is
 //!   read before the dictionary, so a peer that declares as upstream does is read as it always
 //!   was, and the two declared spaces are still never read for each other.
-//! * How a sender names a key is the `key-wire-form` policy ([`key_wire`]): `declared` is
+//! * How a sender names a key is the `key-wire-form` policy (`key_wire`): `declared` is
 //!   upstream's ([`KeyWire::Declared`], the sender does what it does without a dictionary),
 //!   `literal` is the whole key, and `shared` is the cheapest of the dictionary's id, an id and
-//!   the rest of the key, and the literal ([`KeyIds::shared_wire`]).
+//!   the rest of the key, and the literal (`KeyIds::shared_wire`).
 //! * Under `shared` a peer that announced itself a router is sent the declared form: a router
 //!   keeps the mappings it was declared, and the dictionary is its peers' and clients'.
 //! * A key with a wildcard chunk is sent by an id only when the dictionary holds that exact
@@ -36,7 +36,7 @@
 //!   reads it, and the dictionary numbers the patterns a deployment uses as entries of their own.
 //!   Without its exact entry it goes as the literal.
 //! * Under `shared` a reply on the key of a query that came by an id of the dictionary mirrors
-//!   the query ([`reply_key`]): the same id and rest, the `M` bit flipped, since the id is in the
+//!   the query (`reply_key`): the same id and rest, the `M` bit flipped, since the id is in the
 //!   requester's space and the requester is the receiver of the reply. A link keeps the key form
 //!   of such a query until its `Final` ([`LinkKeys`]); every other reply names its key whole.
 //! * The form is the session's, and an endpoint the configuration dials or listens on may be
@@ -56,9 +56,9 @@
 //! # Where it lives
 //!
 //! The dictionary is data an open is handed ([`KeyIdsAtOpen`]), held on the heap and shared by
-//! every link of the session ([`SharedKeyIds`]); the session's `MAX_SHARED_KEY_IDS`
+//! every link of the session (`SharedKeyIds`); the session's `MAX_SHARED_KEY_IDS`
 //! ([`crate::limits::SessionLimits`]) bounds how many entries an open may hand it
-//! ([`KeyIdsAtOpen::check_limits`]). An image with no allocator has no dictionary yet.
+//! (`KeyIdsAtOpen::check_limits`). An image with no allocator has no dictionary yet.
 //!
 //! A configuration document states it as `zext/key-ids`, read with the rest of the document's
 //! `zext` member (`crate::policy_document`), whose refusals it shares

@@ -42,8 +42,8 @@ use alloc::sync::Arc;
 use core::ffi::{c_char, c_void};
 use core::mem::{align_of, size_of};
 
+use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, SplitError};
-use wz_capi_port::lent::Lent;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     CreateRefused, Dispatch, Phase, RecordRefused, ReplayPublisher, SendKind, Shape,

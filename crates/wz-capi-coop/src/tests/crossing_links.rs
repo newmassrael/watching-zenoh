@@ -165,7 +165,7 @@ fn three_nodes_that_dial_each_other_hold_three_links_by_zid() {
 fn under_keep_each_a_peer_that_redials_nothing_dials_no_lost_node_again() {
     let policy = crossing(CrossingLinks::KeepEach);
     each_seed(|seed| {
-        for redial_ms in [None, Some(50)] {
+        for redial_ms in [None, core::num::NonZeroU64::new(50)] {
             let sim = Sim::new(seed);
             let low = node(&sim, 3, 0x11, policy, |_| {});
             let high = node(&sim, 4, 0x99, policy, |config| {

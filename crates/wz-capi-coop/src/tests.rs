@@ -4511,7 +4511,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
     let port = router.port;
     // A short handshake deadline, so an attempt made while no router is there gives way soon.
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&router)
     });
@@ -4588,7 +4588,7 @@ fn a_session_whose_link_is_lost_holds_no_transport_until_it_dials_again() {
     let router = Router::start(CatchAll::None);
     let port = router.port;
     let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..config(&router)
     });
@@ -5520,7 +5520,7 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
 fn a_session_waiting_to_dial_again_sleeps() {
     let router = Router::start(CatchAll::None);
     let engine = open_with(CoopConfig {
-        redial_ms: Some(10_000),
+        redial_ms: core::num::NonZeroU64::new(10_000),
         open_timeout_ms: 100,
         ..config(&router)
     });

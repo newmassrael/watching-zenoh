@@ -453,7 +453,12 @@ impl SerialLiveness {
         slot.settle();
     }
 
-    /// Take the retained device, if one is being held. The accept seam's read.
+    /// Take the retained device, if one is being held. The accept seam's read, which is the
+    /// session open's: a build of the serial drivers alone has none.
+    #[cfg(any(
+        test,
+        all(feature = "transport-link-tcp", feature = "transport-unicast")
+    ))]
     pub(crate) fn take_retained(&self) -> Option<BoxedSerialStream> {
         self.lock_returned().port.take()
     }
@@ -525,7 +530,8 @@ pub struct SerialPort {
     /// The header of an `INIT` the accept's flush took off the device and kept
     /// (open-debt 795). The handshake consumes it before it reads the device, so it
     /// is `None` on a dialled port, on an accept that found the line quiet, and once
-    /// the handshake has run.
+    /// the handshake has run. Kept only where the session open's accept seam is.
+    #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
     early_init: Option<u8>,
 }
 
@@ -543,6 +549,7 @@ impl SerialPort {
         Self {
             stream: Box::new(stream),
             guard: None,
+            #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
             early_init: None,
         }
     }
@@ -559,17 +566,20 @@ impl SerialPort {
         Self {
             stream,
             guard: Some(guard),
+            #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
             early_init: None,
         }
     }
 
     /// Hand this port the `INIT` its accept's flush kept, for the handshake to answer.
+    #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
     pub(crate) fn with_early_init(mut self, early_init: Option<u8>) -> Self {
         self.early_init = early_init;
         self
     }
 
     /// Take the kept `INIT`, leaving none: it is answered once.
+    #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
     pub(crate) fn take_early_init(&mut self) -> Option<u8> {
         self.early_init.take()
     }

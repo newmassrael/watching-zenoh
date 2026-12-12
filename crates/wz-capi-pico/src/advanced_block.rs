@@ -19,7 +19,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use wz_capi_port::lent::GiveBack;
+use crate::lent::GiveBack;
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 #[cfg(feature = "advanced-time-grammar")]

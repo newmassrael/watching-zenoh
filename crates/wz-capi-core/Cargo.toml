@@ -130,8 +130,9 @@ peer = [
 # the CURRENT interest of a south peer to the faces north of it and withholds the final until they
 # answer, so a gateway's publisher filter is not finalized empty. The node hosts every kind of
 # entity a program declares on its own plane, whatever this crate's capabilities, so it states each
-# kind in the port's order (`wz-capi-port`'s `queryable`, `liveliness`).
-router-node = ["peer", "query", "routing-namespace", "multicast-transport", "wz-capi-port/queryable", "wz-capi-port/liveliness", "wz-runtime-tokio/routing-router-hat", "wz-runtime-tokio/routing-token-tables", "wz-runtime-tokio/router-connect-reconcile", "wz-runtime-tokio/router-multicast-faces", "wz-runtime-tokio/routing-interest-pending-gc"]
+# kind in the port's order (`wz-capi-port`'s `queryable`, `liveliness`). A node opens from its
+# configuration document alone (`open_plan::OpenArguments::run_router`), so it reads one.
+router-node = ["open-plan", "peer", "query", "routing-namespace", "multicast-transport", "wz-capi-port/queryable", "wz-capi-port/liveliness", "wz-runtime-tokio/routing-router-hat", "wz-runtime-tokio/routing-token-tables", "wz-runtime-tokio/router-connect-reconcile", "wz-runtime-tokio/router-multicast-faces", "wz-runtime-tokio/routing-interest-pending-gc"]
 # Scouting: the one-shot survey of the group that `z_scout` makes, and a session's own looking
 # for the nodes it should connect to (a client with nothing to dial scouts for its router): the
 # scout, its fan-out over the interfaces, the reading of the answers, the plan the config
@@ -827,6 +828,10 @@ event-ring = ["unstable-api", "wz-runtime-tokio/event-ring"]
 # upstream library has). A session whose defaults name one is timed by a clock made over it
 # (`TokioTime::on_time_base`), so its timers on that clock move only when the program's time does.
 time-base = ["unstable-api", "wz-runtime-tokio/program-time"]
+# An entropy source the program supplies (`deploy/wz-config.toml`, off by default: wz's own door,
+# which no upstream library has). The cooperative engine's sessions draw through it; a feature here
+# because every capability is one of the core's, and the header the core holds declares its doors.
+entropy-source = ["unstable-api"]
 # The node's supervisor (`deploy/wz-config.toml`, off by default: wz's own doors). The supervisor
 # and its machine are in `wz-session-core`, which the model has either way. A feature here because
 # every capability is one of the core's.

@@ -45,7 +45,17 @@ set -uo pipefail
 
 # shellcheck source=scripts/lib/build-evidence.sh
 source "$(dirname "${BASH_SOURCE[0]}")/build-evidence.sh"
-cd "$(dirname "${BASH_SOURCE[0]}")/../../crates" || exit 2
+# The bundles are the facade's `domain-*` features, derived from its manifest into the set
+# `wz-domain-bundles` of scripts/lib/lane_forms_derived.toml (`wz_config.py --write`, which its
+# `--check` holds to the manifest), so what is checked is what a reader of the lane names.
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
+# shellcheck source=scripts/lib/lane-forms.sh
+source scripts/lib/lane-forms.sh
+_runci_forms_into bundle_names bundles wz-domain-bundles || {
+    echo "domain-bundles: FAIL -- the set of domain bundles could not be read" >&2
+    exit 1
+}
+cd crates || exit 2
 # Each bundle's check is kept, so a bundle that should compile and does not
 # prints what cargo said.
 logs="$(mktemp -d)"
@@ -54,26 +64,13 @@ trap 'rm -rf "$logs"' EXIT
 # bundle -> the reason the facade refuses it. Pinned SET.
 excluded="domain-api domain-platform"
 
-meta="$(cargo metadata --no-deps --format-version 1 2>/dev/null)" || {
-    echo "domain-bundles: FAIL -- cargo metadata did not run" >&2
-    exit 1
-}
-bundles="$(printf '%s' "$meta" | python3 -I -c '
-import json, sys
-d = json.load(sys.stdin)
-for p in d["packages"]:
-    if p["name"] == "wz":
-        for k in sorted(p["features"]):
-            if k.startswith("domain-"):
-                print(k)
-')"
-
 n=0
 fail=0
-for b in $bundles; do
+for i in "${!bundles[@]}"; do
+    b="${bundle_names[i]}"
     n=$((n + 1))
     log="$logs/$b.log"
-    if cargo check -p wz --features "$b" >"$log" 2>&1; then
+    if cargo check -p wz --features "${bundles[i]}" >"$log" 2>&1; then
         built=1
     else
         built=0
@@ -96,12 +93,8 @@ for b in $bundles; do
 done
 
 for e in $excluded; do
-    case "
-$bundles
-" in
-    *"
-$e
-"*) ;;
+    case " ${bundle_names[*]} " in
+    *" $e "*) ;;
     *)
         echo "  FAIL exclusion $e names no domain bundle of the facade" >&2
         fail=1

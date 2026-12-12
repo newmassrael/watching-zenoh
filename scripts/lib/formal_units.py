@@ -46,7 +46,9 @@ from the heaviest down, the K-th of each round counted forward in even rounds an
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -324,12 +326,22 @@ def manifests(root: Path) -> list[str]:
     return sorted(found)
 
 
-def list_with(binary: str, root: Path,
-              run: Callable[[list[str], Path], subprocess.CompletedProcess] | None = None) -> dict:
+#: How a program is run: its argv and the directory it runs in, to its end, its output kept;
+#: OSError when it cannot start. `system_run` is the machine's, and only `main`'s caller and
+#: `bx_product` hand it on, so the selftest runs no program.
+Run = Callable[[list[str], Path], subprocess.CompletedProcess]
+
+
+def system_run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    """`Run` on this machine, in an environment that names no repository a hook named, so git
+    and bx find the one `cwd` is in."""
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, env=_git_env())
+
+
+def list_with(binary: str, root: Path, run: Run) -> dict:
     """The product of the tree at `root` as the judge `binary` lists its units, each manifest
     asked once from `root` (`formal models --manifest M --list`); Refused for a manifest the
     judge cannot list."""
-    run = run or (lambda argv, cwd: subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False))
     lists: dict[str, list[object]] = {}
     for manifest in manifests(root):
         done = run([binary, "formal", "models", "--manifest", manifest, LIST_FLAG], root)
@@ -356,18 +368,19 @@ _AT: dict[str, list[Unit]] = {}
 def bx_product(root: Path, commit: str, into: Path) -> Path:
     """The product of `commit` laid into `into` by bx, which makes it once for its key and keeps
     it (`bx --product`, bx docs/rfc/0105): the path of its file."""
-    if shutil.which("bx") is None:
+    return _product_by(shutil.which("bx"), system_run, root, commit, into)
+
+
+def _product_by(bx: str | None, run: Run, root: Path, commit: str, into: Path) -> Path:
+    """`bx_product` by the bx at `bx` (None: there is none here), run by `run`. Any failure of
+    it is no product to be had here, never a tree refused: no bx says in a form a program reads
+    whether it makes products, and one that does not fails the call as one whose judge fails it
+    does, so the two cannot be told apart."""
+    if bx is None:
         raise Unavailable(f"no bx on PATH here to have the product of {commit[:12]} made or read")
-    return _product_by("bx", root, commit, into)
-
-
-def _product_by(bx: str, root: Path, commit: str, into: Path) -> Path:
-    """`bx_product` by the bx `bx` runs. Any failure of it is no product to be had here, never a
-    tree refused: no bx says in a form a program reads whether it makes products, and one that
-    does not fails the call as one whose judge fails it does, so the two cannot be told apart."""
     argv = [bx, PRODUCT_FLAG, PRODUCT_ACTION, "--at", commit, "--into", str(into)]
     try:
-        done = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
+        done = run(argv, root)
     except OSError as err:
         raise Unavailable(f"`{' '.join(argv)}` cannot be run: {err}") from err
     if done.returncode != 0:
@@ -376,15 +389,17 @@ def _product_by(bx: str, root: Path, commit: str, into: Path) -> Path:
     return into / PRODUCT_DIR / PRODUCT_FILE
 
 
-#: How `units_at` has a commit's product laid: `bx_product`, or a selftest's.
-LAY: Callable[[Path, str, Path], Path] = bx_product
+#: What a caller hands `units_at` to have a commit's product laid: (root, commit, into) to the
+#: path of the product's file under `into`.
+Lay = Callable[[Path, str, Path], Path]
+#: How a caller of `units_at` has a commit's product laid: `bx_product`, or a selftest's.
+LAY: Lay = bx_product
 
 
-def product_key(root: Path, commit: str) -> str:
+def product_key(root: Path, commit: str, run: Run) -> str:
     """What names the product of `commit` here: the object of each of `PRODUCT_INPUTS` there, as
     git lists them, so two commits that leave them alike share one product."""
-    done = subprocess.run(["git", "-C", str(root), "ls-tree", "--full-tree", commit, "--", *PRODUCT_INPUTS],
-                          capture_output=True, text=True, check=False, env=_git_env())
+    done = run(["git", "-C", str(root), "ls-tree", "--full-tree", commit, "--", *PRODUCT_INPUTS], root)
     if done.returncode != 0:
         raise Refused(f"git cannot list {commit[:12]}: {done.stderr.strip()}")
     return done.stdout
@@ -401,14 +416,13 @@ def stored_at(store: Path, key: str) -> Path:
     return store / f"{hashlib.sha256(key.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
 
 
-def units_at(root: Path, commit: str, key: str | None = None, store: Path | None = None) -> list[Unit]:
+def units_at(root: Path, commit: str, key: str, store: Path | None, lay: Lay) -> list[Unit]:
     """The units of `commit` of the repository at `root`, once a process for each product: `key`,
-    its `product_key` as a caller's git lists it (one that reads objects of its own, as a plan of a
-    changed tree does), else as this module's does. The product is the one `store` keeps under
-    that key, else the one `LAY` lays, which `store` then keeps: a product is named by what it is
-    made of, so one kept is the one bx would lay, and a machine with no bx reads it there. With
-    neither, `Unavailable`: there is no other way to these units, and none to another key."""
-    key = product_key(root, commit) if key is None else key
+    its `product_key` as the caller's git lists it (one that reads objects of its own, as a plan of
+    a changed tree does). The product is the one `store` keeps under that key, else the one `lay`
+    lays, which `store` then keeps: a product is named by what it is made of, so one kept is the
+    one bx would lay, and a machine with no bx reads it there. With neither, `Unavailable`: there
+    is no other way to these units, and none to another key."""
     if key not in _AT:
         kept = None if store is None else stored_at(store, key)
         text = None
@@ -419,7 +433,7 @@ def units_at(root: Path, commit: str, key: str | None = None, store: Path | None
                 text = None
         if text is None:
             with tempfile.TemporaryDirectory(prefix="wz-formal-units-") as tmp:
-                laid = LAY(Path(root), commit, Path(tmp))
+                laid = lay(Path(root), commit, Path(tmp))
                 try:
                     text = laid.read_text(encoding="utf-8")
                 except OSError as err:
@@ -437,7 +451,8 @@ def units_at(root: Path, commit: str, key: str | None = None, store: Path | None
 
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], here: Path, run: Run) -> int:
+    """The command `argv` names, run from the tree at `here`, its programs by `run`."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="formal_units.py", description=__doc__.split("\n\n")[0])
@@ -453,7 +468,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     try:
         if args.command == "parts":
-            laid = Path(PRODUCT_DIR) / PRODUCT_FILE
+            laid = here / PRODUCT_DIR / PRODUCT_FILE
             try:
                 text = laid.read_text(encoding="utf-8")
             except OSError as err:
@@ -465,7 +480,7 @@ def main(argv: list[str]) -> int:
             ap.error("parts, or units or product with --bin")
         if args.command == "units" and args.part == API_TRACE_PART:
             return 0
-        made = list_with(args.bin, Path.cwd())
+        made = list_with(args.bin, here, run)
         if args.command == "product":
             if not args.out:
                 ap.error("product takes --out")
@@ -490,7 +505,6 @@ def main(argv: list[str]) -> int:
 
 
 def selftest() -> int:
-    global LAY
     cases = 0
 
     def expect(name: str, ok: bool, detail: object = "") -> None:
@@ -698,8 +712,36 @@ def selftest() -> int:
         garbled = refused(lambda: list_with("judge", here, lambda a, c: subprocess.CompletedProcess(a, 0, "{\n", "")))
         expect("a list line that is no JSON is refused", "a list line is no JSON" in garbled, garbled)
 
-        # A commit's units, laid by bx. Red if a commit is laid twice in a process or a product
-        # that is not where it is laid is read as none.
+        # A commit's name for its product. The repository's commits are names here, and what git
+        # lists of the product's inputs at each is its listing: two commits that leave the inputs
+        # alike list them alike. Red if the key is asked of git for other paths than the product's
+        # inputs, or a commit git cannot list is given a key.
+        listings = {
+            "first": f"040000 tree {h['a'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+            "model": f"040000 tree {h['c'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+            "gone": f"040000 tree {h['d'][:40]}\tdocs/formal\n160000 commit {h['b'][:40]}\tvendor/sce\n",
+        }
+        listings["elsewhere"] = listings["first"]
+        git_asked: list[list[str]] = []
+
+        def git(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            git_asked.append(argv)
+            listed = listings.get(argv[5]) if len(argv) > 5 else None
+            if listed is None:
+                return subprocess.CompletedProcess(argv, 128, "", f"fatal: not a tree object: {argv[5:6]}")
+            return subprocess.CompletedProcess(argv, 0, listed, "")
+
+        def key(commit: str) -> str:
+            return product_key(here, commit, git)
+
+        expect("a commit's product is named by what git lists of the product's inputs there",
+               key("model") == listings["model"]
+               and git_asked == [["git", "-C", str(here), "ls-tree", "--full-tree", "model", "--", *PRODUCT_INPUTS]],
+               git_asked)
+        expect("a commit git cannot list is refused", "git cannot list" in refused(lambda: key("f" * 40)))
+
+        # A commit's units, laid. Red if a commit is laid twice in a process or a product that is
+        # not where it is laid is read as none.
         laid: list[str] = []
 
         def lay(at: Path, commit: str, into: Path) -> Path:
@@ -708,129 +750,102 @@ def selftest() -> int:
             (into / PRODUCT_DIR / PRODUCT_FILE).write_text(json.dumps(made), encoding="utf-8")
             return into / PRODUCT_DIR / PRODUCT_FILE
 
-        def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, check=True,
-                                  env={**_git_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                                       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
-
-        def commit(path: str, text: str) -> str:
-            (here / path).parent.mkdir(parents=True, exist_ok=True)
-            (here / path).write_text(text, encoding="utf-8")
-            git("add", "--", path)
-            git("commit", "-q", "-m", path)
-            return git("rev-parse", "HEAD")
-
-        git("init", "-q")
-        git("add", "--", "docs")
-        git("commit", "-q", "-m", "models")
-        first = git("rev-parse", "HEAD")
-        elsewhere = commit("crates/x.rs", "x\n")
-        model = commit("docs/formal/A.tla", "a\n")
-        held, LAY = LAY, lay
         try:
             # Red if a commit that moves none of the product's inputs lays it again, or one that
             # moves a model does not.
-            got = [units_at(here, c) for c in (first, elsewhere, model, model)]
+            got = [units_at(here, c, key(c), None, lay) for c in ("first", "elsewhere", "model", "model")]
             expect("a product is laid once for every commit that shares it",
-                   all(g == units for g in got) and laid == [first, model], laid)
+                   all(g == units for g in got) and laid == ["first", "model"], laid)
             # Red if a caller's own listing of a commit git here cannot read is not taken.
             expect("a key the caller lists names the product",
-                   units_at(here, "e" * 40, product_key(here, model)) == units and laid == [first, model], laid)
+                   units_at(here, "e" * 40, key("model"), None, lay) == units and laid == ["first", "model"], laid)
             # Red if a product laid is not kept under its key, a kept one is laid again, or a machine
             # with no bx and none kept is given anything but Unavailable.
             store = here / "store"
             _AT.clear()
-            units_at(here, model, store=store)
-            kept = stored_at(store, product_key(here, model))
-            expect("a product laid is kept under its key", kept.is_file() and laid == [first, model, model], laid)
+            units_at(here, "model", key("model"), store, lay)
+            kept = stored_at(store, key("model"))
+            expect("a product laid is kept under its key", kept.is_file() and laid == ["first", "model", "model"], laid)
             _AT.clear()
 
             def no_bx(at: Path, c: str, into: Path) -> Path:
                 raise Unavailable("no bx")
 
-            LAY = no_bx
-            expect("a kept product is read where no bx is", units_at(here, model, store=store) == units)
+            expect("a kept product is read where no bx is", units_at(here, "model", key("model"), store, no_bx) == units)
             _AT.clear()
-            unkept = refused(lambda: units_at(here, first, store=store))
+            unkept = refused(lambda: units_at(here, "first", key("first"), store, no_bx))
             expect("with no bx and none kept the units are unavailable", unkept == "no bx", unkept)
             kept.write_text("{", encoding="utf-8")
             _AT.clear()
-            expect("a kept product that does not read is refused", "no JSON" in refused(lambda: units_at(here, model, store=store)))
-            LAY = lay
-            # Red if a failed or unrunnable product call is read as a tree refused rather than no
-            # product to be had, or a call that ends 0 is read as a failure.
-            fakes = here / "fakes"
-            fakes.mkdir()
-            for name, end in (("fails", 2), ("lays", 0)):
-                (fakes / name).write_text(f"#!/bin/sh\necho said >&2\nexit {end}\n", encoding="utf-8")
-                (fakes / name).chmod(0o755)
-
-            def by(bx: str) -> object:
-                try:
-                    return _product_by(bx, here, model, here / "into")
-                except Refused as err:
-                    return err
-
-            failed = by(str(fakes / "fails"))
-            expect("a failed product call is no product to be had",
-                   isinstance(failed, Unavailable) and "exit 2" in str(failed), failed)
-            expect("a bx that cannot be run is no product to be had", isinstance(by(str(fakes / "gone")), Unavailable))
-            expect("a call that ends 0 names where it laid the product",
-                   by(str(fakes / "lays")) == here / "into" / PRODUCT_DIR / PRODUCT_FILE)
-            expect("a model moves the product's name, a file elsewhere does not",
-                   product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
-            LAY = lambda at, c, into: into / "none"  # noqa: E731
-            gone = commit("docs/formal/B.tla", "b\n")
-            expect("a product not laid is refused", "is not where it is laid" in refused(lambda: units_at(here, gone)))
-            expect("a commit git cannot list is refused", "git cannot list" in refused(lambda: units_at(here, "f" * 40)))
-        finally:
-            LAY = held
+            expect("a kept product that does not read is refused",
+                   "no JSON" in refused(lambda: units_at(here, "model", key("model"), store, no_bx)))
             _AT.clear()
-        # Red if a machine with no bx is told the product failed rather than that none can be had
-        # there, which a planner reads as the lane planned whole.
-        path = os.environ.get("PATH", "")
-        os.environ["PATH"] = str(here / "no-bin")
-        try:
-            none = ""
-            try:
-                bx_product(here, first, here)
-            except Unavailable as err:
-                none = str(err)
-            expect("a machine with no bx has no product", "no bx on PATH" in none, none)
+            nowhere = refused(lambda: units_at(here, "gone", key("gone"), None, lambda at, c, into: into / "none"))
+            expect("a product not laid is refused", "is not where it is laid" in nowhere, nowhere)
         finally:
-            os.environ["PATH"] = path
+            _AT.clear()
+
+        # bx's product call. Red if a failed, unrunnable or absent bx is read as a tree refused
+        # rather than no product to be had, a call that ends 0 is read as a failure, or the call
+        # asks for another action, commit or place than the one the product is laid from.
+        bx_asked: list[tuple[list[str], Path]] = []
+
+        def bx(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+            bx_asked.append((argv, cwd))
+            if argv[0] == "gone":
+                raise OSError("no such file")
+            return subprocess.CompletedProcess(argv, 2 if argv[0] == "fails" else 0, "", "said\n")
+
+        def by(path: str | None) -> object:
+            try:
+                return _product_by(path, bx, here, "model", here / "into")
+            except Refused as err:
+                return err
+
+        failed = by("fails")
+        expect("a failed product call is no product to be had",
+               isinstance(failed, Unavailable) and "exit 2" in str(failed) and "said" in str(failed), failed)
+        expect("a bx that cannot be run is no product to be had", isinstance(by("gone"), Unavailable))
+        expect("a call that ends 0 names where it laid the product",
+               by("lays") == here / "into" / PRODUCT_DIR / PRODUCT_FILE
+               and bx_asked[-1] == (["lays", PRODUCT_FLAG, PRODUCT_ACTION, "--at", "model", "--into",
+                                     str(here / "into")], here), bx_asked[-1:])
+        asked_before = len(bx_asked)
+        none = by(None)
+        expect("a machine with no bx has no product and runs nothing",
+               isinstance(none, Unavailable) and "no bx on PATH" in str(none) and len(bx_asked) == asked_before, none)
 
         # The commands. Red if `parts` reads anything but the laid product, or `units` takes
         # a part the plan does not hold.
-        me = [sys.executable, "-I", str(Path(__file__).resolve())]
-        missing = subprocess.run([*me, "parts"], cwd=here, capture_output=True, text=True, check=False)
-        expect("parts with no product laid fails", missing.returncode == 2 and "is laid here" in missing.stderr, missing)
+        def command(*argv: str) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    status = main(list(argv), here, judge)
+                except SystemExit as stop:
+                    status = stop.code if isinstance(stop.code, int) else 2
+            return status, out.getvalue(), err.getvalue()
+
+        missing = command("parts")
+        expect("parts with no product laid fails", missing[0] == 2 and "is laid here" in missing[2], missing)
         (here / PRODUCT_DIR).mkdir(parents=True)
         (here / PRODUCT_DIR / PRODUCT_FILE).write_text(json.dumps(made), encoding="utf-8")
-        listed = subprocess.run([*me, "parts"], cwd=here, capture_output=True, text=True, check=False)
-        expect("parts lists the trace checker's and each unit's", listed.stdout.split() == parts_of(units), listed)
-        fake = here / "judge.py"
-        fake.write_text("import json, sys\nplans = " + json.dumps(json.dumps(plans)) + "\n"
-                        "for x in json.loads(plans)[sys.argv[sys.argv.index('--manifest') + 1]]:\n"
-                        "    print(json.dumps(x))\n", encoding="utf-8")
-        binary = here / "judge"
-        binary.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n", encoding="utf-8")
-        binary.chmod(0o755)
+        listed = command("parts")
+        expect("parts lists the trace checker's and each unit's", listed[1].split() == parts_of(units), listed)
 
-        def units_cmd(*more: str) -> subprocess.CompletedProcess:
-            return subprocess.run([*me, "units", "--bin", str(binary), *more], cwd=here, capture_output=True,
-                                  text=True, check=False)
+        def units_cmd(*more: str) -> tuple[int, str, str]:
+            return command("units", "--bin", "judge", *more)
 
         one = units_cmd("--part", units[1].part)
-        expect("a part names its manifest and unit", one.stdout == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\n", one)
-        expect("the trace checker's part names no unit", units_cmd("--part", API_TRACE_PART).stdout == "")
+        expect("a part names its manifest and unit", one[1] == f"{units[1].part}\t{root}\tWzApi/WzApi_samples.cfg\n", one)
+        expect("the trace checker's part names no unit", units_cmd("--part", API_TRACE_PART)[1] == "")
         unknown = units_cmd("--part", "root.Gone.gone.cfg")
-        expect("a part the plan does not hold fails", unknown.returncode == 2 and "is no unit" in unknown.stderr, unknown)
+        expect("a part the plan does not hold fails", unknown[0] == 2 and "is no unit" in unknown[2], unknown)
         sliced = units_cmd("--shard", "1", "--shards", "2")
-        expect("a hosted job takes its slice", [x.split("\t")[0] for x in sliced.stdout.splitlines()] == [units[1].part, units[2].part],
-           sliced)
+        expect("a hosted job takes its slice", [x.split("\t")[0] for x in sliced[1].splitlines()] == [units[1].part, units[2].part],
+               sliced)
         both = units_cmd("--part", units[1].part, "--shards", "2")
-        expect("a part and a slice together are refused", both.returncode == 2, both)
+        expect("a part and a slice together are refused", both[0] == 2, both)
     print(f"formal_units selftest: {cases} cases pass")
     return 0
 
@@ -839,4 +854,4 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], Path.cwd(), system_run))

@@ -3607,19 +3607,28 @@ class Builds:
         return run
 
 
-def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = None,
-              level: str | None = None) -> int:
+def check_refusal(measure_only: bool, only: list[str], shard: Selection | None,
+                  level: str | None) -> str | None:
+    """Why a check of the cases `only` cannot be run, or None: a case no table holds, or a level
+    asked of other than pico cases of a level's profile, named, measured and unsharded."""
     unknown = [i for i in only if i not in {c.id for c in CASES} | {c.id for c in STATEMENT_CASES}]
     if unknown:
-        print(f"  capability-cost: no such case: {unknown}", file=sys.stderr)
-        return 2
+        return f"no such case: {unknown}"
     if level is not None:
         without = [i for i in only if i not in {c.id for c in CASES if c.package == "wz-capi-pico"
                                                 and capi_library_build.level_of_profile(c.profile)}]
         if without or not only or not measure_only or shard is not None:
-            print(f"  capability-cost: --level measures the pico cases of a level's profile it is given "
-                  f"by name, unsharded (no such reading: {without or 'of none named'})", file=sys.stderr)
-            return 2
+            return (f"--level measures the pico cases of a level's profile it is given by name, unsharded "
+                    f"(no such reading: {without or 'of none named'})")
+    return None
+
+
+def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = None,
+              level: str | None = None) -> int:
+    refused = check_refusal(measure_only, only, shard, level)
+    if refused is not None:
+        print(f"  capability-cost: {refused}", file=sys.stderr)
+        return 2
     try:
         weights = census_shard_plan.read_weights(CASE_WEIGHTS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -4396,11 +4405,15 @@ def cmd_selftest() -> int:
            and moved_refused)
     expect("a level is measured of pico cases of a level's profile named, and graded or measured of no "
            "other",
-           [cmd_check(True, ["pico-client-coop-nostd"], (2, 0), "size"),
-            cmd_check(False, ["pico-client-coop-nostd"], None, "size"), cmd_check(True, [], None, "size"),
-            cmd_check(True, ["capic-client"], None, "size"),
-            cmd_check(True, ["pico-client-small"], None, "size")] == [2, 2, 2, 2, 2]
-           and main(["g", "--measure", "--level", "9", "pico-client-coop-nostd"]) == 2)
+           all(check_refusal(*asked) is not None for asked in (
+               (True, ["pico-client-coop-nostd"], (2, 0), "size"), (False, ["pico-client-coop-nostd"], None, "size"),
+               (True, [], None, "size"), (True, ["capic-client"], None, "size"),
+               (True, ["pico-client-small"], None, "size"), (True, ["no-such-case"], None, None)))
+           and check_refusal(True, ["pico-client-coop-nostd"], None, "size") is None
+           and check_refusal(False, ["capic-client"], None, None) is None
+           and check_args(["g", "--measure", "--level", "9", "pico-client-coop-nostd"]) == 2
+           and check_args(["g", "--measure", "--level", "size", "pico-client-coop-nostd"])
+           == (True, ["pico-client-coop-nostd"], None, "size"))
     # A case that reads its features from a profile is planned only where the profile resolves
     # (the pinned Kconfig interpreter); its directory is its own all the same.
     planned_here = [c for c in CASES
@@ -5400,6 +5413,17 @@ def main(argv: list[str]) -> int:
         return cmd_one_body(argv[2:])
     if argv[1] == "--symbols":
         return cmd_symbols(argv[2])
+    asked = check_args(argv)
+    if isinstance(asked, int):
+        return asked
+    # A line at a time, so the hosted log stamps each case when it ends, not when a buffer fills.
+    sys.stdout.reconfigure(line_buffering=True)
+    return cmd_check(*asked)
+
+
+def check_args(argv: list[str]) -> tuple[bool, list[str], Selection | None, str | None] | int:
+    """What `--check` or `--measure` asks of `cmd_check` (measure only, the cases, the shard, the
+    level), or the exit status of words that ask nothing it runs, their reason printed."""
     parser = argparse.ArgumentParser(prog=f"capability_cost_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
@@ -5428,10 +5452,7 @@ def main(argv: list[str]) -> int:
                   file=sys.stderr)
             return 2
         shard = (args.shards, args.shard)
-    # A line at a time, so the hosted log stamps each case when it ends, not when a buffer fills.
-    sys.stdout.reconfigure(line_buffering=True)
-    return cmd_check(measure_only=argv[1] == "--measure", only=args.ids, shard=shard,
-                     level=args.level)
+    return argv[1] == "--measure", args.ids, shard, args.level
 
 
 if __name__ == "__main__":

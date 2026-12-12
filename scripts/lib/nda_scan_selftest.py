@@ -29,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN = ROOT / "scripts" / "lib" / "nda-scan.sh"
+REFS = ROOT / "scripts" / "lib" / "push-refs.sh"
 
 GIT = ["git", "-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
@@ -120,6 +121,30 @@ def scan_located(in_repo: str | None, in_home: str | None, added: str) -> tuple[
         return run.returncode, run.stdout + run.stderr
 
 
+def scan_item(terms: str, base: str, branch: str, item: str) -> tuple[int, str]:
+    """`wz_nda_scan` over the range the pre-push hook gives a queue item
+    (`wz_queue_push_range`): the item branched from `base`, after which the branch
+    moved to `branch` and the item wrote `item`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        commit(repo, base, "base")
+        git(repo, "branch", "-M", "main")
+        git(repo, "branch", "item")
+        commit(repo, branch, "the branch moves on")
+        git(repo, "checkout", "-q", "item")
+        commit(repo, item, "the item")
+        listing = Path(tmp) / "terms.txt"
+        listing.write_text(terms, encoding="utf-8")
+        script = ('source "$1" && source "$2" && '
+                  'range="$(wz_queue_push_range queue-items "" item 0 main)" || exit 9; wz_nda_scan "$range"')
+        run = subprocess.run(["bash", "-c", script, "_", str(REFS), str(SCAN)],
+                             cwd=repo, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "WZ_NDA_TERMS": str(listing)},
+                             capture_output=True, text=True)
+        return run.returncode, run.stdout + run.stderr
+
+
 def message_scan(terms: str, message: str) -> tuple[int, str]:
     """Run `wz_nda_scan_message <file>` over one commit message."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -194,6 +219,22 @@ def main() -> int:
     expect("a move between ordinary files blocks",
            scan_files(shape, {"a.txt": "keep\nsee TKT-1234\n", "b.txt": "other\n"},
                       {"a.txt": "keep\n", "b.txt": "other\nsee TKT-1234\n"}), 1, "b.txt")
+
+    # A queue item on an older branch is graded for what it adds past the commit it shares
+    # with the branch, never for what the branch changed since: a line the branch scrubbed
+    # after the item branched is no line the item adds. The item's own term still blocks.
+    held = "a\nhas secretword here\n"
+    expect("an item on an older branch is not graded for the branch's lines",
+           scan_item(word, held, "a\n", held + "clean line\n"), 0, "clean")
+    expect("an item on an older branch is graded for its own lines",
+           scan_item(word, "a\n", "a\nb\n", "a\nadds secretword\n"), 1, "BLOCKED")
+    # Every file whose added lines hold a term is named, and a file whose do not is not.
+    named = scan_files(word, {"a.txt": "x\n", "b.txt": "y\n", "c.txt": "z\n"},
+                       {"a.txt": "x\nsecretword\n", "b.txt": "y\nclean\n" * 200, "c.txt": "z\nsecretword too\n"})
+    expect("each file with a term is named", named, 1, "in a.txt")
+    expect("each file with a term is named, the last too", named, 1, "in c.txt")
+    if "in b.txt" in named[1]:
+        FAILURES.append(f"a file whose added lines hold no term was named\n{named[1]}")
 
     # The commit messages of the range, where the known incident put it.
     expect("message id blocks", scan(shape, "a\n", "a\nb\n", second_msg="fix TKT-77 thing"), 1, "commit message")

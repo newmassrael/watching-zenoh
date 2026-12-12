@@ -1027,3 +1027,16 @@ resource-snapshot = ["adminspace-router-linkstate", "wz/resource-snapshot"]
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+one-of = ["preset-ap-client", "preset-ap-full"]
+says = "the demo runs an AP preset's sessions"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-close-ingress"]
+one-of = ["tls", "quic"]
+says = "(the session lifecycle verbs) needs"

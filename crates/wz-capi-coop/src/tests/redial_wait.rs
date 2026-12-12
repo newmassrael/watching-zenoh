@@ -37,7 +37,7 @@ fn a_dial_slower_than_the_redial_wait_is_still_followed_by_the_wait() {
         let dials = Dials::new();
         let engine = sim.open_dialling(
             CoopConfig {
-                redial_ms: Some(REDIAL_MS),
+                redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
                 ..sim.config()
             },
             &dials,
@@ -90,7 +90,7 @@ fn a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that(
         let dials = Dials::new();
         let engine = sim.open_dialling(
             CoopConfig {
-                redial_ms: Some(WAIT_MS),
+                redial_ms: core::num::NonZeroU64::new(WAIT_MS),
                 ..sim.config()
             },
             &dials,

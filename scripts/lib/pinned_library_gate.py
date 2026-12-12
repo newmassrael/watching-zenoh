@@ -15,17 +15,23 @@ pins wz builds wz's pico C library under its own name by reference alone
 
 `--lint` holds the fixture to what a pinning repository writes and nothing more: its files are
 `FIXTURE_FILES` (a profile, a patch table, a cargo configuration or a linker script would be a second
-definition of wz's, which drifts), its manifest names no profile, patch or flags, its build script is
-the one call of `wz_cdylib_build::emit_pico_library` with its library's name, its root is the
-three items of `ROOT_ITEMS`, and its `wz-lock` names `wz-capi-pico`'s `pinning-lock` alone (a
-list of the ABI crate's features would be a second definition of wz's too).
+definition of wz's, which drifts), its workspace's root is `FIXTURE_WORKSPACE`, the library's crate
+its one member and wz excluded, wz itself not carried (`pinning_layout`), its manifests name no profile,
+patch or flags, its build script is the one call of `wz_cdylib_build::emit_pico_library` with its
+library's name, its root is the three items of `ROOT_ITEMS`, and its `wz-lock` names
+`wz-capi-pico`'s `pinning-lock` alone (a list of the ABI crate's features would be a second
+definition of wz's too).
 
 `--run` builds, for `TARGET` and the presets, wz's own library (`wz-capi-pico-lib`) and the fixture's,
+laid out outside the checkout with wz under its root a link to this checkout (`pinning_layout`),
 each by the command `capi_library_build.py` resolves, and compares the two (`--compare`): the same
 exported names, the same imported names and libraries, and texts equal up to what the two library
 names differ by (`NAME_TOLERANCE_BYTES` for each byte of that difference, set from the names a
 library records: its file name, its SONAME or export directory, its symbols' file name). Each
-library is held to `shipped_names.py` too. `--run-git` builds the fixture once more with its
+library is held to `shipped_names.py` too. Then it builds the fixture once more as a repository checked
+out in another directory, laid out under a path of another length with wz under it a clone of the
+git source below, and holds that library to the same bytes as the first: a path of the place a build
+is made at that reaches the library makes a library of each place (`relocation`). `--run-git` builds the fixture once more with its
 dependencies on wz taken from a git source, in a directory of its own, by the command the PINNED
 checkout's own `capi_library_build.py` prints, as a pinning repository builds it, so the ship rule is
 seen to map a cargo git checkout as well. The git source is a depth-1 snapshot of this checkout's
@@ -52,6 +58,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import capi_library_build  # noqa: E402  (the resolved build of a pinning repository's library)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
+import pinning_layout  # noqa: E402  (the fixture laid out with wz under its root)
 import elf_facts  # noqa: E402
 import pico_windows_package as windows  # noqa: E402  (a DLL's exports, imports and sizes)
 import shipped_names  # noqa: E402
@@ -62,10 +69,16 @@ CRATES = ROOT / "crates"
 FIXTURE = ROOT / "examples" / "pinned-library"
 FIXTURE_CRATE = "wz-example-pinned-library"
 FIXTURE_LIBRARY = "pinned_pico"
+#: The directory of the library's crate, the workspace's one member, and where wz lies under the
+#: workspace's root, a pinning repository's submodule, which the fixture does not carry
+#: (`pinning_layout` says why it lies there and why the fixture holds no link to the checkout).
+FIXTURE_MEMBER = "library"
+FIXTURE_WZ = pinning_layout.WZ
+FIXTURE_WORKSPACE = {"workspace": {"members": [FIXTURE_MEMBER], "exclude": [FIXTURE_WZ], "resolver": "2"}}
 WZ_CRATE = "wz-capi-pico-lib"
 WZ_LIBRARY = "wz_capi_pico"
-FIXTURE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "build.rs", "src/lib.rs",
-                 "README.md")
+FIXTURE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "README.md",
+                 f"{FIXTURE_MEMBER}/Cargo.toml", f"{FIXTURE_MEMBER}/build.rs", f"{FIXTURE_MEMBER}/src/lib.rs")
 ROOT_ITEMS = ('#![cfg_attr(panic = "abort", no_std)]', "extern crate abi;", '#[cfg(panic = "abort")]',
               "abi::c_library_runtime!();")
 #: What a manifest of a pinning repository's library does not state: wz's definitions, by path.
@@ -116,21 +129,25 @@ def lib_name(manifest: str) -> str | None:
 def lint_findings(directory: pathlib.Path) -> list[str]:
     """What the fixture holds beyond what a pinning repository writes (module doc)."""
     files = sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*")
-                   if p.is_file() and "target" not in p.relative_to(directory).parts)
+                   if p.is_file() and p.relative_to(directory).parts[0] not in ("target", FIXTURE_WZ))
     findings = [f"{f}: a file a pinning repository does not write" for f in files if f not in FIXTURE_FILES]
     findings += [f"{f}: missing" for f in FIXTURE_FILES if f not in files]
-    manifest = (directory / "Cargo.toml").read_text(encoding="utf-8") if (directory / "Cargo.toml").is_file() else ""
-    for marker, what in MANIFEST_REFUSED:
-        if any(line.strip().startswith(marker) for line in manifest.splitlines()
-               if not line.strip().startswith("#")):
-            findings.append(f"Cargo.toml: states {what}, which is wz's, named by path")
+    findings += relocation_findings(directory)
+    manifest_path = f"{FIXTURE_MEMBER}/Cargo.toml"
+    manifest = (directory / manifest_path).read_text(encoding="utf-8") if (directory / manifest_path).is_file() else ""
+    for name in ("Cargo.toml", manifest_path):
+        text = (directory / name).read_text(encoding="utf-8") if (directory / name).is_file() else ""
+        for marker, what in MANIFEST_REFUSED:
+            if any(line.strip().startswith(marker) for line in text.splitlines()
+                   if not line.strip().startswith("#")):
+                findings.append(f"{name}: states {what}, which is wz's, named by path")
     try:
         lock = nondefault_feature_legs_gate.manifest_features(manifest).get(capi_library_build.LOCK_FEATURE)
     except ValueError:
         lock = None
     key, slash, named = (lock[0] if lock and len(lock) == 1 else "").partition("/")
     if not (key and slash and named == capi_library_build.LOCK_AGGREGATE):
-        findings.append(f"Cargo.toml: {capi_library_build.LOCK_FEATURE} is not the one name of "
+        findings.append(f"{manifest_path}: {capi_library_build.LOCK_FEATURE} is not the one name of "
                         f"{capi_library_build.ABI_CRATE}'s {capi_library_build.LOCK_AGGREGATE}; a list of "
                         "the ABI crate's features is a second definition of wz's, which drifts")
     config = directory / ".cargo" / "config.toml"
@@ -153,16 +170,37 @@ def lint_findings(directory: pathlib.Path) -> list[str]:
             findings.append(f"rust-toolchain.toml: names {channel or 'no channel'}, and wz is built with {wz_channel}")
     library = lib_name(manifest)
     if library is None:
-        findings.append("Cargo.toml: names no library ([lib] name)")
-    if (directory / "build.rs").is_file():
-        build = code_lines((directory / "build.rs").read_text(encoding="utf-8"))
+        findings.append(f"{manifest_path}: names no library ([lib] name)")
+    member = directory / FIXTURE_MEMBER
+    if (member / "build.rs").is_file():
+        build = code_lines((member / "build.rs").read_text(encoding="utf-8"))
         if build != ["fn main() {", f'wz_cdylib_build::emit_pico_library("{library}");', "}"]:
-            findings.append(f"build.rs: is not the one call of wz_cdylib_build::emit_pico_library(\"{library}\")")
-    if (directory / "src" / "lib.rs").is_file():
-        root = [line for line in code_lines((directory / "src" / "lib.rs").read_text(encoding="utf-8"))
+            findings.append(f"{FIXTURE_MEMBER}/build.rs: is not the one call of "
+                            f"wz_cdylib_build::emit_pico_library(\"{library}\")")
+    if (member / "src" / "lib.rs").is_file():
+        root = [line for line in code_lines((member / "src" / "lib.rs").read_text(encoding="utf-8"))
                 if not line.startswith("//!")]
         if root != list(ROOT_ITEMS):
-            findings.append("src/lib.rs: is not the three items of the library root")
+            findings.append(f"{FIXTURE_MEMBER}/src/lib.rs: is not the three items of the library root")
+    return findings
+
+
+def relocation_findings(directory: pathlib.Path) -> list[str]:
+    """What keeps the fixture's library the same bytes wherever it is checked out (`FIXTURE_WORKSPACE`):
+    a workspace manifest at its root other than that one, and wz carried in it, which in this tree
+    could only be a link to the checkout's own root (`pinning_layout`)."""
+    findings = []
+    try:
+        said = capi_library_build.wz_config.read_decl_toml((directory / "Cargo.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        said = {"unreadable": str(err)}
+    if said != FIXTURE_WORKSPACE:
+        findings.append(f"Cargo.toml: is not the workspace whose one member is {FIXTURE_MEMBER}/ and whose root "
+                        f"holds wz at {FIXTURE_WZ}/, excluded from its members; a path package outside the root "
+                        "is named by its absolute path in the library's symbols")
+    if os.path.lexists(directory / FIXTURE_WZ):
+        findings.append(f"{FIXTURE_WZ}: the fixture carries wz, which a tool lays out beside a copy of it "
+                        "(pinning_layout.py): a link to the checkout's own root is a cycle")
     return findings
 
 
@@ -433,23 +471,72 @@ def git_fixture(work: pathlib.Path) -> pathlib.Path:
     sources.mkdir(parents=True)
     url, commit = git_source(sources)
     pinned = work / "pinned"
-    text = (FIXTURE / "Cargo.toml").read_text(encoding="utf-8")
-    text = text.replace('path = "../../crates/wz-capi-pico"', f'git = "{url}", rev = "{commit}"')
-    text = text.replace('path = "../../crates/wz-cdylib-build"', f'git = "{url}", rev = "{commit}"')
-    if "../../crates" in text:
+    member = f"{FIXTURE_MEMBER}/Cargo.toml"
+    wz_path = f"../{FIXTURE_WZ}/crates"
+    text = (FIXTURE / member).read_text(encoding="utf-8")
+    text = text.replace(f'path = "{wz_path}/wz-capi-pico"', f'git = "{url}", rev = "{commit}"')
+    text = text.replace(f'path = "{wz_path}/wz-cdylib-build"', f'git = "{url}", rev = "{commit}"')
+    if wz_path in text:
         raise Refusal("the fixture's manifest names wz by a path this proof does not rewrite")
-    (pinned / "src").mkdir(parents=True)
-    (pinned / ".cargo").mkdir()
-    (pinned / "Cargo.toml").write_text(text, encoding="utf-8")
-    # The repository's toolchain file and cargo configuration too: every cargo and rustc run in it,
-    # the pinned checkout's script's among them, is then wz's toolchain, and fetches by the git program.
-    for name in ("build.rs", "src/lib.rs", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"):
-        shutil.copyfile(FIXTURE / name, pinned / name)
+    # The repository's files but wz, which the git source stands in for: its toolchain file and
+    # cargo configuration among them, so every cargo and rustc run in it, the pinned checkout's
+    # script's among them, is wz's toolchain, and fetches by the git program.
+    copy_fixture(pinned)
+    (pinned / member).write_text(text, encoding="utf-8")
     # wz's packages now come from a git source, which the lock names: cargo writes their entries
     # again and keeps the version of every other package, so the build that follows is locked.
     subprocess.run(["cargo", "metadata", "--format-version", "1", "--manifest-path", str(pinned / "Cargo.toml")],
                    cwd=pinned, capture_output=True, text=True, check=True, env={**os.environ, **GIT_CLI_ENV})
     return pinned / "Cargo.toml"
+
+
+def copy_fixture(dest: pathlib.Path) -> None:
+    """The fixture's files (`FIXTURE_FILES`) at the same paths under `dest`, without wz."""
+    for name in FIXTURE_FILES:
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(FIXTURE / name, dest / name)
+
+
+def laid_out_fixture(work: pathlib.Path) -> pathlib.Path:
+    """The fixture laid out in `work` with wz under its root a link to this checkout; its manifest."""
+    return pinning_layout.lay_out(FIXTURE, work / "pinning-repository", ROOT) / "Cargo.toml"
+
+
+def relocated_fixture(work: pathlib.Path) -> pathlib.Path:
+    """The fixture as a repository checked out in another directory: laid out under a path of
+    another length, with wz under it as a submodule is, a clone of the git source (`git_source`)
+    with the submodules the library reads; its manifest."""
+    sources = work / "git"
+    sources.mkdir(parents=True)
+    url, commit = git_source(sources)
+    moved = pinning_layout.lay_out(FIXTURE, work / "checked-out-elsewhere" / "pinning-repository", None)
+    # The snapshot's submodules are local repositories, which git clones only when told to.
+    git_out(["-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", url,
+             str(moved / FIXTURE_WZ)], work)
+    got = git_out(["rev-parse", "HEAD"], moved / FIXTURE_WZ).strip()
+    if got != commit:
+        raise Refusal(f"the clone of the git source is at {got}, not its commit {commit}")
+    return moved / "Cargo.toml"
+
+
+def relocation(here: pathlib.Path, moved: pathlib.Path) -> int:
+    """The verdict of the library built in one place and in another (`--run`): the same bytes, or
+    the first offset they differ at."""
+    a, b = here.read_bytes(), moved.read_bytes()
+    finding = relocation_finding(a, b)
+    if finding:
+        print(f"  pinned-library FAIL: {here.name} built in another directory: {finding}", file=sys.stderr)
+    print(f"  pinned-library: {here.name} built here and in another directory: {'FAIL' if finding else 'PASS'}")
+    return 1 if finding else 0
+
+
+def relocation_finding(a: bytes, b: bytes) -> str | None:
+    """None when two builds of the library are the same bytes; else where they first differ."""
+    if a == b:
+        return None
+    first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return (f"{len(a)} and {len(b)} bytes, first differing at offset {first} "
+            "(a path of the place it was built at reaches the library)")
 
 
 def selftest() -> int:
@@ -467,26 +554,35 @@ def selftest() -> int:
     expect("the committed fixture is what a pinning repository writes", lint_findings(FIXTURE) == [])
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp) / "f"
-        shutil.copytree(FIXTURE, work, ignore=shutil.ignore_patterns("target"))
-        (work / ".cargo").mkdir(exist_ok=True)
+        copy_fixture(work)
+        expect("a copy of the fixture is what a pinning repository writes", lint_findings(work) == [])
+        (work / FIXTURE_WZ).symlink_to(ROOT, target_is_directory=True)
+        expect("a fixture that carries wz is a finding of that alone",
+               [f.split(":")[0] for f in lint_findings(work)] == [FIXTURE_WZ])
+        (work / FIXTURE_WZ).unlink()
+        member = work / FIXTURE_MEMBER
         (work / ".cargo" / "config.toml").write_text("[build]\n", encoding="utf-8")
-        listed = (work / "Cargo.toml").read_text(encoding="utf-8").replace(
+        listed = (member / "Cargo.toml").read_text(encoding="utf-8").replace(
             f'wz-lock = ["abi/{capi_library_build.LOCK_AGGREGATE}"]', 'wz-lock = ["abi/peer", "abi/query"]')
-        (work / "Cargo.toml").write_text(listed, encoding="utf-8")
-        with open(work / "Cargo.toml", "a", encoding="utf-8") as manifest:
+        (member / "Cargo.toml").write_text(listed, encoding="utf-8")
+        with open(member / "Cargo.toml", "a", encoding="utf-8") as manifest:
             manifest.write('\n[profile.release]\nlto = "fat"\n')
-        (work / "build.rs").write_text('fn main() {\n    println!("cargo:rustc-link-arg=x");\n}\n', encoding="utf-8")
-        (work / "src" / "lib.rs").write_text("#![no_std]\nextern crate abi;\n", encoding="utf-8")
+        (member / "build.rs").write_text('fn main() {\n    println!("cargo:rustc-link-arg=x");\n}\n', encoding="utf-8")
+        (member / "src" / "lib.rs").write_text("#![no_std]\nextern crate abi;\n", encoding="utf-8")
         (work / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n', encoding="utf-8")
+        (work / "Cargo.toml").write_text('[workspace]\nmembers = ["library"]\nresolver = "2"\n', encoding="utf-8")
         found = lint_findings(work)
         expect("a lock feature that lists the ABI crate's features in place of its aggregate is a finding",
-               '"abi/peer"' in listed and any(f.startswith("Cargo.toml: wz-lock is not the one name") for f in found))
+               '"abi/peer"' in listed
+               and any(f.startswith(f"{FIXTURE_MEMBER}/Cargo.toml: wz-lock is not the one name") for f in found))
+        expect("a workspace that does not exclude wz from its members is a finding",
+               any(f.startswith("Cargo.toml: is not the workspace") for f in found))
         expect("a toolchain file that names another toolchain than wz's is a finding",
                any(f.startswith("rust-toolchain.toml: names stable") for f in found))
         expect("a configuration, a profile, another build script and another root are each a finding",
                any(f.startswith(".cargo/config.toml") for f in found)
-               and any("a profile" in f for f in found) and any(f.startswith("build.rs") for f in found)
-               and any(f.startswith("src/lib.rs") for f in found))
+               and any("a profile" in f for f in found) and any(f.startswith(f"{FIXTURE_MEMBER}/build.rs") for f in found)
+               and any(f.startswith(f"{FIXTURE_MEMBER}/src/lib.rs") for f in found))
     expect("the submodules of a .gitmodules are read by path, and those the graph reads are kept",
            submodule_paths("submodule.vendor/a.path vendor/a\nsubmodule.vendor/a.url https://x\n"
                            "submodule.b.path vendor/b\n") == {"vendor/a": "vendor/a", "vendor/b": "b"}
@@ -531,6 +627,10 @@ def selftest() -> int:
             expect("a checkout at another commit than its pin is refused", False)
         except Refusal as err:
             expect("a checkout at another commit than its pin is refused, naming both", "3" * 40 in str(err))
+    expect("two builds of the same bytes are no finding, and the first offset they differ at is named",
+           relocation_finding(b"abc", b"abc") is None
+           and "first differing at offset 1" in (relocation_finding(b"abc", b"axc") or "")
+           and "first differing at offset 2" in (relocation_finding(b"ab", b"abc") or ""))
     expect("a manifest's library name is its [lib] table's",
            lib_name('[package]\nname = "a"\n[lib]\nname = "b"\n') == "b" and lib_name('[package]\nname = "a"\n') is None)
     expect("a root's code lines leave its comments out",
@@ -574,7 +674,13 @@ def main(argv: list[str]) -> int:
             raise Refusal("the fixture does not pass --lint")
         wz_lib = build(CRATES / "Cargo.toml", WZ_CRATE, WZ_LIBRARY, target, presets)
         if args.run:
-            return proved(wz_lib, build(FIXTURE / "Cargo.toml", FIXTURE_CRATE, FIXTURE_LIBRARY, target, presets))
+            with tempfile.TemporaryDirectory() as tmp:
+                here = build(laid_out_fixture(pathlib.Path(tmp) / "here"), FIXTURE_CRATE, FIXTURE_LIBRARY, target,
+                             presets)
+                verdict = proved(wz_lib, here)
+                moved = pinned_build(relocated_fixture(pathlib.Path(tmp) / "elsewhere"), FIXTURE_CRATE,
+                                     FIXTURE_LIBRARY, target, presets)
+                return max(verdict, relocation(here, moved))
         with tempfile.TemporaryDirectory() as tmp:
             manifest = git_fixture(pathlib.Path(tmp))
             return proved(wz_lib, pinned_build(manifest, FIXTURE_CRATE, FIXTURE_LIBRARY, target, presets))

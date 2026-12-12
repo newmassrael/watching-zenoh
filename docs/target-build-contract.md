@@ -87,9 +87,12 @@ build and otherwise an object whose `kind` the platform row declares (`sdk_kind`
 manifest holds the value and never the path; the API level is not repeated here, it is
 each artifact's `os_floor.android_api_note`, measured from its own bytes), `yocto` (the
 SDK version and the target architecture and OS its environment script exports,
-recorded as the values of the variables the row names, never as paths) and `qnx-sdp`
-(the SDP version the triple names, `qnx710` being 7.1, and the network stack of the row).
-The last two are NOT implemented: the entry refuses a platform that names them ("cannot
+recorded as the values of the variables the row names, never as paths), `qnx-sdp`
+(the SDP version the triple names, `qnx710` being 7.1, and the network stack of the row) and
+`gcc-multilib` (IMPLEMENTED: `{kind, compiler, libc}`, the host's own GCC building another width of
+the same system, `CC_<triple>` = `cc -m32`: the compiler's `-dumpfullversion` and the release in the
+banner of the `libc.so.6` it names with `-print-file-name`, held to the platform's width).
+`yocto` and `qnx-sdp` are NOT implemented: the entry refuses a platform that names them ("cannot
 read a `yocto` SDK yet"), and their shapes were not exercised against a real SDK; the
 shape is fixed here so that the lane that first builds for one fills it instead of
 inventing it. `--verify` checks that a manifest's sdk kind is the row's and has exactly
@@ -102,7 +105,11 @@ system, libc and triple within it): `id`, `triple`, `os`, `libc` (`glibc`, `bion
 `nto`), `network_stack` (QNX only), `std` (`prebuilt`, or `build-std` for a tier-3
 triple), the SDK variables beyond those the triple gives (`toolchain_env_extra`), the
 facilities the operating system provides (`os_provides`, T9), the system libraries the
-row ASSUMES a device has (`system_assumed`, see T5) and the lane that grades it. The
+row ASSUMES a device has (`system_assumed`, see T5), the oldest C library a device runs
+(`libc_floor`: a glibc release, or bionic's API level; left out where it is not known) and the
+lane that grades it. The floor decides what needs a newer loader: a C library packs its
+relative relocations (DT_RELR) only where the floor's loader reads them (glibc 2.36) and a probe
+link shows the platform's linker writes them (`wz_package.py` `packed_relocs_refusal`). The
 two QNX stacks are two rows with two triples (`aarch64-unknown-nto-qnx710_iosock` and
 `aarch64-unknown-nto-qnx710`): the consumer measured that their artifacts cannot be
 the same, because the io-sock network library is `libsocket.so.4` (under the io-sock

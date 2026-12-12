@@ -107,3 +107,17 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["time-hlc"]
+one-of = ["std", "host-sync"]
+says = "`time-hlc` reads the wall clock and takes a lock"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["clock-source", "event-ring", "time-base", "supervision", "resource-snapshot"]
+one-of = ["std", "host-sync"]
+says = "take the host's lock: name"

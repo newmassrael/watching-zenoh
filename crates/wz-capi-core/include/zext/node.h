@@ -600,6 +600,61 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_time_base_check(const zext_owned_time_base_t *this_);
 #endif /* ZEXT_FEATURE_TIME_BASE */
 
+/* ================================================ an entropy source the program supplies
+ *
+ * The random bytes of a session, in place of the operating system's
+ * generator: a program that runs its sessions in a simulation of its own
+ * (seeded, replayed, or with the system's generator made to fail so a hidden
+ * draw shows) hands the library a fill, and a session opened from a config
+ * given it draws every random byte from it: its zid when the config states
+ * none, the key its cookies are sealed with, the nonces of its handshakes and
+ * the first sequence numbers of its links. A session opened from a config
+ * given none draws from the operating system's generator. z_random_* are the
+ * program's own calls and stay the system's. Requires: the entropy-source
+ * capability, off by default and on in the release profiles. Since revision
+ * @abi-revision(entropy-source).
+ *
+ * THE FILL. fill(context, buf, len) writes len random bytes at buf and
+ * answers Z_OK; any other answer is a source that gave none, and the draw
+ * that asked fails as it would on a failing system generator (an open that
+ * draws its zid is refused). It is called from whichever thread draws for a
+ * session, possibly several at once, and must be safe to call that way; it
+ * must not drop the source.
+ *
+ * WHO OWNS WHAT. As with a time base: the program makes the source
+ * (zext_entropy_new) and holds it. A config given it holds a reference, and
+ * so does a session opened from that config, for as long as the session
+ * runs; the program's own reference goes with zext_entropy_drop. The
+ * program's drop(context), when it is not NULL, runs once, after the last
+ * fill, when the last reference goes.
+ */
+#if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
+/* A source over the calls in entropy, which are copied. this_ holds the
+ * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or
+ * entropy, or a NULL fill; Z_EINVAL for a struct_size short of the end of
+ * fill; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * whose bytes past it are not all zero. */
+ZEXT_API z_result_t ZEXT_CALL zext_entropy_new(zext_owned_entropy_t *this_,
+                                               const zext_entropy_t *entropy);
+
+/* The session opened from config draws its random bytes from entropy; a
+ * second call replaces the first. The config holds a reference of its own.
+ * Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL source or the null state. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_entropy(z_loaned_config_t *config,
+                        const zext_loaned_entropy_t *entropy);
+
+ZEXT_API const zext_loaned_entropy_t *ZEXT_CALL
+zext_entropy_loan(const zext_owned_entropy_t *this_);
+ZEXT_API zext_moved_entropy_t *ZEXT_CALL
+zext_entropy_move(zext_owned_entropy_t *this_);
+ZEXT_API void ZEXT_CALL zext_entropy_drop(zext_moved_entropy_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_entropy_null(zext_owned_entropy_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_entropy_check(const zext_owned_entropy_t *this_);
+#endif /* ZEXT_FEATURE_ENTROPY_SOURCE */
+
 /* ================================================ function types
  *
  * The type of each function above, for a program that looks the function up in
@@ -661,6 +716,20 @@ typedef void (ZEXT_CALL *zext_pfn_internal_time_base_null_t)(
     zext_owned_time_base_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_time_base_check_t)(
     const zext_owned_time_base_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_entropy_new_t)(
+    zext_owned_entropy_t *this_, const zext_entropy_t *entropy);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_entropy_t)(
+    z_loaned_config_t *config, const zext_loaned_entropy_t *entropy);
+typedef const zext_loaned_entropy_t *(ZEXT_CALL *zext_pfn_entropy_loan_t)(
+    const zext_owned_entropy_t *this_);
+typedef zext_moved_entropy_t *(ZEXT_CALL *zext_pfn_entropy_move_t)(
+    zext_owned_entropy_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_entropy_drop_t)(
+    zext_moved_entropy_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_entropy_null_t)(
+    zext_owned_entropy_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_entropy_check_t)(
+    const zext_owned_entropy_t *this_);
 
 #ifdef __cplusplus
 }

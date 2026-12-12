@@ -364,7 +364,13 @@ ext-pubsub-serde-codec = ["wz-session-core/ext-pubsub-serde-codec", "wz-ext-pubs
 # declared INCOMPLETE (upstream's default, and the only honest answer a
 # bounded ring can give), and the ResponseFinal requirement never depended on
 # completeness in the first place.
-ext-pubsub-advanced-cache = ["query-queryable", "codec-response-final", "pubsub-timestamp"]
+# The cache answers on a queryable of a unicast session (`advanced_cache`).
+ext-pubsub-advanced-cache = [
+    "transport-unicast",
+    "query-queryable",
+    "codec-response-final",
+    "pubsub-timestamp",
+]
 
 # ext-pubsub-advanced-publisher (§5.25) — the SourceInfo-sequencing
 # publisher composing the cache. Stamps source_info (pubsub-source-info)
@@ -409,6 +415,8 @@ ext-pubsub-advanced-publisher = [
 # delegates to compiles but refuses at run time — a method that exists and
 # cannot work.
 ext-pubsub-advanced-subscriber = [
+    # Its subscriber, token watch and recovery query are a unicast session's.
+    "transport-unicast",
     "declare-subscriber",
     "pubsub-source-info",
     "pubsub-timestamp",
@@ -523,6 +531,8 @@ ext-pubsub-sample-miss-detection = [
 # lesson) + the join/keepalive event publish (pubsub-put). INDEPENDENT of the
 # advanced-pubsub @adv family (its own wire + KE namespace).
 ext-pubsub-group-membership = [
+    # The group's subscriber, queryable and query are a unicast session's.
+    "transport-unicast",
     "wz-session-core/ext-pubsub-group-membership",
     # The publish options of the group's events, which every host of a group derives the same way.
     "wz-ext-pubsub/group-events",
@@ -2540,3 +2550,12 @@ wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-close-ingress"]
+one-of = ["transport-link-tls", "transport-link-quic"]
+says = "(the session lifecycle verbs) needs"

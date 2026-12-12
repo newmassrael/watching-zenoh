@@ -743,7 +743,7 @@ fn resynced<T: Send + 'static>(
         zid: config_zid(zid),
         tx_queue: queue(true),
         endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..sim.config()
     });

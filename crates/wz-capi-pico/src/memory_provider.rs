@@ -17,8 +17,8 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::NonNull;
 
+use crate::lent::Lent;
 use wz_capi_coop::arena::ArenaMemory;
-use wz_capi_port::lent::Lent;
 use wz_platform::sync::Lock;
 
 use crate::ffi::guarded;

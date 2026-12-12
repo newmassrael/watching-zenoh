@@ -96,7 +96,7 @@ fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
     let router = sim.stand_in(CatchAll::Held);
     let engine = sim.open(CoopConfig {
         lease_ms: 600,
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         stats: counted(),
         ..sim.config()

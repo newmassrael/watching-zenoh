@@ -1914,7 +1914,7 @@ fn goes(
 #[cfg(not(feature = "advanced-recovery"))]
 impl State {
     /// The zenoh `handle_sample` state machine (retransmission-off subset): each source's samples
-    /// go on as [`goes`] admits them, a forward gap told as a [`Miss`] and passed, where the
+    /// go on as `goes` admits them, a forward gap told as a [`Miss`] and passed, where the
     /// recovery build holds them back and asks.
     pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
         let walked = WalkedSample::of(view);

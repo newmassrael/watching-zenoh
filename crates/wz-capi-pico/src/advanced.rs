@@ -1210,7 +1210,7 @@ pub(crate) struct AdvSubKept {
     /// What gives back the bytes the program lent the part to hold samples back in
     /// (`zext_declare_advanced_subscriber`), run as the part's place goes back, before its hold
     /// ([`give_back_core`]); none for a part that holds them in its own span.
-    storage: Option<wz_capi_port::lent::GiveBack>,
+    storage: Option<crate::lent::GiveBack>,
     /// The samples the subscriber lost that no miss listener could be told of, which its part
     /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
     /// through the loaned subscriber whatever the engine does with the part.

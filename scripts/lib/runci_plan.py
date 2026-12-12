@@ -679,6 +679,12 @@ def lane_asks(text: str, commands: dict[str, list[str]],
         packages: set[str] = set((packages_by_lane or {}).get(lane, []))
         tools: set[str] = set((tools_by_lane or {}).get(lane, []))
         for flag in census.armings(body):
+            if flag not in census.ROWS:
+                # A tree read beside this one (a base, an older commit's digest) may arm a flag
+                # this census has since dropped: what it asks is not this reader's to name, so the
+                # arming itself is the need, which no machine provides and no other unit holds.
+                needs.add(f"{flag} (armed, and no row of armed_oracle_census.py names its oracles)")
+                continue
             progs, pkgs = census.requirements(flag)
             needs.update(progs)
             packages.update(pkgs)
@@ -978,6 +984,73 @@ def leg_slice(body: str, part: str) -> str:
     return "\n".join(line for n, line in enumerate(body.split("\n")) if n not in drop)
 
 
+def read_leg_weights(text: str) -> dict[str, float]:
+    """`<leg> <seconds>` a line, as `test_sets.py --timed <lane> --tier <tier>` prints a lane's
+    record; a blank line or one starting `#` is prose. ValueError on any other line."""
+    weights: dict[str, float] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        words = line.split()
+        try:
+            seconds = float(words[1]) if len(words) == 2 else -1.0
+        except ValueError:
+            seconds = -1.0
+        if seconds < 0:
+            raise ValueError(f"weights line {number} is not <leg> <seconds>: {line!r}")
+        weights[words[0]] = seconds
+    return weights
+
+
+def leg_partition_findings(declared: list[str], shards: list[list[str]]) -> list[str]:
+    """What keeps `shards` from being a partition of the legs a lane declares: a leg no shard runs,
+    a leg two shards (or one, twice) run, a leg no statement declares, an empty shard."""
+    found: list[str] = []
+    seen: dict[str, int] = {}
+    for k, legs in enumerate(shards):
+        if not legs:
+            found.append(f"shard {k} holds no leg")
+        for leg in legs:
+            if leg in seen:
+                found.append(f"the leg {leg} is in shard {seen[leg]} and again in shard {k}")
+            seen.setdefault(leg, k)
+    known = set(declared)
+    found += [f"the leg {leg} is in no shard" for leg in dict.fromkeys(declared) if leg not in seen]
+    found += [f"the leg {leg} of shard {seen[leg]} is declared by no statement" for leg in seen if leg not in known]
+    return found
+
+
+def leg_shards(body: str, shards: int, weights: dict[str, float] | None = None) -> list[list[str]]:
+    """The legs of a ledger lane dealt into `shards` shards, a hosted job each: every part
+    (`leg_parts`) whole, the heaviest first, each to the least loaded shard, a tie to the lower one.
+    A part weighs the seconds of its legs (`weights`); a leg with none weighs the median of the legs
+    that have one, or 1 when none has. The weights decide the balance and never which legs run:
+    ValueError unless the shards together hold every leg the body declares, each exactly once
+    (`leg_partition_findings`), or when there are fewer parts than shards."""
+    parts = leg_parts(body)
+    if shards < 1 or shards > len(parts):
+        raise ValueError(f"{shards} shard(s) of a lane of {len(parts)} part(s): a shard holds at least one part")
+    given = weights or {}
+    known = sorted(given.values())
+    if known:
+        middle = len(known) // 2
+        median = known[middle] if len(known) % 2 else (known[middle - 1] + known[middle]) / 2
+    else:
+        median = 1.0
+    cost = {name: sum(given.get(leg, median) for leg in legs) for name, legs in parts.items()}
+    order = {name: i for i, name in enumerate(parts)}
+    dealt: list[list[str]] = [[] for _ in range(shards)]
+    load = [0.0] * shards
+    for name in sorted(parts, key=lambda n: (-cost[n], order[n])):
+        k = min(range(shards), key=lambda i: (load[i], i))
+        dealt[k] += parts[name]
+        load[k] += cost[name]
+    found = leg_partition_findings([name for _, _, name, _ in leg_statements(body)], dealt)
+    if found:
+        raise ValueError("the shards are no partition of the lane's legs: " + "; ".join(found))
+    return dealt
+
+
 def unit(lane: str, asks: Asks, part: str | None = None, resources: tuple[int, int] | None = None) -> dict:
     """One plan line, of the whole lane or of one part of it. A requirement field is written
     only when it names something: bx reads an absent field as nothing asked. `resources` is the
@@ -1270,6 +1343,13 @@ def selftest() -> int:
         f"a lane that runs the provisioner asks the packages {kc['K'].packages} and {kc['L'].packages}")
     assert kc["M"].packages == ["zlib1g-dev"] and kc["M"].tools == [], (
         f"a lane that names the provisioner in a comment asks {kc['M'].packages} and {kc['M'].tools}")
+    cases += 1
+    # Red if a tree that arms a flag this census no longer has cannot be read (an older commit's
+    # unit, read for a comparison), or reads as one that arms nothing.
+    gone = lane_asks("layer_g() {\n    WZ_GONE_PROBE_REQUIRE=1 cargo test -p x\n}\nrun_layer G layer_g || overall=1\n",
+                     {}, doors=())
+    assert "WZ_GONE_PROBE_REQUIRE" not in census.ROWS and any(
+        n.startswith("WZ_GONE_PROBE_REQUIRE ") for n in gone["G"].needs), gone
     cases += 1
     # Red if a lane that provisions by another way loses the tool its table row gives it.
     by_table = lane_asks(kc_table, {}, {}, {"M": [KCONFIG_TOOL]}, doors=())
@@ -1602,6 +1682,51 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("legs of a part the lane does not have were named")
+    # Red if a part is split across shards, the heaviest part is not dealt first, or the weights
+    # are read as anything but the balance: with no weights each leg weighs one, so the part of
+    # three goes alone and the parts of two and one share the other shard; with `b` weighing 100
+    # and every other leg 1, `b` goes alone.
+    assert leg_shards(ledger, 2) == [["c.selftest", "d", "c"], ["a.selftest", "a", "b"]], leg_shards(ledger, 2)
+    cases += 1
+    heavy = {"b": 100.0, **{leg: 1.0 for leg in ("a.selftest", "a", "c.selftest", "d", "c")}}
+    assert leg_shards(ledger, 2, heavy) == [["b"], ["c.selftest", "d", "c", "a.selftest", "a"]], \
+        leg_shards(ledger, 2, heavy)
+    cases += 1
+    # Red if a leg with no reading is not weighed at the median of those that have one: `b` at 10
+    # and `d` at 1, the median 5.5, makes the part of `c` 12 and `a`'s 11, so `b` joins `a`.
+    assert leg_shards(ledger, 2, {"b": 10.0, "d": 1.0}) == [["c.selftest", "d", "c"], ["a.selftest", "a", "b"]], \
+        leg_shards(ledger, 2, {"b": 10.0, "d": 1.0})
+    cases += 1
+    for count in (0, 4):
+        try:
+            leg_shards(ledger, count)
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"{count} shard(s) of a lane of three parts were dealt")
+    # Red if the partition check passes a leg left out, a leg run twice, a leg no statement
+    # declares, or an empty shard, each of which a shard matrix would carry green.
+    declared = ["a.selftest", "a", "b"]
+    for shards_given, says in (
+        ([["a.selftest", "a"], []], "shard 1 holds no leg"),
+        ([["a.selftest", "a"], ["c"]], "the leg b is in no shard"),
+        ([["a.selftest", "a", "b"], ["b"]], "the leg b is in shard 0 and again in shard 1"),
+        ([["a.selftest", "a"], ["b", "z"]], "the leg z of shard 1 is declared by no statement"),
+    ):
+        got = leg_partition_findings(declared, shards_given)
+        assert says in got, (shards_given, got)
+        cases += 1
+    assert leg_partition_findings(declared, [["b"], ["a.selftest", "a"]]) == []
+    cases += 1
+    assert read_leg_weights("# prose\n\na 12\nb 3.5\n") == {"a": 12.0, "b": 3.5}
+    cases += 1
+    for bad in ("a\n", "a b\n", "a -1\n", "a 1 2\n"):
+        try:
+            read_leg_weights(bad)
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"the weights line {bad!r} was read")
     tiered = [lane_decl.LaneDecl(i, "layer_x", "D", "", (), (), (), "", t)
               for i, t in (("A", "presubmit"), ("Q", "postsubmit"), ("N", ""))]
     found, counts = tier_findings([{"name": "A"}, {"name": "Q:p1"}, {"name": "Q:p2"}, {"name": "N"},
@@ -1821,6 +1946,31 @@ def check_tree(spec: str) -> int:
     return 0
 
 
+def print_leg_shard(lane: str, shards: int, shard: int, weights_path: str | None) -> int:
+    """`--leg-shard`: the legs of shard `shard` of `shards` on one line, and on stderr what the
+    shard holds of the lane and which of its legs had no reading."""
+    if not 0 <= shard < shards:
+        print(f"runci_plan: shard {shard} is not one of 0 to {shards - 1}", file=sys.stderr)
+        return 2
+    body = lane_bodies(RUNCI.read_text(encoding="utf-8")).get(lane, "")
+    if not leg_statements(body):
+        print(f"runci_plan: lane {lane} declares no leg in {RUNCI}", file=sys.stderr)
+        return 2
+    try:
+        weights = read_leg_weights(Path(weights_path).read_text(encoding="utf-8")) if weights_path else {}
+        dealt = leg_shards(body, shards, weights)
+    except (OSError, ValueError) as err:
+        print(f"runci_plan: lane {lane}: {err}", file=sys.stderr)
+        return 2
+    legs = dealt[shard]
+    unread = [leg for leg in legs if leg not in weights]
+    total = sum(len(d) for d in dealt)
+    print(f"runci_plan: lane {lane} shard {shard} of {shards}: {len(legs)} of its {total} legs, "
+          f"{len(unread)} of them with no reading, planned at the median", file=sys.stderr)
+    print(" ".join(legs))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="print run-ci.sh's lanes as bx check units (JSON Lines)")
     ap.add_argument("--only", help="comma-separated lane ids: plan these and no others")
@@ -1835,6 +1985,12 @@ def main() -> int:
     ap.add_argument("--leg-parts", metavar="LANE",
                     help="print the parts of a ledger lane, one per line (its lister in PARTED_LANES)")
     ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
+    ap.add_argument("--leg-shard", metavar="LANE",
+                    help="print the legs of one shard of a ledger lane, space-separated (its part's legs)")
+    ap.add_argument("--shards", type=int, help="with --leg-shard: how many shards")
+    ap.add_argument("--shard", type=int, help="with --leg-shard: which shard, 0 to --shards less one")
+    ap.add_argument("--weights", metavar="FILE",
+                    help="with --leg-shard: <leg> <seconds> a line (test_sets.py --timed), for the balance")
     ap.add_argument("--scope-parts", metavar="TABLE",
                     help="print the scope names of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
     args = ap.parse_args()
@@ -1846,6 +2002,10 @@ def main() -> int:
         ap.error("--members prints a part of the lane --leg-parts names, and no --leg-parts was given")
     if args.tree is not None and not args.check:
         ap.error("--tree is a form of --check, and no --check was given")
+    if (args.shards is not None or args.shard is not None or args.weights is not None) and args.leg_shard is None:
+        ap.error("--shards, --shard and --weights deal the lane --leg-shard names, and no --leg-shard was given")
+    if args.leg_shard is not None and (args.shards is None or args.shard is None):
+        ap.error("--leg-shard prints one shard of a count: give --shards and --shard")
     if args.selftest:
         return selftest()
     if args.tree is not None:
@@ -1859,6 +2019,8 @@ def main() -> int:
         for name in names:
             print(name)
         return 0
+    if args.leg_shard is not None:
+        return print_leg_shard(args.leg_shard, args.shards, args.shard, args.weights)
     if args.leg_parts is not None:
         body = lane_bodies(RUNCI.read_text(encoding="utf-8")).get(args.leg_parts, "")
         parts = leg_parts(body)

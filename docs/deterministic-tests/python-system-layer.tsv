@@ -54,12 +54,14 @@ scripts/lib/no_panic_gate.py	system	process	its subject is a library as the pinn
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/out_source_hash_gate.py	system	process	its subject is a pinned submodule as git holds it: the selftest pins one fixture repository it makes inside another and reads the pinned commit's files through git under a hook's GIT_DIR
+scripts/lib/perf_landings.py	system	process	its subject is the landing a measured step came in by on main's first-parent history as git gives it: the selftest commits fixture repositories it makes, lands the register's change on one through red_life's landing, and reads from git the landings each board's step spans
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pico_upstream_programs.py	system	clock,socket,thread,process	its subject is zenoh-pico's programs as this host builds and plays them against zenohd: the selftest drives the runner's verdicts through runners whose plays it fixes, on deadlines read from the wall clock, and its builder and player reach the compiler, the router's socket and the proxy's thread
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/plan_store.py	system	clock,process	its subject is the host file system a store is kept on: the selftest dates records by the file times the host gives them, and has three processes write and trim one store at once over the host's locks and renames
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/push_verdict_gate.py	system	process	its subject is the exit status bash gives a hook that sources push-verdict.sh: the selftest runs each way a gate can end in bash under set -euo pipefail, and has bash parse a hook it writes
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands
 scripts/lib/red_life.py	system	process	its subject is main's first-parent history as git gives it: the selftest commits a fixture repository it makes and reads from git the landing each repay came in by and the units the red lanes file held at each commit that changed it

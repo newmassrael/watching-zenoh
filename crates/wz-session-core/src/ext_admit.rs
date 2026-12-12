@@ -865,9 +865,12 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
 /// the session takes of a handshake chain (`inbound::ChainAnswers`), holds the first refusal of
 /// keeping an entry until the read is done ([`Self::finish`]), and keeps the entries a Push's
 /// delivery reads ([`Self::push`]).
+// The reads of a frame that show it their chains are the storage profile's (`inbound`,
+// `network_message`), so a frame codec alone builds none of it.
 #[cfg(any(
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "session-unicast",
         any(
             feature = "codec-init-body",
@@ -878,6 +881,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response-final",
         feature = "rx-response",
         any(
@@ -888,6 +892,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(
             all(test, feature = "alloc"),
@@ -909,6 +914,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response",
         feature = "rx-response",
         any(
@@ -919,6 +925,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-request",
         any(
             all(test, feature = "alloc"),
@@ -963,6 +970,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     #[cfg(any(
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response-final",
             feature = "rx-response",
             any(
@@ -973,6 +981,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "rx-control",
             any(
                 all(test, feature = "alloc"),
@@ -994,6 +1003,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response",
             feature = "rx-response",
             any(
@@ -1004,6 +1014,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-request",
             any(
                 all(test, feature = "alloc"),
@@ -1128,6 +1139,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
 #[cfg(any(
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response-final",
         feature = "rx-response",
         any(
@@ -1138,6 +1150,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(
             all(test, feature = "alloc"),
@@ -1159,6 +1172,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response",
         feature = "rx-response",
         any(
@@ -1169,6 +1183,7 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-request",
         any(
             all(test, feature = "alloc"),
@@ -1210,6 +1225,7 @@ mod body_chain {
 #[cfg(any(
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "session-unicast",
         any(
             feature = "codec-init-body",
@@ -1220,6 +1236,7 @@ mod body_chain {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response-final",
         feature = "rx-response",
         any(
@@ -1230,6 +1247,7 @@ mod body_chain {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(
             all(test, feature = "alloc"),
@@ -1251,6 +1269,7 @@ mod body_chain {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response",
         feature = "rx-response",
         any(
@@ -1261,6 +1280,7 @@ mod body_chain {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-request",
         any(
             all(test, feature = "alloc"),
@@ -1292,6 +1312,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             #[cfg(any(
                 all(
                     feature = "codec-frame",
+                    feature = "storage-profile",
                     feature = "codec-response-final",
                     feature = "rx-response",
                     any(
@@ -1302,6 +1323,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 ),
                 all(
                     feature = "codec-frame",
+                    feature = "storage-profile",
                     feature = "rx-control",
                     any(
                         all(test, feature = "alloc"),
@@ -1323,6 +1345,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 ),
                 all(
                     feature = "codec-frame",
+                    feature = "storage-profile",
                     feature = "codec-response",
                     feature = "rx-response",
                     any(
@@ -1333,6 +1356,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 ),
                 all(
                     feature = "codec-frame",
+                    feature = "storage-profile",
                     feature = "codec-request",
                     any(
                         all(test, feature = "alloc"),
@@ -1596,6 +1620,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(any(
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response-final",
                 feature = "rx-response",
                 any(
@@ -1606,6 +1631,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "rx-control",
                 any(
                     all(test, feature = "alloc"),
@@ -1627,6 +1653,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response",
                 feature = "rx-response",
                 any(
@@ -1637,6 +1664,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-request",
                 any(
                     all(test, feature = "alloc"),
@@ -1690,6 +1718,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(any(
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response-final",
                 feature = "rx-response",
                 any(
@@ -1700,6 +1729,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "rx-control",
                 any(
                     all(test, feature = "alloc"),
@@ -1721,6 +1751,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response",
                 feature = "rx-response",
                 any(
@@ -1731,6 +1762,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-request",
                 any(
                     all(test, feature = "alloc"),
@@ -2001,6 +2033,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(any(
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response-final",
                 feature = "rx-response",
                 any(
@@ -2011,6 +2044,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "rx-control",
                 any(
                     all(test, feature = "alloc"),
@@ -2032,6 +2066,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response",
                 feature = "rx-response",
                 any(
@@ -2042,6 +2077,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-request",
                 any(
                     all(test, feature = "alloc"),
@@ -2071,6 +2107,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         #[cfg(any(
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response-final",
                 feature = "rx-response",
                 any(
@@ -2081,6 +2118,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "rx-control",
                 any(
                     all(test, feature = "alloc"),
@@ -2102,6 +2140,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-response",
                 feature = "rx-response",
                 any(
@@ -2112,6 +2151,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             ),
             all(
                 feature = "codec-frame",
+                feature = "storage-profile",
                 feature = "codec-request",
                 any(
                     all(test, feature = "alloc"),
@@ -2195,6 +2235,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 #[cfg(any(
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "session-unicast",
         any(
             feature = "codec-init-body",
@@ -2205,6 +2246,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response-final",
         feature = "rx-response",
         any(
@@ -2215,6 +2257,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "rx-control",
         any(
             all(test, feature = "alloc"),
@@ -2236,6 +2279,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-response",
         feature = "rx-response",
         any(
@@ -2246,6 +2290,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ),
     all(
         feature = "codec-frame",
+        feature = "storage-profile",
         feature = "codec-request",
         any(
             all(test, feature = "alloc"),
@@ -2280,6 +2325,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
 /// The hook shown a Query's chain, whose entries are the Query's own form of an extension.
 #[cfg(all(
     feature = "codec-frame",
+    feature = "storage-profile",
     feature = "codec-request",
     any(
         all(test, feature = "alloc"),
@@ -2313,6 +2359,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
     any(
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "session-unicast",
             any(
                 feature = "codec-init-body",
@@ -2323,6 +2370,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response-final",
             feature = "rx-response",
             any(
@@ -2333,6 +2381,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "rx-control",
             any(
                 all(test, feature = "alloc"),
@@ -2354,6 +2403,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response",
             feature = "rx-response",
             any(
@@ -2364,6 +2414,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-request",
             any(
                 all(test, feature = "alloc"),
@@ -2407,6 +2458,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
     any(
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "session-unicast",
             any(
                 feature = "codec-init-body",
@@ -2417,6 +2469,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response-final",
             feature = "rx-response",
             any(
@@ -2427,6 +2480,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "rx-control",
             any(
                 all(test, feature = "alloc"),
@@ -2448,6 +2502,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response",
             feature = "rx-response",
             any(
@@ -2458,6 +2513,7 @@ pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmiss
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-request",
             any(
                 all(test, feature = "alloc"),
@@ -2505,6 +2561,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     not(any(
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "session-unicast",
             any(
                 feature = "codec-init-body",
@@ -2515,6 +2572,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response-final",
             feature = "rx-response",
             any(
@@ -2525,6 +2583,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "rx-control",
             any(
                 all(test, feature = "alloc"),
@@ -2546,6 +2605,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response",
             feature = "rx-response",
             any(
@@ -2556,6 +2616,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-request",
             any(
                 all(test, feature = "alloc"),
@@ -2596,6 +2657,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
     not(any(
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "session-unicast",
             any(
                 feature = "codec-init-body",
@@ -2606,6 +2668,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response-final",
             feature = "rx-response",
             any(
@@ -2616,6 +2679,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "rx-control",
             any(
                 all(test, feature = "alloc"),
@@ -2637,6 +2701,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-response",
             feature = "rx-response",
             any(
@@ -2647,6 +2712,7 @@ pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
         ),
         all(
             feature = "codec-frame",
+            feature = "storage-profile",
             feature = "codec-request",
             any(
                 all(test, feature = "alloc"),

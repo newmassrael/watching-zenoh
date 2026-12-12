@@ -139,9 +139,10 @@ access-downsampling = [
     "wz-session-core/codec-declare",
     "wz-session-core/codec-response",
 ]
-# The size cap, which reads a message's payload and attachment.
+# The size cap, which reads a message's payload and attachment, for the keys a rule covers.
 access-quota = [
     "interceptors",
+    "wz-session-core/keyexpr-includes",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",
     "wz-session-core/codec-declare",
@@ -149,9 +150,11 @@ access-quota = [
     "wz-session-core/attachment-bytes",
     "wz-session-core/query-value",
 ]
-# The QoS overwrite, which writes the QoS extension of a message about to be sent.
+# The QoS overwrite, which writes the QoS extension of a message about to be sent, for the keys a
+# rule covers.
 access-qos-overwrite = [
     "interceptors",
+    "wz-session-core/keyexpr-includes",
     "dep:sce-forge-runtime",
     "wz-session-core/codec-push",
     "wz-session-core/codec-request",

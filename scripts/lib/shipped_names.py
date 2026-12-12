@@ -33,8 +33,10 @@ checked file by file.
   them, to this rule.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
-  machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
-  name as the export directory and the import library record it) are not a finding.
+  machines (`wz-<word>` standing alone), and the C surface of the tests' simulated world
+  (`zext_internal_sim_world_*`), which a library built for a deployer never compiles; a caller adds
+  its own. The library's own names (its file name as the export directory and the import library
+  record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
 * In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
@@ -190,7 +192,11 @@ UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word), and a
 #: vendor keyword in the core's name (`x-<core>-<word>`), whose public namespace is the extension's.
-INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])(?:x-)?wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+INTERNAL_PATTERNS: tuple[str, ...] = (
+    r"(?<![A-Za-z0-9_-])(?:x-)?wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",
+    # The C surface of the tests' simulated world, which only a test build compiles.
+    r"(?<![A-Za-z0-9_])zext_internal_sim_world_[A-Za-z0-9_]*",
+)
 
 
 #: The core's own names, which no file a package ships holds (`core_name_findings`), as the release
@@ -453,11 +459,6 @@ PE_CODE_FLAGS = 0x00000020 | 0x20000000
 PE_NAMED_DIRECTORIES = (0, 1, 2, 6, 12, 13)
 #: The machines of a COFF object a static or an import library holds: x86, x64, ARM64 and ARM.
 COFF_MACHINES = frozenset({0x014C, 0x8664, 0xAA64, 0x01C4})
-#: An ELF section that holds the machine's instructions (`SHF_EXECINSTR`), and one that stores no
-#: bytes in the file (`SHT_NOBITS`).
-ELF_EXECINSTR = 0x4
-ELF_NOBITS = 8
-
 Span = tuple[int, int]
 
 
@@ -544,7 +545,8 @@ def coff_object_code_spans(data: bytes) -> list[Span] | None:
 
 
 def elf_code_spans(data: bytes) -> list[Span] | None:
-    """Where the bytes of each code section (`ELF_EXECINSTR`) of the ELF `data` lie in it: none for
+    """Where the bytes of each code section (`elf_facts.SHF_EXECINSTR`) of the ELF `data` lie in it,
+    a section that stores no bytes in the file (`elf_facts.SHT_NOBITS`) left out: none for
     bytes that are no ELF; None, the file read whole, when its sections cannot be read
     (`elf_facts.sections`), or a code section lies over its header, its program or section header
     table, or another section's bytes."""
@@ -564,12 +566,12 @@ def elf_code_spans(data: bytes) -> list[Span] | None:
     code: list[Span] = []
     others: list[Span] = [(0, header), (phoff, phoff + phsize * phnum), (shoff, shoff + shsize * shnum)]
     for section in sections:
-        if section.kind == ELF_NOBITS or not section.size:
+        if section.kind == elf_facts.SHT_NOBITS or not section.size:
             continue
         span = (section.offset, section.offset + section.size)
         if span[1] > len(data):
             return None
-        (code if section.flags & ELF_EXECINSTR else others).append(span)
+        (code if section.flags & elf_facts.SHF_EXECINSTR else others).append(span)
     return _code_alone(code, others)
 
 
@@ -981,6 +983,11 @@ def selftest() -> int:
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
            and findings(b"\x00x-wz-refusals\x00", rule, "f") == ["f: an internal name: 'x-wz-refusals'"]
            and findings(b"\x00x-zext-refusals\x00", rule, "f") == [])
+    expect("the C surface of the tests' simulated world is internal, a shipped internal function is "
+           "not",
+           findings(b"\x00zext_internal_sim_world_new\x00", rule, "f")
+           == ["f: an internal name: 'zext_internal_sim_world_new'"]
+           and findings(b"\x00zext_internal_message_catalog_null\x00", rule, "f") == [])
     crate = Rule(internal=("ring",))
     expect("a crate's name inside a longer word is not that name, joined by a separator it is",
            findings(b"\x00the string during spring\x00", crate, "f") == []

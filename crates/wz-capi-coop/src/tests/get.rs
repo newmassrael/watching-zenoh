@@ -1420,7 +1420,7 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
         let (router, engine) = opened(
             &sim,
             CoopConfig {
-                redial_ms: Some(50),
+                redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 ..sim.config()
             },

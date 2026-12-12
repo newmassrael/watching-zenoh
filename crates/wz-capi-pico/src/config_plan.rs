@@ -3,7 +3,7 @@
 
 //! `zext_config_get_plan` (`zext.h`): the bytes an open of a config takes, and each limit that
 //! refuses it, asked without opening anything. The config's own open is run
-//! (`crate::session::plan_open`) with [`OpenMeasure`] for the memory of its session, so the answer
+//! (`crate::session::plan_open`) with `OpenMeasure` for the memory of its session, so the answer
 //! is what `z_open` would ask and no reckoning of this module's.
 
 #[cfg(any(wz_plan_record, test))]

@@ -57,11 +57,11 @@
 //! pools again, unless the program reserves its own first.
 
 #[cfg(feature = "object-pool-region")]
+use crate::lent::{Lent, Unfit};
+#[cfg(feature = "object-pool-region")]
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use core::ptr;
-#[cfg(feature = "object-pool-region")]
-use wz_capi_port::lent::{Lent, Unfit};
 
 use crate::ffi::guarded;
 use crate::process_pool::{self, Counts, KindNotReported, Plan, Refused, Unplanned};

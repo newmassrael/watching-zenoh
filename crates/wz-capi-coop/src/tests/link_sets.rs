@@ -78,7 +78,7 @@ fn subscriber_on(
 fn open_on_sets(sim: &Sim) -> crate::EngineHold<IpEngine> {
     sim.open_ip_under(
         crate::CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         },

@@ -11,6 +11,10 @@
 # The caller has run wz_artifact_root_init (scripts/lib/artifact-root.sh), so WZ_ARTIFACTS names
 # the artifact root, and runs from the checkout's root.
 
+# `_runci_form_of` and `_runci_form_holds`: the forms of the pico C library's arms.
+# shellcheck source=scripts/lib/lane-forms.sh
+source scripts/lib/lane-forms.sh
+
 # wz_build_declared_node <node> <dir>: the node `<node>` declares, packaged for this host by
 # `wz_package.py` as a deployer receives it, into `<dir>` (its executable at `<dir>/bin/declared-node`).
 # The packager refuses a directory that holds anything, so the last package is removed first; cargo's
@@ -46,82 +50,40 @@ wz_build_dial_a_listener() {
         --example dial_a_listener --target-dir "$1" --quiet)
 }
 
-#
-# The pico twin of C1bl. R311y391 made pico's `z_open(listen=unixpipe/..)` REJECT at
-# bind (a single-connection acceptor cannot feed the mesh loop); R311y392 made the
-# acceptor multi-client, so `BoundListener::supports_mesh_multi_peer` flipped `true`
-# and `drive_listen`'s guard no longer rejects -> z_open returns Z_OK, a listening pico
-# session over unixpipe. This lane's discriminator flipped with it (now asserts Z_OK;
-# RED if the guard's verdict is reverted). `transport-link-unixpipe` is a SUPERSET
-# feature (not a zenoh-pico-native link -- real pico has no unixpipe; the north star is
-# a composable superset of zenoh-full + zenoh-pico), off-default: without it the
-# `unixpipe/` scheme still parses but bind_locator returns a feature-gated Unsupported
-# at bind. This is the ONLY lane compiling the unixpipe_listen_multiclient
-# discriminator + reaching a real BoundListener::Unixpipe through the pico C ABI. Step
-# 1 runs it under an EXPLICIT transport-link-unixpipe; step 2 clippy-gates the same
-# feature `--all-targets`. R311y406 — steps 3+4 are the pico quic-listen cert twin:
-# `quic_listen_cert` (z_open(listen=quic/) + the native Z_CONFIG_TLS_LISTEN_* cert keys
-# binds) under transport-link-quic + clippy gate.
-#
-# R311y413 — HOSTED on ci.yml's feature-gates job.
-#
-# R2275 (item 615): the two test arms used to end in `| grep -qE`, which threw the run's output
-# away on success AND on failure — the lane printed nothing at all (SILENT in hosted run
-# 33568402673, jobs 6 and 22, and at every local observation), and a red gave the reader a bare
-# rc with no libtest line to look at. The words of the cooperative engine's reference build of
-# the pico drop-in, from the reference header `$1`: its features (`wz_config.py --features pico
-# --engine coop`) with the host's secure channel, rustls (`transport-link-tls`), in the place of
-# the Mbed TLS one that the header's `Z_FEATURE_LINK_TLS` maps to (`tls-mbedtls`, the channel of
-# the MCU images): a host's tls/ link is rustls's (docs/design/tokio-engine-exit.md, decision 3).
-# Layers E and Z build one artifact path from it, so the two name one channel; a header without
-# the link names neither.
-pico_coop_reference_features() {
-    local words head feature
-    # Not `features`: shellcheck reads one name across every function, and other lanes hold the
-    # feature list in a string of that name.
-    local -a listed kept=()
-    words="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
-    head="${words%%--features *}"
-    if [[ "$head" == "$words" ]]; then
-        echo "$words"
-        return 0
-    fi
-    IFS=, read -ra listed <<< "${words#*--features }"
-    for feature in "${listed[@]}"; do
-        [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
-        kept+=("$feature")
-    done
-    local IFS=,
-    echo "${head}--features ${kept[*]}"
-}
-
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
 # E10, M, S and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
-# (`pico_library_dir reference`): its features with the host's secure channel
-# (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
-# (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
-# one artifact path from this one line, so none replaces the build another links with one at
-# another feature set. Run from the checkout's root.
+# (`pico_library_dir reference`), with the policies zenoh-pico built from the header runs (`--env
+# pico`). Its features are the reference arm's form (`pico_build_header_arm`), which takes the
+# host's secure channel, rustls (`transport-link-tls`), in the place of the Mbed TLS one the
+# header's `Z_FEATURE_LINK_TLS` maps to (scripts/lib/pico_header_arms.toml): a host's tls/ link is
+# rustls's (docs/design/tokio-engine-exit.md, decision 3). The lanes build one artifact path from
+# this one function, so none replaces the build another links with one at another feature set.
+# Run from the checkout's root.
 pico_build_coop_reference() {
-    local reference_header coop_features reference_env nostd_args
-    local -a coop_lib_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
-    coop_features="$(pico_coop_reference_features "$reference_header")" || return 1
-    reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-    read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
-    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-    (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet) || return 1
-    wz_library_leaves_nothing "$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
+    local header reference_env target
+    header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
+    reference_env="$(python3 scripts/lib/wz_config.py --env pico "$header")" || return 1
+    target="$(pico_library_dir reference)" || return 1
+    pico_build_header_arm reference "$header" "$target" "$reference_env"
 }
 
-# wz_library_leaves_nothing <library>: a C library a program links leaves it no symbol to define
-# (`shipped_names.py --imports`): every strong symbol it leaves undefined is one a library it needs
-# defines. A link-time hook of a crate of its graph that no crate implements (`critical-section`'s)
-# would refuse every program that links it, so a build that leaves one is refused where it is made.
-wz_library_leaves_nothing() {
-    python3 scripts/lib/shipped_names.py --imports "$1"
+# pico_build_header_arm <arm> <header> <target dir> <environment>: wz's pico C library of zenoh-pico's
+# header arm <arm>, built into <target dir> with the NAME=value words <environment> in its
+# environment. Its features are the arm's form (scripts/lib/lane_forms_derived.toml), derived from
+# the arm's CMake options; the header CMake wrote (<header>) is held to that form first
+# (`wz_config.py --pico-arm-features`), so no library is built from a form its header does not
+# state, and no form is read that the build does not make. The library has no `std` form: the
+# C library's crate without `std` (`pico_nostd_args`).
+pico_build_header_arm() {
+    local lib_features stated nostd_args
+    _runci_form_of lib_features pico-header-arms "$1" || return 1
+    stated="$(python3 scripts/lib/wz_config.py --pico-arm-features "$1" "$2")" || return 1
+    _runci_form_holds pico-header-arms "$1" "$stated" "the features of the header CMake wrote ($2)" || return 1
+    nostd_args="$(pico_nostd_args)" || return 1
+    # shellcheck disable=SC2086 # the policies, limits and cargo arguments are words on purpose
+    (cd crates && env $4 cargo build -p wz-capi-pico-lib --no-default-features --features "$lib_features" \
+        $nostd_args --target-dir "$3" --quiet) || return 1
+    wz_library_leaves_nothing "$3/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
 # The directory under the artifact root a form of the pico C library is built into, by the word a
@@ -170,48 +132,21 @@ pico_arm_dir() {
 
 # wz's pico C library of one header arm (`pico_arm_dir`), the build a program compiled against
 # that arm's headers links: pico's arms differ in the size of structs a C program allocates, so a
-# program links the build of its own arm. The features are the ones the arm's config.h states
-# (`wz_config.py --features pico`, on the cooperative engine), the environment the policies and
-# limits zenoh-pico built from that header runs (`--env pico`), and the C library's crate without
-# `std` (`pico_nostd_args`), the one form the library has. The header is the zenoh-pico
-# fixture's. zenoh-pico's own tests run on the integration arm's, so it is built at the counts they
+# program links the build of its own arm. The features are the arm's form, held to the ones the
+# arm's config.h states (`pico_build_header_arm`), with the environment the policies and limits
+# zenoh-pico built from that header runs (`--env pico`). The header is the zenoh-pico fixture's. zenoh-pico's own tests run on the integration arm's, so it is built at the counts they
 # hold a host session to (`pico_upstream_programs.py --host-program-env`): the defaults are an
 # MCU's, and the client test's ten thousand gets waiting at once are refused past sixteen. Run from
 # the checkout's root.
 pico_build_arm() {
-    local target header features arm_env host_env="" nostd_args
-    local -a lib_args
+    local target header arm_env host_env=""
     target="$(pico_arm_dir "$1")" || return 1
-    nostd_args="$(pico_nostd_args)" || return 1
     header="$WZ_ARTIFACTS/target/zenoh-pico-build-$1/zenohpico/include/zenoh-pico/config.h"
-    features="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$header")" || return 1
     arm_env="$(python3 scripts/lib/wz_config.py --env pico "$header")" || return 1
     if [[ "$1" == integration ]]; then
         host_env="$(python3 scripts/lib/pico_upstream_programs.py --host-program-env)" || return 1
     fi
-    read -ra lib_args <<<"$(pico_lib_args "$features")"
-    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
-    (cd crates && env $arm_env $host_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
-        --target-dir "$target" --quiet) || return 1
-    wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
-}
-
-# The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
-# the ABI crate (`--no-default-features --features a,b`, as `wz_config.py --features pico`
-# prints them): each feature named through the library's dependency on the ABI crate (`abi/`).
-pico_lib_args() {
-    local word next="" lib_words=()
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    for word in $1; do
-        if [[ "$next" == features ]]; then
-            word="abi/${word//,/,abi/}"
-            next=""
-        elif [[ "$word" == --features ]]; then
-            next=features
-        fi
-        lib_words+=("$word")
-    done
-    echo "${lib_words[*]}"
+    pico_build_header_arm "$1" "$header" "$target" "$arm_env $host_env"
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form

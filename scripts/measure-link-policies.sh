@@ -46,6 +46,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$ROOT/scripts/lib/guarded-test.sh"
 wz_artifact_root_init "$ROOT" || exit 2
 
 say() { echo "measure-link-policies: $*"; }
@@ -119,48 +121,6 @@ row_features() {
     esac
 }
 
-# The three functions below say what run-ci.sh's `pico_coop_reference_features`, `pico_lib_args`
-# and `pico_build_coop_reference` say, in the same words: run-ci.sh runs its lanes when read, so
-# it cannot be sourced.
-
-# reference_features <header>: the ABI crate's cargo words for the cooperative engine's build of
-# the header, with rustls (`transport-link-tls`) for the host's secure channel in the place of the
-# Mbed TLS one the header's `Z_FEATURE_LINK_TLS` maps to.
-reference_features() {
-    local words head feature
-    local -a listed kept=()
-    words="$(cd "$ROOT" && python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
-    head="${words%%--features *}"
-    if [[ "$head" == "$words" ]]; then
-        echo "$words"
-        return 0
-    fi
-    IFS=, read -ra listed <<<"${words#*--features }"
-    for feature in "${listed[@]}"; do
-        [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
-        kept+=("$feature")
-    done
-    local IFS=,
-    echo "${head}--features ${kept[*]}"
-}
-
-# library_args <words>: the cargo words that build the pico C library (`wz-capi-pico-lib`) from
-# the ABI crate's, each feature named through the library's dependency on it (`abi/`).
-library_args() {
-    local word next="" rewritten=()
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    for word in $1; do
-        if [[ "$next" == features ]]; then
-            word="abi/${word//,/,abi/}"
-            next=""
-        elif [[ "$word" == --features ]]; then
-            next=features
-        fi
-        rewritten+=("$word")
-    done
-    echo "${rewritten[*]}"
-}
-
 IFS=',' read -r -a row_list <<<"$rows"
 ((${#row_list[@]} > 0)) || refuse "--rows names no row"
 for row in "${row_list[@]}"; do
@@ -200,7 +160,8 @@ PY
 bash "$ROOT/scripts/build-zenoh-pico-cli.sh"
 reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
 [[ -f "$reference_header" ]] || refuse "the zenoh-pico build left no $reference_header"
-reference_words="$(reference_features "$reference_header")" ||
+# The reference build's features, as `pico_build_header_arm` (scripts/lib/wz-builds.sh) builds them.
+reference_features="$(cd "$ROOT" && python3 scripts/lib/wz_config.py --pico-arm-features reference "$reference_header")" ||
     refuse "wz_config.py read no features from $reference_header"
 reference_env="$(cd "$ROOT" && python3 scripts/lib/wz_config.py --env pico "$reference_header")" ||
     refuse "wz_config.py read no policies from $reference_header"
@@ -211,21 +172,15 @@ reference_policy=($reference_env)
 failed=()
 for row in "${row_list[@]}"; do
     mapfile -t policy < <(row_env "$row")
-    words="$reference_words"
+    features="$reference_features"
     added="$(row_features "$row")"
-    if [[ -n "$added" ]]; then
-        if [[ "$words" == *"--features "* ]]; then
-            words="$words,$added"
-        else
-            words="$words --features $added"
-        fi
-    fi
-    read -ra library_words <<<"$(library_args "$words")"
+    # Each feature of the ABI crate the row adds, through the library's dependency on it (`abi/`).
+    [[ -z "$added" ]] || features="$features,abi/${added//,/,abi/}"
     target="$WZ_ARTIFACTS/crates/target/link-policy/$row"
     library="$target/$host/capi-nostd/libwz_capi_pico.so"
     say "row $row: building the pico C library (${policy[*]:-every policy as the reference header states it})"
     if ! (cd "$ROOT/crates" && env "${reference_policy[@]}" "${policy[@]}" cargo build -p wz-capi-pico-lib \
-        "${library_words[@]}" --profile capi-nostd --config .cargo/capi-nostd.toml --target "$host" \
+        --no-default-features --features "$features" --profile capi-nostd --config .cargo/capi-nostd.toml --target "$host" \
         --target-dir "$target"); then
         say "row $row: the library did not build" >&2
         failed+=("$row")
@@ -256,8 +211,8 @@ for row in "${row_list[@]}"; do
     say "row $row: measuring $library"
     # The test build does not read the policy values: only the library carries them, so every row
     # runs one build of the test.
-    if ! (cd "$ROOT/crates" && env "${measure_env[@]}" cargo test -p wz-integration-tests --test it -- \
-        --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture); then
+    if ! _runci_guarded_test "link policy row $row" env "${measure_env[@]}" cargo test -p wz-integration-tests \
+        --test it -- --ignored --exact files::pico_link_policy_effects::link_policy_effects_measurement --nocapture; then
         say "row $row: the measurement failed" >&2
         failed+=("$row")
     fi

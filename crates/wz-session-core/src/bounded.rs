@@ -295,7 +295,7 @@ pub trait Storage: 'static {
 
     /// Whether a peer's tables of this policy keep a stage of the peer's queries, the replies the
     /// session's queryables answer them with and the Finals they owe
-    /// ([`PeerTables::finals`](crate::peer_tables::PeerTables::finals)): every policy but the
+    /// (`PeerTables::finals`): every policy but the
     /// region's, whose session answers its peer's queries into a stage of its own and owes their
     /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
     type PeerStages: crate::session_tables::Presence;

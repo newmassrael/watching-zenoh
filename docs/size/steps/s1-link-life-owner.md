@@ -567,8 +567,7 @@ GK3 and GK2 have taken those callers, under this contract, which is the face's a
    look that finds such a change owed under the lock does not let the lock go to take the place: it
    owes it (`places_first`) and arms the row's life at once, so the turn's second look, or the next
    pass's first, takes the place first (`Session::owe_placing`, `hold_for_placing`). The group's
-   look lets the lock go and takes it again today (`took_row` in `group_look`); GK2 moves it onto
-   this order.
+   look takes its holds in the same order and does not let the lock go to take them again.
 4. What the step came to is the second look's to read: a face's step leaves its link's end in the
    slot (`end_cause_of`, `closed_whole_of`), which the look reads (`end_closed_facts`); a group's
    step answers whether its session ended, which the look takes as its `after` and closes the link
@@ -705,3 +704,100 @@ the refused cases of a session whose endpoints were dialled or are alternatives)
 existing `dial_set`, `one_face`, `node_dial`, `dial_in_flight`, `face_rejoin`,
 `multilink_join`, `router_role` and gossip tests of both kinds of dial. No red: the step moves no
 behaviour a test can reach but the place not made, which no test can make.
+
+### 8.15 S1R-8: a close reaches each face through its life
+
+Read at `616689322f`. The close told each face's life `Close` and read none of what it answered
+(`LinkSupervisor::end_faces`): the life asked to let go of the dial or the link, and the end let
+go of every face alike. An established link the close ended was lost by no body: its room and
+the legs of its gets went with the whole table (`forget_all`, `faces_ended`), and what its
+peer declared stayed in the tables.
+
+After the step:
+
+- The source (`sources/session/unicast_link.scxml`): `Up`'s `link.close` asks `lose_link`
+  before `let_go`. The other states' close is unchanged: no link is held there, or it was let
+  go of on the way in.
+- `SessionState::close_face`: the one way a close reaches a life, carrying `LoseIo::lose` then
+  `LetGoIo::let_go` as the life answers. `LoseIo` is shared with the look (`FaceIo: LoseIo`);
+  `LetGoIo` is the close's alone, so neither I/O carries a method it never reaches.
+- The end: `tell_end` tells every peer and drains the closes side by side, then each place's
+  life is closed through `EndIo`, whose loss is `lose_face_link`, the read's loss's body: the
+  link is left in its place for the let-go, nothing is written, and no loss is counted or logged,
+  as the close is the program's (a read counts and logs its own, `note_link_lost`, and lets its
+  link go after). A group's link is its group's to let go of, which no unicast life names.
+- The watchers of the faces end before the links (`FacePlane::close`), as zenoh's close takes
+  its listeners of transports and links before it closes a transport and zenoh-pico's clears
+  them before its transport goes: a close tells no watcher a departure.
+- A close from a callback of a read's step: the close lets go of every link whose slot it can
+  take under the seat, and passes over one a step holds; that read lets go of its rows by the
+  same body once its step is done (`Session::let_go_links`, from `read_ends` and
+  `let_go_link`).
+
+Tests: wz-session-core `link_life`'s `a_close_lets_go_of_a_dial_or_a_link_and_closes` (a close of
+an established link loses it) and
+`the_close_of_a_face_loses_an_established_link_before_it_lets_go`; `face_plane`'s
+`the_close_stops_every_watcher_and_hands_back_their_sinks`; wz-capi-coop `faces`'
+`the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link`, `group`'s
+`a_close_leaves_no_link_in_the_table_and_its_group_left` and `close_tells`' one-face table.
+
+### 8.16 S1R-8b: a close is each row's look at its life
+
+After S1R-8 the close closed every life under its lock through an I/O of its own (`EndIo`), and
+let go of each row's link after, under the row's slot: two bodies for one end, and the loss's
+body reached from two callers. After this step a row's close is the one body, under the row's
+slot, as a read's look is:
+
+- Under the session's lock, once: the groups leave, every peer is told and the closes drained,
+  and each wire is ended (`LinkSupervisor::tell_end`: a table of one face's own end tells its
+  peer there). `EngineHalf::released` is set in the same hold of the lock.
+- The lock is let go of. Under the reader's seat, each row's slot is taken, then the lock
+  (`Session::close_row`): where `released` is set, the life is looked at with
+  `LinkInput::Close` through the look every input takes (`SessionState::look`, whose carry now
+  carries the let-go: `FaceIo: LoseIo + LetGoIo`, and `close_face` is gone) with the read's
+  I/O (`DirectIo`): its loss is the read's loss's body, with no loss counted or logged, and
+  its let-go lets go of the dial under way and the record's link; the place goes with it
+  (`FacePlaces::let_go_place`, in place of `keep_dial_only`). What is left of the row's
+  parts goes under the same lock (`DirectFace::let_go`), or, where a link that joined another
+  row's face goes under that face's place (`wz_joins_apart`), with the lock let go of.
+- A group's tables go with its group (`Registry::group_ended`, from `drop_groups`), not with
+  the whole table.
+- The engine's drop closes a session never closed the same way: the drain, then each row's
+  close.
+
+The order that keeps the window between the drain and the rows' closes safe:
+
+1. `closed` is set before the close takes the lock, so no read looks at a life from then on
+   (`Session::live` answers none), and a read that ends reads the session closed and closes
+   the rows it can take (`read_ends`).
+2. `released` is set under the lock the drain is made under, before that lock is let go of.
+   A row's close reads it under the lock, so a read in the window closes a life only once the
+   peers were told, and the loss it carries out is no loss of the peer's: it is not counted.
+   Set after the lock is let go of, a read in the window would leave the life open and the
+   close's pass would find it; set by no one, no life would close.
+3. A life closed is `Closed`, a final state: a second `Close` answers nothing, so a row
+   closed by a read and again by the close's pass ends once.
+
+Test: wz-capi-coop `faces`'
+`a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no_loss` makes the
+read in that window (`Takes::close_window`): it finds the session closed with both links held
+and closes both rows; each link is lost once (`Takes::links_lost_by_lives`), none counted
+(`Takes::losses_noted`), and nothing is written on either link.
+
+A close that finds the reader's seat taken by a reader of another thread cannot close the rows
+there. The reader closes them as it stands up instead of leaving them to the engine's drop:
+
+4. A reader that stands up reads `closed` (Acquire) and, where it is set, closes the rows
+   (`Session::hand_over_close`, at the stand-up of a read, of a driven reader's wait and of a
+   wait's due). The close sets `closed` (Release) before it takes the lock it drains under and
+   sets `released` under, and then tries the seat, whose mark is read and cleared under that
+   lock: either the close finds the seat free and closes the rows itself, or the reader stood
+   up after the close's try and reads the session closed and its links drained. No mark of its
+   own is kept: a row closed already is closed again to no effect, as a read's end on a closed
+   session (`read_ends`) closes it again. The read task stops before the close tries the seat,
+   and a close from inside a read is that read's to finish.
+
+Test: wz-capi-coop `faces`'
+`a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_up` holds the
+seat on another thread while the close runs: the close leaves both links held, and the reader's
+stand-up closes both rows, each link lost once, no loss counted, nothing written.

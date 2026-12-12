@@ -1,10 +1,13 @@
-# The build of each build key of Layer C1bnl in seconds, by the key's id (`nondefault-tests-gate.sh
-# --plan`, the `key` lines): with its legs' rows in `c1bnl_leg_weights.tsv`, the weight
-# `nondefault_legs.py` deals the keys to the hosted C1bnl shards by. A key with no row is planned at
-# the median of the keys that have one, and at nothing while no key has one: the leg rows measured
-# before the build keys carry their builds. Refresh from a run log with
+# The build of each build key of Layer C1bnl in seconds (`nondefault-tests-gate.sh --plan`, the
+# `key` lines): with its legs' rows in `c1bnl_leg_weights.tsv`, the weight `nondefault_legs.py`
+# deals the keys to the hosted C1bnl shards by. A row is `<key name> <seconds> <key id>`: the name
+# is the key's first leg's, which stays when the features the build resolves to move, and the id
+# the one the build was measured on; a row of another id than the key's now still weighs it, and
+# the plan counts it as measured on other features. A row of an id alone is from before the keys
+# had names and weighs the build of that id. A key with no row is planned at the median of the keys
+# that have one, and at nothing while no key has one. Refresh from a run log with
 # `python3 scripts/lib/nondefault_legs.py weights-from-log`, which reads the
-# `nondefault-tests: build <key> -> <N>s` line the gate prints after each build. The rows are the
+# `nondefault-tests: build <key name> <key id> -> <N>s` line the gate prints after each build. The rows are the
 # builds of the batch of int-1202a (four shards on one build machine, 254 keys), and the 303 keys
 # hosted run 48298372495 built before its eight shards were cancelled at 30 minutes, at that run's
 # times: about twice the build machine's on the 17 keys both measured, and 34 s at the median.

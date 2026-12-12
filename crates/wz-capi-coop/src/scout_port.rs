@@ -3,10 +3,10 @@
 
 //! The one stepped scout every host of a window drives: the sockets it asks by, through a table of
 //! their calls ([`LookupPort`]) over a place laid out for them, and the windows it runs over them
-//! ([`Scouting`]), each step reading what the sockets hold and the clock it is handed.
+//! (`Scouting`), each step reading what the sockets hold and the clock it is handed.
 //!
 //! A dial walk's lookup (`crate::look_up`) steps it at each turn of the session's read, which
-//! waits; `z_scout` runs it to the end of its budget on the caller's thread ([`scout_once`]), the
+//! waits; `z_scout` runs it to the end of its budget on the caller's thread (`scout_once`), the
 //! sockets on its own frame. One body for both, and for every platform's sockets: zenoh-pico's open
 //! looks its node up by the scout's own loop (`vendor/zenoh-pico/src/net/session.c` @
 //! `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`). The

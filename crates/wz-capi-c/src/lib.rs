@@ -76,7 +76,8 @@ compile_error!(
 // chooses it, so a tokio build without the node is one nothing ships.
 #[cfg(all(feature = "engine-tokio", not(feature = "router-node")))]
 compile_error!(
-    "wz-capi-c: `engine-tokio` runs the router node (`router-node`) alone; a client or a peer      runs on the cooperative engine (`os-host`)"
+    "wz-capi-c: `engine-tokio` runs the router node (`router-node`) alone; a client or a peer \
+     runs on the cooperative engine (`os-host`)"
 );
 // The cooperative engine's `serial/` links open the host's serial lines, which `wz-runtime-posix`
 // opens as ttys on Linux, Android and macOS and as COM ports on Windows
