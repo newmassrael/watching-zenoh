@@ -742,7 +742,7 @@ fn closure_arms() -> Vec<Arm> {
         ),
         (
             "a path the tree does not track is NOT a seed, however file-shaped",
-            vec![("a.py", "P = \"crates/target/debug/build.log\"\nopen(P)\n")],
+            vec![("a.py", "P = \"target/debug/build.log\"\nopen(P)\n")],
             &[],
         ),
     ];

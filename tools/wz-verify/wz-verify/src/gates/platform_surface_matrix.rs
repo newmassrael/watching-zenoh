@@ -2364,7 +2364,7 @@ pub fn read_tree(corpus: &Corpus, root: &str) -> Result<Tree, String> {
         ));
     }
     let run = corpus
-        .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
+        .cargo_metadata("", &["--no-deps", "--format-version", "1"])
         .map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         let stderr = py::strip(&run.stderr);

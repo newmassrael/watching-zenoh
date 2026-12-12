@@ -371,6 +371,36 @@ fn members(text: &str, root: &str, manifest_dirs: &[String]) -> BTreeSet<String>
     BTreeSet::new()
 }
 
+/// `_excluded`: the directories `[workspace] exclude` names, from the tree's root. cargo makes no
+/// package under one a member, whether a member's path dependency reaches it or not.
+fn excluded(text: &str, root: &str) -> BTreeSet<String> {
+    static EXCLUDE: OnceLock<Re> = OnceLock::new();
+    static QUOTED: OnceLock<Re> = OnceLock::new();
+    let exclude_re = re(&EXCLUDE, r"(?ms)^\s*exclude\s*=\s*\[(.*?)\]", pyre::NONE);
+    let quoted_re = re(&QUOTED, r#""([^"]+)""#, pyre::NONE);
+    for (header, body) in sections(text) {
+        if header != "workspace" {
+            continue;
+        }
+        let Some(m) = exclude_re.search(&body) else {
+            return BTreeSet::new();
+        };
+        let mut out = BTreeSet::new();
+        for line in py::splitlines(m.g(1)) {
+            let line = line.split('#').next().unwrap_or("");
+            for name in quoted_re.findall(line) {
+                out.insert(if root.is_empty() {
+                    py::normpath(&name)
+                } else {
+                    py::normpath(&py::join(root, &name))
+                });
+            }
+        }
+        return out;
+    }
+    BTreeSet::new()
+}
+
 fn dir_of(path: &str) -> String {
     py::dirname(path)
 }
@@ -442,7 +472,12 @@ fn workspace(
                 && tree.entries().contains_key(&format!("{d}/Cargo.lock"))
         })
         .collect();
-    let inside = |d: &str| under(d, root) && !nested.iter().any(|n| under(d, n));
+    let excluded = excluded(&manifests[root], root);
+    let inside = |d: &str| {
+        under(d, root)
+            && !nested.iter().any(|n| under(d, n))
+            && !excluded.iter().any(|x| under(d, x))
+    };
     let dirs: Vec<String> = manifests.keys().cloned().collect();
     let mut member_dirs = members(&manifests[root], root, &dirs);
     if names.get(root).cloned().flatten().is_some() {
@@ -2790,6 +2825,54 @@ mod tests {
 
     fn set(keys: Vec<String>) -> BTreeSet<String> {
         keys.into_iter().collect()
+    }
+
+    /// Red if `[workspace] exclude` is not read ([`excluded`]): a root workspace's patched copy in
+    /// a directory it excludes would read as a member, as the crates do.
+    #[test]
+    fn a_root_workspace_makes_no_member_of_an_excluded_patch_copy() {
+        let lock = concat!(
+            "version = 3\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            "dependencies = [\n \"x\",\n]\n\n[[package]]\nname = \"x\"\nversion = \"1.0.0\"\n",
+        );
+        let rooted = |manifest: &str| {
+            Corpus::in_memory([
+                ("Cargo.toml", manifest.to_string()),
+                ("Cargo.lock", lock.to_string()),
+                (
+                    "crates/a/Cargo.toml",
+                    "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[dependencies]\nx = \"1\"\n"
+                        .to_string(),
+                ),
+                ("crates/a/src/lib.rs", "\n".to_string()),
+                (
+                    "third/x/Cargo.toml",
+                    "[package]\nname = \"x\"\nversion = \"1.0.0\"\n".to_string(),
+                ),
+                ("third/x/src/lib.rs", "\n".to_string()),
+            ])
+        };
+        let patch = "\n[patch.crates-io]\nx = { path = \"third/x\" }\n";
+        let excluding = format!(
+            "[workspace]\nmembers = [\"crates/a\"]\nexclude = [\n    \"third\", # copies\n]\n{patch}"
+        );
+        let spaces = read(&rooted(&excluding)).unwrap();
+        let ws = &spaces.good[""];
+        assert_eq!(ws.members, ws.find("a"));
+        let x = ws.find("x");
+        assert_eq!(x.len(), 1, "{x:?}");
+        assert_eq!(ws.packages[&x[0]].dirs, ["third/x"]);
+        assert!(!ws.packages[&x[0]].member);
+        let plain = format!("[workspace]\nmembers = [\"crates/a\"]\n{patch}");
+        let spaces = read(&rooted(&plain)).unwrap();
+        let ws = &spaces.good[""];
+        let mut names: Vec<String> = ws
+            .members
+            .iter()
+            .map(|k| ws.packages[k].name.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a", "x"]);
     }
 
     #[test]
