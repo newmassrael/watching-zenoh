@@ -173,6 +173,10 @@ UNITS: tuple[Unit, ...] = (
     Unit("arena-cells-fixed", "wz-session-core", "args",
          ("--no-default-features", "--features", "alloc,bounded-heapless"), lanes=MIRI,
          filters=("key_arena::", "bounded::")),
+    # A table's rows taken a page at a time: a row's place read through the list of the pages'
+    # places, a list given back when its first page is refused, and every page given back.
+    Unit("paged-rows", "wz-session-core", "args", (), lanes=MIRI,
+         filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),

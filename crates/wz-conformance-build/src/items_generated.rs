@@ -1128,6 +1128,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-pico", "keep-each"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-pico", "every-face"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
     ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-pico", "equals"),

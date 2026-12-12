@@ -933,7 +933,10 @@ def validate_policy_capabilities(data: dict) -> list[str]:
                            f"`{carried[cid]}` already")
             else:
                 carried[cid] = pid
-        out += original_default_problems(pid, pol, cap_abis)
+        own_problems = original_default_problems(pid, pol, cap_abis)
+        out += own_problems
+        if not own_problems and pol.get("kind") in POLICY_KINDS:
+            out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
     carrying = set(carried.values())
     for row in data.get("policy_image", []):
@@ -3367,6 +3370,59 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
             out.append(f"{where}: {original}'s value is on, and capability "
                        f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
+    return out
+
+
+# A code span of a policy's `upstream` note, and an original named in the note's prose. A name is
+# read outside code spans alone, so a citation's path (`zenoh/src/...`) names no original.
+_NOTE_SPAN = re.compile(r"`([^`]*)`")
+_NOTE_HELD_SPAN = re.compile(r"\x00(\d+)\x00")
+_NOTE_ORIGINAL = re.compile(
+    rf"(?<![\w/.-])({'|'.join(sorted(map(re.escape, BASE_ABI), key=len, reverse=True))})(?![\w/-])")
+
+
+def note_original_value_problems(pid: str, pol: dict) -> list[str]:
+    """What a policy's `upstream` note says an original runs, against the value its own build
+    gives the policy (`original_policy_default`). A sentence of the note that names one of the
+    policy's values in a code span says that each original it names outside its code spans runs
+    that value; a sentence that names a value other than the `default` names the original that
+    runs it, and names one value, so the original it speaks of is plain. An original's behaviour
+    is then stated where its defconfig, its statement and its ABI's sessions read it
+    (`ORIGINAL_DEFAULT_KEY`), and not in prose alone."""
+    note, values = pol.get("upstream"), policy_values(pol)
+    if not isinstance(note, str) or pol.get("default") not in values:
+        return []
+    where = f"policy `{pid}`"
+    spans: list[str] = []
+
+    def hold(match: re.Match) -> str:
+        spans.append(match.group(1))
+        return f"\x00{len(spans) - 1}\x00"
+
+    out: list[str] = []
+    for sentence in re.split(r"(?<=\.)\s+", _NOTE_SPAN.sub(hold, note)):
+        named = [spans[int(i)] for i in _NOTE_HELD_SPAN.findall(sentence)]
+        said = [v for v in values if v in named]
+        if not said:
+            continue
+        if len(said) > 1:
+            out.append(f"{where}: one sentence of its upstream note names "
+                       f"{' and '.join(f'`{v}`' for v in said)}; a sentence names one value, so "
+                       "the original it is said of is plain")
+            continue
+        value = said[0]
+        prose = _NOTE_HELD_SPAN.sub(" ", sentence)
+        originals = [o for o in BASE_ABI if o in {m.group(1) for m in _NOTE_ORIGINAL.finditer(prose)}]
+        if value != pol["default"] and not originals:
+            out.append(f"{where}: its upstream note names `{value}`, which is not its default, and "
+                       "no original that runs it; a value other than the default is an original's "
+                       f"own, named with it and stated in `[policy.{ORIGINAL_DEFAULT_KEY}]`")
+        for original in originals:
+            own = original_policy_default(pol, original)
+            if own != value:
+                out.append(f"{where}: its upstream note says {original} runs `{value}`, and "
+                           f"{original}'s own value is `{own}`; state {original}'s own value in "
+                           f"`[policy.{ORIGINAL_DEFAULT_KEY}]`")
     return out
 
 
@@ -10578,6 +10634,49 @@ Close early.
            and next(p for p in decl_of(read_decl_toml(
                with_policy + '\n[policy.original_default]\nzenoh = "on"\n'))["policies"]
                if p["id"] == "eager-flush")[ORIGINAL_DEFAULT_KEY] == {"zenoh": "on"})
+    # An upstream note that names a value an original runs (`original_default`).
+    def noted(note: str) -> str:
+        return with_policy.replace('upstream = "Leaves the operating system\'s own setting."',
+                                   f"upstream = {json.dumps(note)}")
+
+    picooff = noted("Leaves the operating system's own setting: `os-default`. zenoh-pico turns it "
+                    "off (`vendor/zenoh-pico/src/x.c` @ `y`): `off`.")
+    expect("a note that says an original runs another value than the default, which its "
+           "`original_default` does not state, is refused",
+           own_refused("wire-mode", {"zenoh-c": "on"}, "says zenoh-pico runs `off`", picooff)
+           and any("says zenoh-pico runs `off`, and zenoh-pico's own value is `os-default`" in p
+                   for p in validate_decl(read_decl_toml(picooff))))
+    expect("a note whose original runs the value its `original_default` states validates",
+           validate_decl(with_own(picooff, "wire-mode", {"zenoh-pico": "off"})) == [])
+    expect("a note that says an original runs a value its `original_default` contradicts is refused",
+           own_refused("wire-mode", {"zenoh-pico": "on"},
+                       "says zenoh-pico runs `off`, and zenoh-pico's own value is `on`", picooff))
+    expect("a note that names a value other than the default and no original that runs it is refused",
+           any("names `off`, which is not its default, and no original that runs it" in p
+               for p in validate_decl(read_decl_toml(noted("A node may turn it: `off`.")))))
+    expect("a note that says an original runs the default, where that original states another "
+           "value, is refused",
+           own_refused("wire-mode", {"zenoh-c": "on"},
+                       "says zenoh-c runs `os-default`, and zenoh-c's own value is `on`",
+                       noted("zenoh-c leaves the operating system's setting: `os-default`.")))
+    expect("a sentence of a note that names two values of its policy is refused",
+           any("one sentence of its upstream note names `os-default` and `off`" in p
+               for p in validate_decl(with_own(
+                   noted("zenoh-pico runs `os-default` here and `off` there."),
+                   "wire-mode", {"zenoh-pico": "off"}))))
+    expect("an original named inside a code span, a citation's path, is not read as the original "
+           "a sentence speaks of",
+           validate_decl(with_own(noted("Leaves it (`zenoh/src/a.rs` @ `b`): `os-default`."),
+                                  "wire-mode", {"zenoh": "off"})) == [])
+    held = next(p for p in decl["policies"] if p["id"] == "held-publish-drop")
+    expect("held-publish-drop runs every-face in zenoh-pico's own build and held-faces in zenoh's "
+           "and zenoh-c's, as its upstream note says",
+           original_policy_default(held, "zenoh-pico") == "every-face"
+           and original_policy_default(held, "zenoh") == "held-faces"
+           and original_policy_default(held, "zenoh-c") == "held-faces"
+           and "\nCONFIG_WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES=y\n" in emit_defconfig(decl, "zenoh")
+           and "\nCONFIG_WZ_POLICY_HELD_PUBLISH_DROP_HELD_FACES=y\n" in emit_defconfig(decl, "zenoh-c")
+           and "HELD_PUBLISH_DROP" not in emit_defconfig(decl, "zenoh-pico"))
     odecl = decl_of(with_own(with_policy, "wire-mode", {"zenoh-pico": "off"}))
     omode = next(p for p in odecl["policies"] if p["id"] == "wire-mode")
     expect("an original's own value of a policy is the policy's default unless it states its own",

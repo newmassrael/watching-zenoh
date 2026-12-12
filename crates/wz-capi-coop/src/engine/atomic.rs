@@ -211,11 +211,12 @@ pub(super) enum NodesPass {
     Ended(Result<usize, FanoutError>),
     /// A face had too little room on the last pass the publish's wait allowed: nothing was sent.
     Short,
-    /// A droppable publish found another sender holding a face's place on its first pass, and
-    /// was dropped on every face: whether its caller is told (`FanoutError::HeldConduit`). Where
-    /// the faces share one send place a droppable put is dropped behind its holder whole, before
-    /// any face is asked.
-    #[cfg(wz_face_places)]
+    /// A droppable publish found another sender holding a face's place on its first pass, or
+    /// under `every-face` a send waiting for room on any face before it asked one
+    /// (`Session::nodes_dropped_whole`), and was dropped on every face: whether its caller is
+    /// told (`FanoutError::HeldConduit`). Where the faces share one send place a droppable put
+    /// is dropped behind its holder whole, before any face is asked.
+    #[cfg(any(wz_face_places, wz_drops_whole))]
     Held(bool),
     /// A face of a node of the set was lost since the take that judged it, or its link's egress
     /// gate refused the Push: nothing was sent.

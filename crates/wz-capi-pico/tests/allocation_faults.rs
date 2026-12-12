@@ -80,6 +80,14 @@ use pipe_pair::{
 /// build sets this from its feature.
 const MEMORY_TAKEN_AT_OPEN: bool = false;
 
+/// Whether this build's tables take their memory at their first row (`tables-on-use`, the
+/// zenoh-pico preset's form, as zenoh-pico allocates) and not at the open. A call after the open
+/// then allocates where it reaches a table's first row or a page past those it holds, and a get
+/// takes its key, so such a call is swept as the open is and held to what every build owes; a put
+/// still allocates nothing. A build whose tables take their memory at the open is held to no
+/// allocation after it.
+const TABLES_ON_USE: bool = cfg!(feature = "tables-on-use");
+
 /// The codes a call may answer a failed allocation with: pico's own for it
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`).
 const NAMED_ALLOCATION_ERRORS: [ZResult; 1] = [Z_ERR_SYSTEM_OUT_OF_MEMORY];
@@ -189,6 +197,8 @@ impl Call {
 
 /// The variable that starts a run: `<call>:<point>`, the point 0 for the run with no failure.
 const RUN_VARIABLE: &str = "WZ_ALLOC_FAULT_RUN";
+/// Set beside `RUN_VARIABLE`, the run writes the stack of its failing allocation to stderr.
+const SITE_VARIABLE: &str = "WZ_ALLOC_FAULT_SITE";
 /// The line a run prints its verdict on.
 const VERDICT_PREFIX: &str = "allocation-fault-run:";
 /// The prefix of the line a run writes to stderr as it passes each part of its run, so a run that
@@ -237,6 +247,7 @@ fn end_at_once_on_abort() {}
 fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
+    pipe_pair::name_failed_allocation(std::env::var_os(SITE_VARIABLE).is_some());
     unsafe {
         // For z_open, a pair opened and closed first: what the process makes once for its life at
         // a session's first dial (the runtime's threads for it, a lock table grown to their
@@ -737,21 +748,22 @@ fn sweep(call: Call) {
              call's count is no reading",
             call.name()
         );
-        assert_eq!(
-            reference.allocations,
-            0,
-            "{}: the session took the call's memory at the open, and the call allocates none",
-            call.name()
-        );
-        eprintln!(
-            "{}: no allocation in the call ({} in opening its sessions), so no point \
-             of it to fail",
-            call.name(),
-            reference.opened
-        );
-        return;
-    }
-    if !MEMORY_TAKEN_AT_OPEN {
+        if !TABLES_ON_USE || reference.allocations == 0 {
+            assert_eq!(
+                reference.allocations,
+                0,
+                "{}: the session took the call's memory at the open, and the call allocates none",
+                call.name()
+            );
+            eprintln!(
+                "{}: no allocation in the call ({} in opening its sessions), so no point \
+                 of it to fail",
+                call.name(),
+                reference.opened
+            );
+            return;
+        }
+    } else if !MEMORY_TAKEN_AT_OPEN {
         assert!(
             reference.allocations > 0,
             "{}: a heap build allocates in the call, and a count of 0 means the counter sees \
@@ -996,10 +1008,13 @@ fn count_traffic(traffic: Traffic) {
          bytes for {COUNTED} messages, {:.1} a message",
         allocations as f64 / COUNTED as f64,
     );
-    assert_eq!(
-        allocations, 0,
-        "{traffic:?} between open sessions allocate nothing once the open took the memory"
-    );
+    // A get of a build whose tables take their memory on use takes its key, as zenoh-pico's does.
+    if matches!(traffic, Traffic::Puts) || !TABLES_ON_USE {
+        assert_eq!(
+            allocations, 0,
+            "{traffic:?} between open sessions allocate nothing once the open took the memory"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

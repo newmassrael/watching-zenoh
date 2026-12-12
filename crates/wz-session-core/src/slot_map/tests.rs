@@ -90,16 +90,16 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { *core::ptr::addr_of!((*self.block.as_ptr()).rows) }
     }
 
-    fn read(&self) -> SlotsRef<'_, Test, T> {
+    fn read(&self) -> SlotsRef<'_, Test, T, Flat> {
         self.table().lend_ref(self.lend())
     }
 
-    fn write(&mut self) -> SlotsMut<'_, Test, T> {
+    fn write(&mut self) -> SlotsMut<'_, Test, T, Flat> {
         let lend = self.lend();
         self.table_mut().lend(lend)
     }
 
-    fn for_insert(&mut self) -> SlotsMut<'_, Test, T> {
+    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, Flat> {
         let lend = self.lend();
         self.table_mut().lend_for_insert(lend)
     }
@@ -1614,8 +1614,8 @@ fn a_region_table_keeps_the_table_contract() {
     keeps_the_table_contract(&mut placed::<u32, CONTRACT_ROWS>());
 }
 
-/// The on-use policy keeps the table contract, its two columns' rows taken from the allocator at
-/// its first insert, all of the count at once, and never moved. Turned red by a column of that
+/// The on-use policy keeps the table contract, its metadata column taken from the allocator at its
+/// first insert and its rows a page at a time, and never moved. Turned red by a column of that
 /// policy that moves its rows, or that a count does not bound.
 #[cfg(feature = "alloc")]
 #[test]
@@ -1753,6 +1753,257 @@ fn a_zeroed_on_use_table_counted_where_it_lies_holds_its_count() {
         Err(CapacityFull(back)) => assert_eq!(back, 3),
         Ok(_) => panic!("a row went in past the count"),
     }
+}
+
+/// A row of an on-use table large enough that a page holds a few of them and not its whole count.
+#[cfg(feature = "alloc")]
+#[derive(Debug, PartialEq)]
+struct Big([u64; 24]);
+
+#[cfg(feature = "alloc")]
+impl Big {
+    fn of(i: u64) -> Self {
+        Self([i; 24])
+    }
+}
+
+/// The bound of the on-use tables of `Big` rows these tests make.
+#[cfg(feature = "alloc")]
+const BIG_ROWS: usize = 64;
+
+/// An on-use table of `Big` rows.
+#[cfg(feature = "alloc")]
+type BigMap = SlotMap<Test, Big, BIG_ROWS, crate::bounded::OnUse>;
+
+/// The rows a page of an on-use table holds, its rows `row` bytes each: the most a power of two
+/// counts that fit in one page of memory, 4,096 B, or one.
+#[cfg(feature = "alloc")]
+const fn rows_of_a_page(row: usize) -> usize {
+    let rows = 4096 / row;
+    if rows <= 1 {
+        1
+    } else {
+        1 << rows.ilog2()
+    }
+}
+
+/// The rows a page of an on-use table of `Big` rows holds.
+#[cfg(feature = "alloc")]
+const BIG_PAGE: usize = rows_of_a_page(core::mem::size_of::<Option<Big>>());
+
+/// An on-use table's first insert takes its metadata column, the list of its rows' pages and the
+/// one page its row lies in, not its whole count of rows, in two blocks: the metadata column, and
+/// the list with the first page after it, so a table's first row costs the allocations it did
+/// when its rows were taken whole. Turned red by a rows' column that takes all of its count at the
+/// first row, by a page of more rows than one page of memory holds, or by a list taken apart from
+/// the first page.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_takes_one_page_at_its_first_insert() {
+    let mut map = BigMap::counted(BIG_ROWS);
+    let (put, weight) = crate::test_heap::weighed(|| map.insert(Big::of(1)).is_ok());
+    assert!(put, "a row under the count");
+    let row = core::mem::size_of::<Option<Big>>();
+    let meta = BIG_ROWS * core::mem::size_of::<Meta>();
+    let list = BIG_ROWS.div_ceil(BIG_PAGE) * core::mem::size_of::<usize>();
+    assert!(
+        BIG_PAGE > 1 && BIG_PAGE < BIG_ROWS && BIG_PAGE * row <= 4096,
+        "CONTROL: a page holds some of the count's rows, within one page of memory"
+    );
+    assert_eq!(weight.taken, meta + list + BIG_PAGE * row);
+    assert_eq!(
+        weight.blocks, 2,
+        "the metadata column, and the list with the first page"
+    );
+    assert!(
+        weight.taken < meta + BIG_ROWS * row,
+        "not the whole count of rows"
+    );
+    assert_eq!(weight.given_back, 0);
+}
+
+/// An on-use table reads, finds by address, removes and takes again rows on either side of its
+/// pages' edges, in slot order. Turned red by a row found in the wrong page or at the wrong place
+/// in it (`Paged::run_of`'s shift or mask), or by an address read back against one page only.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_reads_and_changes_rows_across_its_pages() {
+    let rows = 2 * BIG_PAGE + 1;
+    let mut map = BigMap::counted(rows);
+    let handles: std::vec::Vec<_> = (0..rows as u64)
+        .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
+        .collect();
+    for at in [BIG_PAGE - 1, BIG_PAGE, 2 * BIG_PAGE] {
+        assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
+    }
+    assert_eq!(map.iter().count(), rows);
+    assert!(
+        map.iter()
+            .zip(0_u64..)
+            .all(|((_, row), i)| *row == Big::of(i)),
+        "in slot order"
+    );
+    let over: *const u8 = (map.get(handles[BIG_PAGE + 1]).expect("a row put") as *const Big).cast();
+    assert_eq!(
+        map.lend_ref(()).handle_over(over),
+        Some(handles[BIG_PAGE + 1])
+    );
+    assert_eq!(
+        map.remove(handles[BIG_PAGE]).and_then(Removal::taken),
+        Some(Big::of(BIG_PAGE as u64))
+    );
+    assert_eq!(
+        map.get(handles[BIG_PAGE]),
+        None,
+        "the removed row's handle names nothing"
+    );
+    let again = map.insert(Big::of(999)).expect("the slot let go of");
+    assert_eq!(map.get(again), Some(&Big::of(999)));
+    for at in [BIG_PAGE - 1, BIG_PAGE + 1] {
+        assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
+    }
+}
+
+/// An on-use table's rows stay where they were put as later rows take further pages, and the rows
+/// of a page lie one stride apart. Turned red by a column that moves its rows to grow, or that lays
+/// a page's rows at another stride.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_tables_rows_stay_where_they_were_put_as_pages_are_taken() {
+    let mut map = BigMap::counted(BIG_ROWS);
+    let first = map.insert(Big::of(0)).expect("a row under the count");
+    let first_at: *const Big = map.get(first).expect("the row just put");
+    let later: std::vec::Vec<_> = (1..(3 * BIG_PAGE) as u64)
+        .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
+        .collect();
+    assert!(core::ptr::eq(
+        map.get(first).expect("the first row stands"),
+        first_at
+    ));
+    let last_of_page: *const Big = map.get(later[BIG_PAGE - 2]).expect("a row put");
+    assert_eq!(
+        last_of_page as usize - first_at as usize,
+        (BIG_PAGE - 1) * core::mem::size_of::<Option<Big>>()
+    );
+}
+
+/// An on-use table holds its count of rows across its pages and refuses the next, handing it back.
+/// Turned red by a paged column that a count does not bound, or that takes a page past it.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_refuses_a_row_past_its_count() {
+    let rows = BIG_PAGE + 1;
+    let mut map = BigMap::counted(rows);
+    for i in 0..rows as u64 {
+        assert!(map.insert(Big::of(i)).is_ok(), "a row under the count");
+    }
+    assert!(map.is_full());
+    match map.insert(Big::of(99)) {
+        Err(CapacityFull(back)) => assert_eq!(back, Big::of(99)),
+        Ok(_) => panic!("a row went in past the count"),
+    }
+    assert_eq!(map.len(), rows);
+}
+
+/// An on-use table whose allocator refuses the page of its next row hands the row back, keeps the
+/// rows it holds and makes no slot, and takes the page at the next insert the allocator gives it
+/// to. Turned red by a slot counted in the metadata column whose row's page was refused.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
+    let mut map = BigMap::counted(BIG_ROWS);
+    for i in 0..BIG_PAGE as u64 {
+        assert!(map.insert(Big::of(i)).is_ok(), "a row of the first page");
+    }
+    // The row handed back, or none where it went in with its page refused.
+    let handed_back =
+        crate::test_heap::refused(|| map.insert(Big::of(77)).err().map(|CapacityFull(back)| back));
+    assert_eq!(handed_back, Some(Big::of(77)));
+    assert_eq!(map.len(), BIG_PAGE);
+    assert!(!map.is_full());
+    assert!(
+        map.iter()
+            .zip(0_u64..)
+            .all(|((_, row), i)| *row == Big::of(i)),
+        "the rows held stand"
+    );
+    let after = map
+        .insert(Big::of(78))
+        .expect("a row once its page is given");
+    assert_eq!(map.get(after), Some(&Big::of(78)));
+    assert_eq!(map.len(), BIG_PAGE + 1);
+}
+
+/// An on-use table whose allocator gives its metadata column but refuses the block of its rows'
+/// list and first page hands its first row back and keeps none of its rows' column, only the
+/// metadata column it was given; given those two blocks, it takes the row. Turned red by a list
+/// kept for a page that never came, or by a list taken apart from the first page, which a third
+/// allocation would have to give.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_refused_its_list_and_first_page_keeps_no_rows() {
+    let meta = BIG_ROWS * core::mem::size_of::<Meta>();
+    let mut two = BigMap::counted(BIG_ROWS);
+    let put = crate::test_heap::refused_after(2, || two.insert(Big::of(4)).is_ok());
+    assert!(
+        put,
+        "the metadata column and the list with its first page hold the first row"
+    );
+    let mut map = BigMap::counted(BIG_ROWS);
+    let (handed_back, weight) = crate::test_heap::weighed(|| {
+        crate::test_heap::refused_after(1, || {
+            map.insert(Big::of(5)).err().map(|CapacityFull(back)| back)
+        })
+    });
+    assert_eq!(handed_back, Some(Big::of(5)), "one allocation given");
+    assert_eq!(
+        weight.taken,
+        weight.given_back + meta,
+        "the metadata column kept alone"
+    );
+    let after = map
+        .insert(Big::of(6))
+        .expect("a row once the allocator gives");
+    assert_eq!(map.get(after), Some(&Big::of(6)));
+}
+
+/// An on-use table's drop drops every row it holds and gives back its metadata column, the pages
+/// its rows took and their list, and nothing else was taken for them. Turned red by a drop that
+/// leaves a page or the list taken, drops a row twice or not at all, or by a column that took a
+/// page no row reached.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
+    use std::rc::Rc;
+    const ROWS: usize = 1024;
+    let page = rows_of_a_page(core::mem::size_of::<Option<Rc<()>>>());
+    let held = Rc::new(());
+    let (counted, weight) = crate::test_heap::weighed(|| {
+        let mut map = SlotMap::<Test, Rc<()>, ROWS, crate::bounded::OnUse>::counted(ROWS);
+        for _ in 0..=page {
+            assert!(
+                map.insert(Rc::clone(&held)).is_ok(),
+                "a row under the count"
+            );
+        }
+        let counted = Rc::strong_count(&held);
+        drop(map);
+        counted
+    });
+    assert!(
+        page < ROWS,
+        "CONTROL: the rows reach a second page of several"
+    );
+    assert_eq!(counted, page + 2, "every row put");
+    assert_eq!(Rc::strong_count(&held), 1, "every row dropped once");
+    let row = core::mem::size_of::<Option<Rc<()>>>();
+    let list = ROWS.div_ceil(page) * core::mem::size_of::<usize>();
+    assert_eq!(
+        weight.taken,
+        ROWS * core::mem::size_of::<Meta>() + list + 2 * page * row,
+        "the metadata column, the list and two pages"
+    );
+    assert_eq!(weight.taken, weight.given_back, "every one given back");
 }
 
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
@@ -2262,17 +2513,46 @@ fn a_column_takes_its_room_from_its_span() {
     assert_eq!(map.len(), 2);
 }
 
-/// Where a column's rows lie is one place in a build without the growable policy's chunked column
-/// (no `alloc`, or `heap-tables-refused`), so the row access every table inlines carries no chunk
-/// flag there, and the flag beside the place where the build keeps that column; the refused
-/// column itself has no room for a row. Turned red by a chunk flag left in a build that refuses
-/// the growable policy's tables, one dropped where they are kept, or a refused column that takes
-/// a row.
+/// A table's rows are found by the layout of its columns' type: one place, a word with no flag or
+/// list beside it, for the tables whose rows follow one another (the fixed and the region
+/// policies', and the growable policy's in a build that refuses its tables), whatever else the build
+/// keeps; and with `alloc` the place of a list of pages, a word too, for the on-use policy's and
+/// the growable one's, the rows a page holds read off the bytes of a row every body is handed. The
+/// refused growable column has no room for a row. Turned red by a flag or a list carried by the
+/// flat layout, by a shift carried beside the list, by a policy read by the other layout than its
+/// columns lie in, or a refused column that takes a row.
 #[test]
-fn rows_lie_at_one_place_unless_the_build_keeps_chunked_columns() {
-    let one_place = core::mem::size_of::<RowsAt>() == core::mem::size_of::<NonNull<u8>>();
-    let chunked = cfg!(all(feature = "alloc", not(feature = "heap-tables-refused")));
-    assert_eq!(one_place, !chunked);
+fn a_tables_rows_are_found_by_its_columns_layout() {
+    use core::any::TypeId;
+    let word = core::mem::size_of::<NonNull<u8>>();
+    assert_eq!(core::mem::size_of::<Flat>(), word);
+    assert_eq!(
+        TypeId::of::<<Static as Storage>::Layout>(),
+        TypeId::of::<Flat>()
+    );
+    assert_eq!(
+        TypeId::of::<<Region as Storage>::Layout>(),
+        TypeId::of::<Flat>()
+    );
+    #[cfg(feature = "alloc")]
+    {
+        assert_eq!(core::mem::size_of::<Paged>(), word);
+        assert_eq!(
+            TypeId::of::<<crate::bounded::OnUse as Storage>::Layout>(),
+            TypeId::of::<Paged>()
+        );
+        #[cfg(feature = "heap-tables-refused")]
+        let heap = TypeId::of::<Flat>();
+        #[cfg(not(feature = "heap-tables-refused"))]
+        let heap = {
+            assert_eq!(core::mem::size_of::<Paged<Chunks>>(), word);
+            TypeId::of::<Paged<Chunks>>()
+        };
+        assert_eq!(
+            TypeId::of::<<crate::bounded::Heap as Storage>::Layout>(),
+            heap
+        );
+    }
     assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
     // Made apart from the constant whose assertion fails the build.
     #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
