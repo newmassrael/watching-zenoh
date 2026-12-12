@@ -1088,11 +1088,11 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
 /// The bytes a thread's name holds, its ending NUL among them: what Linux keeps of a name.
 #[cfg(any(unix, windows))]
 const NAME_BYTES: usize = 16;
-/// The digits of a thread's number in its name, always this many, so the name is its role's with
-/// the digits written in and nothing laid out as the thread starts: a role's numbers are told apart
-/// up to ten thousand threads of it in one process.
+/// The digits of a thread's number in its name, two hexadecimal ones, the number's byte: a role's
+/// threads are told apart up to 256 of them in one process, and a digit is one look-up, where a
+/// decimal one is a division.
 #[cfg(any(unix, windows))]
-const NUMBER_DIGITS: usize = 4;
+const NUMBER_DIGITS: usize = 2;
 /// The most of a role's name a thread's name keeps: what is left of 15 bytes past a dash and the
 /// digits.
 #[cfg(any(unix, windows))]
@@ -1108,7 +1108,8 @@ pub struct ThreadRole {
     name: [u8; NAME_BYTES],
     /// Where the digits go in `name`.
     digits_at: u8,
-    spawned: core::sync::atomic::AtomicU32,
+    /// How many of the role's threads were spawned, past 255 from 0 again.
+    spawned: AtomicU8,
 }
 
 #[cfg(any(unix, windows))]
@@ -1131,24 +1132,18 @@ impl ThreadRole {
         Self {
             name,
             digits_at: (kept + 1) as u8,
-            spawned: core::sync::atomic::AtomicU32::new(0),
+            spawned: AtomicU8::new(0),
         }
     }
 
-    /// The name of the role's thread `number`, NUL-ended: its last `NUMBER_DIGITS` digits, with
-    /// leading zeros.
-    fn name_of(&self, number: u32) -> [u8; NAME_BYTES] {
+    /// The name of the role's thread `number`, NUL-ended: the number in two hexadecimal digits.
+    fn name_of(&self, number: u8) -> [u8; NAME_BYTES] {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut name = self.name;
-        // Each digit apart, so the four are written in one store, with no loop.
-        let digits: [u8; NUMBER_DIGITS] = [
-            b'0' + (number / 1000 % 10) as u8,
-            b'0' + (number / 100 % 10) as u8,
-            b'0' + (number / 10 % 10) as u8,
-            b'0' + (number % 10) as u8,
-        ];
         let at = usize::from(self.digits_at);
-        if let Some(room) = name.get_mut(at..at + NUMBER_DIGITS) {
-            room.copy_from_slice(&digits);
+        if let Some([high, low]) = name.get_mut(at..at + NUMBER_DIGITS) {
+            *high = DIGITS[usize::from(number >> 4)];
+            *low = DIGITS[usize::from(number & 0xf)];
         }
         name
     }
@@ -1156,7 +1151,7 @@ impl ThreadRole {
     /// Name the calling thread the role's thread `number`. Out of line: every role's threads name
     /// themselves by this one body.
     #[inline(never)]
-    fn name_this_thread(&self, number: u32) {
+    fn name_this_thread(&self, number: u8) {
         host::name_this_thread(&self.name_of(number));
     }
 }
@@ -1919,22 +1914,22 @@ mod tests {
         assert_ne!(id, current_thread());
     }
 
-    /// A name is the role, a dash and the number's last four digits, NUL-ended, the role cut to
-    /// fit 15 bytes. Turned red by a name that drops a digit, keeps a role past what fits, or
-    /// writes no NUL after it.
+    /// A name is the role, a dash and the number in two hexadecimal digits, NUL-ended, the role
+    /// cut to fit 15 bytes. Turned red by a name that drops a digit, swaps the two, keeps a role
+    /// past what fits, or writes no NUL after it.
     #[test]
-    fn a_name_is_the_role_and_four_digits_of_its_number() {
+    fn a_name_is_the_role_and_two_hexadecimal_digits_of_its_number() {
         fn ended(text: &[u8]) -> [u8; NAME_BYTES] {
             let mut name = [0u8; NAME_BYTES];
             name[..text.len()].copy_from_slice(text);
             name
         }
         let read = ThreadRole::new("wz-read");
-        assert_eq!(read.name_of(0), ended(b"wz-read-0000"));
-        assert_eq!(read.name_of(42), ended(b"wz-read-0042"));
-        assert_eq!(read.name_of(123_456), ended(b"wz-read-3456"));
+        assert_eq!(read.name_of(0), ended(b"wz-read-00"));
+        assert_eq!(read.name_of(0x2a), ended(b"wz-read-2a"));
+        assert_eq!(read.name_of(0xff), ended(b"wz-read-ff"));
         let long = ThreadRole::new("a-role-longer-than-fits");
-        assert_eq!(long.name_of(7), ended(b"a-role-lon-0007"));
+        assert_eq!(long.name_of(7), ended(b"a-role-longe-07"));
     }
 
     /// A thread of a role names itself by the role and its number before its body runs, and the
@@ -1962,8 +1957,8 @@ mod tests {
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
         let first = of_role();
         let second = of_role();
-        assert_eq!(&first[..13], b"wz-test-0000\0");
-        assert_eq!(&second[..13], b"wz-test-0001\0");
+        assert_eq!(&first[..11], b"wz-test-00\0");
+        assert_eq!(&second[..11], b"wz-test-01\0");
         assert_eq!(
             seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
             own_name(),
