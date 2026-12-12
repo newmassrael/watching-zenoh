@@ -41,7 +41,6 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
@@ -395,37 +394,65 @@ pub struct OpenedFrame {
 impl OpenedFrame {
     /// The counter, as the judge reads it.
     pub fn counter(&self, profile: &Profile) -> u64 {
-        self.fields[profile.counter().field].value
+        self.fields
+            .get(profile.counter().field)
+            .map_or(0, |report| report.value)
     }
 }
 
 /// The value of `bytes`, most significant first: the inverse of `write_be`, and
 /// a copy into the tail of a value's big-endian bytes for the same reason. A
-/// field is at most 8 bytes wide (the profile refuses a wider one).
+/// field is at most 8 bytes wide (the profile refuses a wider one); of more,
+/// the last 8 are read.
 pub(crate) fn read_be(bytes: &[u8]) -> u64 {
     let mut be = [0u8; 8];
-    be[8 - bytes.len()..].copy_from_slice(bytes);
+    for (slot, byte) in be.iter_mut().rev().zip(bytes.iter().rev()) {
+        *slot = *byte;
+    }
     u64::from_be_bytes(be)
 }
 
 /// Write the low `out.len()` bytes of `value`, most significant first. A field
 /// is at most 8 bytes wide (the profile refuses a wider one), so this is a
-/// copy of the tail of the value's own big-endian bytes: a per-byte shift loop
-/// over a length the compiler cannot bound is vectorised at every inlined call.
+/// copy of the tail of the value's own big-endian bytes, at most 8 of them: a
+/// per-byte shift loop over a length the compiler cannot bound is vectorised
+/// at every inlined call.
 pub(crate) fn write_be(out: &mut [u8], value: u64) {
-    let n = out.len();
-    out.copy_from_slice(&value.to_be_bytes()[8 - n..]);
+    for (slot, byte) in out
+        .iter_mut()
+        .rev()
+        .zip(value.to_be_bytes().into_iter().rev())
+    {
+        *slot = byte;
+    }
+}
+
+/// The bytes of `frame` `field` stands in. Every field lies inside the header
+/// and no frame shorter than its header is opened ([`open_view`]) or built, so
+/// for a field of the frame's profile the window is whole; of another, it is
+/// what of it the frame holds.
+pub(crate) fn window<'f>(frame: &'f [u8], field: &Field) -> &'f [u8] {
+    let rest = frame.get(field.offset..).unwrap_or_default();
+    rest.get(..field.bytes).unwrap_or(rest)
+}
+
+/// [`window`], to write.
+pub(crate) fn window_mut<'f>(frame: &'f mut [u8], field: &Field) -> &'f mut [u8] {
+    let rest = frame.get_mut(field.offset..).unwrap_or_default();
+    let bytes = field.bytes.min(rest.len());
+    rest.get_mut(..bytes).unwrap_or_default()
 }
 
 /// Feed one covered piece of `frame` to `digest`, as it stands on the wire.
 pub(crate) fn feed(profile: &Profile, digest: &mut Digest<'_>, item: Cover, frame: &[u8]) {
     match item {
         Cover::Field(index) => {
-            let field = &profile.fields()[index];
-            digest.update(&frame[field.offset..field.offset + field.bytes]);
+            if let Some(field) = profile.fields().get(index) {
+                digest.update(window(frame, field));
+            }
         }
-        Cover::Payload => digest.update(&frame[profile.body_offset()..]),
-        Cover::Lead => digest.update(&frame[..profile.header_offset()]),
+        Cover::Payload => digest.update(frame.get(profile.body_offset()..).unwrap_or_default()),
+        Cover::Lead => digest.update(frame.get(..profile.header_offset()).unwrap_or(frame)),
     }
 }
 
@@ -435,13 +462,13 @@ pub(crate) fn feed(profile: &Profile, digest: &mut Digest<'_>, item: Cover, fram
 /// frame that ends before its header does. [`Profile::frame_offset_of`] says
 /// where a byte of it sits in the frame.
 pub fn body<'f>(profile: &Profile, frame: &'f [u8]) -> Option<Cow<'f, [u8]>> {
-    let tail = frame.get(profile.body_offset()..)?;
-    let lead = profile.header_offset();
-    if lead == 0 {
+    let (before, rest) = frame.split_at_checked(profile.header_offset())?;
+    let tail = rest.get(profile.header_bytes()..)?;
+    if before.is_empty() {
         return Some(Cow::Borrowed(tail));
     }
-    let mut joined = Vec::with_capacity(lead + tail.len());
-    joined.extend_from_slice(&frame[..lead]);
+    let mut joined = Vec::with_capacity(before.len() + tail.len());
+    joined.extend_from_slice(before);
     joined.extend_from_slice(tail);
     Some(Cow::Owned(joined))
 }
@@ -495,12 +522,10 @@ fn address_for(address: Option<u64>, what: &str) -> Result<u64, BuildError> {
 /// Resolve what was supplied for one field, and the node's address, to its
 /// logical value and parts.
 fn resolve(
-    profile: &Profile,
-    index: usize,
+    field: &Field,
     supplied: Option<&Supplied>,
     address: Option<u64>,
 ) -> Result<(u64, Vec<u64>), BuildError> {
-    let field = &profile.fields()[index];
     // Built only for a refusal: a value that resolves names no path.
     let path = || child("", &field.name);
     if let Some(derive) = &field.derive {
@@ -570,7 +595,7 @@ fn resolve(
                         ],
                     ));
                 };
-                if given[..i].iter().any(|(earlier, _)| earlier == name) {
+                if given.iter().take(i).any(|(earlier, _)| earlier == name) {
                     return Err(invalid(
                         child(&path(), name),
                         sentence!["the part `", name, "` is supplied twice"],
@@ -632,7 +657,9 @@ fn resolve(
 /// or that does not fit; a value for a derived field or part; a derived one
 /// with no address. The CRC and the length have no value to expect.
 pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result<u64, BuildError> {
-    let field = &profile.fields()[index];
+    let Some(field) = profile.fields().get(index) else {
+        return Err(no_field(index));
+    };
     if index == profile.crc().field || index == profile.length().field {
         return Err(invalid(
             child("", &field.name),
@@ -643,7 +670,14 @@ pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result
             ],
         ));
     }
-    resolve(profile, index, values.get(&field.name), values.address).map(|(value, _)| value)
+    resolve(field, values.get(&field.name), values.address).map(|(value, _)| value)
+}
+
+/// Refused: an index past the profile's fields, which no index the profile
+/// names is.
+#[inline(never)]
+fn no_field(index: usize) -> BuildError {
+    invalid(String::new(), sentence!["the profile has no field ", index])
 }
 
 /// The value part `part` of the split field at `index` carries in a frame
@@ -658,8 +692,15 @@ pub(crate) fn part_value(
     part: usize,
     values: &Values,
 ) -> Result<u64, BuildError> {
-    let field = &profile.fields()[index];
-    let wanted = &field.parts[part];
+    let Some(field) = profile.fields().get(index) else {
+        return Err(no_field(index));
+    };
+    let Some(wanted) = field.parts.get(part) else {
+        return Err(invalid(
+            child("", &field.name),
+            sentence!["the field `", field.name, "` has no part ", part],
+        ));
+    };
     let path = || child("", &field.name);
     let given: &[(String, u64)] = match values.get(&field.name) {
         Some(Supplied::Parts(given)) => given,
@@ -688,7 +729,7 @@ pub(crate) fn part_value(
                 ],
             ));
         };
-        if given[..i].iter().any(|(earlier, _)| earlier == name) {
+        if given.iter().take(i).any(|(earlier, _)| earlier == name) {
             return Err(invalid(
                 child(&path(), name),
                 sentence!["the part `", name, "` is supplied twice"],
@@ -862,8 +903,10 @@ fn resolve_header(
                 ],
             ));
         }
-        if values.entries[..i]
+        if values
+            .entries
             .iter()
+            .take(i)
             .any(|(earlier, _)| earlier == name)
         {
             return Err(invalid(
@@ -874,15 +917,16 @@ fn resolve_header(
     }
 
     let length = profile.length_for(payload_bytes);
-    let length_field = &fields[length_at];
-    if length > length_field.max_value() {
-        return Err(BuildError::PayloadTooLong {
-            payload_bytes,
-            length,
-            field: length_field.name.clone(),
-            field_bytes: length_field.bytes,
-            max: length_field.max_value(),
-        });
+    if let Some(length_field) = fields.get(length_at) {
+        if length > length_field.max_value() {
+            return Err(BuildError::PayloadTooLong {
+                payload_bytes,
+                length,
+                field: length_field.name.clone(),
+                field_bytes: length_field.bytes,
+                max: length_field.max_value(),
+            });
+        }
     }
 
     if bounded {
@@ -897,7 +941,7 @@ fn resolve_header(
         } else if index == length_at {
             (length, Vec::new())
         } else {
-            resolve(profile, index, values.get(&field.name), values.address)?
+            resolve(field, values.get(&field.name), values.address)?
         });
     }
     Ok(Resolved {
@@ -919,15 +963,18 @@ fn build_sized(
     let fields = profile.fields();
     let crc_at = profile.crc().field;
     let (lead, header) = (profile.header_offset(), profile.header_bytes());
-    let (before, after) = payload.split_at(payload.len().min(lead));
-    let mut bytes = vec![0u8; lead + header + after.len()];
-    bytes[..before.len()].copy_from_slice(before);
-    bytes[lead + header..].copy_from_slice(after);
+    let (before, after) = payload.split_at_checked(lead).unwrap_or((payload, &[]));
+    // A payload short of the bytes before the header is built only as a template, its lead
+    // filled with zeros.
+    let mut bytes = Vec::with_capacity(lead + header + after.len());
+    bytes.extend_from_slice(before);
+    bytes.resize(lead + header, 0);
+    bytes.extend_from_slice(after);
 
     let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
     for (index, (field, (value, parts))) in fields.iter().zip(resolved).enumerate() {
         let raw = value ^ field.xor;
-        write_be(&mut bytes[field.offset..field.offset + field.bytes], raw);
+        write_be(window_mut(&mut bytes, field), raw);
         reports.push(FieldReport {
             index,
             raw,
@@ -937,13 +984,11 @@ fn build_sized(
     }
 
     let crc = crc_over(profile, &bytes);
-    let crc_field = &fields[crc_at];
-    write_be(
-        &mut bytes[crc_field.offset..crc_field.offset + crc_field.bytes],
-        crc,
-    );
-    reports[crc_at].raw = crc;
-    reports[crc_at].value = crc;
+    if let (Some(crc_field), Some(report)) = (fields.get(crc_at), reports.get_mut(crc_at)) {
+        write_be(window_mut(&mut bytes, crc_field), crc);
+        report.raw = crc;
+        report.value = crc;
+    }
 
     Ok(BuiltFrame {
         bytes,
@@ -1005,7 +1050,12 @@ pub fn expect(
     let doc = Pointer::text("");
     for (i, (name, supplied)) in expected.entries.iter().enumerate() {
         let path = doc.key(name);
-        let Some(index) = profile.field_index(name) else {
+        let found = profile
+            .fields()
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == *name);
+        let Some((index, field)) = found else {
             return Err(path.refuse(sentence!["no field is called `", name, "`"]));
         };
         if index == crc_at || index == length_at {
@@ -1024,14 +1074,17 @@ pub fn expect(
                 "`: leave it out"
             ]));
         }
-        if expected.entries[..i]
+        if expected
+            .entries
             .iter()
+            .take(i)
             .any(|(earlier, _)| earlier == name)
         {
             return Err(path.refuse(sentence!["the field `", name, "` is stated twice"]));
         }
-        let field = &profile.fields()[index];
-        let report = &opened.fields[index];
+        let Some(report) = opened.fields.get(index) else {
+            return Err(read_elsewhere(&path));
+        };
         match supplied {
             Supplied::Whole(value) => {
                 if !field.parts.is_empty() {
@@ -1066,7 +1119,9 @@ pub fn expect(
                 }
                 for (j, (part_name, value)) in given.iter().enumerate() {
                     let at = path.key(part_name);
-                    let Some(position) = field.parts.iter().position(|p| &p.name == part_name)
+                    let stated = field.parts.iter().enumerate();
+                    let Some((position, part)) =
+                        stated.into_iter().find(|(_, p)| &p.name == part_name)
                     else {
                         return Err(at.refuse(sentence![
                             "the field `",
@@ -1076,19 +1131,24 @@ pub fn expect(
                             "`"
                         ]));
                     };
-                    if given[..j].iter().any(|(earlier, _)| earlier == part_name) {
+                    if given
+                        .iter()
+                        .take(j)
+                        .any(|(earlier, _)| earlier == part_name)
+                    {
                         return Err(at.refuse(sentence![
                             "the part `",
                             part_name,
                             "` is stated twice"
                         ]));
                     }
-                    let part = &field.parts[position];
                     if let Some(why) = part_value_refused(field, part, *value) {
                         return Err(at.refuse(why));
                     }
+                    let Some(&found) = report.parts.get(position) else {
+                        return Err(read_elsewhere(&at));
+                    };
                     checked += 1;
-                    let found = report.parts[position];
                     if *value != found {
                         differences.push(Difference {
                             field: name.clone(),
@@ -1105,6 +1165,13 @@ pub fn expect(
         checked,
         differences,
     })
+}
+
+/// Refused: the opened frame has no value where the profile has the one
+/// stated at `at`, so it was read under another profile.
+#[inline(never)]
+fn read_elsewhere(at: &Pointer<'_>) -> DocError {
+    at.refuse("the opened frame was read under another profile: it has no such value")
 }
 
 /// A frame read where it lies: the facts [`open`] reports about it, and its fields read from the
@@ -1138,21 +1205,38 @@ impl OpenedView<'_> {
         self.frame.len()
     }
 
-    /// The integer the field at `index` holds on the wire.
+    /// The integer the field at `index` holds on the wire; 0 for an index past the profile's
+    /// fields, which no index the profile names is.
     pub fn raw(&self, profile: &Profile, index: usize) -> u64 {
-        let field = &profile.fields()[index];
-        read_be(&self.frame[field.offset..field.offset + field.bytes])
+        profile
+            .fields()
+            .get(index)
+            .map_or(0, |field| read_be(window(self.frame, field)))
     }
 
-    /// The logical value of the field at `index`: its integer with the `xor` undone.
+    /// The logical value of the field at `index`: its integer with the `xor` undone; 0 as
+    /// [`Self::raw`] reads it.
     pub fn value(&self, profile: &Profile, index: usize) -> u64 {
-        self.raw(profile, index) ^ profile.fields()[index].xor
+        profile
+            .fields()
+            .get(index)
+            .map_or(0, |field| self.logical(field))
     }
 
-    /// The value of part `part` of the split field at `index`.
+    /// The value of part `part` of the split field at `index`; 0 for a field or a part the
+    /// profile does not have.
     pub fn part(&self, profile: &Profile, index: usize, part: usize) -> u64 {
-        let part = &profile.fields()[index].parts[part];
-        (self.value(profile, index) >> part.lsb) & part.max_value()
+        let Some(field) = profile.fields().get(index) else {
+            return 0;
+        };
+        field.parts.get(part).map_or(0, |part| {
+            (self.logical(field) >> part.lsb) & part.max_value()
+        })
+    }
+
+    /// The logical value of `field`, one of the profile's.
+    fn logical(&self, field: &Field) -> u64 {
+        read_be(window(self.frame, field)) ^ field.xor
     }
 
     /// The counter, as the judge reads it.
@@ -1163,9 +1247,10 @@ impl OpenedView<'_> {
 
 /// Read `frame` under `profile`, where it lies.
 pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f>, OpenError> {
-    let (lead, header) = (profile.header_offset(), profile.header_bytes());
+    let lead = profile.header_offset();
     let need = profile.body_offset();
-    if frame.len() < need {
+    // The one refusal of a frame: past it every field lies whole inside the frame.
+    let Some(payload_bytes) = frame.len().checked_sub(need) else {
         let have = frame.len();
         return Err(if lead == 0 {
             OpenError::ShortFrame { have, need }
@@ -1176,25 +1261,30 @@ pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f
                 need,
             }
         });
-    }
-    let crc_field = &profile.fields()[profile.crc().field];
-    let crc_found = read_be(&frame[crc_field.offset..crc_field.offset + crc_field.bytes]);
-    let crc_computed = crc_over(profile, frame);
-    let payload_bytes = frame.len() - need;
-    let length_field = &profile.fields()[profile.length().field];
-    let length_found =
-        read_be(&frame[length_field.offset..length_field.offset + length_field.bytes]);
-    let length_expected = profile.length_for(frame.len() - header);
-    Ok(OpenedView {
+    };
+    let view = OpenedView {
         frame,
+        crc_found: 0,
+        crc_computed: 0,
+        crc_ok: false,
+        length_found: 0,
+        length_expected: 0,
+        length_matches_frame: false,
+        payload_offset: need,
+        payload_bytes,
+    };
+    let crc_found = view.raw(profile, profile.crc().field);
+    let crc_computed = crc_over(profile, frame);
+    let length_found = view.raw(profile, profile.length().field);
+    let length_expected = profile.length_for(lead + payload_bytes);
+    Ok(OpenedView {
         crc_found,
         crc_computed,
         crc_ok: crc_found == crc_computed,
         length_found,
         length_expected,
         length_matches_frame: length_found == length_expected,
-        payload_offset: need,
-        payload_bytes,
+        ..view
     })
 }
 
