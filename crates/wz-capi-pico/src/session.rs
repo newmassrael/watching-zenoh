@@ -4774,10 +4774,10 @@ impl Opening {
 enum OpenShort {
     /// What `before` declares was refused, and it undid what it had declared.
     Declarations(ZResult),
-    /// The engine refused the session's links.
-    Links(wz_capi_coop::OpenError),
-    /// The read task or the admin space did not start.
-    Start(ZResult),
+    /// A step after the declarations ended the open: the engine refused the session's links,
+    /// answered as the open's purpose answers a refusal, or the read task or the admin space did
+    /// not start. What `before` declared stands, to be undone.
+    Declared(ZResult),
 }
 
 /// The config read, the engine assembled in the session's arena with its links held back, and the
@@ -5318,11 +5318,7 @@ unsafe fn open_placed(
     };
     let code = match short {
         OpenShort::Declarations(code) => code,
-        OpenShort::Links(refused) => {
-            undo_before(&mut before);
-            opening.purpose.refused(&refused)
-        }
-        OpenShort::Start(code) => {
+        OpenShort::Declared(code) => {
             undo_before(&mut before);
             code
         }
@@ -5348,26 +5344,27 @@ unsafe fn steps_past_place(
             return Err(OpenShort::Declarations(code));
         }
     }
-    open_session_links(zs, opening).map_err(OpenShort::Links)?;
+    match open_session_links(zs, opening) {
+        Z_OK => {}
+        code => return Err(OpenShort::Declared(code)),
+    }
     match start_session(zs, opening) {
         Z_OK => Ok(()),
-        code => Err(OpenShort::Start(code)),
+        code => Err(OpenShort::Declared(code)),
     }
 }
 
 /// The step of an open that opens the placed session's links as far as `opening.until`, or holds
 /// them back: a prepared session's to its start, which then opens them as this step would have or
 /// hands them on to the read task's first run; and a session whose read task does not start with
-/// the open to the task's first run.
+/// the open to the task's first run. The engine's refusal is answered here, as the open's purpose
+/// answers it, so no refusal of the engine's leaves this step's frame.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
-unsafe fn open_session_links(
-    zs: *mut z_owned_session_t,
-    opening: &Opening,
-) -> Result<(), wz_capi_coop::OpenError> {
+unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
     let Some(handle) = session_handle(z_session_loan_mut(zs)) else {
-        return Ok(());
+        return Z_OK;
     };
     #[cfg(feature = "open-declared")]
     if opening.start_later {
@@ -5385,14 +5382,17 @@ unsafe fn open_session_links(
             opening.start_read_task,
             core::sync::atomic::Ordering::Release,
         );
-        return Ok(());
+        return Z_OK;
     }
     #[cfg(feature = "multi-thread")]
     if opening.first_run {
         handle.drive.hold_links_to_first_run();
-        return Ok(());
+        return Z_OK;
     }
-    handle.drive.open_links(opening.until)
+    match handle.drive.open_links(opening.until) {
+        Ok(()) => Z_OK,
+        Err(refused) => opening.purpose.refused(&refused),
+    }
 }
 
 /// The step of an open that starts what the open was asked to start, its links opened or held
@@ -5551,6 +5551,10 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 /// (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`).
 /// Either way the engine
 /// bound and dialled nothing, and reserved no place for the handle, which its arena holds.
+///
+/// Out of line: the open's steps each answer a refusal of the engine through it, each from a frame
+/// of its own, and one body keeps one table of its arms.
+#[inline(never)]
 pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
