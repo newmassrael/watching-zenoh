@@ -85,6 +85,8 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use super::remote::Missed;
 use super::remote::{RemoteDeclPeer, RemoteTokens};
 use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 
@@ -2024,12 +2026,12 @@ impl<P: Storage> RemoteTokens<P> {
         );
     }
 
-    /// The token rule of the one bind (`RemoteDeclPeer::bind`): the id a token a peer declared
-    /// under `id` on `resolved` is held under, `None` for a repeat, which is silent, and for a
-    /// token declared by its keyexpr past the last id one can be held under, refused and counted,
-    /// which the rows then miss.
+    /// The token rule a token's bind (`RemoteDeclPeer::bind`) is asked under: the id a token a
+    /// peer declared under `id` on `resolved` is held under, `None` for a repeat, which is
+    /// silent, and, for a token declared by its keyexpr past the last id one can be held under,
+    /// what the rows miss, refused and counted.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
+    fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Result<Option<u64>, Missed> {
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in
         // `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`
@@ -2053,23 +2055,22 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "alloc")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
-                return None;
+                return Ok(None);
             }
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
                 self.tokens_mut(keys).count_refused();
-                self.0.miss(TOKEN);
-                return None;
+                return Err(Missed::UNCOUNTED);
             };
             next
         } else {
             id
         };
         if self.tokens(keys).find(id).is_some() {
-            return None;
+            return Ok(None);
         }
-        Some(id)
+        Ok(Some(id))
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
@@ -2222,18 +2223,12 @@ impl<P: Storage> RemoteTokens<P> {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 // Composed in the frame on every profile: a token read where it lies takes no heap.
                 let mut composed = KeyexprRow::new_static();
-                match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed)
-                {
-                    Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
-                    Ok(None) => {
-                        self.0.miss(TOKEN);
-                        false
-                    }
-                    Err(_) => {
-                        self.0.count_oversize(TOKEN);
-                        false
-                    }
-                }
+                let resolved = Missed::resolved(resolve_wireexpr_viewed(
+                    &decl.keyexpr.body,
+                    peer_keyexpr_table,
+                    &mut composed,
+                ));
+                self.told_declared(keys, decl.id, resolved, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 let named =
@@ -2264,17 +2259,12 @@ impl<P: Storage> RemoteTokens<P> {
                 // S9a — resolved into a bounded buffer: the fixed backing takes the declaration
                 // without the heap.
                 let mut composed = KeyexprBuf::new();
-                match resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
-                    Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
-                    Ok(None) => {
-                        self.0.miss(TOKEN);
-                        false
-                    }
-                    Err(_) => {
-                        self.0.count_oversize(TOKEN);
-                        false
-                    }
-                }
+                let resolved = Missed::resolved(resolve_wireexpr_into(
+                    &decl.keyexpr.body,
+                    peer_keyexpr_table,
+                    &mut composed,
+                ));
+                self.told_declared(keys, decl.id, resolved, told)
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
@@ -2287,24 +2277,40 @@ impl<P: Storage> RemoteTokens<P> {
         }
     }
 
-    /// Bind the token declared under `id` on `resolved` and hand `told` its gain of the key:
-    /// `told`'s answer, and `false` for a repeat or a refusal, which tell nothing.
+    /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved to
+    /// or what the rows miss of it, and hand `told` its gain of the key: `told`'s answer, and
+    /// `false` for a repeat or a miss, which tell nothing. Generic in no space of the frame, so
+    /// every reading of a token binds it by one body.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_declared(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        resolved: &str,
+        resolved: Result<&str, Missed>,
         told: &mut TokenTold<'_>,
     ) -> bool {
         // S9a — a token the table has no room for, or none under the quota its creator stated
         // (or whose keyexpr is longer than a row's text, or whose key finds no room), is REFUSED
         // and counted, and is not announced to the subscribers: what they are told is what the
         // table holds, so a later `UndeclToken` can name it. The rows then miss it
-        // (`RemoteDeclPeer::misses`); a repeat, which binds nothing either, refuses nothing. A
-        // token answers for nothing beyond itself, so its row's completeness is `false`.
-        let Some(id) = self.0.bind(keys, TOKEN, id, resolved, false) else {
-            return false;
+        // (`RemoteDeclPeer::misses`), as they miss a token whose key did not resolve, marked here
+        // once for every way; a repeat, which binds nothing either, refuses nothing. A token
+        // answers for nothing beyond itself, so its row's completeness is `false`.
+        let bound = resolved.and_then(|resolved| {
+            let Some(id) = self.bound_as(keys, id, resolved)? else {
+                return Ok(None);
+            };
+            self.0
+                .bind(keys, TOKEN, id, resolved, false)
+                .map(|()| Some((id, resolved)))
+        });
+        let (id, resolved) = match bound {
+            Ok(Some(held)) => held,
+            Ok(None) => return false,
+            Err(missed) => {
+                self.0.miss(TOKEN, missed);
+                return false;
+            }
         };
         // The row now holds the key, which a context that keeps the sample may hold too.
         let held = self
@@ -2863,7 +2869,7 @@ mod tests {
     /// A token a peer declares by its keyexpr is held under an id past every such id held; once
     /// the greatest id there is is held, none is left past it, and the token is refused rather
     /// than held under an id another token has, which the rows then miss. Turned red by a refusal
-    /// that leaves the rows read as whole (`RemoteTokens::bound_as`).
+    /// that leaves the rows read as whole (`RemoteTokens::told_declared`).
     #[cfg(all(feature = "storage-profile", feature = "alloc"))]
     #[test]
     fn a_keyexpr_token_past_the_last_sourced_id_is_refused() {
