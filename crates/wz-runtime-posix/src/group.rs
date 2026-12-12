@@ -695,6 +695,16 @@ mod tests {
     /// or aims at another group or port.
     #[test]
     fn a_transport_laid_from_its_links_plan_holds_the_links_sockets() {
+        // The plan joins the group on the host's interface, which takes a multicast route the
+        // host need not have: the network made for it has one.
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_transport_laid_from_its_links_plan_holds_the_links_sockets),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let link = crate::multicast::lay_link::<PosixUdpSocket>(
             IpAddr::from(GROUP),
             0,
