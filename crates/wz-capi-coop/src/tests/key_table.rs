@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The key table the build is made with (`static-key-ids`) on the engine's links, read off the
-//! wire the router stand-in is sent and off what the stand-in's own tables read. The stand-in is
+//! The key table the build is made with (`static-key-ids`) on the engine's links, in the
+//! simulated world: read off the wire the router stand-in is sent and off what the stand-in's own
+//! tables read. The stand-in is
 //! a session of this same build, so it holds the same table and announces it in its InitAck: in a
 //! build given a table (the session core's fixture,
 //! `WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs`) the link agrees it, and in one
@@ -14,7 +15,11 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::wire_id::ExprId;
 
-use super::{open, until, CatchAll, Router};
+use super::sim::{Sim, SimEngine, StandIn};
+use super::CatchAll;
+
+/// The world's seed: the test turns one world.
+const SEED: u64 = 0x6b74;
 
 /// A key the session core's fixture lists, under the id it gives it.
 const LISTED: (&str, ExprId) = ("built/rig", 60996);
@@ -24,7 +29,12 @@ const UNLISTED: &str = "demo/unlisted";
 
 /// A put on `key`, named whole by the program: how the router was sent its key (the id it was
 /// named by and the text after it), and the key the router's catch-all subscriber heard it on.
-fn put(router: &Router, engine: &super::Engine, key: &str) -> ((ExprId, Option<String>), String) {
+fn put(
+    sim: &Sim,
+    router: &StandIn,
+    engine: &SimEngine,
+    key: &str,
+) -> ((ExprId, Option<String>), String) {
     let (pushes, samples) = router.seen(|s| (s.pushes, s.samples.len()));
     engine
         .publish_on_wire_all(
@@ -34,7 +44,7 @@ fn put(router: &Router, engine: &super::Engine, key: &str) -> ((ExprId, Option<S
             &PublishOptions::put().with_locality(Locality::Remote),
         )
         .expect("a put the link carries");
-    until(engine, "the router to read the put", || {
+    sim.turns_until("the router to read the put", || {
         router.seen(|s| s.pushes > pushes && s.samples.len() > samples)
     });
     router.seen(|s| {
@@ -55,10 +65,11 @@ fn put(router: &Router, engine: &super::Engine, key: &str) -> ((ExprId, Option<S
 /// (`SlotObserverOf::dispatch_event_among`: the stand-in hears nothing).
 #[test]
 fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
     assert_eq!(
-        put(&router, &engine, UNLISTED),
+        put(&sim, &router, &engine, UNLISTED),
         ((0, Some(UNLISTED.to_owned())), UNLISTED.to_owned()),
         "a key the table does not list goes whole"
     );
@@ -72,7 +83,7 @@ fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
             "CONTROL: a run that names a table was built with it"
         );
     }
-    let (sent, heard) = put(&router, &engine, key);
+    let (sent, heard) = put(&sim, &router, &engine, key);
     match NamedKey::by_key_table(key) {
         Some(listed) => {
             assert_eq!(
