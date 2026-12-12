@@ -5507,6 +5507,24 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5549": {
+      "decision_summary": "Move the put pipeline under engine/push and take the live T9 lane with it; main's put and receive changes are carried into push in a commit of their own.",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Carry main's put and receive changes into push.",
+        "refactor(wz-capi-coop): Move the put pipeline under engine/push.",
+        "feat(wz): Forward the scouting group to the coop engine.",
+        "feat(wz): Forward the liveliness group to the coop engine."
+      ],
+      "verification_bullets": [
+        "coop clippy default (C4b receipt), link-dispatch+listen, static-key-ids; carried lines checked: 406 added lines of main in engine/pinned/registry all present; static gates 14 earlier; agent size-verdict nostd -8 api -8 before the merges (later: toolchain skew)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "push feature commit follows in the same lane"
+      ]
     }
   },
   "inventory_entries": {
