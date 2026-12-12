@@ -5072,6 +5072,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5526": {
+      "decision_summary": "Name the census shards within what a run records, and follow a script a Python file runs, not one it mentions.",
+      "changes_bullets": [
+        "fix(census): Follow a script a Python file runs, not one it mentions.",
+        "fix(ci): Name the census shards within what a run records."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check: 0 findings; apt_package_census --check: 294 pairs across 42 jobs adjudicated, rc 0; selftests pass; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
