@@ -60,6 +60,7 @@ reason  = "..."                 # required for "meaning" and "break", refused fo
 approved_by = "..."             # required for "meaning" and "break", refused for "addition"
 adds    = ["reassembly-router"] # optional: capabilities to number, catalog ids
 retires = ["tx-probe"]          # optional: capabilities to retire, catalog ids
+turns_on = ["peer-slots"]       # optional: numbered capabilities an arm's profile turns on
 release = false                 # optional: the current major has shipped (section 4.4)
 ```
 
@@ -76,6 +77,12 @@ release = false                 # optional: the current major has shipped (secti
 - `adds`: each id is a `[[capability]]` of `deploy/wz-config.toml` whose `abis` hold `"pico"`
   and which has no id in the register.
 - `retires`: each id has an id in the register and is not retired.
+- `turns_on`: each id has an id in the register, is not retired, and is neither added nor
+  retired by the same record; only a record of `"addition"` or `"break"` of a family with
+  baselines holds it. It names a capability a registered profile (`configs/profiles/`) turns on,
+  so its `ZEXT_FEATURE_*` macro, or the zenoh-pico switch its `maps` rows give it, moves from 0
+  to 1 in that arm's `config.h`: the arm gains the doors under that guard, which is an addition
+  to that arm's ABI and a revision of its own, said to a reader by the record's summary.
 - A translation of what a revision says is no part of a record: a manual of the library is its
   package maker's, made from the reference facts `capi_manual.py --export` writes, where each
   revision's words carry the hash a translation of them is keyed by.
@@ -229,9 +236,34 @@ and target and the records of one landing together: a break the probe finds need
 `"break"` record, an addition needs an `"addition"` or a `"break"`, an `"addition"` needs a new
 name or a capability it numbers, and a `"break"` needs a break or a capability it retires; the
 numbers the landing writes (`ZEXT_ABI_REVISION`, `ZEXT_ABI_MAJOR`, the interface minor) are no
-change a record declares. On a lane tree that holds pending records, `--check` judges these rules
+change a record declares. A capability macro an arm turns on needs a record that names that
+capability, or one that implies it, in `adds` or `turns_on`; a record of another change does not
+cover it. Without that rule a profile that turned four doors on and landed with no record was
+written, at the next filing, into the revision of an unrelated record, whose summary did not
+name them. On a lane tree that holds pending records, `--check` judges these rules
 in place of reading the difference as a stale baseline; `--write` writes nothing when they fail,
 so a landing whose record misnames its change is refused.
+
+**Proposal: judge a profile's change of the ABI before it lands.** Layer C0, which runs
+`capi_abi_baseline_gate.py --check`, is a postsubmit lane, so a landing that turns a capability on
+in a registered profile without a pending record reaches main, and the next filing that runs
+`--write` for another record writes the change into that record's revision; the rule above refuses
+that filing, which returns an unrelated item for another lane's missing record. The proposal is a
+pre-push gate beside 1b (the pending records) and 1 (the pins), run on the integrator's candidate
+only when the pushed range changes a file of `configs/profiles/`: `capi_abi_baseline_gate.py
+--check --against <main's tip>` on the commit for main, read from that commit as gate 1b reads
+it. The gate resolves each arm from the profile text with the pinned kconfiglib and probes it with
+the pinned zig, the same derivation the package script ships (`pico_windows_package.arm_header`),
+so what it judges is the header the profile builds; a run takes one to two minutes. Its exit
+follows `_prepush_judged`: 1 when a profile moves an arm's ABI that no pending record of the
+candidate declares (the landing is narrowed to the item and returned), 2 when zig or kconfiglib is
+absent on the integrator's machine (not judged, so judged again rather than passed). The
+integrator's machine needs both tools, which `bx.toml` already places for the `abi-file` action,
+and the memory the run takes (`tool_budgets.toml` holds 2 GB for this command, 1.1 GB measured on
+2026-12-10), which is why it does not run on a session's machine. The
+inputs that decide an arm's header beyond the profile text (`deploy/Kconfig*`,
+`deploy/wz-config.toml`, the shipped include trees) move it the same way and are the same class;
+the first trigger is the profiles, where a change of the ABI is least expected by its author.
 
 ## 8. Acceptance criteria
 
