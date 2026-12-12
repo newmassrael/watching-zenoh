@@ -203,7 +203,7 @@ pub(super) struct GroupSlot<
     /// as it does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`Session::group_look`): what a step's own sends are tried through
+    /// join names (`Session::group_after`): what a step's own sends are tried through
     /// (`RowSends`), and a member's answer is written under, the place waited for
     /// (`GroupNotes::hold_row`). `None` before the group's first join is seated. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
@@ -1351,6 +1351,9 @@ pub(super) struct GroupFace<
     /// Whether the session passed the group over, its first join refused with nothing to try
     /// again: it is joined again no more, and holds no transport.
     passed_over: bool,
+    /// Whether the look at the group's row being made follows a step of the join's session that
+    /// ran on, as the look noted it ([`Self::note_look`]) before its life was brought anything.
+    ran_on: bool,
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place, where the read steps the group's session itself: the transmit state is reached
     /// only through that place, which owns the join's send part (`GroupPump::seat`).
@@ -1423,7 +1426,7 @@ pub(super) trait GroupFaces<
     /// join, else whether a join of the group was joined before this one, which the join carries; a
     /// join again owes the group the asks of the session's liveliness subscribers, as a new link is
     /// asked. Its first step is the read's, whose look tells the row's life a link that did not
-    /// open (`Session::group_look`).
+    /// open (`Session::look`).
     ///
     /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
     /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
@@ -1711,11 +1714,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 send,
             });
         } else {
+            // The deploy's domain of the bound starts at one.
+            let most = core::num::NonZeroUsize::new(limits.group_reads_per_move())
+                .unwrap_or(core::num::NonZeroUsize::MIN);
             let part = GroupRowPart::new(
                 self.engine.local.runtime().clone(),
                 self.engine.session_time.clone(),
                 column.row_due,
                 slot,
+                most,
             );
             column
                 .place
@@ -1745,6 +1752,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 end_read: false,
                 joined_once: again.unwrap_or(false),
                 passed_over: false,
+                ran_on: false,
                 #[cfg(feature = "queryable")]
                 generation,
                 counts,
@@ -1882,7 +1890,7 @@ impl<
 
     /// Name the send place of the group's row in the face table, `row`, which the group's sends
     /// are written through: by the read's turn that seats a join of the group, under the session's
-    /// lock (`Session::group_look`). The row stands until the engine's drop.
+    /// lock (`Session::group_after`). The row stands until the engine's drop.
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
         self.slot
             .slot()
@@ -2149,10 +2157,20 @@ impl<
         self.waiting = waiting;
     }
 
+    /// Note what a look at the group's row read of its pump column before its life is brought
+    /// anything: where the join the column holds unbuilt stands (`waiting`, as
+    /// [`Self::note_waiting`]), and whether the look follows a step of the session that ran on
+    /// (`ran_on`).
+    pub(super) fn note_look(&mut self, waiting: Option<GroupOpen>, ran_on: bool) {
+        self.waiting = waiting;
+        self.ran_on = ran_on;
+    }
+
     /// What the group brings its row's life at a look, the life standing at `life`, after a step
-    /// of its session that ran on where `ran_on` ([`life_input`]).
-    pub(super) fn life_input(&self, life: LinkPhase, ran_on: bool) -> LinkInput {
-        life_input(life, self.finished(), self.waiting, ran_on)
+    /// of its session that ran on where the look noted one ([`Self::note_look`],
+    /// [`life_input`]).
+    pub(super) fn life_input(&self, life: LinkPhase) -> LinkInput {
+        life_input(life, self.finished(), self.waiting, self.ran_on)
     }
 
     /// What the join the row's pump column holds unbuilt came to at once, as the row's life asks of
@@ -3791,6 +3809,10 @@ pub(super) struct GroupPump<
     /// The join the row is at, until the stack said whether it joined the group: its session is
     /// built, and its send part handed out, then (`Self::seat`).
     pending: Option<PendingJoin<K, C, G, Abi>>,
+    /// What the last step of the session came to while no look at the row read it yet
+    /// (`Self::stepped`): whether the session ended at it. The look after the step reads it, as a
+    /// face's look reads the end its pump left in the read slot.
+    stepped: Option<bool>,
 }
 
 /// The part of a group's session its row of the read slots holds for the group's life, whatever
@@ -3816,6 +3838,9 @@ pub(super) struct GroupRowPart<
     /// The group's row of the session's table of groups, which the session's, the reads' and the
     /// records' handles reach into, and which outlives the slot.
     slot: SlotRef<K, C, G, Abi>,
+    /// How many datagrams a step of the group's session reads at most, the deploy's
+    /// `group_reads_per_move`, read once as the row part is made.
+    most: core::num::NonZeroUsize,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCallbacks>
@@ -3823,12 +3848,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
 {
     /// The row part of the group whose row of the session's table of groups is `slot`, its
     /// session's due held in `row_due`, the word of the group's row of the read slots, on
-    /// `runtime` and the session's `clock`.
+    /// `runtime` and the session's `clock`, each step reading at most `most` datagrams.
     fn new(
         runtime: CoopRuntime<C>,
         clock: CoopTime<C>,
         row_due: core::ptr::NonNull<LinkWord>,
         slot: SlotRef<K, C, G, Abi>,
+        most: core::num::NonZeroUsize,
     ) -> Self {
         Self {
             runtime,
@@ -3836,6 +3862,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             row_due,
             place: slot.place(),
             slot,
+            most,
         }
     }
 }
@@ -3873,6 +3900,7 @@ impl<
             row,
             join,
             pending: Some(pending),
+            stepped: None,
         }
     }
 
@@ -3967,6 +3995,28 @@ impl<
         }
     }
 
+    /// How many datagrams a step of the group's session reads at most.
+    pub(super) fn most(&self) -> core::num::NonZeroUsize {
+        self.row.most
+    }
+
+    /// Note what a step of the session came to, `ended` whether the session ended at it, for the
+    /// look after it (`Self::stepped`).
+    pub(super) fn note_step(&mut self, ended: bool) {
+        self.stepped = Some(ended);
+    }
+
+    /// What the last step came to while no look read it yet: `None` where no step was made since
+    /// the row's last look, else whether the session ended at it.
+    pub(super) fn stepped(&self) -> Option<bool> {
+        self.stepped
+    }
+
+    /// A look read what the last step came to (`Self::stepped`).
+    pub(super) fn looked(&mut self) {
+        self.stepped = None;
+    }
+
     /// Whether the last step read as many datagrams as it was bound to.
     pub(super) fn read_to_bound(&self) -> bool {
         self.place().read_to_bound()
@@ -4046,6 +4096,7 @@ impl<
             row: GroupRowPart { clock, place, .. },
             join: GroupJoinPart { reads, records },
             pending: _,
+            stepped: _,
         } = self;
         let reads = &*reads;
         GroupLent {
@@ -4199,7 +4250,7 @@ impl<
     }
 
     // The session's own due: the rest of an answer the face's records owe is the row's, which
-    // the row's look adds (`Session::group_look`).
+    // the row's look adds (`Session::group_after`).
     fn due_us(&self) -> Option<u64> {
         GroupFace::due_us(self, false)
     }

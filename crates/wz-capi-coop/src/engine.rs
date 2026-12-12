@@ -2942,10 +2942,6 @@ pub(crate) struct Takes {
     /// (`direct`'s `walk`): what a wait bounded at nothing for such a word is spent on.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) rearms_read: core::sync::atomic::AtomicUsize,
-    /// The steps of a group's session made at a reading of the clock of their own, no read's
-    /// reading handed to them (`direct`).
-    #[cfg(feature = "group")]
-    pub(crate) group_steps_own_clock: core::sync::atomic::AtomicUsize,
     /// The groups' rows whose input a read named to its wait over the session's links again after
     /// a read waited in a group's receive (`direct`).
     #[cfg(feature = "group")]
@@ -7931,7 +7927,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(all(test, feature = "std"))]
     plan_links: core::cell::Cell<usize>,
     /// How many places for a group's session the rows of the read slots' table made
-    /// (`Session::group_look`), which a test of a group of one thread joined again counts.
+    /// (`Session::group_after`), which a test of a group of one thread joined again counts.
     #[cfg(all(
         test,
         feature = "std",
@@ -11511,7 +11507,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// What the group at place `at` owes its members, asked through `push`, the group's send part
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
-    /// that place (`Session::group_look`): its members' keyexprs once the join's first JOIN has
+    /// that place (`Session::group_last`): its members' keyexprs once the join's first JOIN has
     /// left, and, for a join again, the tokens of each of the session's liveliness subscribers. A
     /// member let go of for a gap that arrived again (`GroupFace::renew_asks`) owes the group all
     /// of these again and the asks of the session's write filters ([`Self::ask_filters_of`]).
@@ -16765,7 +16761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many places for a group's session the session made since the open, its first join
-    /// of each group and each join again (`Session::group_look`). Compiled where its reader
+    /// of each group and each join again (`Session::group_after`). Compiled where its reader
     /// is: the groups of one thread over the program's transport (`tests::one_thread::group`).
     #[cfg(all(
         test,
