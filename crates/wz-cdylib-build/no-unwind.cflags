@@ -1,0 +1,7 @@
+# The C compiler's flags that keep unwind tables out of a C library linked into a library that
+# never unwinds: the like of `-C force-unwind-tables=no` (crates/.cargo/capi-nostd.toml).
+# One flag per line. Read by wz-cdylib-build (`no_unwind_c_flags`, for the build scripts that
+# compile C into such a library) and by scripts/lib/capi_library_build.py (the C reference
+# builds measured against it), so the two cannot name different flags.
+-fno-asynchronous-unwind-tables
+-fno-unwind-tables
