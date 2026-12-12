@@ -1148,11 +1148,12 @@ fn joined(engine: &IpEngine) -> usize {
 
 /// A publisher's bare puts sent as prepared, while the program's batch window is open, are
 /// appended to the frame the first of them opened, and every put of the window reaches the router
-/// once the window stops. A build that counts the network's messages joins none: its counters read
-/// each message's class where it is sent (`SessionLinkActions::join_push_qos`), and the window's
-/// puts reach the router all the same. CONTROL: the puts before the window and after it join none.
-/// Turned red by a put that asks the link as any send does while a frame is open
-/// (`LinkLeg::joins`), or by one that joins a frame outside a window.
+/// once the window stops, in a build that counts the network's messages as in one that does not:
+/// there each put of the window is counted once, the joined ones as the one that opened the frame.
+/// CONTROL: the puts before the window and after it join none. Turned red by a put that asks the
+/// link as any send does while a frame is open (`LinkLeg::joins`), by one that joins a frame
+/// outside a window, by a build whose counters keep a put from joining, or by a joined put the
+/// counters miss (`SessionLinkActions::count_joined_push`).
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 #[test]
 fn a_prepared_put_joins_the_frame_a_window_holds_open() {
@@ -1172,21 +1173,24 @@ fn a_prepared_put_joins_the_frame_a_window_holds_open() {
         bare_puts(3);
         assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
         let ready = prepared(&engine);
+        #[cfg(feature = "transport-stats")]
+        let counted = engine.transport_stats().tx.n_msgs_total();
         assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
         bare_puts(6);
         assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
-        let joins = if cfg!(feature = "transport-stats") {
-            0
-        } else {
-            5
-        };
-        assert_eq!(joined(&engine), joins, "the first opens the frame");
+        assert_eq!(joined(&engine), 5, "the first opens the frame");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            engine.transport_stats().tx.n_msgs_total() - counted,
+            6,
+            "each put of the window is counted once"
+        );
         assert_eq!(engine.batch_all(BatchStep::Stop), 1);
         sim.reads_until(&engine, "the router to receive the window's puts", || {
             router.seen(|s| s.pushes) == 9
         });
         bare_puts(2);
-        assert_eq!(joined(&engine), joins, "CONTROL: the window is closed");
+        assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 11
         });
