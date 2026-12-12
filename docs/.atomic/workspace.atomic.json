@@ -13031,6 +13031,23 @@
       "carry_forward_bullets": [
         "C1nh check and fill by the coordinator after landing."
       ]
+    },
+    "Round 5457": {
+      "decision_summary": "Hold a declaration cache under its owner lock, turn the lease between two reads in the sim world and open the C library before a leg clock starts.",
+      "changes_bullets": [
+        "fix(session-core): Keep a reopen's declarations under their own lock.",
+        "test(integration): Open the C library before a leg's clock starts.",
+        "test(coop): Turn the keep-alives between two reads in the sim world."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd +0, pdef +0, api +0; lease turn test in the sim world 1 passed; clippy wz-capi-coop and wz-integration-tests all-targets rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh AcceptPast close stall: table of waits with deadline and waker."
+      ]
     }
   },
   "inventory_entries": {
