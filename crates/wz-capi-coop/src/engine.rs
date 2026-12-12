@@ -2789,11 +2789,6 @@ pub struct Session<
     /// (`direct::WakeWait`).
     #[cfg(wz_tx_coalesce)]
     readers_waiting: crate::atomic::AtomicUsize,
-    /// Whether the session's groups leave a put's frame open for a waiting read's step
-    /// (`group-tx-coalesce` on), whose hold of a group's row's place a droppable
-    /// put waits for (`direct::Session::waits_for_group_place`).
-    #[cfg(all(wz_face_places, wz_tx_coalesce))]
-    coalesces_groups: bool,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
@@ -3259,6 +3254,10 @@ pub(crate) struct Takes {
     /// counted before it with the session's lock let go of (`direct::AwaitedWalk`).
     #[cfg(feature = "group")]
     pub(crate) group_run_waits: core::sync::atomic::AtomicUsize,
+    /// The droppable puts that tried a group's row's send place and found it held, each counted
+    /// before it is answered by the place's holder (`direct`).
+    #[cfg(feature = "group")]
+    pub(crate) group_puts_found_held: core::sync::atomic::AtomicUsize,
     /// The walks' takes of a face's send place to send what is owed there, each counted before the
     /// wait for it (`Session::send_owed_at`).
     #[cfg(feature = "queryable")]
@@ -15052,8 +15051,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dispatch_lanes,
         );
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
-        #[cfg(all(wz_face_places, wz_tx_coalesce))]
-        let coalesces_groups = core.engine.policy.group_tx_coalesce();
         #[cfg(feature = "queryable")]
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
@@ -15200,8 +15197,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_wake).write(reader_wake);
             #[cfg(wz_tx_coalesce)]
             addr_of_mut!((*at).readers_waiting).write(crate::atomic::AtomicUsize::new(0));
-            #[cfg(all(wz_face_places, wz_tx_coalesce))]
-            addr_of_mut!((*at).coalesces_groups).write(coalesces_groups);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(wz_leaders)]
@@ -15355,8 +15350,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_wake: _,
                 #[cfg(wz_tx_coalesce)]
                     readers_waiting: _,
-                #[cfg(all(wz_face_places, wz_tx_coalesce))]
-                    coalesces_groups: _,
                 #[cfg(wz_leaders)]
                     returned: _,
                 #[cfg(wz_leaders)]

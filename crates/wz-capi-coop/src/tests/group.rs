@@ -1268,21 +1268,16 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and,
-/// where the session's groups leave a put's frame open, by a droppable put dropped at a hold of the
-/// group's place the session made itself (`Session::waits_for_group_place`).
+/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and by a
+/// droppable put dropped at a hold of the group's place the session made itself
+/// (`Session::behind_held_group_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     use wz_capi_port::FilteredPut;
 
     let network = Arc::new(Network::default());
-    // A put waits for a hold of the session's own for at most the queue's wait before a drop,
-    // 1 ms by default, which a holder the host puts off outlasts on a loaded test host: the
-    // first's wait is set past any such stall, so the run of puts below judges the wait itself.
-    let mut first_config = member_config(1, GROUP);
-    first_config.tx_queue.wait_before_drop_us = 5_000_000;
-    let first = open_member(&network, 1, first_config).expect("the first joins");
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
     let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -1387,9 +1382,9 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         );
     }
 
-    // Each declaration of the session's own leaves a frame open that the read task's step holds the
-    // group's place to send: no droppable put of a run made behind those holds is dropped.
-    #[cfg(wz_tx_coalesce)]
+    // The read task's looks and steps hold the group's place, the more so where each declaration of
+    // the session's own leaves a frame open that a step holds the place to send: no droppable put
+    // of a run made behind those holds is dropped.
     for made in 0..64 {
         if made % 4 == 0 {
             let _ = subscriber(&first, &format!("other/run/{made}/**"));
@@ -1767,6 +1762,109 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     eventually("the group joined again once the place is let go of", || {
         network.joins_of(1) == 2
     });
+    SessionDrive::close(&*member);
+}
+
+/// A droppable put that finds the group's row's send place held by a hold of the session's own (a
+/// read's look or step, which waits on no room and lets go once its work is done) waits for the
+/// place and is sent once it is let go of, however long the hold: no such hold drops a put. Behind
+/// a put's send the pico profile drops it at once and tells its caller, as pico's try of its held
+/// transmit lock fails. Each put is made on a thread of its own while this thread holds the place;
+/// its finding the place held is the witness that the hold is let go of only after. CONTROL: a put
+/// with the place free is sent. Turned red by a droppable put answered as behind a send whoever
+/// holds the place (`Session::behind_held_group_place` not reading the row's mark), or by a put's
+/// send that leaves the row unmarked (`PutOnRow`), behind which a put would wait.
+#[cfg(all(feature = "threads", feature = "std", wz_face_places))]
+#[test]
+fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sends() {
+    use std::sync::mpsc;
+    use wz_capi_port::FanoutError;
+    use wz_session_core::qos::CongestionControl;
+
+    // Bounds a broken wait only: a put that waits behind a send is read as red past it.
+    const STUCK: Duration = Duration::from_secs(10);
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let engine: &Engine = &member;
+    let droppable = |payload: &'static [u8]| {
+        engine.publish_on_wire_all(
+            "demo/group/held",
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    let on_the_wire = |payload: &[u8]| {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(from, datagram)| {
+                *from == 1 && datagram.windows(payload.len()).any(|seen| seen == payload)
+            })
+    };
+    assert!(
+        droppable(b"with-the-place-free").is_ok(),
+        "CONTROL: a put with the place free is sent"
+    );
+    assert!(
+        on_the_wire(b"with-the-place-free"),
+        "CONTROL: and reaches the wire"
+    );
+
+    std::thread::scope(|scope| {
+        let (answered, answer) = mpsc::channel();
+        let found = engine.takes.group_puts_found_held.load(Ordering::SeqCst);
+        engine
+            .holding_the_group_place_as_its_read(|| {
+                scope.spawn(move || {
+                    let _ = answered.send(droppable(b"behind-the-sessions-hold"));
+                });
+                eventually("the put to find the group's place held", || {
+                    engine.takes.group_puts_found_held.load(Ordering::SeqCst) > found
+                });
+                assert!(
+                    answer.try_recv().is_err(),
+                    "the put waits while the session's own hold has the place"
+                );
+            })
+            .expect("the group's row holds its send part");
+        let sent = answer
+            .recv_timeout(STUCK)
+            .expect("the put returns once the place is let go of");
+        assert!(
+            sent.is_ok(),
+            "a put behind the session's own hold is sent, not dropped: {sent:?}"
+        );
+    });
+    assert!(
+        on_the_wire(b"behind-the-sessions-hold"),
+        "and reaches the wire"
+    );
+
+    std::thread::scope(|scope| {
+        let (answered, answer) = mpsc::channel();
+        let dropped = engine
+            .holding_the_group_place(|| {
+                scope.spawn(move || {
+                    let _ = answered.send(droppable(b"behind-a-send"));
+                });
+                answer.recv_timeout(STUCK)
+            })
+            .expect("the group's row holds its send part");
+        assert_eq!(
+            dropped,
+            Ok(Err(FanoutError::HeldConduit)),
+            "behind a put's send the pico profile drops the put at once and tells its caller"
+        );
+    });
+    assert!(
+        !on_the_wire(b"behind-a-send"),
+        "the dropped put is not sent"
+    );
     SessionDrive::close(&*member);
 }
 
