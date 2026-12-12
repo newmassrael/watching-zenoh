@@ -70,6 +70,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from typing import Callable
 
 #: The status of a leg that wrote past its budget.
 OVER = 3
@@ -256,9 +257,10 @@ class Bounded:
 
 
 def follow(sources: list[tuple[pathlib.Path, int]], done: pathlib.Path, bounded: Bounded,
-           stop: threading.Event | None = None) -> int:
+           idle: Callable[[], None], stop: threading.Event | None = None) -> int:
     """Read each source file as the leg writes it, until `done` exists and every source is read
-    to its end; the run's status."""
+    to its end; the run's status. `idle` is called each time every source is read to its end and
+    the leg has not: the machine waits there for the leg to write more."""
     handles = [(open(path, "rb"), stream) for path, stream in sources]
     try:
         while True:
@@ -278,7 +280,7 @@ def follow(sources: list[tuple[pathlib.Path, int]], done: pathlib.Path, bounded:
                             break
                         bounded.feed(stream, data)
                 break
-            time.sleep(POLL_SECONDS)
+            idle()
     finally:
         for handle, _ in handles:
             handle.close()
@@ -478,32 +480,36 @@ def selftest() -> int:
         out_file.write_bytes(b"")
         err_file.write_bytes(b"")
 
-        def writer() -> None:
+        # The leg writes one line to each file each time the reader has caught up with it, and
+        # marks its end after the last: every write lands between two reads.
+        steps = []
+
+        def write_next() -> None:
+            i = len(steps)
+            steps.append(i)
+            if i == 50:
+                done.write_bytes(b"")
+                return
             with open(out_file, "ab") as o, open(err_file, "ab") as e:
-                for i in range(50):
-                    o.write(f"o{i}\n".encode())
-                    o.flush()
-                    e.write(f"e{i}\n".encode())
-                    e.flush()
-                    time.sleep(0.001)
-            done.write_bytes(b"")
+                o.write(f"o{i}\n".encode())
+                e.write(f"e{i}\n".encode())
 
         out, err = _Sink(), _Sink()
         bounded = Bounded({1: out, 2: err}, "FX", "live", 1 << 20, 2)
-        thread = threading.Thread(target=writer)
-        thread.start()
-        status = follow([(out_file, 1), (err_file, 2)], done, bounded)
-        thread.join()
+        status = follow([(out_file, 1), (err_file, 2)], done, bounded, write_next)
         expect("a leg read while it writes is passed whole once it ends",
                status == 0 and out.data == b"".join(f"o{i}\n".encode() for i in range(50))
                and err.data == b"".join(f"e{i}\n".encode() for i in range(50)), (status, out.data[:20]))
+        expect("the reader waits only when it has read all the leg wrote, once a write",
+               len(steps) == 51, len(steps))
         with open(out_file, "ab") as o:
             o.write(b"after the end\n")
         out = _Sink()
         bounded = Bounded({1: out}, "FX", "late", 1 << 20, 1)
         expect("what a leg's file holds when it is read is read, done or not",
-               follow([(out_file, 1)], done, bounded) == 0 and out.data.endswith(b"after the end\n"),
-               out.data[-20:])
+               follow([(out_file, 1)], done, bounded, lambda: steps.append(-1)) == 0
+               and out.data.endswith(b"after the end\n") and len(steps) == 51,
+               (out.data[-20:], len(steps)))
 
     print(f"leg-output selftest: {ok} passed, {bad} failed")
     return 1 if bad else 0
@@ -559,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
-        status = follow(sources, args.done, bounded, stop)
+        status = follow(sources, args.done, bounded, lambda: time.sleep(POLL_SECONDS), stop)
     except OSError as err:
         print(f"  {args.lane} leg {args.leg}: its output could not be read: {err}", file=sys.stderr)
         return 1

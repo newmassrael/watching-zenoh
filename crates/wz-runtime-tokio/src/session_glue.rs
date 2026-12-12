@@ -1678,7 +1678,7 @@ impl EventSink for DriveSink<'_> {
 /// What a caller drives a session with: its observer, its extra deadline, its intake
 /// ([`RecordIntake`]) and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
 /// describe each). One trait object of it stands for any set of them, so a library that drives
-/// sessions from several places compiles the loop once ([`drive_session_dyn`]).
+/// sessions from several places compiles the loop once (`drive_session_dyn`).
 /// [`DriveClosures`] is its one implementation.
 pub trait LoopHooks {
     /// The stage awaited after a dispatch.

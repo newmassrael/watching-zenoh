@@ -794,8 +794,12 @@ mod tests {
     #[test]
     fn a_plugin_looked_up_and_not_found_names_the_file_it_looked_for() {
         let mut libraries = Libraries::default();
-        let nowhere = LibLoader::new(LibSearchDirs::from_paths(&[env!("CARGO_MANIFEST_DIR")]));
+        // A directory of the test's own, empty, so the lookup reads nothing of the checkout.
+        let empty = std::env::temp_dir().join(format!("wz-loader-nowhere-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).expect("the temporary directory takes a directory");
+        let nowhere = LibLoader::new(LibSearchDirs::from_paths(&[empty.display().to_string()]));
         let failures = libraries.apply(&json!({ "wzwit": {} }), &nowhere, &none());
+        let _ = std::fs::remove_dir(&empty);
         let file = plugin_library_file_name("wzwit");
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(

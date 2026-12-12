@@ -928,8 +928,10 @@ cache = true
 # The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
 # revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
 # the judge refuses a module written at another revision. The inputs are the document and what it
-# includes, the pinned SCE the generator is built from and the scripts the run sources; the outputs
-# are the generated modules alone, the configurations beside them being written by hand.
+# includes, the pinned SCE the generator is built from, the cargo configuration and toolchain pin
+# that build reads (as `regen-codegen` and `formal-units` declare them for the same build) and the
+# scripts the run sources; the outputs are the generated modules alone, the configurations beside
+# them being written by hand.
 #
 # `cache = true`: the modules are a function of those inputs, and the action runs before
 # `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
@@ -937,6 +939,7 @@ cache = true
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
 inputs = [
+    ".cargo/**",
     ".gitmodules",
     "rust-toolchain.toml",
     "scripts/**",
@@ -1308,7 +1311,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-tables]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
-          "deploy/test-sets/removed.toml"]
+          "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
@@ -1374,6 +1377,7 @@ paths  = [
     "crates/wz-conformance-build/statement_vectors.json",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-host-sync/src/limits_generated.rs",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
     "crates/wz-quic/src/limits_generated.rs",
     "crates/wz-session-core/src/caps_binding_generated.rs",
     "crates/wz-session-core/src/caps_generated.rs",
@@ -1406,6 +1410,7 @@ paths  = [
     "docs/size/README.md",
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
+    "scripts/lib/lane_forms_derived.toml",
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]

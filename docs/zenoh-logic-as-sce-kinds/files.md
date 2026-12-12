@@ -224,6 +224,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/deciding.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -1369,6 +1370,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
 | `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
+| `crates/wz-session-core/src/outbound_key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/parse_error.rs` | S3 | |
 | `crates/wz-session-core/src/passive.rs` | S3 | |
 | `crates/wz-session-core/src/passive/sn_holes.rs` | S3 | |
@@ -1503,6 +1505,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/signing_key.rs` | S1 | |
 | `crates/wz-session-core/src/sink.rs` | S3 | |
 | `crates/wz-session-core/src/frame_verdict.rs` | S3 | |
+| `crates/wz-session-core/src/rising_count.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/slot_observer.rs` | S3 | |

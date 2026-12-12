@@ -38,7 +38,7 @@ use crate::session_init_params::{
 /// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
 /// panic left it, as the runtimes' own locks do.
 #[cfg(not(feature = "model"))]
-mod locks {
+mod host_locks {
     pub(super) use std::sync::{Mutex, RwLock};
     use std::sync::{MutexGuard, PoisonError, TryLockError};
 
@@ -58,7 +58,7 @@ mod locks {
 /// The locks of the test runtime in a build with the model checker: its own, so a search runs
 /// another thread at each take and each release of one, and the host's outside a search.
 #[cfg(feature = "model")]
-mod locks {
+mod model_locks {
     use wz_host_sync::MutexGuard;
     pub(super) use wz_host_sync::{Mutex, RwLock};
 
@@ -70,6 +70,13 @@ mod locks {
         mutex.try_lock()
     }
 }
+
+// The locks of this build: one name for the two modules, which the lint of module names holds
+// apart although their `cfg`s exclude each other.
+#[cfg(not(feature = "model"))]
+use host_locks as locks;
+#[cfg(feature = "model")]
+use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
 /// from the test's own thread, or from the threads of a model checker's run.

@@ -138,6 +138,33 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
     assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
+/// A close lets go of every link of the session's table of faces: the group's link goes with its
+/// group, which its owner lets go of (its stack leaves the group), and no place of the table holds
+/// a link or a dial after, as the close's let-go of each face leaves none (`links_held`).
+/// CONTROL: the members learned each other, so the group stood and left nothing before the close.
+/// Turned red by a close that leaves a place holding a link, or a group whose stack it does not
+/// let leave.
+#[test]
+fn a_close_leaves_no_link_in_the_table_and_its_group_left() {
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        0,
+        "CONTROL: no stack left the group before the close"
+    );
+    SessionDrive::close(&*first);
+    assert_eq!(first.links_held(), 0, "the closed session holds no link");
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+    SessionDrive::close(&*second);
+    assert_eq!(second.links_held(), 0);
+    assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
+}
+
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
 /// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
 /// chain is heard. Turned red by a chain the other member drops, or hands out in part.

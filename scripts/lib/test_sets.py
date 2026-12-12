@@ -64,6 +64,15 @@ read as tests gone (a label with an expansion is held when it runs, by `test_leg
 It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
+## A test run no judge reads is refused (`--check`)
+
+`cargo test` exits 0 when its filter selects no test, so a run of it whose exit is the verdict
+passes by silence when a rename or a cfg leaves its filter nothing. `--check` reads every `cargo
+test` a shell script or a workflow runs and refuses one that is not the command of a
+`_runci_guarded_test` on its line, which holds the run to the names its listing gives and to at
+least one. A build of the tests (`--no-run`) and a listing (`-- --list`) run no test and are not
+read; nor is a `cargo test` a quoted message or a step's name only mentions.
+
 ## A hosted run's tests (`--harvest`)
 
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
@@ -798,9 +807,19 @@ def bootstrap(layer: str, plan: bool = False) -> int:
 # ---------------------------------------------------------------------------
 
 def _code(line: str) -> str:
-    """A shell or python line without its comment (a `#` at a word's start)."""
-    m = re.search(r"(?:^|\s)#", line)
-    return line if m is None else line[:m.start()]
+    """A shell or python line without its comment: a `#` at a word's start outside quotes (a label
+    `"M a #join= b"` holds one and goes on)."""
+    single = double = False
+    for i, c in enumerate(line):
+        if single:
+            single = c != "'"
+        elif c == "'" and not double and (i == 0 or line[i - 1] != "\\"):
+            single = True
+        elif c == '"' and (i == 0 or line[i - 1] != "\\"):
+            double = not double
+        elif c == "#" and not double and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
 
 
 def code_lines(text: str) -> list[tuple[int, str]]:
@@ -902,6 +921,101 @@ def label_findings(path: str, text: str) -> list[str]:
             out.append(f"{path}:{n}: the label {label} names the leg at line {first} too; a label "
                        "names one leg of a layer, so name each by what tells it apart")
     return out
+
+
+#: The texts whose shell runs are read for a `cargo test` no judge reads.
+SHELL_FILES = ("scripts/*.sh", "scripts/lib/*.sh", ".github/workflows/*.yml", ".githooks/*")
+#: `cargo test`, also through a function whose name ends in `cargo` and that runs cargo with its
+#: words (`_c1c_cargo test ...`).
+_CARGO_TEST = re.compile(r"(?<![\w-])[\w-]*cargo(?:\s+\+\S+)?\s+test(?![\w-])")
+_STEP_NAME = re.compile(r"^\s*(?:-\s+)?name:")
+
+
+def _quoted_at(code: str, end: int) -> bool:
+    """Whether `code[end]` stands inside a quoted string that the shell does not run: single
+    quotes, or double quotes with no command substitution open in them."""
+    single = double = False
+    opened: list[bool] = []  # for each open `$(`: whether it was opened inside double quotes
+    i = 0
+    while i < end:
+        c = code[i]
+        if single:
+            single = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        elif code.startswith("$(", i):
+            opened.append(double)
+            double = False
+            i += 1
+        elif c == ")" and opened and not double:
+            double = opened.pop()
+        i += 1
+    return single or double
+
+
+def _command_end(code: str, start: int) -> int:
+    """Where the simple command that starts at `start` ends: an operator, a separator or a closing
+    parenthesis outside quotes, or the end of the line."""
+    single = double = False
+    depth = 0
+    i = start
+    while i < len(code):
+        c = code[i]
+        if single:
+            single = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        elif not double:
+            if code.startswith("$(", i):
+                depth += 1
+                i += 1
+            elif c == ")":
+                if depth == 0:
+                    return i
+                depth -= 1
+            elif depth == 0 and (c in ";&|" or code.startswith(">", i)):
+                return i
+        i += 1
+    return len(code)
+
+
+def unjudged_runs(text: str) -> list[tuple[int, str]]:
+    """(line, command) of each `cargo test` a shell text runs that no `_runci_guarded_test` on its
+    line judges and that runs tests: not a build (`--no-run`) or a listing (`--list`), not words a
+    quoted message or a workflow step's name holds. The command is its words from `cargo` to its
+    end, its spaces collapsed."""
+    out = []
+    for n, code in code_lines(text):
+        if _STEP_NAME.match(code):
+            continue
+        for m in _CARGO_TEST.finditer(code):
+            if _quoted_at(code, m.start()) or "_runci_guarded_test" in code[:m.start()]:
+                continue
+            end = _command_end(code, m.start())
+            words = code[m.start():end].split()
+            if words and words[-1].isdigit() and code.startswith(">", end):
+                words.pop()  # the descriptor of a redirection (`2>&1`)
+            if "--no-run" in words or "--list" in words:
+                continue
+            out.append((n, " ".join(words)))
+    return out
+
+
+def unjudged_findings(files: dict[str, str]) -> list[str]:
+    """Every run of a shell script or a workflow that no judge reads (`unjudged_runs`)."""
+    shells = tuple(_glob(p) for p in SHELL_FILES)
+    return [f"{rel}:{n}: a `cargo test` whose exit is its verdict passes when it selects no test; "
+            f"run it through _runci_guarded_test ({command})"
+            for rel in sorted(files) if any(rx.match(rel) for rx in shells)
+            for n, command in unjudged_runs(files[rel])]
 
 
 def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
@@ -1016,6 +1130,7 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
     if "deploy/test-sets/removed.toml" in files:
         findings += _table_findings("deploy/test-sets/removed.toml",
                                     files["deploy/test-sets/removed.toml"], True)
+    findings += unjudged_findings(files)
     return findings
 
 
@@ -1444,6 +1559,34 @@ def selftest() -> int:
            re.search(r'_runci_read_lane "\$name" \|\| reading=\$\?\n(?:.*\n){1,12}?\s*echo "' + PASSED
                      + r': \$name"', runci_text) is not None)
 
+    # Red if a `cargo test` whose exit is its verdict is not found, if a judged run, a build, a
+    # listing, a message or a step's name is, or if the list's rows are not held both ways.
+    shell = ('  - name: Layer X -- cargo test -p a\n'
+             '    run: |\n'
+             '      (cd crates && cargo test -p a --lib) && ok=PASS\n'
+             '      _runci_guarded_test "X b" cargo test -p b --lib x\n'
+             '      cargo test -p c --no-run\n'
+             '      out="$(cd crates && cargo test -p d -- --list 2>&1)"\n'
+             '      echo "  X FAIL: cargo test -p e exited 1"\n'
+             '      got="$(cd crates && cargo test -p f --lib y 2>&1)"\n'
+             '      _x_cargo test -p g \\\n'
+             '          --features z\n'
+             '      (cd crates && cargo test -p a --lib) && again=PASS\n')
+    expect("a run no judge reads is found, through a wrapper and a substitution, and nothing else",
+           unjudged_runs(shell) == [(3, "cargo test -p a --lib"), (8, "cargo test -p f --lib y"),
+                                    (9, "_x_cargo test -p g --features z"), (11, "cargo test -p a --lib")],
+           unjudged_runs(shell))
+    wf = ".github/workflows/x.yml"
+    found = unjudged_findings({wf: shell, "deploy/test-sets/C1x.txt": shell})
+    expect("each site of a workflow is refused by its line, and a file no shell reads is not read",
+           [f.split(": ", 1)[0] for f in found] == [f"{wf}:{n}" for n in (3, 8, 9, 11)], found)
+    expect("a quoted `#` starts no comment, so a label that holds one judges the command after it",
+           unjudged_runs('_runci_guarded_test "M a #join= b" \\\n    cargo test -p q x\n') == []
+           and _code("a 'b # c' # d") == "a 'b # c' ", _code("a 'b # c' # d"))
+    expect("a script is read as a workflow is",
+           [f.split(": ", 1)[0] for f in unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"})]
+           == ["scripts/x.sh:1"], unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"}))
+
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -1533,7 +1676,8 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         if findings:
             return 1
-        print("test-sets: PASS -- no count guard, a label to each leg, and the records are in their form")
+        print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads, "
+              "and the records are in their form")
         return 0
     return 2
 

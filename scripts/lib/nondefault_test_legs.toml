@@ -2009,6 +2009,15 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 
+# A face a blocking get past its wait takes out of the view while a link joined it
+# (`query`, `queryable`, `transport-multilink`): the joined link is told gone first.
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa" = "wz-capi-coop|hook|tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first|"
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa connectivity" = ""
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa listen" = ""
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa query" = ""
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa queryable" = ""
+"wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa transport-multilink" = ""
+
 # A stated publish on a face two links carry, in each form of the locks: on the face's own
 # place where the face's locks are made, under the session's one lock where they are withheld.
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee" = "wz-capi-coop|hook|tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks|"
@@ -4368,15 +4377,6 @@
 # workspace's unified features and every other row adds one, so its address readers without
 # `locator-iface` ran in no lane.
 "wz-host-net:*:ffffffff" = "wz-host-net|lane||"
-
-# The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
-# `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
-# way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
-# two poisoning tests only this feature compiles). The whole crate: the census refused the
-# tree with "wz-host-sync has 2 test(s) only a feature build reaches ... leaving 2 claimed by
-# NOTHING", the feature being new and no row naming it.
-"wz-host-sync:*:2d3220c0" = "wz-host-sync|hook||"
-"wz-host-sync:*:2d3220c0 std" = ""
 
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the

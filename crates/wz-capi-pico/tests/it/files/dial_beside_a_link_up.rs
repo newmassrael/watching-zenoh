@@ -14,25 +14,28 @@
 //! session dialling the node again for as long as its open retries.
 //!
 //! What is held: the link the node dialled stays up (the session sends it no Close and does not
-//! end its stream), the session's open returns, and the session does not dial the node again
-//! while that link holds it.
+//! end its stream) and the session's open returns. What the session then does about the node is
+//! its `crossing-links` policy's: under `tie-by-zid` it does not dial the node again while that
+//! link holds it, and under `keep-each`, zenoh-pico's and a pico build's default, its dial role
+//! stands by for no node and dials the node again.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread", feature = "unstable-api"))]
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_LISTEN_KEY,
+    ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_SESSION_ZID_KEY, Z_OK,
 };
 use wz_host_test_support::free_port;
+use wz_session_core::policy::{CrossingLinks, Original, SessionPolicy};
 
 /// zenoh's INIT and OPEN message ids, and CLOSE's, the low five bits of a transport header.
 const MID_INIT: u8 = 0x01;
@@ -183,8 +186,17 @@ fn dialled_within(listener: &TcpListener, within: Duration) -> usize {
     taken
 }
 
-#[test]
-fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled() {
+/// What the node saw the session do over the scenario of the module docs.
+struct Seen {
+    kept_before_the_cut: bool,
+    opened: Result<ZResult, RecvTimeoutError>,
+    kept_after_the_cut: bool,
+    redials: usize,
+}
+
+/// The scenario of the module docs, the session's `crossing-links` stated as `crossing` where a
+/// value is named and the build's where none is.
+fn play(crossing: Option<&'static CStr>) -> Seen {
     let _program = crate::programs::admit();
     let node_port = TcpListener::bind("127.0.0.1:0").expect("the node's port");
     let node_at = node_port.local_addr().expect("its address").port();
@@ -207,6 +219,9 @@ fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled
                 zp_config_insert(z_config_loan_mut(&mut config), key, value),
                 Z_OK
             );
+        }
+        if let Some(crossing) = crossing {
+            state_crossing_links(&mut config, crossing);
         }
         let mut session: z_owned_session_t = std::mem::zeroed();
         let rc = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
@@ -260,21 +275,89 @@ fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled
     drop(node_dial);
     session.join().expect("the session's thread");
 
-    assert!(
+    Seen {
         kept_before_the_cut,
+        opened,
+        kept_after_the_cut,
+        redials,
+    }
+}
+
+/// States `crossing` as the session's `crossing-links` in `config`.
+#[cfg(feature = "config-policy")]
+fn state_crossing_links(config: &mut z_owned_config_t, crossing: &CStr) {
+    // SAFETY: a live config of the caller's and two NUL-terminated strings.
+    let stated = unsafe {
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(config),
+            c"crossing-links".as_ptr(),
+            crossing.as_ptr(),
+        )
+    };
+    assert_eq!(
+        stated, Z_OK,
+        "a host build selects either value of crossing-links"
+    );
+}
+
+/// A build without the policy doors states no policy; its tests name none.
+#[cfg(not(feature = "config-policy"))]
+fn state_crossing_links(_: &mut z_owned_config_t, crossing: &CStr) {
+    panic!("crossing-links {crossing:?} is stated through the policy doors");
+}
+
+/// What the session held under `crossing`: the link the node dialled kept before and after the
+/// node cut the session's dial, and the open returned, either way; under `tie-by-zid` the dial
+/// role stands by for the node that link holds and dials it no more, and under `keep-each`, as
+/// zenoh-pico's peer, no dial role stands by for a node, so the dial the node cut is made again.
+fn hold(seen: &Seen, crossing: CrossingLinks) {
+    assert!(
+        seen.kept_before_the_cut,
         "the session ended the link the node dialled while its own dial was in its handshake"
     );
     assert_eq!(
-        opened,
+        seen.opened,
         Ok(Z_OK),
         "the open returns once its dial is cut at a node a link up holds"
     );
     assert!(
-        kept_after_the_cut,
+        seen.kept_after_the_cut,
         "the session ended the link the node dialled after its own dial was cut"
     );
-    assert_eq!(
-        redials, 0,
-        "the session dials no node a link up holds, however long its open retries"
+    match crossing {
+        CrossingLinks::TieByZid => assert_eq!(
+            seen.redials, 0,
+            "under tie-by-zid the session dials no node a link up holds, however long its open \
+             retries"
+        ),
+        CrossingLinks::KeepEach => assert!(
+            seen.redials > 0,
+            "under keep-each no dial role stands by for a node, so the dial the node cut is made \
+             again"
+        ),
+    }
+}
+
+/// The scenario under the `crossing-links` a session of this ABI opens at where its config states
+/// none: zenoh-pico's own, as this ABI stands in for zenoh-pico, or the build's where it states one.
+#[test]
+fn a_link_up_from_a_node_that_keeps_its_first_is_kept_under_the_opening_crossing_links() {
+    hold(
+        &play(None),
+        SessionPolicy::of_original(Original::ZenohPico).crossing_links(),
     );
+}
+
+/// The scenario under `tie-by-zid`, stated by the program.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled() {
+    hold(&play(Some(c"tie-by-zid")), CrossingLinks::TieByZid);
+}
+
+/// The scenario under `keep-each`, stated by the program.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_dial_a_node_cut_beside_its_link_up_is_made_again_under_keep_each() {
+    hold(&play(Some(c"keep-each")), CrossingLinks::KeepEach);
 }

@@ -1138,15 +1138,22 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// retraction made between two turns changes the list and the cursor under one lock. Every
     /// live change goes through a per-kind method ([`Self::declare_subscriber_recorded`],
     /// [`Self::retract_subscriber_recorded`] and their siblings).
+    ///
+    /// A lock of its own ([`crate::link::OwnLocked`]): a declaration records into it and a
+    /// retraction prunes it from whichever thread sends them, under that send's locks alone, and
+    /// the keep-alives' turn takes the retractions owed under its own, so where several
+    /// threads drive a session's faces its holders keep no lock in common.
     #[cfg(feature = "session-reconnect")]
-    declaration_cache: R::Mutex<DeclarationCache>,
+    declaration_cache: R::OwnLock<DeclarationCache>,
     /// The interests this session sent whose final has not arrived, each with the time it was sent
     /// ([`DeclarationSync`]): what [`Self::declarations_synced`] waits for beside the replay in the
     /// cache. Noted where an interest is sent (live, or by the replay), answered by
-    /// [`Self::note_declare_final`], cleared when the session is reset for a new peer. Locked on its
-    /// own and never while the cache is.
+    /// [`Self::note_declare_final`], cleared when the session is reset for a new peer. A lock of its
+    /// own ([`crate::link::OwnLocked`]): an interest is noted from the thread that sends it and its
+    /// final from the read, under the locks of their own paths alone. Taken inside the cache's hold
+    /// where a replay's turn notes what it sends, and never the other way round.
     #[cfg(feature = "session-reconnect")]
-    declaration_sync: R::Mutex<DeclarationSync>,
+    declaration_sync: R::OwnLock<DeclarationSync>,
     /// R239 — monotonic outbound `Request.request_id` allocator.
     /// Mirrors zenoh-pico's `_z_session_t._query_id` slot
     /// (`vendor/zenoh-pico/src/session/query.c:99` —
@@ -4337,9 +4344,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(wz_egress_gate)]
                 egress_gate_set: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
-                declaration_cache: R::new_mutex(DeclarationCache::new()),
+                declaration_cache: R::own_lock(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
-                declaration_sync: R::new_mutex(DeclarationSync::new()),
+                declaration_sync: R::own_lock(DeclarationSync::new()),
                 next_outbound_request_id: AtomicU32::new(0),
                 app_wake_deadline_ms: AtomicU64::new(u64::MAX),
                 // From 1: the id 0 is a router's (`alloc_next_token_id`).
@@ -13735,8 +13742,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// written behind it with none of them asked again. `false`, with nothing written, for every
     /// put that is more than that, which [`Self::send_push_qos`] or [`Self::probe_push_qos`] then
     /// sends as any: one outside a window, one no open frame has room for, one that is not written
-    /// from its publisher's head, an express one, one its link's gate, key rewriting or counters
-    /// read, one whose sends are deferred, and one its link is not up for.
+    /// from its publisher's head, an express one, one its link's gate or key rewriting reads, one
+    /// whose sends are deferred, and one its link is not up for. A put that joins is counted by
+    /// the network counters as a send of the same parts is once pushed
+    /// (`Self::count_joined_push`): counting is not a reason to send it otherwise.
     #[cfg(all(
         feature = "codec-push",
         feature = "alloc",
@@ -13748,8 +13757,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> bool {
-        // The network counters read the class of each message where it is sent.
-        if cfg!(feature = "transport-stats") || send.express || !self.sends_open() {
+        if send.express || !self.sends_open() {
             return false;
         }
         let Some(PushForm::Head(head)) = parts.form(key) else {
@@ -13771,16 +13779,57 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return false;
         }
         let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
-        let joined = self.route().join(
-            self.conduit_priority(send.priority),
-            send.reliable,
-            as_encoder(&write),
-        );
+        let priority = self.conduit_priority(send.priority);
+        let joined = self
+            .route()
+            .join(priority, send.reliable, as_encoder(&write));
         #[cfg(feature = "tx-expiry-run")]
         if joined {
             self.expiry_run_ends();
         }
+        #[cfg(feature = "transport-stats")]
+        if joined {
+            self.count_joined_push(key, parts.value, priority, send.reliable);
+        }
         joined
+    }
+
+    /// The network counters' count of a Put appended to an open frame ([`Self::join_push_qos`]):
+    /// what a send of the same parts counts once it is pushed (`Self::send_push_at`'s class, and
+    /// `Self::dispatch_network_message_in` as it pushes), so a build that counts sends the same
+    /// frames as one that does not. Its payload is observed, and the message counted in the
+    /// session's family and on the link its conduit is routed to.
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "transport-batching"
+    ))]
+    fn count_joined_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        value: &[u8],
+        priority: Priority,
+        reliable: bool,
+    ) {
+        let class = self.stats_keys_of(
+            crate::network_message::named_put_stats_class(key.text(), value.len()),
+            || Some(key.text()),
+        );
+        self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, &class);
+        self.tx.stats.inc_tx_network(&class);
+        self.route().with_conduit_link(
+            crate::reliability::Reliability::from_reliable_bool(reliable),
+            priority,
+            |link| {
+                self.count_network_message(
+                    crate::stats_registry::StatsDirection::Tx,
+                    link,
+                    priority,
+                    &class,
+                )
+            },
+        );
     }
 
     /// A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no bound there
@@ -15629,7 +15678,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// | `0`          | `None`           | `Err(MissingKeyexpr)`     |
     /// | `0`          | `Some(s)`        | `Ok(s.to_string())`       |
     /// | `id != 0`    | `None`           | `Ok(prefix.clone())` or `Err(UnknownMappingId(id))` |
-    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix || tail)` or `Err(UnknownMappingId(id))` |
+    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix \|\| tail)` or `Err(UnknownMappingId(id))` |
     ///
     /// The composite-mode concatenation is a plain `String::push_str`
     /// (no `/` separator inserted) because the wire spec embeds the
@@ -17695,7 +17744,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         emit: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         let probe = entry.clone();
-        match R::with_mutex_mut(&self.declaration_cache, |cache| cache.record(entry)) {
+        match R::with_own_lock(&self.declaration_cache, |cache| cache.record(entry)) {
             Insertion::Owed => Ok(()),
             Insertion::EmitNow => {
                 // The retractions owed go first, so a key declared again after its retraction is
@@ -17705,7 +17754,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .map_err(E::from)
                     .and_then(|()| emit());
                 if sent.is_err() {
-                    let _ = R::with_mutex_mut(&self.declaration_cache, |cache| {
+                    let _ = R::with_own_lock(&self.declaration_cache, |cache| {
                         cache.retract(|held| *held == probe)
                     });
                 } else if let Some(interest_id) = Self::final_expected_for(&probe) {
@@ -17743,7 +17792,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-reconnect")]
     fn note_interest_sent(&self, interest_id: u64) {
         let now = self.clock.now_monotonic_ms();
-        R::with_mutex_mut(&self.declaration_sync, |sync| {
+        R::with_own_lock(&self.declaration_sync, |sync| {
             sync.interest_sent(interest_id, now)
         });
     }
@@ -17772,14 +17821,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names_key: bool,
         emit: impl FnOnce() -> Result<(), SendWireError>,
     ) -> Option<Result<(), SendWireError>> {
-        match R::with_mutex_mut(&self.declaration_cache, |cache| {
+        match R::with_own_lock(&self.declaration_cache, |cache| {
             cache.retract_owing(pred, names_key)
         }) {
             Retraction::Silent => None,
             Retraction::Unrecorded => Some(emit()),
             Retraction::Send(entry) => {
                 let sent = emit();
-                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                R::with_own_lock(&self.declaration_cache, |cache| {
                     cache.retraction_sent(&entry, sent == Err(SendWireError::NoRoom))
                 });
                 // What was owed behind it goes after it.
@@ -17796,9 +17845,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `SendWireError::NoRoom`; one refused otherwise (the link gone, whose next peer holds
     /// nothing) is owed no more. A retraction another send has on its way is that send's, and the
     /// answer is `Ok`. Run by the keep-alive's turn (`drive::check_keepalive_deadline`) and
-    /// before each declaration and retraction the session sends, each under the lock the cache is
-    /// kept under; never by the read's own step (`transport_timers`), which in a runtime of face
-    /// locks holds no such lock.
+    /// before each declaration and retraction the session sends.
     ///
     /// Signature-stable: `Ok` with nothing sent without `session-reconnect`, where no
     /// declaration is kept.
@@ -17807,11 +17854,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         {
             while let Some((entry, names_key)) =
-                R::with_mutex_mut(&self.declaration_cache, |cache| cache.next_owed())
+                R::with_own_lock(&self.declaration_cache, |cache| cache.next_owed())
             {
                 let sent = self.send_retraction_of(&entry, names_key);
                 let refused_for_room = sent == Err(SendWireError::NoRoom);
-                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                R::with_own_lock(&self.declaration_cache, |cache| {
                     cache.retraction_sent(&entry, refused_for_room)
                 });
                 if refused_for_room {
@@ -18070,7 +18117,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             // The interest is withdrawn, so no answer is owed to it whichever the cache says
             // about telling the peer.
-            R::with_mutex_mut(&self.declaration_sync, |sync| sync.forget(interest_id));
+            R::with_own_lock(&self.declaration_sync, |sync| sync.forget(interest_id));
             self.retract_and_send(
                 |entry| entry.interest_id() == Some(interest_id),
                 false,
@@ -18103,9 +18150,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // one-shot get. The cache still says it, so a running replay's cursor stays in step, and
         // the get that ended is not waited for.
         #[cfg(feature = "session-reconnect")]
-        R::with_mutex_mut(&self.declaration_sync, |sync| sync.forget(interest_id));
+        R::with_own_lock(&self.declaration_sync, |sync| sync.forget(interest_id));
         #[cfg(feature = "session-reconnect")]
-        let _ = R::with_mutex_mut(&self.declaration_cache, |cache| {
+        let _ = R::with_own_lock(&self.declaration_cache, |cache| {
             cache.retract(|entry| {
                 matches!(
                     entry,
@@ -18129,7 +18176,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn declaration_cache_snapshot(&self) -> Vec<CachedDeclaration> {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_mutex_mut(&self.declaration_cache, |cache| cache.entries().to_vec())
+            R::with_own_lock(&self.declaration_cache, |cache| cache.entries().to_vec())
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -18200,7 +18247,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.link.tx_limits.unsettle();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
-            R::with_mutex_mut(&self.declaration_sync, |sync| sync.clear());
+            R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {
@@ -18343,7 +18390,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             // One call is the whole replay, so a paced one that was running has nothing left to
             // be: the peer this tells is a new one and holds none of it.
-            let snapshot = R::with_mutex_mut(&self.declaration_cache, |cache| {
+            let snapshot = R::with_own_lock(&self.declaration_cache, |cache| {
                 cache.abandon_replay();
                 cache.entries().to_vec()
             });
@@ -18547,7 +18594,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn note_declare_final(&self, interest_id: u64) -> bool {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_mutex_mut(&self.declaration_sync, |sync| sync.final_seen(interest_id))
+            R::with_own_lock(&self.declaration_sync, |sync| sync.final_seen(interest_id))
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -18575,10 +18622,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         {
             // The two locks are taken one after the other, never together.
-            let replaying = R::with_mutex_mut(&self.declaration_cache, |cache| cache.replaying());
+            let replaying = R::with_own_lock(&self.declaration_cache, |cache| cache.replaying());
             let timeout_ms = self.params.limits.declaration_sync_final_timeout_ms() as u64;
             !replaying
-                && R::with_mutex_mut(&self.declaration_sync, |sync| {
+                && R::with_own_lock(&self.declaration_sync, |sync| {
                     sync.is_synced(now_ms, timeout_ms)
                 })
         }
@@ -18596,7 +18643,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn declaration_generation(&self) -> u64 {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_mutex_mut(&self.declaration_cache, |cache| cache.generation())
+            R::with_own_lock(&self.declaration_cache, |cache| cache.generation())
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -18611,7 +18658,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn paced_replay_running(&self) -> bool {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_mutex_mut(&self.declaration_cache, |cache| cache.replaying())
+            R::with_own_lock(&self.declaration_cache, |cache| cache.replaying())
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -18629,7 +18676,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn begin_paced_replay(&self) {
         #[cfg(feature = "session-reconnect")]
-        R::with_mutex_mut(&self.declaration_cache, |cache| cache.begin_replay());
+        R::with_own_lock(&self.declaration_cache, |cache| cache.begin_replay());
     }
 
     /// A4 — one turn of a paced replay: tell the peer at most `burst` of the declarations it has
@@ -18647,7 +18694,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_turn(&self, burst: usize) -> Result<ReplayTurn, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            R::with_mutex_mut(&self.declaration_cache, |cache| {
+            R::with_own_lock(&self.declaration_cache, |cache| {
                 let range = cache.turn(burst);
                 let mut emitted = 0usize;
                 for place in range {

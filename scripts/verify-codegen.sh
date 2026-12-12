@@ -672,10 +672,12 @@ INPUT_STEM_FOR_LAYER3="$(extract_stem "$INPUT")"
 source "$ROOT/scripts/lib/test_target.sh"
 # shellcheck source=scripts/lib/build-evidence.sh
 source "$ROOT/scripts/lib/build-evidence.sh"
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$ROOT/scripts/lib/guarded-test.sh"
 if wz_test_args wz-integration-tests "layer3_${INPUT_STEM_FOR_LAYER3}" 2>/dev/null; then
-    if (cd "$ROOT/crates" && cargo test -p wz-integration-tests \
+    if _runci_guarded_test "verify-codegen layer3 ${INPUT_STEM_FOR_LAYER3}" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
-            >"$WORK/layer3.log" 2>&1); then
+            >"$WORK/layer3.log" 2>&1; then
         n_layer3_pass=$(grep -oE "[0-9]+ passed" "$WORK/layer3.log" \
             | awk '{print $1}' | head -1)
         printf "verify-codegen: layer 3 (wire-interop): pass (tests=%s)\n" \

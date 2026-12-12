@@ -2619,10 +2619,23 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
         let run_flag = typed_role
             .map(|(flag, _)| flag)
             .or(selected.map(|s| s.flag));
+        // The storage host this run starts: the tokio engine's, or the cooperative engine's where
+        // the run is `--coop-engine`. A build with the cooperative one alone runs no storage
+        // manager on a `--storage-host` run of the tokio engine, which exits(2) naming its feature.
+        let hosts = cfg!(feature = "adminspace-config-hotreload")
+            || (cfg!(feature = "engine-coop") && exp.typed("--coop-engine"));
         let blocked = no_sink("plugins").or_else(|| {
-            (run_flag != Some("--storage-host")).then_some(KeyEffect::WithheldFromThisRun(
-                "a storage manager (only --storage-host runs one)",
-            ))
+            if run_flag != Some("--storage-host") {
+                Some(KeyEffect::WithheldFromThisRun(
+                    "a storage manager (only --storage-host runs one)",
+                ))
+            } else if !hosts {
+                Some(KeyEffect::WithheldFromThisRun(
+                    "a storage manager (this build runs one on --coop-engine --storage-host)",
+                ))
+            } else {
+                None
+            }
         });
         let section = cfg
             .plugins
@@ -4739,10 +4752,14 @@ pub(crate) fn config_keys_the_demo_drops() -> Vec<&'static str> {
     if !cfg!(feature = "scouting-responder") {
         out.push("scouting/multicast/listen");
     }
-    // R2788 — `plugins`' sink is the storage host, which runs the storage
-    // manager from the section, and only an `adminspace-config-hotreload` build
-    // compiles that run-mode at all: `--storage-host` exits(2) without it.
-    if !cfg!(feature = "adminspace-config-hotreload") {
+    // R2788 — `plugins`' sink is a storage host, which runs the storage manager from the
+    // section: the tokio engine's (`adminspace-config-hotreload`) or the cooperative engine's
+    // (`engine-coop`, on a `--coop-engine` run). A build with neither has no such run-mode:
+    // `--storage-host` exits(2) there.
+    if !cfg!(any(
+        feature = "adminspace-config-hotreload",
+        feature = "engine-coop"
+    )) {
         out.push("plugins");
     }
     // `plugins_loading/enabled`'s sink is the plugins manager of the cooperative storage host's
@@ -5091,11 +5108,12 @@ mod stock_config_tests {
                 ex.effects
             );
         }
-        // The section rides on the host where the build HAS a host. A build
-        // without `adminspace-config-hotreload` still selects `--storage-host`
-        // (the file declared a storage, and a peer would silently host none) and
-        // that binary then exits(2) naming the feature it wants: the section has
-        // no sink there, and is reported so rather than expanded.
+        // The section rides on the host where this run HAS a host. The file selects the tokio
+        // engine's `--storage-host`, and a build without that host
+        // (`adminspace-config-hotreload`) still selects it (the file declared a storage, and a
+        // peer would silently host none), and that binary then exits(2) naming the feature it
+        // wants: the section is withheld from that run where the build hosts storages on the
+        // cooperative engine alone, and has no sink where it hosts none.
         if cfg!(feature = "adminspace-config-hotreload") {
             assert!(
                 ex.added.iter().any(|a| a == "--plugins"),
@@ -5103,6 +5121,13 @@ mod stock_config_tests {
                 ex.added
             );
             assert_eq!(ex.effect("plugins"), Some(KeyEffect::Expanded));
+        } else if cfg!(feature = "engine-coop") {
+            assert_eq!(
+                ex.effect("plugins"),
+                Some(KeyEffect::WithheldFromThisRun(
+                    "a storage manager (this build runs one on --coop-engine --storage-host)"
+                ))
+            );
         } else {
             assert_eq!(ex.effect("plugins"), Some(KeyEffect::NoSinkInThisBuild));
         }
@@ -5170,7 +5195,10 @@ mod stock_config_tests {
         let ex = expand(&["--config", "z.json5"], &router).expect("a valid file");
         // Without a host in the build the section has no sink at all, which is
         // the verdict that comes first; with one, the reason is the run-mode.
-        let withheld = if cfg!(feature = "adminspace-config-hotreload") {
+        let withheld = if cfg!(any(
+            feature = "adminspace-config-hotreload",
+            feature = "engine-coop"
+        )) {
             KeyEffect::WithheldFromThisRun("a storage manager (only --storage-host runs one)")
         } else {
             KeyEffect::NoSinkInThisBuild
@@ -5439,6 +5467,39 @@ mod stock_config_tests {
                 ex.effects
             );
         }
+    }
+
+    /// A file's `plugins` section rides on the node of the `--coop-engine` storage host as
+    /// `--plugins` in a build with the cooperative engine, whether or not it has the tokio
+    /// engine's host: that node runs its plugins from the section. Turned red by a sink of the
+    /// section read off the tokio engine's host alone.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn the_plugins_section_rides_on_the_coop_storage_host() {
+        let ex = expand(
+            &[
+                "--config",
+                "z.json5",
+                "--coop-engine",
+                "--storage-host",
+                "tcp/127.0.0.1:0",
+            ],
+            r#"{ mode: "peer", plugins: { storage_manager: { storages: { demo:
+                { key_expr: "demo/**", volume: "memory" } } } } }"#,
+        )
+        .expect("a valid file");
+        assert_eq!(
+            ex.effect("plugins"),
+            Some(KeyEffect::Expanded),
+            "{:?}",
+            ex.effects
+        );
+        assert!(
+            parse_pair(&ex.added, "--plugins").is_some_and(|s| s.contains("storage_manager")),
+            "{:?}",
+            ex.added
+        );
+        assert!(ex.applied().contains(&"plugins"), "{:?}", ex.applied());
     }
 
     /// zenohd turns plugin lookup by name on over its file, so the node of the `--coop-engine`

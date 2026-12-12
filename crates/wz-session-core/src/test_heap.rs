@@ -70,7 +70,7 @@ pub(crate) fn weighed<R>(run: impl FnOnce() -> R) -> (R, Weight) {
     (answer, weight)
 }
 
-/// Whether the allocation asked for now is refused: every one inside [`refused`], and those past
+/// Whether the allocation being asked for is refused: every one inside [`refused`], and those past
 /// the count `refused_after` gives.
 fn refusing() -> bool {
     if REFUSING.try_with(Cell::get).unwrap_or(false) {

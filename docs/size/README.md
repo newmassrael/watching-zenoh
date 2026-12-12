@@ -12,7 +12,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 39,218 to 95,480 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 40,718 to 98,480 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -414,7 +414,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | D1-left: the receive: one reader a session, one dispatch: the steps its design's state still leaves | not-started | read-turn, inbound, transport | * | 2,000 to 5,000 | pico-api-coop-nostd=-255, pico-client-coop-nostd=+0 | [docs/design/receive-one-reader.md 8.9](../design/receive-one-reader.md) | sized-1210 |
 | D4-left: declarations once, replayed on an Interest: the steps its design's state still leaves | not-started | declare, interest-replay, matching | * | - | - | [docs/design/d4-declarations-once.md 7](../design/d4-declarations-once.md) | perfdecl |
 | D6-left: one raw lock and one session monitor: the steps its design's state still leaves | not-started | platform, tasks, admin | * | 200 to 800 | - | [docs/design/d6-one-lock.md 13](../design/d6-one-lock.md) | sized-1210 |
-| GK5: a group's upkeep as its row's life, driven by the row's one look as a link's is | not-started | multicast | pico-api-coop-nostd | - | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GK5: a group's upkeep as its row's life, driven by the row's one look as a link's is | not-started | multicast | pico-api-coop-nostd | 1,500 to 3,000 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
 | GKN-4: a group's transmit state framed by the link's one framer | not-started | multicast | pico-api-coop-nostd | 1,500 to 2,400 | - | [steps/group-face-kind.md 6.1](steps/group-face-kind.md) | size |
 | GKN-5: the member table as zenoh-pico's peer list, the groups laid by the plan | not-started | multicast | pico-api-coop-nostd | 1,000 to 2,900 | - | [steps/group-face-kind.md 6.1](steps/group-face-kind.md) | size |
 | S1R-8: the session's end is the life's Close to each face | not-started | peers | * | 400 to 800 | - | [steps/s1-link-life-owner.md 8.9](steps/s1-link-life-owner.md) | s1life-1212 |

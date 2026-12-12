@@ -47,7 +47,7 @@ pub const READS: Reads = Reads {
         "crates/wz-capi-c/src/abi.rs",
         "crates/wz-capi-c/src/abi_origin.rs",
     ],
-    env: &["HOME", "WZ_ARTIFACT_ROOT", "WZ_ZENOH_C_REF"],
+    env: &["WZ_ARTIFACT_ROOT", "WZ_ZENOH_C_REF"],
     outside: &[
         "the generator tables and zenoh-c's opaque-type source",
         "the location of the tree",
@@ -695,6 +695,31 @@ fn selftest_report() -> (Report, usize) {
     (report, failures)
 }
 
+/// Where zenoh-c's source tree is linked into the tree, relative to the artifact root
+/// (`scripts/install-zenoh-c.sh`'s `EXAMPLES_PARENT`).
+const REF_TREE: &str = "target/zenoh-c-ref";
+
+/// zenoh-c's opaque-type source, in the tree `named` (`WZ_ZENOH_C_REF`) names, else in
+/// `REF_TREE` under the artifact root `root` (the checkout when unset): where
+/// `scripts/install-zenoh-c.sh` puts it, so the gate reads the source the job provisioned. An
+/// empty `named` names nothing, as the script's `${WZ_ZENOH_C_REF:-...}` reads it.
+fn opaque_source(
+    named: Option<&str>,
+    root: Option<&str>,
+    checkout: &Path,
+) -> Result<String, String> {
+    let reference = match named.filter(|named| !named.is_empty()) {
+        Some(named) => named.to_string(),
+        None => artifact_root::artifact(REF_TREE, root, checkout)?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    Ok(artifact_root::pure_join(
+        &reference,
+        "build-resources/opaque-types/src/lib.rs",
+    ))
+}
+
 /// The gate.
 pub struct CapiCAbiProvenance;
 
@@ -736,15 +761,17 @@ impl CapiCAbiProvenance {
         };
         let crate_src =
             crate_src.unwrap_or_else(|| artifact_root::pure_join(&root, "crates/wz-capi-c/src"));
-        let opaque = opaque.unwrap_or_else(|| {
-            let reference = cx.tracer().var("WZ_ZENOH_C_REF").ok().unwrap_or_else(|| {
-                artifact_root::pure_join(
-                    &cx.tracer().var("HOME").unwrap_or_default(),
-                    "zenoh-c-ref",
-                )
-            });
-            artifact_root::pure_join(&reference, "build-resources/opaque-types/src/lib.rs")
-        });
+        let opaque = match opaque {
+            Some(opaque) => opaque,
+            None => match opaque_source(
+                cx.tracer().var("WZ_ZENOH_C_REF").ok().as_deref(),
+                artifact_root::env_value(cx.tracer()).as_deref(),
+                cx.root(),
+            ) {
+                Ok(path) => path,
+                Err(message) => return Report::refused(format!("ValueError: {message}")),
+            },
+        };
         let products = cx.tracer().outside(PRODUCTS);
         let disk = |path: &str| -> Option<String> {
             products
@@ -832,6 +859,28 @@ mod tests {
     };
     use crate::gate::Report;
     use std::collections::BTreeMap;
+
+    /// The source is read where the zenoh-c fixture is installed: the tree path under the
+    /// artifact root, or the checkout without one, unless `WZ_ZENOH_C_REF` names a place.
+    /// Turned red by a default read from the home directory, which no job provisions.
+    #[test]
+    fn the_opaque_source_is_where_the_install_puts_zenoh_c() {
+        use std::path::Path;
+        const FILE: &str = "build-resources/opaque-types/src/lib.rs";
+        let checkout = Path::new("/c");
+        assert_eq!(
+            super::opaque_source(None, None, checkout),
+            Ok(format!("/c/target/zenoh-c-ref/{FILE}"))
+        );
+        assert_eq!(
+            super::opaque_source(Some(""), Some("/a"), checkout),
+            Ok(format!("/a/target/zenoh-c-ref/{FILE}"))
+        );
+        assert_eq!(
+            super::opaque_source(Some("/r"), Some("/a"), checkout),
+            Ok(format!("/r/{FILE}"))
+        );
+    }
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {

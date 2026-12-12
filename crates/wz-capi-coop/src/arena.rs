@@ -851,7 +851,7 @@ impl ArenaRegion {
 /// session's tables and after them every place the session's engine keeps beside those tables
 /// (its links' cells, its faces' rooms, the ABI's places, its runtime's span and its planes'; its
 /// own place lies in the session's image), laid out as an open over a config lays them out ([`ArenaPlan::holding_cells`],
-/// [`ArenaPlan::holding`]), and the shape it was laid out for. The limits it was laid out under
+/// `ArenaPlan::holding`), and the shape it was laid out for. The limits it was laid out under
 /// are its holder's: one region's ([`OpenRegion`]), or one set of them for every region of a
 /// build ([`OpenRegions`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -1044,7 +1044,7 @@ pub trait RegionSet {
 
 /// Asked over as many regions as `R` holds: a build of one shape admits a session by one
 /// comparison of shapes and one of limits and walks no list; a set of several is walked by one
-/// body for every set ([`first_admitting`]).
+/// body for every set (`first_admitting`).
 impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
     #[inline]
     fn region_of(
@@ -1872,7 +1872,7 @@ impl SessionRows {
 }
 
 /// The rows of the places the engine lays out beside the session's tables
-/// ([`ArenaPlan::places`], [`ArenaPlan::holding`]): the lookup's sockets.
+/// ([`ArenaPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceRows {
     /// The bytes of the place of the looks ([`HeldPlaces::with_lookup`]), `0` for none: one the plan
@@ -2521,7 +2521,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.transport.link_bytes
     }
 
-    /// The bytes of each of a link's transmit slots ([`slot_capacity`]).
+    /// The bytes of each of a link's transmit slots (`slot_capacity`).
     pub const fn slot_bytes(&self) -> usize {
         self.transport.slot_bytes
     }
@@ -3771,7 +3771,7 @@ pub struct PlanShape {
     /// Whether a link it may open is a stream, whose frames are the whole batch: one that dials or
     /// listens on a scheme other than `udp/`, or whose locators are learnt as it runs (it looks
     /// its node up or gossips). A session of datagrams alone holds its links' transmit slots
-    /// within UDP's link MTU ([`slot_capacity`]). A region laid out for a session that may
+    /// within UDP's link MTU (`slot_capacity`). A region laid out for a session that may
     /// admits one that does not ([`Self::datagrams_only`]).
     pub streams: bool,
     /// The most bytes one handshake message of its links takes: the build's own
@@ -3858,7 +3858,7 @@ impl PlanShape {
 
     /// This session, one whose links are datagrams alone: what a build that carries no stream
     /// link lays a region out by, whose links' transmit slots are within UDP's link MTU
-    /// ([`slot_capacity`]). The constructors of a build's shapes name a session that may open a
+    /// (`slot_capacity`). The constructors of a build's shapes name a session that may open a
     /// stream.
     pub const fn datagrams_only(self) -> Self {
         Self {

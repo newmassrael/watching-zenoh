@@ -9404,7 +9404,15 @@ impl<'a> Reread<'a> {
                             .checkpoints
                             .get(chunk.checked_sub(resume.first_chunk)?)?;
                         let last = (chunk + 1) * REREAD_CHUNK;
-                        let mut frames = Vec::with_capacity(REREAD_CHUNK);
+                        // The oldest chunk kept makes room, and its buffer is
+                        // filled again rather than given back and allocated anew.
+                        let mut frames = if loaded.len() >= REREAD_CHUNKS_KEPT {
+                            let (_, mut oldest) = loaded.remove(0);
+                            oldest.clear();
+                            oldest
+                        } else {
+                            Vec::with_capacity(REREAD_CHUNK)
+                        };
                         let mut cursor = checkpoint.clone();
                         let _ = cursor.walk(capture, |event| {
                             if let crate::CaptureEvent::Frame(frame) = event {
@@ -9415,9 +9423,6 @@ impl<'a> Reread<'a> {
                             }
                             core::ops::ControlFlow::Continue(())
                         });
-                        if loaded.len() >= REREAD_CHUNKS_KEPT {
-                            loaded.remove(0);
-                        }
                         loaded.push((chunk, frames));
                         loaded.len() - 1
                     }
@@ -15931,6 +15936,49 @@ pub(crate) mod tests {
                 assert_eq!(found.data, packet.as_slice());
             }
             assert!(reread.packet(10).is_none(), "the container holds three");
+        }
+    }
+
+    /// A call that reads more chunks than it keeps gives the oldest up for room
+    /// and reads it again when asked; every chunk it keeps holds its own packets
+    /// and no other's, whichever buffer it was read into.
+    #[test]
+    fn a_chunk_given_up_for_room_reads_again_as_it_was() {
+        let count = REREAD_CHUNK * (REREAD_CHUNKS_KEPT + 1);
+        let packets: Vec<Vec<u8>> = (0..count)
+            .map(|i| {
+                udp_packet(
+                    [10, 0, 0, 1],
+                    40000 + i as u16,
+                    [10, 0, 0, 2],
+                    7447,
+                    &[wz_session_core::wire_const::T_MID_KEEP_ALIVE],
+                )
+            })
+            .collect();
+        let rows: Vec<(u32, u32, &[u8])> = packets.iter().map(|p| (0, 0, p.as_slice())).collect();
+        let file = crate::pcap::write(LINKTYPE_ETHERNET, &rows);
+        let mut kept = RereadResume::new();
+        assert!(kept.advance(&file), "the container walks to its end");
+        let chunked = Reread::indexed(&file, &kept, 0);
+        // Every chunk once, the first given up for the last, then the first again.
+        for chunk in (0..=REREAD_CHUNKS_KEPT).chain([0]) {
+            let index = chunk * REREAD_CHUNK + 1;
+            let found = chunked.packet(index).expect("a packet of the container");
+            assert_eq!(found.index, index);
+            assert_eq!(found.data, packets[index].as_slice());
+        }
+        let RereadPackets::Chunked { loaded, .. } = &chunked.packets else {
+            panic!("an indexed reread reads by chunk");
+        };
+        let loaded = loaded.borrow();
+        assert_eq!(loaded.len(), REREAD_CHUNKS_KEPT);
+        for (chunk, frames) in loaded.iter() {
+            assert_eq!(frames.len(), REREAD_CHUNK, "chunk {chunk}");
+            assert!(
+                frames.iter().all(|f| f.index / REREAD_CHUNK == *chunk),
+                "chunk {chunk} holds another chunk's packets"
+            );
         }
     }
 

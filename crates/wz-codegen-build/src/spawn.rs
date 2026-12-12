@@ -31,6 +31,10 @@ pub const TEMPLATE_DIR_ENV: &str = "SCE_TEMPLATE_DIR";
 /// The variable `sce-codegen` reads its XSD schema directory from.
 pub const SCHEMAS_DIR_ENV: &str = "SCE_SCHEMAS_DIR";
 
+/// The variable SCE's generator library reads its workspace from, where `sce-codegen` reads
+/// `--workspace-root` (SCE's `source_tree`).
+pub const WORKSPACE_ROOT_ENV: &str = "SCE_WORKSPACE_ROOT";
+
 /// The schema `sce-codegen` validates every document against, looked up in
 /// the directory [`SCHEMAS_DIR_ENV`] names.
 pub const XSD_SCHEMA_FILE: &str = "sce-forge.xsd";
@@ -196,6 +200,9 @@ pub const SCE_CODEGEN_FIXTURE: &str = "sce-codegen";
 pub struct SceCodegen {
     bin: PathBuf,
     resources: SceResources,
+    /// The program links SCE's generator library rather than being `sce-codegen`, so it reads
+    /// none of the binary's command line and is told the workspace in its environment.
+    links_the_library: bool,
 }
 
 impl SceCodegen {
@@ -219,10 +226,22 @@ impl SceCodegen {
         }
     }
 
+    /// `program`, which links SCE's generator library (SCE ADR 0097: the library runs the
+    /// generator the binary does) instead of being `sce-codegen`, run as the binary is: with the
+    /// three locations of `sce_workspace` named, the workspace by [`WORKSPACE_ROOT_ENV`], and
+    /// its run judged by [`judge`]. The arguments are the program's own.
+    pub fn linking(program: impl Into<PathBuf>, sce_workspace: &Path) -> Self {
+        Self {
+            links_the_library: true,
+            ..Self::at(program.into(), sce_workspace)
+        }
+    }
+
     fn at(bin: PathBuf, sce_workspace: &Path) -> Self {
         Self {
             bin,
             resources: SceResources::resolve(sce_workspace),
+            links_the_library: false,
         }
     }
 
@@ -276,9 +295,12 @@ impl SceCodegen {
         self.resources.check()?;
         let mut cmd = Command::new(&self.bin);
         cmd.env(TEMPLATE_DIR_ENV, &self.resources.templates)
-            .env(SCHEMAS_DIR_ENV, &self.resources.schemas)
-            .arg("--workspace-root")
-            .arg(&self.resources.workspace);
+            .env(SCHEMAS_DIR_ENV, &self.resources.schemas);
+        if self.links_the_library {
+            cmd.env(WORKSPACE_ROOT_ENV, &self.resources.workspace);
+        } else {
+            cmd.arg("--workspace-root").arg(&self.resources.workspace);
+        }
         Ok(cmd)
     }
 }
@@ -304,7 +326,42 @@ mod tests {
         SceCodegen {
             bin: workspace.join("bin/sce-codegen"),
             resources: SceResources::resolve_in(workspace, None, None),
+            links_the_library: false,
         }
+    }
+
+    /// Turned red by a program linking the library that is handed the binary's
+    /// `--workspace-root`, or is not told the workspace, templates and schemas.
+    #[test]
+    fn a_program_linking_the_library_is_told_all_three_locations_in_its_environment() {
+        let dir = complete_workspace();
+        let linked = SceCodegen {
+            links_the_library: true,
+            ..codegen_in(dir.path())
+        };
+        let cmd = linked
+            .command()
+            .expect("a complete workspace is not refused");
+        assert_eq!(cmd.get_args().count(), 0);
+        let templates = dir.path().join("tools/codegen/templates");
+        let schemas = dir.path().join("schemas");
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new(WORKSPACE_ROOT_ENV), Some(dir.path().as_os_str()))));
+        assert!(envs.contains(&(OsStr::new(TEMPLATE_DIR_ENV), Some(templates.as_os_str()))));
+        assert!(envs.contains(&(OsStr::new(SCHEMAS_DIR_ENV), Some(schemas.as_os_str()))));
+    }
+
+    /// Turned red by a library-linking program whose run is not judged as the binary's is.
+    #[test]
+    fn a_program_linking_the_library_is_refused_where_the_schema_is_missing() {
+        let dir = complete_workspace();
+        std::fs::remove_file(dir.path().join("schemas").join(XSD_SCHEMA_FILE))
+            .expect("remove schema");
+        let refused = SceCodegen::linking(dir.path().join("bin/codec-gen"), dir.path())
+            .run_with(["--root", "x"], |_| {
+                unreachable!("a refused spawn must not start")
+            });
+        assert!(matches!(refused, Err(SpawnRefusal::NoSchema(_))));
     }
 
     #[test]
