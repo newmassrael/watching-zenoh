@@ -1,3 +1,0 @@
-summary = '''An entropy source the program supplies (zext_entropy_t, zext_entropy_new, zext_config_set_entropy and the handle's loan, move, drop and internal doors), which every random draw of a session opened from a config given it reads in place of the operating system's generator, in a build with entropy-source (off by default).'''
-change = "addition"
-adds = ["entropy-source"]

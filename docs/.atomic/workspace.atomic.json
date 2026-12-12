@@ -13591,6 +13591,25 @@
       "carry_forward_bullets": [
         "transfer endpoint binding as a door, then the script layer reds."
       ]
+    },
+    "Round 5485": {
+      "decision_summary": "Add the session entropy door, and wait a program link's bound on the session's clock.",
+      "changes_bullets": [
+        "feat(capi-pico): Let a program give a session's entropy source.",
+        "fix(runtime-coop): Bound the program links' waits on the session clock.",
+        "test(capi-pico): Step a world on the program's time and entropy alone.",
+        "fix(release): Hold the entropy source apart over the twin as a door.",
+        "test(capi-pico): Run the entropy and wait tests on no host source."
+      ],
+      "verification_bullets": [
+        "size-verdict of code tip 0ab092b2ab: nostd +0, pdef +0, api +0 (later commits change tests, docs and release rows); prose_feature, facade_forward, release_proof_ledger gates rc0 on c4be48f2b0; entropy tests 8 and app_link clock tests 2 passed in the simulated world; clippy rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "hash table seed from the session entropy next."
+      ]
     }
   },
   "inventory_entries": {
