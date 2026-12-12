@@ -43,6 +43,11 @@ send = "tracked+submodules"
 # knowledge, not a build wrapper's.
 workspace_dir = "crates"
 
+# THE PLATFORM OF A RUN THAT NAMES NONE (bx RFC 0002, section 7.1): this declaration has a second platform,
+# Windows, for the commands that say `platform = "windows"`; every other run, command, action and set of
+# checks is a Linux one, as it was when Linux was the only platform declared.
+default_platform = "linux"
+
 # THE LINUX PLATFORM (bx RFC 0002, section 7). What a machine must have is said per platform, so that a
 # command can ask for another one (the Windows measurements) and be placed only where that holds. Everything
 # above this table is the repository's whatever machine runs it; this table and its tools are what a Linux
@@ -431,6 +436,73 @@ prefix_link     = "~/.local/python/{version}"
 install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
 install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
 needed_by       = ["python_selftest_determinism --member"]
+
+# THE WINDOWS PLATFORM (bx RFC 0002, sections 7 and 7.2): the runs a hosted Windows runner makes, made on a
+# Windows machine of the fleet. What it must have is the MSVC toolset the packages are built with
+# (pico_windows_package.py MSVC_TOOLSET), as a capability, since bx installs no Visual Studio; the
+# packager sets up each width's compiler itself (`vcvarsall.bat <width> -vcvars_ver=`), so the platform
+# names no `environment`. The tools below bx installs and checks in the run account's home
+# (`bx-fleet tools`): the interpreter of .github/python-version, the compiler of rust-toolchain.toml
+# with the two Windows standard libraries, and zenoh's stock router at scripts/build-zenohd.sh's pin.
+# CMake and kconfiglib are pinned by hashes in files of this tree, which bx's Windows install does
+# not carry to the machine, so the run installs them in a venv of its own
+# (scripts/lib/pico_upstream_windows_run.py). `needed_by` names that run's command line.
+[platform.windows]
+os = "windows"
+arch = "x86_64"
+shell = "cmd"
+capabilities = ["msvc-toolset>=14.52.37025"]
+
+# NuGet's python package (python.org's Windows build, unpacked with no installer).
+[platform.windows.tools.python]
+version_file = ".github/python-version"
+version_pattern = '^([0-9]+\.[0-9]+\.[0-9]+)$'
+path = "~/.local/python/{version}/tools/python.exe"
+check = "Python {version}"
+prefix_link = "~/.local/python/{version}"
+install = "Bx-Fetch 'https://api.nuget.org/v3-flatcontainer/python/3.12.10/python.3.12.10.nupkg' '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8' {prefix}"
+needed_by = ["pico_upstream_windows_run.py"]
+
+[platform.windows.tools.rust]
+version_file = "rust-toolchain.toml"
+version_pattern = '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-pc-windows-msvc/bin/rustc.exe"
+check = "rustc {version}"
+install = "Bx-Rustup {version} @('x86_64-pc-windows-msvc', 'i686-pc-windows-msvc')"
+needed_by = ["pico_upstream_windows_run.py"]
+
+# zenoh's Windows release, the stock router of the pin; pico_upstream_windows_run.py ZENOHD_PLACE names
+# this place, and its selftest holds the two together.
+[platform.windows.tools.zenohd]
+version_file = "scripts/build-zenohd.sh"
+version_pattern = '^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"'
+path = "~/.local/share/zenohd-{version}/zenohd.exe"
+check = "{version}"
+prefix_link = "~/.local/share/zenohd-{version}"
+install = "Bx-Fetch 'https://github.com/eclipse-zenoh/zenoh/releases/download/1.10.2/zenoh-1.10.2-x86_64-pc-windows-msvc-standalone.zip' '9bca926f65cd4802395fa25a859278423064c9125c10a8d29fb86d29364a967b' {prefix}"
+needed_by = ["pico_upstream_windows_run.py"]
+
+# What the caller's environment gives a run (bx RFC 0002, 6.7): a declared command takes no arguments, so
+# the width and the programs of pico-upstream-windows come this way (pico_upstream_windows_run.py).
+[env]
+pass = ["WZ_PICO_ARCH", "WZ_PICO_PROGRAMS"]
+
+# ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
+# `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
+# its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
+# Windows machine bx places it on: `bx --command pico-upstream-windows`, with `WZ_PICO_ARCH` and
+# `WZ_PICO_PROGRAMS` (one scenario, a measurement: `--only tests/z_perf_tx --no-control --measure 3
+# --measure-bound 900`). It holds its machine alone because the router listens on zenoh's fixed port and
+# scouts on its multicast group, which another run on the machine would share; that is not a measurement
+# machine's admission, so it says no `only_on`, and a figure it reads is the figure of the machine bx
+# chose. The package, the router's and the programs' reports come back.
+[commands.pico-upstream-windows]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run build/pico-upstream-windows"
+artifacts = ["build/pico-upstream-windows/package", "build/pico-upstream-windows/report"]
+alone = true
+network = "allow"
+keep = false
 
 [commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on

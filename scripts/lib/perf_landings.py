@@ -598,11 +598,10 @@ PERF_MATRIX_INSTRUMENT = (
 )
 #: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
-WINDOWS_GAP = ("bx places no run of this repository on Windows yet: bx.toml declares the Linux platform alone, and a "
-               "second platform would make bx refuse every run that names none (bx RFC 0002 section 7), since bx reads "
-               "no default platform a declaration states; a `default_platform` of the declaration was asked of bx on "
-               "2026-12-11, and until it lands the board, whose packages a command of platform windows builds of the "
-               "commit on the Windows measurement machine, is not placed")
+WINDOWS_GAP = ("bx.toml declares the Windows platform (with `default_platform = \"linux\"`, bx RFC 0002 section 7.1) "
+               "and one command of it, zenoh-pico's programs on the release DLL (`pico-upstream-windows`), but no "
+               "command that builds the commit's packages and runs this board's matrix on a Windows measurement "
+               "machine, so the board is not placed")
 
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"

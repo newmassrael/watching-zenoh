@@ -1080,6 +1080,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."pico_upstream_windows_run.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pico_upstream_windows_run.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."pico_windows_fuzz.py"]
 mem_mb = 512
 where = "local"
