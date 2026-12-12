@@ -471,6 +471,19 @@ an enum over the set, an open extension point left a trait object; the app plane
 values rendered in one place, not pieces at each site. Each moves what a process never reads out of
 the written pages; none adds a heap.
 
+The relocations are the measure, not the pages of `.data.rel.ro` alone: the release library's
+`.rela.dyn` is 68,112 B (2,748 relative relocations of 24 B, no `DT_RELR`), which the loader reads
+whole in every process, beside the 50,528 B the relocations write, so a relocation costs about 32 B
+resident. Packing them (`-z pack-relative-relocs`) is a column of the package's platform table,
+derived from the platform's stated C library (a loader that reads `DT_RELR`: glibc 2.36, musl
+1.2.4) and its linker, not a flag; the measured platform states glibc 2.34, so there the count is the
+lever. The first part of the count is the app plane's sentences: a literal piece of `sentence!`
+was `&"..."`, a constant that holds the text's address, one relocation a literal and three when a
+whole sentence was literals and its list of pieces became a constant too. The macro hands a
+literal through a call (`text_out::piece`), which no constant is made of, so the literal's address
+is computed by the code that says the sentence (Drepper's PC-relative addressing, section 2.4), at
+every place at once and with no message moved out of the place that says it.
+
 **D3, the PSA key store: no change.** The static store's 1,024 slots (57,352 B of `.bss`) are
 virtual size, not resident set. The library writes none at its start (`psa_initialize_key_slots`
 does nothing for a static store: the zeroed `.bss` is the empty state), a key takes the first empty
@@ -525,3 +538,10 @@ memory basis as it is made), which grew `z_open` of the api image by 109 B for a
 do not name. The deepest chain from `z_open` statically is not the open's but a config's
 `zext/e2e` read (44,800 B, `SessionE2e::make` to the CRC table), which a run that states none does
 not take.
+
+S1c read at `2ad8efe1db` the same way: the `zext/e2e` read's chain from `SessionE2e::make` 40,416 B to
+8,224 (`make` 5,552 to 1,424, the catalog's `receiver` and `protected` about 5,100 to under 1,000
+each, `Profile::from_tree` 5,072 to 1,008, `read_crc` and `read_crc_object` 6,500 each to 272 and
+464), the open's request `open_request` 42,336 to 10,768, and the deepest chain from `z_open` 44,800
+to 34,528, which is the open's own again. `Crc::boxed`'s frame (2,112) is the one table built
+beside the heap block and copied into it, at the leaf, once.
