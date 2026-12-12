@@ -330,6 +330,16 @@
       "branches": null,
       "functions": null
     },
+    "crates/wz-capi-pico/src/peer_slots.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/request_id.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
     "crates/wz-capi-pico/src/get_end.rs": {
       "lines": null,
       "branches": null,

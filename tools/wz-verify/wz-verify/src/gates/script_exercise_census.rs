@@ -122,11 +122,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",
     ),
     (
-        "scripts/install-rust-toolchain.sh",
-        "installs an upstream zenoh release's rust toolchain on a fleet machine that lacks it; hosted runners install it with rustup from the release record",
-        "run by bx as the rust-upstream-zenoh tool's install (bx.toml), on a machine a lane that builds the upstream router or zenoh-c lands on without that toolchain",
-    ),
-    (
         "scripts/install-shellcheck.sh",
         "installs the pinned shellcheck on a developer or fleet machine; hosted runners carry their own",
         "run by bx as the shellcheck tool's install (bx.toml), and by hand",
@@ -195,6 +190,21 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/regen-calibration.sh",
         "regenerates the calibration module from the capture corpus; a crate test of the lanes checks that the committed module is current",
         "run by hand after a capture is added to captures/corpus/",
+    ),
+    (
+        "scripts/build-codec-gen.sh",
+        "builds the codec generator of the SCE pin once per key for scripts/regen-codegen.sh, which writes the committed out/ tree a lane must not write; Layer B2 checks that the committed tree is current",
+        "run by scripts/regen-codegen.sh, which the main session runs as the regen-codegen action (bx.toml)",
+    ),
+    (
+        "scripts/formal/formal-units.sh",
+        "writes the units of Layer FM with the judge of the pinned SCE revision, a product bx makes once for what it reads; its reader formal_units.py runs in the lane that judges the units",
+        "run by bx as the formal-units product action (bx.toml), which a planner asks for each commit whose units it needs",
+    ),
+    (
+        "scripts/formal/regen-transport-models.sh",
+        "writes the transport chart's TLA+ modules under docs/formal/transport, which a lane must not write; the judge refuses a module written at another SCE revision",
+        "run by the main session as the formal-transport-models action (bx.toml), in the commit that moves the SCE pin",
     ),
     (
         "scripts/regen-codegen.sh",

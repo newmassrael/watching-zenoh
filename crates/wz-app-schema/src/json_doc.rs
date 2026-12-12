@@ -192,18 +192,18 @@ impl<'a> Pointer<'a> {
         }
     }
 
-    /// Refuse a key outside `allowed` and a key that appears twice. The reader
-    /// keeps every member, and resolving a repeat silently (last one wins) would
-    /// make a typo in a profile read as a choice.
+    /// Refuse a key outside `allowed` and a key that appears twice. `allowed` is the keys as a
+    /// refusal lists them ([`key_names`]). The reader keeps every member, and resolving a repeat
+    /// silently (last one wins) would make a typo in a profile read as a choice.
     #[inline(never)]
-    pub fn check_keys(&self, entries: &Entries, allowed: &[&str]) -> Result<(), DocError> {
+    pub fn check_keys(&self, entries: &Entries, allowed: &str) -> Result<(), DocError> {
         for (key, _) in entries {
-            if !allowed.contains(&key.as_str()) {
+            if !key_names(allowed).any(|name| name == key) {
                 return Err(self.key(key).refuse(sentence![
                     "unknown key `",
                     key,
                     "` (allowed here: ",
-                    allowed.join(", "),
+                    allowed,
                     ")"
                 ]));
             }
@@ -317,8 +317,16 @@ pub fn array<'a>(value: &'a Json5Value, path: &str) -> Result<&'a [Json5Value], 
     Pointer::text(path).array(value)
 }
 
+/// The names of a list of keys written as a refusal lists them, `, ` between two:
+/// `"name, bytes, order"`. A reader states the keys an object may hold as one such text and not
+/// as a list of texts, which a shared library holds as a table of the texts' addresses that its
+/// loader relocates, writing the table's page in every process.
+pub fn key_names(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(|name| name.trim_start_matches(' '))
+}
+
 /// [`Pointer::check_keys`] at a pointer already written out.
-pub fn check_keys(entries: &Entries, allowed: &[&str], path: &str) -> Result<(), DocError> {
+pub fn check_keys(entries: &Entries, allowed: &str, path: &str) -> Result<(), DocError> {
     Pointer::text(path).check_keys(entries, allowed)
 }
 
@@ -385,8 +393,32 @@ pub fn read_string<'a>(value: &'a Json5Value, path: &str) -> Result<&'a str, Doc
 #[cfg(test)]
 mod tests {
     use alloc::string::String;
+    use alloc::vec::Vec;
 
-    use super::{at, child, Pointer};
+    use wz_session_core::json5::Json5Value;
+
+    use super::{at, check_keys, child, key_names, DocError, Pointer};
+
+    /// A key the list names is taken and another is refused with the list as written; a name is
+    /// matched whole, not as the start of a longer one. Turned red by a list split at other than
+    /// its commas, a name matched by its prefix, or a refusal that lists the keys otherwise.
+    #[test]
+    fn a_key_list_is_one_text_matched_name_by_name() {
+        assert_eq!(
+            key_names("name, bytes, order").collect::<Vec<_>>(),
+            ["name", "bytes", "order"]
+        );
+        assert_eq!(key_names("keys").collect::<Vec<_>>(), ["keys"]);
+        let entries = [(String::from("bytes"), Json5Value::Null)];
+        assert_eq!(check_keys(&entries, "name, bytes", ""), Ok(()));
+        assert_eq!(
+            check_keys(&entries, "name, byte", "/f"),
+            Err(DocError::Invalid {
+                path: String::from("/f/bytes"),
+                reason: String::from("unknown key `bytes` (allowed here: name, byte)"),
+            })
+        );
+    }
 
     #[test]
     fn a_pointer_is_written_out_as_the_eager_path_was() {

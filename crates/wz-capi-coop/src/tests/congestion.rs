@@ -595,6 +595,39 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     );
 }
 
+/// A publish dropped on a set is owed to a face only where one holds a place outside the set,
+/// taken before the set was read: with no face holding a place, or the one face that holds one in
+/// the set, it is owed to none, and with a second face holding one before the drop it is owed to
+/// that face; a face that takes a place after the drop is owed nothing. Turned red by an answer
+/// that keeps a put for the others where no other face holds a place
+/// (`LinkRooms::owes_any` read as `!DroppedOn::is_every`).
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+#[test]
+fn a_put_dropped_on_each_face_holding_a_place_is_owed_to_none() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    assert!(
+        !rooms.owes_any(&rooms.dropped_on(1)),
+        "no face holds a place: the set is every face"
+    );
+    rooms.hold(1, answers.face(20, true));
+    let alone = rooms.dropped_on(1);
+    assert!(!alone.is_every(), "CONTROL: the set names the one face");
+    assert!(
+        !rooms.owes_any(&alone),
+        "the one face that holds a place is the set"
+    );
+    rooms.hold(0, answers.face(10, true));
+    assert!(
+        !rooms.owes_any(&alone),
+        "a face that took its place after the drop is owed nothing"
+    );
+    assert!(
+        rooms.owes_any(&rooms.dropped_on(1)),
+        "a second face that held its place when the set was read is owed it"
+    );
+}
+
 /// The counts of the generations of the line of the face at place `at`.
 #[cfg(wz_behind_waiters)]
 #[cfg(any(feature = "listen", feature = "group"))]

@@ -2245,7 +2245,7 @@ mod bounded_space_tests {
             let mut out = KeyexprBuf::new();
             out.push_str("stale/key").expect("fits");
             assert_eq!(
-                resolve_viewed_parts_copied(&asked, spaces, own, &mut out),
+                resolve_viewed_parts_copied(&asked, spaces, own.as_ref(), &mut out),
                 Ok(Some(KeyAt::Out))
             );
             assert_eq!(out.as_str(), key);
@@ -2258,7 +2258,7 @@ mod bounded_space_tests {
             senders: true,
         };
         assert_eq!(
-            resolve_viewed_parts_copied(&literal, spaces, own_space, &mut out),
+            resolve_viewed_parts_copied(&literal, spaces, own_space.as_ref(), &mut out),
             Ok(Some(KeyAt::Frame("home/temp")))
         );
         for nothing in [

@@ -819,15 +819,17 @@ def tree_command(manifest: pathlib.Path, crate: str, target: str, feature_args: 
             "--locked", "-e", "normal,build", "--prefix", "none", "--format", "{p}"]
 
 
-def placed_target_dir(metadata: Mapping, env: Mapping[str, str]) -> tuple[pathlib.Path, pathlib.Path | None]:
+def placed_target_dir(metadata: Mapping, env: Mapping[str, str],
+                      checkout: pathlib.Path = ROOT) -> tuple[pathlib.Path, pathlib.Path | None]:
     """The target directory the library's build writes in, and the one its command names: the
     workspace's at its product location (`artifact_root`), named (`--target-dir`) only where that
     moved it, from this checkout to its place under `WZ_ARTIFACT_ROOT`, so the build and the files
     rendered for it are written under the root and nothing into the checkout. A pinning repository's
-    own target directory is not this checkout's, and stays as cargo places it."""
+    own target directory is not this checkout's, and stays as cargo places it. `checkout` is the
+    tree whose products move, this one but in the selftest's fixture."""
     own = pathlib.Path(metadata["target_directory"])
-    placed = artifact_dir(own, dict(env), ROOT)
-    return placed, None if placed == artifact_dir(own, {}, ROOT) else placed
+    placed = artifact_dir(own, dict(env), checkout)
+    return placed, None if placed == artifact_dir(own, {}, checkout) else placed
 
 
 def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> None:
@@ -1205,16 +1207,18 @@ def selftest() -> int:
            refused(lambda: tree_files(ROOT, "HEAD"), "neither the index"))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "out"
-        own = {"target_directory": str(CRATES / "target")}
+        tree = pathlib.Path(tmp) / "tree"
+        workspace_target = tree / "crates" / "target"
+        own = {"target_directory": str(workspace_target)}
         expect("under an artifact root wz's own library builds, and its files are rendered, at the target "
                "directory's place under the root, which its command names",
-               placed_target_dir(own, {ARTIFACT_ROOT_ENV: str(root)})
+               placed_target_dir(own, {ARTIFACT_ROOT_ENV: str(root)}, tree)
                == (root / "crates" / "target", root / "crates" / "target"))
         expect("without an artifact root the build is in the workspace's own target directory, unnamed",
-               placed_target_dir(own, {}) == (CRATES / "target", None))
+               placed_target_dir(own, {}, tree) == (workspace_target, None))
         theirs = {"target_directory": str(pathlib.Path(tmp) / "pinning" / "target")}
         expect("a pinning repository's target directory is not this checkout's, root or none",
-               placed_target_dir(theirs, {ARTIFACT_ROOT_ENV: str(root)})
+               placed_target_dir(theirs, {ARTIFACT_ROOT_ENV: str(root)}, tree)
                == (pathlib.Path(tmp) / "pinning" / "target", None))
     expect("the library's graph is read held to the lock its build is held to",
            "--locked" in tree_command(pathlib.Path("/w/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu", [])

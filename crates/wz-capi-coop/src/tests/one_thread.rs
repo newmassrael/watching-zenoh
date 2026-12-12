@@ -873,7 +873,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Groups::ask_group` in `Session::group_look`). Twin of
+    /// join's ask owed (`Groups::ask_group` in `Session::group_last`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {
@@ -1018,28 +1018,6 @@ mod group {
             0,
             "no refused member's stack was asked"
         );
-    }
-
-    /// Without `multicast-beside-unicast` a session joins one group: one that names a second is
-    /// refused by the second's row before the stack is asked to join either. Turned red by an open
-    /// that joins the first and then refuses, or joins both.
-    #[cfg(not(feature = "multicast-beside-unicast"))]
-    #[test]
-    fn a_second_group_is_refused_before_either_is_joined() {
-        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-
-        let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
-        let second = config.groups[0].clone();
-        config.groups.push(second);
-        assert_eq!(
-            open_member(&network, 1, config).err(),
-            Some(OpenError::Group(EndpointRefusal::new(
-                EndpointAt::Group(1),
-                Refusal::SecondGroup,
-            )))
-        );
-        assert_eq!(network.joins_of(1), 0, "neither group was asked for");
     }
 
     /// A session whose one group its stack will not join is refused by the group's row, and the

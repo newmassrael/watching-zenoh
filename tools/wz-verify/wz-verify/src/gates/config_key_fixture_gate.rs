@@ -1259,6 +1259,12 @@ impl Gate for ConfigKeyFixtureGate {
         Some(SELFTEST_READS)
     }
 
+    /// Its command line takes no `--selftest`, as its script's did not, and no lane runs one.
+    #[cfg(test)]
+    fn takes_selftest(&self) -> bool {
+        false
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }

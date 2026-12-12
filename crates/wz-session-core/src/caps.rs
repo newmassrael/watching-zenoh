@@ -786,6 +786,13 @@ pub const TX_NO_PROGRESS_WINDOW_US: usize = generated::TX_NO_PROGRESS_WINDOW_US;
 /// and not a table size: it sizes no memory.
 pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 
+/// How long, in microseconds, a stream link's close waits for its peer once its own sending half
+/// has ended behind the last byte, for the peer to have every byte and to end its own stream; never
+/// less than the keep-alive interval, which `0` keeps alone. A time and not a table size: it sizes
+/// no memory, and only the build decides it, as upstream's TCP link lingers a constant of its build
+/// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
+pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
+
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default
 /// is 128. At most the generated INIT cookie field's 65535 and, for a node that accepts and mints

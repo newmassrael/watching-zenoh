@@ -171,7 +171,11 @@ pub(crate) fn scan(text: &str) -> Scan {
 /// The keys a body's SCHEMA is given by, wherever it is given: the wrap door's
 /// `@body` member (beside `values`) and the open door's body description
 /// ([`crate::e2e_json::open_body_document`]), which is these keys alone.
-pub const SCHEMA_KEYS: [&str; 3] = ["files", "root_file", "message"];
+/// Written as a key list is ([`crate::e2e_profile::key_names`]).
+pub const SCHEMA_KEYS: &str = "files, root_file, message";
+
+/// The members of the `@body` member: the schema keys ([`SCHEMA_KEYS`]) and the values.
+pub(crate) const BODY_MEMBERS: &str = "files, root_file, message, values";
 
 /// The schema a body is an instance of: the files, the root file and the
 /// message, as the `@body` member and the open door's body description both
@@ -199,7 +203,7 @@ impl<'t> SchemaRef<'t> {
         for (i, file) in listed.iter().enumerate() {
             let here = at(&files_path, i);
             let parts = object(file, &here)?;
-            check_keys(parts, &["name", "text"], &here)?;
+            check_keys(parts, "name, text", &here)?;
             let name = read_string(required(parts, "name", &here)?, &child(&here, "name"))?;
             if name.is_empty() {
                 return Err(DocError::invalid(
@@ -236,7 +240,7 @@ impl<'t> SchemaRef<'t> {
     /// keys and nothing else, at the root of its own text.
     pub(crate) fn read_description(root: &'t Json5Value) -> Result<Self, DocError> {
         let members = object(root, "")?;
-        check_keys(members, &SCHEMA_KEYS, "")?;
+        check_keys(members, SCHEMA_KEYS, "")?;
         Self::read(members, "")
     }
 }
@@ -252,8 +256,7 @@ impl<'t> Description<'t> {
     pub(crate) fn read(root: &'t Json5Value) -> Result<Self, DocError> {
         let body = required(object(root, "")?, BODY_KEY, "")?;
         let members = object(body, BODY_PATH)?;
-        let [files, root_file, message] = SCHEMA_KEYS;
-        check_keys(members, &[files, root_file, message, "values"], BODY_PATH)?;
+        check_keys(members, BODY_MEMBERS, BODY_PATH)?;
         let schema = SchemaRef::read(members, BODY_PATH)?;
         let values = required(members, "values", BODY_PATH)?;
         Ok(Self { schema, values })

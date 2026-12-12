@@ -103,7 +103,7 @@ static UPPER_PATH: LazyLock<Re> = LazyLock::new(|| {
 const PICO: &str = "wz-capi-pico";
 
 /// The modules of the extension layer.
-const EXTENSION_DOORS: [&str; 12] = [
+const EXTENSION_DOORS: [&str; 13] = [
     "e2e",
     "e2e_sender",
     "e2e_receiver",
@@ -114,6 +114,7 @@ const EXTENSION_DOORS: [&str; 12] = [
     "message_payload",
     "transfer_receiver",
     "transfer_sender",
+    "transfer_endpoint",
     "proto_file",
     "additional",
 ];
@@ -1028,6 +1029,24 @@ fn grade_extension(
     if present.is_empty() {
         return Err(format!("{}: no extension door file to read", src.shown));
     }
+    // A door's own modules, kept under its directory (`<door>/...`), are the door's: compiled only
+    // where it is, they are held to the doors' rules and read as no core file.
+    let door_of = |file: &SourceFile| -> Option<String> {
+        let below = tree.below(src, file);
+        let stem = match below.split_once('/') {
+            Some((dir, _)) => dir,
+            None => below.strip_suffix(".rs")?,
+        };
+        doors.contains(stem).then(|| stem.to_string())
+    };
+    let mut parts: Vec<(&str, &SourceFile)> = Vec::new();
+    for file in tree.rust_files(src) {
+        if tree.below(src, file).contains('/') {
+            if let Some(door) = door_of(file).and_then(|d| doors.get(d.as_str())) {
+                parts.push((door.as_str(), file));
+            }
+        }
+    }
     let view = src.parent().parent().join(EXT_CRATE).join(VIEW_FILE);
     let Some(view_file) = tree.file(&view) else {
         return Err(format!(
@@ -1070,13 +1089,7 @@ fn grade_extension(
     let core_files: Vec<&SourceFile> = tree
         .rust_files(src)
         .into_iter()
-        .filter(|f| {
-            let below = tree.below(src, f);
-            below.contains('/')
-                || !below
-                    .strip_suffix(".rs")
-                    .is_some_and(|stem| doors.contains(stem))
-        })
+        .filter(|f| door_of(f).is_none())
         .collect();
     for file in &core_files {
         for (i, line) in splitlines(text(file)?).into_iter().enumerate() {
@@ -1093,12 +1106,13 @@ fn grade_extension(
         }
     }
 
-    let mut codes: Vec<(&str, String)> = Vec::new();
-    for (door, file) in &present {
-        codes.push((door, code(file)?));
+    let mut codes: Vec<(&str, String, String)> = Vec::new();
+    for (door, file) in present.iter().chain(&parts) {
+        let rel = format!("{}/{}", src.name(), tree.below(src, file));
+        codes.push((door, rel, code(file)?));
     }
     let mut own: BTreeSet<String> = BTreeSet::new();
-    for (_, code) in &codes {
+    for (_, _, code) in &codes {
         own.extend(own_fields(code));
     }
     let ext_root = (!deps.is_empty()).then(|| {
@@ -1118,9 +1132,9 @@ fn grade_extension(
         findings,
         graded: 0,
     };
-    for (door_name, code) in &codes {
+    for (_, rel, code) in &codes {
         let mut door = Door {
-            rel: format!("{}/{door_name}.rs", src.name()),
+            rel: rel.clone(),
             code,
             referenced: BTreeSet::new(),
         };
@@ -2045,6 +2059,28 @@ fn extension_rows() -> Vec<ExtRow> {
             "names the extension door `e2e`",
         ),
         (
+            "a door's own module names another door",
+            "",
+            vec![(
+                "e2e_sender/part.rs",
+                Some("use crate::e2e::thing;\n".to_string()),
+            )],
+            doors(),
+            false,
+            "",
+        ),
+        (
+            "a door's own module is held to the doors' rules",
+            "",
+            vec![(
+                "e2e_sender/part.rs",
+                Some("use crate::session::session_handle;\n".to_string()),
+            )],
+            doors(),
+            true,
+            "e2e_sender/part.rs:1 names `crate::session::session_handle`",
+        ),
+        (
             "a listed door with no file",
             "",
             vec![],
@@ -2266,7 +2302,7 @@ mod tests {
     fn layer_direction_gate_extension_rows_hold() {
         let mut report = Report::default();
         assert_eq!(extension_selftest(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 32 + 2 + 2 + 1);
+        assert_eq!(report.stdout.lines().count(), 34 + 2 + 2 + 1);
     }
 
     #[test]

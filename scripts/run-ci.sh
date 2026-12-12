@@ -3982,6 +3982,10 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
+    # The runner of the TLAPS proofs (`bx --command tlaps-proofs`): the modules it runs, the budget it
+    # reads, tlapm's verdict and the measured solver's counts, over literals; the proofs need the
+    # pinned prover and are no part of this layer.
+    _runci_leg tlaps_proofs.selftest -- python3 scripts/lib/tlaps_proofs.py --selftest
     # The supply path of the pinned Python interpreter a check unit of the selftests runs
     # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
     # literals, no network and no process.
@@ -5246,6 +5250,10 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
+    # The Windows fuzz run of the release DLL (L37 of docs/release-proof-pico-windows.md) runs on a
+    # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
+    # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
+    _runci_leg pico_windows_fuzz.selftest -- python3 scripts/lib/pico_windows_fuzz.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -11640,20 +11648,27 @@ layer_c1bm_cargo_test_pico_failfast() {
     _c1bm_cargo() {
         (cd crates && cargo "$@")
     }
+    # A link of the table no suite of this lane listens on is a red listen leg of its own, so the
+    # other links' legs and its clippy still run.
+    _c1bm_no_suite() {
+        echo "  C1bm FAIL: no suite of this lane listens on $1 (scripts/lib/lane_forms.toml)" >&2
+        return 1
+    }
     _runci_forms_into links link_features pico-listen-links || return 1
     _runci_legs_open C1bm || return 1
     for i in "${!link_features[@]}"; do
+        suite=""
         case "${links[i]}" in
             unixpipe) suite=unixpipe_listen_multiclient ;;
             quic) suite=quic_listen_cert ;;
-            *)
-                echo "  C1bm FAIL: no suite of this lane listens on ${links[i]} (scripts/lib/lane_forms.toml)" >&2
-                _runci_legs_close
-                return 1 ;;
         esac
-        wz_test_args wz-capi-pico "$suite"
-        _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-            --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        if [[ -n "$suite" ]]; then
+            wz_test_args wz-capi-pico "$suite"
+            _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
+                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        else
+            _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
+        fi
         _runci_leg "clippy-capi-pico-alltargets.${links[i]}" -- \
             _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "${link_features[i]}" --quiet -- -D warnings
     done
@@ -15862,7 +15877,12 @@ layer_c1s_runtime_tokio_multicast_tests() {
 # so a crate states once what it can hold at once. A set whose test targets
 # cannot be built on its own configuration narrows its targets in the same table
 # (`clippy-targets`, with the reason beside it; wz-tls-mbedtls's slot set is the
-# library alone). The population is not a list
+# library alone). Each member that declares a feature is clippied once more as
+# it builds when no one names a feature, every target, alone: Layer C2's
+# workspace build unifies the features every member asks of a crate, so a test
+# that imports a module its own crate's default build leaves out compiles there
+# and in every largest configuration, and fails for whoever builds the crate
+# alone (`DEFAULT_LABEL` of the plan). The population is not a list
 # of crates that show one shape of the defect (a `cfg`-gated `pub` field): such a
 # list goes red each time a crate grows the shape, and leaves out every break of
 # another shape (a type that changes with a feature, an item a feature removes).
@@ -28166,16 +28186,15 @@ layer_c1cc_api_compat_c() {
     #
     # Behind a flag because a COLD run builds the zenoh dependency graph twice
     # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
-    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
-    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
-    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
-    # provisions it.
+    # same on-demand shape `build-zenohd.sh` has. Upstream's four size tables are
+    # the `zenoh-c-opaque-tables` fixture, made once per machine for each pin;
+    # the script fails, with the reason, on a fixture it cannot have.
     if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
         _runci_leg opaque-arms -- bash scripts/check-capi-c-opaque-arms.sh
         # R2239 (open-debt item 586) — WHY each of those numbers is that number.
-        # Run HERE and not on its own because the script above is what leaves
-        # the four generator tables on disk, and this gate refuses a partial
-        # read of them: the moving-type population is derived from all four.
+        # Run HERE and not on its own because the script above is what links
+        # the four generator tables into the tree, and this gate refuses a
+        # partial read of them: the moving-type population is derived from all four.
         _runci_leg abi-provenance --after opaque-arms -- bash scripts/wz-verify.sh capi_c_abi_provenance
     fi
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A

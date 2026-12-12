@@ -499,7 +499,6 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
     import lane_verdicts
     import plan_store
 
-    commit_verdict.read_from(root)
     fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch, plan_store.store(commit_verdict.API_STORE, checkout=root))
     show = commit_verdict.git_show(root)
     nights = show(order[-1], commit_verdict.NIGHTS) if order else None

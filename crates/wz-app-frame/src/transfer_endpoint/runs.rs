@@ -58,22 +58,33 @@ impl Runs {
         // The runs it touches are the ones from `first` up to `past`.
         let first = kept.iter().take_while(|run| run.1 < start).count();
         let past = kept.iter().take_while(|run| run.0 <= end).count();
-        if first >= past {
-            if self.len == MAX_RUNS {
-                return Added::Full;
+        let touched = kept.get(first..past).unwrap_or_default();
+        let run = match (touched.first(), touched.last()) {
+            (Some(low), Some(high)) => {
+                let joined = (start.min(low.0), end.max(high.1));
+                if *low == joined {
+                    return Added::Held;
+                }
+                joined
             }
-            self.len += 1;
-            self.runs[first..self.len].rotate_right(1);
-            self.runs[first] = (start, end);
-            return Added::New;
-        }
-        let joined = (start.min(kept[first].0), end.max(kept[past - 1].1));
-        if kept[first] == joined {
-            return Added::Held;
-        }
-        self.runs.copy_within(past..self.len, first + 1);
-        self.len -= past - first - 1;
-        self.runs[first] = joined;
+            _ if self.len == MAX_RUNS => return Added::Full,
+            _ => (start, end),
+        };
+        // The runs before it, it, and the ones after the last it touches, laid out afresh: no
+        // place of the table is reached but by walking it.
+        let after = kept.iter().skip(past.max(first));
+        let laid = kept
+            .iter()
+            .take(first)
+            .chain(core::iter::once(&run))
+            .chain(after);
+        let mut runs = [(0, 0); MAX_RUNS];
+        let len = runs
+            .iter_mut()
+            .zip(laid)
+            .map(|(slot, run)| *slot = *run)
+            .count();
+        *self = Self { runs, len };
         Added::New
     }
 }

@@ -58,7 +58,9 @@ use alloc::vec::Vec;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
-use crate::e2e_frame::{logical_value, open_view, part_value, BuildError, OpenedView, Values};
+use crate::e2e_frame::{
+    logical_value, no_field, open_view, part_value, BuildError, OpenedView, Values,
+};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
 use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
 
@@ -219,8 +221,8 @@ struct Stream {
     baseline_crc: Option<u64>,
 }
 
-/// A field the profile's `judge.expect` lists, as the receiver judges it: the
-/// bits of its logical value judged and the value they must hold.
+/// A field the profile's `judge.expect` lists, or its identifier, as the receiver judges it:
+/// the bits of its logical value judged and the value they must hold.
 #[derive(Debug, Clone, Copy)]
 struct ExpectedBits {
     field: usize,
@@ -240,7 +242,7 @@ enum Table {
 
 /// What a receiver is made from, read and refused before any judge is built.
 struct Plan {
-    expected_ident: Option<u64>,
+    expected_ident: Option<ExpectedBits>,
     expected_fields: Vec<ExpectedBits>,
     /// The `max_gap` given in place of the profile's, within its limit.
     max_gap: Option<u64>,
@@ -257,7 +259,13 @@ fn plan(
     slot_limit: usize,
 ) -> Result<Plan, NewError> {
     let expected_ident = match profile.rules().ident {
-        Some(index) => Some(logical_value(profile, index, expected).map_err(NewError::Expected)?),
+        Some(field) => {
+            let whole = ExpectedField {
+                field,
+                parts: Vec::new(),
+            };
+            Some(expected_bits(profile, &whole, expected).map_err(NewError::Expected)?)
+        }
         None => None,
     };
     let expected_fields = profile
@@ -289,13 +297,14 @@ fn plan(
                     limit: slot_limit,
                 });
             }
-            let Some(cell) = profile.cell() else {
+            let sender = profile.cell().and_then(|cell| {
+                let part = cell.sender?;
+                profile.fields().get(cell.field)?.parts.get(part)
+            });
+            let Some(sender) = sender else {
                 return Err(NewError::NoSenderInCell);
             };
-            let Some(sender_part) = cell.sender else {
-                return Err(NewError::NoSenderInCell);
-            };
-            let largest = profile.fields()[cell.field].parts[sender_part].largest();
+            let largest = sender.largest();
             match bound {
                 Some(list) => {
                     let fits = !list.is_empty() && list.len() <= slots;
@@ -329,8 +338,9 @@ pub const SLOT_BYTES: usize = core::mem::size_of::<Stream>();
 pub struct Receiver {
     /// Shared, not copied, as a sender's is.
     profile: Arc<Profile>,
-    /// The logical value the identifier field must carry, when it is judged.
-    expected_ident: Option<u64>,
+    /// The bits the identifier field owns and the logical value they must carry, when it is
+    /// judged.
+    expected_ident: Option<ExpectedBits>,
     /// The fields and parts `judge.expect` lists, in its order.
     expected_fields: Vec<ExpectedBits>,
     /// Whether the slots are bound by a list (else taken in arrival order).
@@ -471,7 +481,7 @@ impl Receiver {
         } else {
             stream
         };
-        let held = &self.streams[slot];
+        let held = self.streams.get(slot)?;
         // A preset baseline is no frame of the publisher's, so nothing it sent can be stale
         // against it or its duplicate.
         held.baseline_crc?;
@@ -595,7 +605,11 @@ impl Receiver {
             stream
         };
         verdict.stream = Some(slot);
-        let judge = &mut self.streams[slot].judge;
+        let streams = self.streams.len();
+        let Some(held) = self.streams.get_mut(slot) else {
+            return Err(ReceiveError::NoSuchStream { stream, streams });
+        };
+        let judge = &mut held.judge;
         let before = judge.baseline();
         let first = before.is_none();
         if intact {
@@ -605,11 +619,8 @@ impl Receiver {
             .receive(intact, counter, now_ms)
             .map_err(ReceiveError::Counter)?;
         #[cfg(feature = "replay")]
-        {
-            let held = &mut self.streams[slot];
-            if intact && held.judge.baseline() != before {
-                held.baseline_crc = Some(opened.crc_found);
-            }
+        if intact && held.judge.baseline() != before {
+            held.baseline_crc = Some(opened.crc_found);
         }
         verdict.timeout = judgment.timeout_error;
         verdict.silence_ms = judgment.silence_ms;
@@ -643,7 +654,11 @@ impl Receiver {
             payload_bytes: 0,
         };
         if !self.by_sender {
-            let judgment = self.streams[stream]
+            let streams = self.streams.len();
+            let Some(held) = self.streams.get_mut(stream) else {
+                return Err(ReceiveError::NoSuchStream { stream, streams });
+            };
+            let judgment = held
                 .judge
                 .receive(false, 0, now_ms)
                 .map_err(ReceiveError::Counter)?;
@@ -661,10 +676,8 @@ impl Receiver {
         if !opened.crc_ok {
             failed |= FAILED_CRC;
         }
-        if let (Some(index), Some(expected)) = (rules.ident, self.expected_ident) {
-            // The expected value is made as a sender makes it, so it has no bit outside these.
-            let owned = self.profile.fields()[index].owned_bits();
-            if opened.value(&self.profile, index) & owned != expected {
+        if let Some(ident) = self.expected_ident {
+            if opened.value(&self.profile, ident.field) & ident.mask != ident.value {
                 failed |= FAILED_IDENT;
             }
         }
@@ -753,7 +766,9 @@ fn expected_bits(
     judged: &ExpectedField,
     expected: &Values,
 ) -> Result<ExpectedBits, BuildError> {
-    let field = &profile.fields()[judged.field];
+    let Some(field) = profile.fields().get(judged.field) else {
+        return Err(no_field(judged.field));
+    };
     if judged.parts.is_empty() {
         let mask = field.owned_bits();
         let value = logical_value(profile, judged.field, expected)? & mask;
@@ -769,9 +784,12 @@ fn expected_bits(
         value: 0,
     };
     for &part in &judged.parts {
-        let spec = &field.parts[part];
-        bits.mask |= spec.max_value() << spec.lsb;
-        bits.value |= part_value(profile, judged.field, part, expected)? << spec.lsb;
+        // Refused by name for a part the field does not have.
+        let value = part_value(profile, judged.field, part, expected)?;
+        if let Some(spec) = field.parts.get(part) {
+            bits.mask |= spec.max_value() << spec.lsb;
+            bits.value |= value << spec.lsb;
+        }
     }
     Ok(bits)
 }

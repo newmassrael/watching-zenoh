@@ -61,6 +61,27 @@ mod sending;
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
 
+/// A table of places, each empty or holding one row, read by a place a row of it was given: a
+/// place past the table reads as an empty one, as a place given back does.
+trait Slots<T> {
+    /// The row at `at`, when one is there.
+    fn held(&self, at: usize) -> Option<&T>;
+    /// The row at `at`, when one is there, to change.
+    fn held_mut(&mut self, at: usize) -> Option<&mut T>;
+}
+
+impl<T> Slots<T> for [Option<T>] {
+    fn held(&self, at: usize) -> Option<&T> {
+        self.get(at)?.as_ref()
+    }
+
+    fn held_mut(&mut self, at: usize) -> Option<&mut T> {
+        self.get_mut(at)?.as_mut()
+    }
+}
+
+use core::num::NonZeroUsize;
+
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
@@ -488,7 +509,7 @@ pub struct Endpoint<'s, 'w> {
     room: &'s mut [u8],
     place_bytes: usize,
     /// The most bytes of a message a piece carries.
-    piece_bytes: usize,
+    piece_bytes: NonZeroUsize,
     replies: [Option<Reply>; REPLIES],
     written: Option<Owed>,
     /// The message whose piece is put next.
@@ -512,8 +533,19 @@ enum Quiet {
 }
 
 /// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
-/// `options` asks; `usize::MAX` when nothing bounds it.
+/// `options` asks; `usize::MAX` when nothing bounds it. A piece that carries no byte is refused
+/// here, so every count of pieces after it divides by a size that is not zero.
 fn piece_bytes(
+    plan: &TransferPlan<'_>,
+    piece: &ClassPlan<'_>,
+    options: Options,
+) -> Result<NonZeroUsize, NewRefused> {
+    piece_bytes_asked(plan, piece, options)
+        .and_then(|bytes| NonZeroUsize::new(bytes).ok_or(NewRefused::PieceBytes))
+}
+
+/// [`piece_bytes`], before a size of no bytes is refused.
+fn piece_bytes_asked(
     plan: &TransferPlan<'_>,
     piece: &ClassPlan<'_>,
     options: Options,
@@ -541,7 +573,7 @@ fn piece_bytes(
         .min(cell(Class::Answer, Role::PieceBytes));
     match (plan.piece_size, options.piece_bytes) {
         (Some(PieceSize::Bytes(stated)), asked) => {
-            let stated = usize::try_from(stated).unwrap_or(usize::MAX);
+            let stated = usize::try_from(stated.get()).unwrap_or(usize::MAX);
             match stated <= most && (asked == 0 || asked == stated) {
                 true => Ok(stated),
                 false => Err(NewRefused::PieceBytes),
@@ -588,7 +620,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         {
             return Err(NewRefused::JudgingPastLease);
         }
-        if piece_bytes == usize::MAX && !messages.is_empty() {
+        if piece_bytes.get() == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
         messages.fill_with(|| None);
@@ -621,7 +653,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let of = |class: Class| match (self.plan.class(class), class) {
             (None, _) => 0,
             (Some(row), Class::Piece) if !self.messages.is_empty() => {
-                written_max(row.layout).saturating_add(self.piece_bytes)
+                written_max(row.layout).saturating_add(self.piece_bytes.get())
             }
             // A node that sends nothing puts no piece.
             (Some(_), Class::Piece) => 0,

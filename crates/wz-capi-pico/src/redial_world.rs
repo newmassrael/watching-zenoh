@@ -69,6 +69,7 @@ fn next_due_ms(node: &Node) -> u32 {
 }
 
 /// What a step of `node`'s session on the test's thread answers, with no report.
+#[cfg(feature = "config-policy")]
 fn step_answer(node: &Node) -> ZResult {
     // SAFETY: a session of the world's, on the test's thread, which steps it.
     unsafe { zext_session_step(z_session_loan(node.place()), 0, core::ptr::null_mut()) }

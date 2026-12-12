@@ -151,7 +151,7 @@ line for a KeepAlive, and a Close is not written to a stream that takes nothing.
 
 ### 4.2 The send place on the link's one record (2026-12-11)
 
-zenoh-pico's send is one write buffer per transport under one lock (`vendor/zenoh-pico/src/transport/common/tx.c`):
+zenoh-pico's send is one write buffer per transport under one lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`):
 a message is written behind the open frame, the batch is sent and the message written again where it
 does not fit, and a message past the batch is sent as fragments, each written into the buffer and sent
 before the next. wz's place does the same work over a lender, a wire, a lent slot with its raw lease and
