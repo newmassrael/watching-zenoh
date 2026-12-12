@@ -13102,6 +13102,514 @@
       "carry_forward_bullets": [
         "Owner-thread wake test and lock re-entry fail-fast next on the same branch."
       ]
+    },
+    "Round 5461": {
+      "decision_summary": "Turn the discard list into checked rules and counted sites, regenerate stale package fixtures and name the failing test in a mutation verdict.",
+      "changes_bullets": [
+        "test(session-core): Name the bundle tests' two lock modules apart.",
+        "fix(pico-compare): Keep the opcount record under the artifact root.",
+        "fix(pico-upstream): Name the host target directory by its tree path.",
+        "fix(size-register): Skip a cache directory by the copy's own path.",
+        "docs(session-core): Say a refused room without the words for now.",
+        "fix(fuzz): Give the Windows fuzz job the runner's CPUs first.",
+        "test(zenoh): Look a missing plugin up in an empty directory of its own.",
+        "test(capture): Take the transfer tests' admissions and records whole.",
+        "fix(wz-verify): Read cargo building the generator as no spawn of it.",
+        "fix(codegen-build): Spawn codec-gen through the generator's door.",
+        "fix(capture): Read what a walk pops off its open list.",
+        "fix(capture): Use the values a chunk eviction and a line trim take."
+      ],
+      "verification_bullets": [
+        "wz_package --check rc0; verdict_leg_mutation --selftest rc0; named tests and clippy per crate rc0; changes in capture, verify and tooling crates only, not in the C library images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C0 shards and the untracked self-report next."
+      ]
+    },
+    "Round 5462": {
+      "decision_summary": "Read a lent table first row with no test: the base is kept offset so zero bytes still read as an empty table; Miri runs under strict provenance.",
+      "changes_bullets": [
+        "refactor(session-core): Read a lent table's first row with no test.",
+        "build(verify): Run the interpreter's units under strict provenance."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd -13, pdef +0, api -420; pc5 Ir receive 3849.2 and put 2848.8, both equal to main; bounded tests 50 passed and under Miri; clippy wz-session-core rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Generic families B after this; resolve_parts by reference."
+      ]
+    },
+    "Round 5463": {
+      "decision_summary": "End the process when a lock is retaken while unwinding and drive a read team owner over a joined session Close.",
+      "changes_bullets": [
+        "fix(platform): End the process on a lock retaken while unwinding.",
+        "test(capi-coop): Drive a read team's owner over a joined session Close.",
+        "test(platform): Declare the child run the retake test makes."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 533515fd2c: nostd +0, pdef +0, api +0; wz-platform 2 passed; multilink 19 and sim 43 passed; clippy wz-capi-coop three forms and wz-platform rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "sync.rs tests thread part moves to the sim world."
+      ]
+    },
+    "Round 5464": {
+      "decision_summary": "Derive lane forms from declared arms and hold each row to what cargo tree and config.h answer.",
+      "changes_bullets": [
+        "feat(verify): List each lane, unit and leg with its last verdict.",
+        "feat(verify): Fail a row that holds no fresh verdict on main.",
+        "feat(verify): Keep each run read and name each stale row's owner.",
+        "fix(verify): Read a leg's log line by the table its run checked out.",
+        "feat(verify): Fail an arm of a gated feature that no build compiles.",
+        "fix(verify): Judge a red's inputs at its commit with today's reader.",
+        "fix(verify): Count no form a reader cannot name as an arm's coverage.",
+        "feat(verify): Fail a cargo call whose features no reader can name.",
+        "feat(verify): Name the forms that compile a listed gap's arm now.",
+        "fix(verify): Read a lane's own bindings in a function its body defines.",
+        "feat(verify): Declare the forms a lane's matrix builds in one table.",
+        "fix(verify): Read a call's features through the words its callers give."
+      ],
+      "verification_bullets": [
+        "no crates touched; row_table, wz_config 890, lane_digest 477, form_coverage selftests and checks rc0; fixtures --check OK 36; derived_merge --check OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Arm gap 50 remains; step 2(c) next."
+      ]
+    },
+    "Round 5465": {
+      "decision_summary": "Seam the python selftests off the host and budget table-reading checks as measured.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "no crates touched; selftests fixtures 89, leg_output 32, run_text 33, formal_units 81, lane_digest 463, capability_cost 242, ap_matrix 121 rc0; repo-wide python selftest layer gate 1 passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_verdicts --check stops building the formal-units product."
+      ]
+    },
+    "Round 5466": {
+      "decision_summary": "Classify handshake-sieve as a capability and answer a key the build lacks before the session.",
+      "changes_bullets": [
+        "fix(archive-arm): classify handshake-sieve as a capability.",
+        "fix(open-plan): answer a key out of the build before the session."
+      ],
+      "verification_bullets": [
+        "size-verdict nostd +0, pdef +0, api +0; wz-open-plan 3/3 in two forms; wz-capi-c config_disposition_tests 9/9; zenoh_c_archive_arm selftest 45/45 and --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5467": {
+      "decision_summary": "Plan a product lane only when asked and read no product lane in a check of the tree.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check rc0 through bx, no product built; lane_digest 464 and lane_verdicts 116/116 selftests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5468": {
+      "decision_summary": "Budget lane_verdicts --check from its measured peak.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "budget row only; measured peak 934,144 KB from the bx envelope of lane_verdicts --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5469": {
+      "decision_summary": "Repay C1bnl, C1cn, C1ce and C1bzr reds on their own seams.",
+      "changes_bullets": [
+        "fix(ci): Drop the host locks' leg of a feature the crate no longer has.",
+        "fix(ci): Drop the excuse of a pico allocation test that is gone.",
+        "fix(wz-verify): Read zenoh-c's opaque types where the install puts them.",
+        "fix(capi-coop): Build the held-face walk only where a send waits on it.",
+        "docs(crates): Keep doc links resolvable in each reduced doc build.",
+        "build(runtime-tokio): Make advanced publish and recovery imply unicast."
+      ],
+      "verification_bullets": [
+        "size-verdict: no image grows; named tests and check per form rc0; wz-verify capi_c_abi_provenance 7 passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1ef single-feature builds and C1cn unclaimed tests next."
+      ]
+    },
+    "Round 5470": {
+      "decision_summary": "Weigh a non-default build by its leg name and fail a run planned on guesses after it runs.",
+      "changes_bullets": [
+        "fix(lanes): weigh a non-default build by its leg's name, fail a guess."
+      ],
+      "verification_bullets": [
+        "no crates touched; nondefault_legs selftest with seven mutations red and --check OK; lane_digest --check OK 209 lanes; bash -n run-ci.sh rc0; runci_plan --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next sharded C1bnl run writes the weights it lacks; step 2(d) next."
+      ]
+    },
+    "Round 5471": {
+      "decision_summary": "Scan only what a queue item adds, in one grep per word list.",
+      "changes_bullets": [
+        "fix(push-refs): Grade a queue item for what it adds, from its base.",
+        "fix(nda-scan): Match a range's added lines once, not three greps a line."
+      ],
+      "verification_bullets": [
+        "bash -n push-refs.sh, nda-scan.sh, pre-push rc0; nda_scan_selftest rc0 with the old range red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5472": {
+      "decision_summary": "Read a close's turns on the clock of its waits, one source for every close deadline.",
+      "changes_bullets": [
+        "fix(runtime-coop): Read a close's turns on the clock of its waits."
+      ],
+      "verification_bullets": [
+        "size-verdict: nostd +0, pdef -187, api -181; runtime-coop 13 named incl. close_blocking, drain red before the fix observed; clippy runtime-coop and capi-coop rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh lane run on main after landing."
+      ]
+    },
+    "Round 5473": {
+      "decision_summary": "Decide a put fresh where its inputs move, and hand the take back from the decision it made.",
+      "changes_bullets": [
+        "docs(size): Lay out the put lane that keeps a put's decision.",
+        "feat(core): Keep one word every write of a lane's tables moves.",
+        "feat(coop): Move a prepared put's word as the tables tell their rows.",
+        "test(core): Read a put's word apart while its tables are held.",
+        "test(core): Name the telling a test of the word walks.",
+        "refactor(core): Tell a count of the tellings nothing it reads no row of.",
+        "refactor(coop): Leave a hold's let-go to the count it read before.",
+        "refactor(core): Move a word no reader reads under way once.",
+        "feat(core): Move the lane word at the faces' and their peers' counts.",
+        "test(coop): Declare the peer's subscriber on a key the session asked.",
+        "refactor(coop): Stand a write filter's plans on the one lane word.",
+        "refactor(core): Count a table's write out of line."
+      ],
+      "verification_bullets": [
+        "size-verdict of d72e9a55c2 (this tip adds a test move only): nostd +0, pdef -116, api -56; pc5 put Ir 2,848.9 equal to main; the moved test 1 passed in its sim lane form; clippy coop two forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Group 3: stale-plan proofs for group and router writes."
+      ]
+    },
+    "Round 5474": {
+      "decision_summary": "Test the exclusion beside a joined link: reachable when a get leg spends its wait without room under the expiry-keeps-session policy.",
+      "changes_bullets": [
+        "test(capi-coop): Tell a joined link went before a face a get excludes."
+      ],
+      "verification_bullets": [
+        "named test in the new multilink leg 1 passed; mutations of the notice line and the exclusion each red; clippy capi-coop that form rc0; nondefault_legs --check and lane_digest --check rc0; test and lane rows only, no image change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "other engine forms (team, one-lock) not run for this test."
+      ]
+    },
+    "Round 5475": {
+      "decision_summary": "Give a link one owner of its life: close in one look, and judge a close with the seat taken in one test thread.",
+      "changes_bullets": [
+        "feat(session-core): Lose an established link that a close ends.",
+        "refactor(session-core): Carry a face's close through its life.",
+        "refactor(capi-coop): End each face of a close through its life.",
+        "refactor(capi-coop): Keep a read's count of a lost link out of the loss.",
+        "test(capi-coop): Hold what the close of the faces tells and writes.",
+        "docs(size): Read how a close reaches each face through its life.",
+        "refactor(capi-coop): Leave a unicast face's end to its lost link.",
+        "refactor(session-core): Let a closed plane's sinks go one by one.",
+        "refactor(session-core): Let a plane's sinks go by its close alone.",
+        "test(capi-coop): Dial the next peer once the listener's face is free.",
+        "refactor(capi-coop): Close each row's life under its own read slot.",
+        "docs(size): Write the order of a close's drain and its rows' closes."
+      ],
+      "verification_bullets": [
+        "size-verdict of the merged S1 tip ba8e20ba43: nostd -49, pdef -15, api -62 (later commits change tests only); with out/ regenerated: the close test alone 1 passed, tests::faces:: 10 passed, all tests:: in the multilink form 896 passed; clippy three forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "parflake engine fix next: one pass claims one face when a reader waits."
+      ]
+    },
+    "Round 5476": {
+      "decision_summary": "Read an array's literal lists as the words a call gives.",
+      "changes_bullets": [
+        "feat(verify): refuse a cargo test run no judge of its names reads.",
+        "build(ci): judge the platform probes' test runs by their names.",
+        "fix(lanes): read a function's call inside a quoted substitution.",
+        "refactor(ci): list C1f's reply tests with cargo itself.",
+        "fix(verify): read the ledger's switches through a seam, not a clone.",
+        "fix(lanes): read an array's literal lists as the words a call gives."
+      ],
+      "verification_bullets": [
+        "lane_digest --check OK 209 lanes; python_selftest_layer_gate --selftest and --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2(e) job units and 2(f) default-form legs next."
+      ]
+    },
+    "Round 5477": {
+      "decision_summary": "Declare each feature set a crate refuses, and take panics out of peer tables and the TLS door.",
+      "changes_bullets": [
+        "fix(runtime-coop): Keep the lockset's runtime imports to a runtime build.",
+        "fix(session-core): Build the frame chain hook with its readers alone.",
+        "fix(session-core): Count lost messages only where data is sent.",
+        "fix(runtime-tokio): Keep the serial accept seam to the session open.",
+        "build(capi-core): Make a router node read its configuration document.",
+        "fix(capi-core): Export the key handler a node's tokens get takes.",
+        "fix(runtime-tokio): Keep the accept-side open items to accepting builds.",
+        "feat(ci): Build the refusals a manifest declares in Layer C1ef.",
+        "build(runtime-tokio): Imply unicast at each advanced block's root.",
+        "feat(ci): Let Layer C1ef declarations name a refused feature.",
+        "fix(capi-c): Write the tokio engine's refusal as one sentence.",
+        "feat(ap-demo): Refuse a build that names no AP preset."
+      ],
+      "verification_bullets": [
+        "size-verdict: no image grows; 43 declared refused builds rc101 with their sentence; about 30 complete forms check rc0; clippy 13 crates rc0; each_feature --selftest and --check pass; layer_direction_gate tests 9 pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1cn and E6f next."
+      ]
+    },
+    "Round 5478": {
+      "decision_summary": "Prove a kept put is forgotten by every group and router write it stands on.",
+      "changes_bullets": [
+        "test(coop): Make every groups' write a kept put reads forget it.",
+        "test(coop): Hold a group's kept put to the session's own writes.",
+        "test(coop): Count a member's verdict move among a group put's writes.",
+        "test(coop): Count a member's retraction among a group put's writes.",
+        "test(coop): Make the router's make forget a put prepared before it.",
+        "test(coop): Leave a plain put to the general way once the router is made.",
+        "test(coop): Read only the door's answer after the router is made.",
+        "test(coop): Keep C's subscriber in the router test without a reader."
+      ],
+      "verification_bullets": [
+        "test-only on the landed put lane: the group form test and the router test each 1 passed by name; clippy coop default, group form and router rc0; the only code change is a cfg(test) reader"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 5479": {
+      "decision_summary": "Describe the group link life on the landed one-look close.",
+      "changes_bullets": [
+        "docs(size): Close a group row by the life's Close look in GK5."
+      ],
+      "verification_bullets": [
+        "docs only: sections 7 and 8 read against the landed close_row, look(Close) and LetGoIo::let_go"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GK5a, GK5b and GK5c land as three items."
+      ]
+    },
+    "Round 5480": {
+      "decision_summary": "Park a delivery while the read task hands out, and ask the send path its question inline.",
+      "changes_bullets": [
+        "refactor(capi-coop): Stand the read task's hand-outs between reads.",
+        "test(capi-coop): Read a wait that returned at once, not wait for it.",
+        "refactor(capi-coop): One body for a delivery and a read's hand-out.",
+        "refactor(capi-coop): Hold the owner's place for a standing hand-out.",
+        "refactor(capi-coop): Ask whether a thread delivers in one body.",
+        "docs(formal): Record the states of the standing deliveries' runs.",
+        "refactor(capi-coop): Ask the send path's question inline, others out.",
+        "refactor(capi-coop): Read the thread's word once per put's question.",
+        "fix(capi-coop): Keep the seat's own question where a form asks it."
+      ],
+      "verification_bullets": [
+        "pc5 Ir: receive 3,808.1 (main 3,849), put 2,843.9 (main 2,848.9); size nostd +0, api -291, pdef -70; TLC StandingDeliveries 2 holding runs 29,765 states, 7 violating runs as declared; deliveries and seat tests 21/21; six mutations red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "receive lane R1: widen the repeated-push path to the forms that lack it."
+      ]
+    },
+    "Round 5481": {
+      "decision_summary": "Register the put lane step document in the size register.",
+      "changes_bullets": [
+        "docs(size): Register the put lane's design among the size documents."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 5482": {
+      "decision_summary": "Run the joined-link exclusion test in the two lock forms that take the other exclusion path.",
+      "changes_bullets": [
+        "test(legs): Run the joined-link exclusion test in two more lock forms."
+      ],
+      "verification_bullets": [
+        "the joined-link exclusion test 1 passed in team, one-lock and send-lock forms; a mutation of exclude_refused_now red in both lock forms; clippy both forms rc0; nondefault_legs --check and lane_digest --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 5483": {
+      "decision_summary": "Name a real package and feature in the test sets wrapper fixture.",
+      "changes_bullets": [
+        "fix(verify): spell a real package in the test-sets wrapper fixture."
+      ],
+      "verification_bullets": [
+        "prose_feature_gate --check rc0; test_sets --selftest 52/52 and --check pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 5484": {
+      "decision_summary": "Repay the hosted C0 gate reds, and give a get its one holder of the faces without room.",
+      "changes_bullets": [
+        "fix(form-coverage): Hold the gate to its budget before it reads a flag.",
+        "fix(shipped-names): Read an ELF's section kinds from the ELF reader.",
+        "fix(prose-name): Unpin the upstream names the pico package now ships.",
+        "fix(prose-name): Drop the absent row of the generator's root variable.",
+        "docs(census): Name the rows numbered after numbering closed.",
+        "build(crate-layers): Place the footprint probe among the programs.",
+        "fix(policy-read): Allow the footprint probe's run as the creator.",
+        "fix(capi-coop): Name the held replies' bound in their array's length.",
+        "fix(limit-read): Allow the build's table bounds a table's gap is under.",
+        "fix(fact-owner): Follow the read task's and the wait set's moved types.",
+        "fix(fact-owner): Lower the repay ceiling to the holders it lists.",
+        "fix(fact-owner): Follow the session's ports to the rows that keep them."
+      ],
+      "verification_bullets": [
+        "size-verdict +0/+0/+0; crate_layer_gate --selftest and --check rc0; fact_owner, policy_read, limit_read, prose_named_identifier 4 passed; two coop named tests 1 passed each; clippy coop two forms and wz-verify rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "transfer endpoint binding as a door, then the script layer reds."
+      ]
+    },
+    "Round 5485": {
+      "decision_summary": "Add the session entropy door, and wait a program link's bound on the session's clock.",
+      "changes_bullets": [
+        "feat(capi-pico): Let a program give a session's entropy source.",
+        "fix(runtime-coop): Bound the program links' waits on the session clock.",
+        "test(capi-pico): Step a world on the program's time and entropy alone.",
+        "fix(release): Hold the entropy source apart over the twin as a door.",
+        "test(capi-pico): Run the entropy and wait tests on no host source."
+      ],
+      "verification_bullets": [
+        "size-verdict of code tip 0ab092b2ab: nostd +0, pdef +0, api +0 (later commits change tests, docs and release rows); prose_feature, facade_forward, release_proof_ledger gates rc0 on c4be48f2b0; entropy tests 8 and app_link clock tests 2 passed in the simulated world; clippy rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "hash table seed from the session entropy next."
+      ]
     }
   },
   "inventory_entries": {

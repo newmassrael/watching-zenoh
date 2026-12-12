@@ -13742,8 +13742,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// written behind it with none of them asked again. `false`, with nothing written, for every
     /// put that is more than that, which [`Self::send_push_qos`] or [`Self::probe_push_qos`] then
     /// sends as any: one outside a window, one no open frame has room for, one that is not written
-    /// from its publisher's head, an express one, one its link's gate, key rewriting or counters
-    /// read, one whose sends are deferred, and one its link is not up for.
+    /// from its publisher's head, an express one, one its link's gate or key rewriting reads, one
+    /// whose sends are deferred, and one its link is not up for. A put that joins is counted by
+    /// the network counters as a send of the same parts is once pushed
+    /// (`Self::count_joined_push`): counting is not a reason to send it otherwise.
     #[cfg(all(
         feature = "codec-push",
         feature = "alloc",
@@ -13755,8 +13757,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> bool {
-        // The network counters read the class of each message where it is sent.
-        if cfg!(feature = "transport-stats") || send.express || !self.sends_open() {
+        if send.express || !self.sends_open() {
             return false;
         }
         let Some(PushForm::Head(head)) = parts.form(key) else {
@@ -13778,16 +13779,57 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return false;
         }
         let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
-        let joined = self.route().join(
-            self.conduit_priority(send.priority),
-            send.reliable,
-            as_encoder(&write),
-        );
+        let priority = self.conduit_priority(send.priority);
+        let joined = self
+            .route()
+            .join(priority, send.reliable, as_encoder(&write));
         #[cfg(feature = "tx-expiry-run")]
         if joined {
             self.expiry_run_ends();
         }
+        #[cfg(feature = "transport-stats")]
+        if joined {
+            self.count_joined_push(key, parts.value, priority, send.reliable);
+        }
         joined
+    }
+
+    /// The network counters' count of a Put appended to an open frame ([`Self::join_push_qos`]):
+    /// what a send of the same parts counts once it is pushed (`Self::send_push_at`'s class, and
+    /// `Self::dispatch_network_message_in` as it pushes), so a build that counts sends the same
+    /// frames as one that does not. Its payload is observed, and the message counted in the
+    /// session's family and on the link its conduit is routed to.
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "transport-batching"
+    ))]
+    fn count_joined_push(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        value: &[u8],
+        priority: Priority,
+        reliable: bool,
+    ) {
+        let class = self.stats_keys_of(
+            crate::network_message::named_put_stats_class(key.text(), value.len()),
+            || Some(key.text()),
+        );
+        self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, &class);
+        self.tx.stats.inc_tx_network(&class);
+        self.route().with_conduit_link(
+            crate::reliability::Reliability::from_reliable_bool(reliable),
+            priority,
+            |link| {
+                self.count_network_message(
+                    crate::stats_registry::StatsDirection::Tx,
+                    link,
+                    priority,
+                    &class,
+                )
+            },
+        );
     }
 
     /// A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no bound there
@@ -15636,7 +15678,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// | `0`          | `None`           | `Err(MissingKeyexpr)`     |
     /// | `0`          | `Some(s)`        | `Ok(s.to_string())`       |
     /// | `id != 0`    | `None`           | `Ok(prefix.clone())` or `Err(UnknownMappingId(id))` |
-    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix || tail)` or `Err(UnknownMappingId(id))` |
+    /// | `id != 0`    | `Some(tail)`     | `Ok(prefix \|\| tail)` or `Err(UnknownMappingId(id))` |
     ///
     /// The composite-mode concatenation is a plain `String::push_str`
     /// (no `/` separator inserted) because the wire spec embeds the

@@ -335,7 +335,7 @@ impl core::fmt::Display for ReplyError {
 impl core::error::Error for ReplyError {}
 
 /// The body of an answer, borrowed: what [`AnswerParts::body`] carries and what a staged reply
-/// holds ([`crate::reply_stage::PartsKind`]). `#[non_exhaustive]`: whether a buffer of shared
+/// holds (`crate::reply_stage::PartsKind`). `#[non_exhaustive]`: whether a buffer of shared
 /// memory is a body is a feature of the build, so a match outside this crate names a wildcard.
 #[derive(Clone, Copy)]
 #[non_exhaustive]

@@ -914,6 +914,10 @@ pub(crate) struct ConfigState {
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The entropy source the program supplies (`zext_config_set_entropy`), which the session
+    /// opened from this config draws every random byte from in place of the system's generator.
+    #[cfg(feature = "entropy-source")]
+    pub(crate) entropy: Option<crate::entropy::EntropyHold>,
     /// How the session opened from this config is driven (`zext_config_set_drive`).
     #[cfg(feature = "multi-thread")]
     pub(crate) drive: crate::drive_mode::Drive,
@@ -1032,6 +1036,8 @@ impl ConfigState {
             addr_of_mut!((*at).groups).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
+            #[cfg(feature = "entropy-source")]
+            addr_of_mut!((*at).entropy).write(None);
             #[cfg(feature = "multi-thread")]
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "entity-link-table")]
@@ -1059,6 +1065,8 @@ impl ConfigState {
             groups,
             #[cfg(feature = "time-base")]
             time_base,
+            #[cfg(feature = "entropy-source")]
+            entropy,
             #[cfg(feature = "multi-thread")]
             drive,
             #[cfg(feature = "entity-link-table")]
@@ -1082,6 +1090,8 @@ impl ConfigState {
         addr_of_mut!((*at).groups).write(groups.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
+        #[cfg(feature = "entropy-source")]
+        addr_of_mut!((*at).entropy).write(entropy.clone());
         #[cfg(feature = "multi-thread")]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]

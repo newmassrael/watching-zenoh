@@ -71,8 +71,8 @@ fn whole(len: usize) -> &'static [u8] {
 struct Peer {
     number: u64,
     endpoint: Endpoint<'static, 'static>,
-    /// What it says of the next offers; it takes the rest.
-    admissions: Vec<Admission>,
+    /// What it says of the next offers, in order; it takes the rest.
+    admissions: vec::IntoIter<Admission>,
     events: Vec<Event>,
     received: Vec<Vec<u8>>,
 }
@@ -130,7 +130,7 @@ impl Loopback {
             Peer {
                 number,
                 endpoint: Endpoint::new(plan, options, storage).expect("an endpoint"),
-                admissions: Vec::new(),
+                admissions: Vec::new().into_iter(),
                 events: Vec::new(),
                 received: Vec::new(),
             }
@@ -200,10 +200,7 @@ impl Loopback {
                     place, asks: true, ..
                 } = event
                 {
-                    let admission = match peer.admissions.is_empty() {
-                        true => Admission::Take,
-                        false => peer.admissions.remove(0),
-                    };
+                    let admission = peer.admissions.next().unwrap_or(Admission::Take);
                     assert!(peer.endpoint.admit(place, admission, self.now));
                 }
                 if let Event::Received { place, .. } = event {
@@ -370,7 +367,7 @@ fn pieces_in_arrival_order_are_one_transfer_joined_as_they_came() {
 #[test]
 fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Refuse(Refusal::Busy)];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::Busy)].into_iter();
     let message = link.send(30);
     link.run(10_000);
     assert_eq!(link.peers[1].received, [whole(30)]);
@@ -392,7 +389,7 @@ fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
 #[test]
 fn a_message_refused_is_a_transfer_refused_and_never_moved() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })].into_iter();
     let message = link.send(30);
     link.run(10_000);
     assert!(link.peers[1].received.is_empty());

@@ -4,7 +4,7 @@
 //! R311y784 / R311y787 — the multicast departure observer surface:
 //! who left the group, and which of the two ways.
 //!
-//! These three types ride [`crate::driver_loop::IterationEvent`], which is
+//! These three types ride `crate::driver_loop::IterationEvent`, which is
 //! where they were first authored (R311y784) — but they cannot LIVE there.
 //! `driver_loop` is `alloc`-gated (its outcome envelope carries `Vec`), while
 //! the producer of every departure is the multicast Router in
@@ -37,7 +37,7 @@ pub const OBSERVER_ZID_MAX: usize = 16;
 /// form the peer table already keys on.
 ///
 /// A value type rather than a borrow because it rides
-/// [`crate::driver_loop::IterationEvent`], which is `Copy` by contract (one
+/// `crate::driver_loop::IterationEvent`, which is `Copy` by contract (one
 /// observer callback fans the same event to several consumers without
 /// reconstructing it), and because the peer it names is GONE by the time an
 /// observer sees it — there is no slot left to borrow from. That is the whole

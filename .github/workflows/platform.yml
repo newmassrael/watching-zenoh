@@ -388,16 +388,20 @@ jobs:
             Windows) ipconfig; route print -4 ;;
             *)       ip -4 addr; ip -4 route ;;
           esac
-          cd crates
+          # A run of no test is no pass: each suite is judged by the tests its listing names
+          # (scripts/lib/guarded-test.sh), which runs them in crates/.
+          source scripts/lib/guarded-test.sh
           scouting=PASS
           pubsub=PASS
           # One test at a time: the suites share a group port, so in parallel each
           # sees the others' datagrams. That was the first suspicion for Windows
           # flaking, and the serial run still failed a test, so it is a cleaner
           # observation and not the whole explanation.
-          cargo test -p wz-runtime-tokio --features scouting-active,transport-link-tls \
+          _runci_guarded_test "multicast-probe scouting on $RUNNER_OS" cargo test -p wz-runtime-tokio \
+            --features scouting-active,transport-link-tls \
             --test scouting_multicast_loopback -- --ignored --nocapture --test-threads=1 || scouting=FAIL
-          cargo test -p wz-runtime-tokio --features transport-multicast \
+          _runci_guarded_test "multicast-probe pubsub on $RUNNER_OS" cargo test -p wz-runtime-tokio \
+            --features transport-multicast \
             --test multicast_pubsub_loopback -- --ignored --nocapture --test-threads=1 || pubsub=FAIL
           echo "multicast-probe on ${RUNNER_OS}: scouting ${scouting}, pubsub ${pubsub}"
           echo "multicast-probe on ${RUNNER_OS}: scouting ${scouting}, pubsub ${pubsub}" >> "$GITHUB_STEP_SUMMARY"
@@ -537,6 +541,9 @@ jobs:
             echo "interop-probe on ${RUNNER_OS}: $1 $2"
             echo "interop-probe on ${RUNNER_OS}: $1 $2" >> "$GITHUB_STEP_SUMMARY"
           }
+          # A run of no test is no pass: each test below is judged by the names its listing gives
+          # (scripts/lib/guarded-test.sh).
+          source scripts/lib/guarded-test.sh
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=".exe"; fi
           root="$PWD/target/zenohd-host"
@@ -566,7 +573,8 @@ jobs:
           # step's verdict: a line of its own, read when a Windows host is asked.
           if [ "$RUNNER_OS" = Windows ]; then
             stop_event=FAIL
-            (cd crates && cargo test -p wz-ap-demo --bin wz-ap-demo stop_event) && stop_event=PASS
+            _runci_guarded_test "interop-probe stop event" cargo test -p wz-ap-demo --bin wz-ap-demo stop_event \
+              && stop_event=PASS
             verdict "wz-ap-demo stops on a named event:" "$stop_event"
           fi
           (cd crates && cargo test -p wz-host-interop-tests --no-run) && harness=PASS
@@ -578,18 +586,18 @@ jobs:
             handshake=FAIL
             bin="$root/bin/zenohd$exe"
             if command -v cygpath > /dev/null 2>&1; then bin="$(cygpath -m "$bin")"; fi
-            (cd crates && WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests \
-              --test zenohd_handshake \
+            _runci_guarded_test "interop-probe handshake" env WZ_ZENOHD_BIN="$bin" \
+              cargo test -p wz-host-interop-tests --test zenohd_handshake \
               -- --ignored --exact wz_client_reaches_established_against_a_stock_zenohd_on_this_host \
-              --nocapture) && handshake=PASS
+              --nocapture && handshake=PASS
             # One verdict per link, each its own test: a link's two consecutive green
             # runs are counted from its own line, and a red names its link.
             for scheme in $links; do
               link=FAIL
-              (cd crates && WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests \
-                --test zenohd_link_handshakes \
+              _runci_guarded_test "interop-probe handshake over $scheme" env WZ_ZENOHD_BIN="$bin" \
+                cargo test -p wz-host-interop-tests --test zenohd_link_handshakes \
                 -- --ignored --exact "wz_client_reaches_established_against_a_stock_zenohd_over_${scheme//-/_}_on_this_host" \
-                --nocapture) && link=PASS
+                --nocapture && link=PASS
               verdict "wz reaches Established against zenohd over ${scheme}:" "$link"
               [ "$link" = PASS ] || all=FAIL
             done
@@ -598,10 +606,10 @@ jobs:
             # for the same reason as the handshakes above.
             for scheme in tcp $links; do
               carried=FAIL
-              (cd crates && WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests \
-                --test zenohd_link_handshakes \
+              _runci_guarded_test "interop-probe data over $scheme" env WZ_ZENOHD_BIN="$bin" \
+                cargo test -p wz-host-interop-tests --test zenohd_link_handshakes \
                 -- --ignored --exact "wz_publisher_reaches_a_subscriber_through_a_stock_zenohd_over_${scheme//-/_}_on_this_host" \
-                --nocapture) && carried=PASS
+                --nocapture && carried=PASS
               verdict "wz publisher reaches a subscriber through zenohd over ${scheme}:" "$carried"
               [ "$carried" = PASS ] || all=FAIL
             done
@@ -750,6 +758,9 @@ jobs:
             echo "capi-probe on ${RUNNER_OS}: $1 $2"
             echo "capi-probe on ${RUNNER_OS}: $1 $2" >> "$GITHUB_STEP_SUMMARY"
           }
+          # A run of no test is no pass: each test run is judged by the names its listing gives
+          # (scripts/lib/guarded-test.sh).
+          source scripts/lib/guarded-test.sh
           overall=PASS
           # `wz-capi-dissect` is the door an analyzer feeds captured packets through, and
           # no job of this workflow or of the CI workflow built it on either host before:
@@ -776,7 +787,7 @@ jobs:
             tested=SKIPPED
             if [ "$built" = PASS ]; then
               tested=FAIL
-              (cd crates && cargo test -p "$crate" --lib) && tested=PASS
+              _runci_guarded_test "capi-probe $crate unit tests" cargo test -p "$crate" --lib && tested=PASS
             fi
             verdict "$crate unit tests:" "$tested"
             [ "$tested" = PASS ] || overall=FAIL
@@ -804,14 +815,16 @@ jobs:
               integrated=SKIPPED
               if [ "$built" = PASS ]; then
                 integrated=FAIL
-                (cd crates && cargo test --no-fail-fast -p "$crate" --tests -- --nocapture) && integrated=PASS
+                _runci_guarded_test "capi-probe $crate integration tests" \
+                  cargo test --no-fail-fast -p "$crate" --tests -- --nocapture && integrated=PASS
                 # wz-capi-pico's merged executable `it` requires the pools' door, `object-pool` (its
                 # Cargo.toml), so `--tests` above leaves it out and keeps the default build; it runs
                 # here on its own, with the door.
                 if [ "$crate" = wz-capi-pico ] && [ "$integrated" = PASS ]; then
                   integrated=FAIL
-                  (cd crates && cargo test -p wz-capi-pico --features object-pool --test it \
-                    -- --nocapture) && integrated=PASS
+                  _runci_guarded_test "capi-probe wz-capi-pico it with object-pool" \
+                    cargo test -p wz-capi-pico --features object-pool --test it -- --nocapture \
+                    && integrated=PASS
                 fi
               fi
               verdict "$crate integration tests:" "$integrated"
@@ -833,7 +846,8 @@ jobs:
             shm_tested=SKIPPED
             if [ "$shm_built" = PASS ]; then
               shm_tested=FAIL
-              (cd crates && cargo test -p wz-capi-c --features zenoh-c-shared-memory --lib) && shm_tested=PASS
+              _runci_guarded_test "capi-probe wz-capi-c shared-memory unit tests" \
+                cargo test -p wz-capi-c --features zenoh-c-shared-memory --lib && shm_tested=PASS
             fi
             verdict "wz-capi-c shared-memory arm unit tests:" "$shm_tested"
             [ "$shm_tested" = PASS ] || overall=FAIL
@@ -892,9 +906,17 @@ jobs:
           fi
           c_line="$("$probe.exe")"
           echo "$c_line"
-          rust_line="$(cd crates && cargo test -p wz-capi-pico --lib os::windows::tests::the_rust_types_report -- --nocapture 2>&1 | grep '^layout-rust:')"
+          # The Rust side's line is read from a run judged by the test its listing names
+          # (scripts/lib/guarded-test.sh), so a test that failed after printing it is no pass.
+          source scripts/lib/guarded-test.sh
+          rust_log="$(mktemp)"
+          rust_rc=0
+          _runci_guarded_test "layout-probe the Rust types" cargo test -p wz-capi-pico --lib \
+            os::windows::tests::the_rust_types_report -- --nocapture > "$rust_log" 2>&1 || rust_rc=$?
+          cat "$rust_log"
+          rust_line="$(grep '^layout-rust:' "$rust_log" || true)"
           echo "$rust_line"
-          if [ "${c_line#layout-c: }" = "${rust_line#layout-rust: }" ]; then
+          if [ "$rust_rc" = 0 ] && [ -n "$rust_line" ] && [ "${c_line#layout-c: }" = "${rust_line#layout-rust: }" ]; then
             verdict="PASS"
           else
             verdict="FAIL"
@@ -1117,8 +1139,10 @@ jobs:
             echo "capi-coop on ${RUNNER_OS}: $1 $2" >> "$GITHUB_STEP_SUMMARY"
           }
           overall=PASS
+          source scripts/lib/guarded-test.sh
           host=FAIL
-          (cd crates && cargo test -p wz-runtime-posix --lib) && host=PASS
+          _runci_guarded_test "capi-coop wz-runtime-posix on $RUNNER_OS" cargo test -p wz-runtime-posix --lib \
+            && host=PASS
           verdict "the host's unit tests (wz-runtime-posix):" "$host"
           [ "$host" = PASS ] || overall=FAIL
           # The library without `std` stands on these: the host's lock, condition variable, parker,
@@ -1128,12 +1152,11 @@ jobs:
           # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
           # Every build holds its locks in place, so the one build is the whole of it.
           sync=FAIL
-          (cd crates && cargo test -p wz-host-sync --lib) && sync=PASS
+          _runci_guarded_test "capi-coop wz-host-sync on $RUNNER_OS" cargo test -p wz-host-sync --lib && sync=PASS
           verdict "the host's locks, threads and clocks without std (wz-host-sync):" "$sync"
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
           heap_log="$(mktemp)"
-          source scripts/lib/guarded-test.sh
           if _runci_guarded_test "capi-coop wz-cdylib-runtime on $RUNNER_OS" \
               cargo test -p wz-cdylib-runtime --lib > "$heap_log" 2>&1; then
             heap=PASS
@@ -1141,12 +1164,17 @@ jobs:
           cat "$heap_log"
           verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
-          for features in os-host,link-tcp os-host,link-tcp,app-transport; do
-            built=FAIL
-            (cd crates && cargo build -p wz-capi-pico --no-default-features --features "$features") && built=PASS
-            verdict "wz-capi-pico builds with ${features}:" "$built"
-            [ "$built" = PASS ] || overall=FAIL
-          done
+          # Each build is a call of its own, its features written in it, so a reader of the job's
+          # forms names each (scripts/lib/form_coverage_gate.py).
+          built=FAIL
+          (cd crates && cargo build -p wz-capi-pico --no-default-features --features os-host,link-tcp) && built=PASS
+          verdict "wz-capi-pico builds with os-host,link-tcp:" "$built"
+          [ "$built" = PASS ] || overall=FAIL
+          built=FAIL
+          (cd crates && cargo build -p wz-capi-pico --no-default-features \
+            --features os-host,link-tcp,app-transport) && built=PASS
+          verdict "wz-capi-pico builds with os-host,link-tcp,app-transport:" "$built"
+          [ "$built" = PASS ] || overall=FAIL
           [ "$overall" = PASS ]
 
       # `serial/` and `unixpipe/` of `wz-capi-c` on the cooperative engine (`os-host`), on each
@@ -1277,8 +1305,9 @@ jobs:
           read -r -a cargo_args <<<"$args"
           log="$(mktemp)"
           rc=0
-          (cd crates && env "${build_env[@]}" cargo test -p wz-capi-pico "${cargo_args[@]}" --tests --no-fail-fast) \
-            > "$log" 2>&1 || rc=$?
+          source scripts/lib/guarded-test.sh
+          _runci_guarded_test "capi-coop the pico ABI crate's release tests" env "${build_env[@]}" \
+            cargo test -p wz-capi-pico "${cargo_args[@]}" --tests --no-fail-fast > "$log" 2>&1 || rc=$?
           cat "$log"
           ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
           targets="$(grep -c '^test result: ' "$log" || true)"
@@ -1312,8 +1341,9 @@ jobs:
           }
           log="$(mktemp)"
           rc=0
-          (cd crates && cargo test -p wz-capi-c --no-default-features \
-            --features os-host,peer,zenoh-c-shared-memory --lib) > "$log" 2>&1 || rc=$?
+          source scripts/lib/guarded-test.sh
+          _runci_guarded_test "capi-coop zenoh-c shared memory" cargo test -p wz-capi-c --no-default-features \
+            --features os-host,peer,zenoh-c-shared-memory --lib > "$log" 2>&1 || rc=$?
           cat "$log"
           ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
           shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"

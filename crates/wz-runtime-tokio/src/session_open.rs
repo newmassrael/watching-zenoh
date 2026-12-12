@@ -5911,6 +5911,8 @@ fn stage_link_priority_band(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LinkEnd {
     Dialled,
+    // Staged only by the accepting entrypoint, which a build that dials alone has none of.
+    #[cfg(feature = "session-unicast-accept")]
     Accepted,
 }
 
@@ -6210,7 +6212,7 @@ pub async fn initiate_and_open_session_with_compression(
 /// session-extshm — [`initiate_and_open_session`] with the SHM capability offered
 /// before the handshake drives (the InitSyn carries the 0x2 SHM establishment
 /// ext). Initiator side; the acceptor reflects via
-/// [`accept_and_open_session_with_shm`].
+/// `accept_and_open_session_with_shm`.
 #[cfg(feature = "session-extshm")]
 pub async fn initiate_and_open_session_with_shm(
     connected: DialedLink,
@@ -6788,7 +6790,7 @@ pub async fn accept_and_open_session_with_namespace(
 /// side: the acceptor reflects the 0x2 SHM ext in its InitAck iff the peer's
 /// InitSyn offered it (the `&=` merge). The accept-side counterpart of
 /// [`connect_and_open_session_with_shm`].
-#[cfg(feature = "session-extshm")]
+#[cfg(all(feature = "session-extshm", feature = "session-unicast-accept"))]
 pub async fn accept_and_open_session_with_shm(
     accepted: DialedLink,
     params: SessionInitParams,
