@@ -13187,6 +13187,120 @@
       "carry_forward_bullets": [
         "Arm gap 50 remains; step 2(c) next."
       ]
+    },
+    "Round 5465": {
+      "decision_summary": "Seam the python selftests off the host and budget table-reading checks as measured.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "no crates touched; selftests fixtures 89, leg_output 32, run_text 33, formal_units 81, lane_digest 463, capability_cost 242, ap_matrix 121 rc0; repo-wide python selftest layer gate 1 passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_verdicts --check stops building the formal-units product."
+      ]
+    },
+    "Round 5466": {
+      "decision_summary": "Classify handshake-sieve as a capability and answer a key the build lacks before the session.",
+      "changes_bullets": [
+        "fix(archive-arm): classify handshake-sieve as a capability.",
+        "fix(open-plan): answer a key out of the build before the session."
+      ],
+      "verification_bullets": [
+        "size-verdict nostd +0, pdef +0, api +0; wz-open-plan 3/3 in two forms; wz-capi-c config_disposition_tests 9/9; zenoh_c_archive_arm selftest 45/45 and --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5467": {
+      "decision_summary": "Plan a product lane only when asked and read no product lane in a check of the tree.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check rc0 through bx, no product built; lane_digest 464 and lane_verdicts 116/116 selftests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5468": {
+      "decision_summary": "Budget lane_verdicts --check from its measured peak.",
+      "changes_bullets": [
+        "fix(run-ci): Fail a part handed a leg its lane does not declare.",
+        "feat(runci-plan): Deal a ledger lane's parts into shards, checked whole.",
+        "fix(wz-verify): Reach a name bound to a function where it is used.",
+        "build(tool-memory): Budget the table-reading --check runs as measured.",
+        "fix(fixtures): Wait on a held lock through the host, not the clock.",
+        "fix(leg-output): Read a leg on the selftest's schedule, not a thread.",
+        "fix(run-text): Judge a list by a listing handed in, not nm in a test.",
+        "fix(formal-units): Run git, bx and the judge through a runner handed in.",
+        "fix(wz-verify): Name the trail of a source a selftest row leaves out.",
+        "test(python-layer): Row the two selftests whose subject is the host.",
+        "fix(run-text): Hand make its listing as check is handed it.",
+        "fix(ap-matrix): Read the build door's words apart from the runner."
+      ],
+      "verification_bullets": [
+        "budget row only; measured peak 934,144 KB from the bx envelope of lane_verdicts --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5469": {
+      "decision_summary": "Repay C1bnl, C1cn, C1ce and C1bzr reds on their own seams.",
+      "changes_bullets": [
+        "fix(ci): Drop the host locks' leg of a feature the crate no longer has.",
+        "fix(ci): Drop the excuse of a pico allocation test that is gone.",
+        "fix(wz-verify): Read zenoh-c's opaque types where the install puts them.",
+        "fix(capi-coop): Build the held-face walk only where a send waits on it.",
+        "docs(crates): Keep doc links resolvable in each reduced doc build.",
+        "build(runtime-tokio): Make advanced publish and recovery imply unicast."
+      ],
+      "verification_bullets": [
+        "size-verdict: no image grows; named tests and check per form rc0; wz-verify capi_c_abi_provenance 7 passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1ef single-feature builds and C1cn unclaimed tests next."
+      ]
     }
   },
   "inventory_entries": {
