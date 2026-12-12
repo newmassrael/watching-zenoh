@@ -1511,7 +1511,8 @@ impl Burst {
     /// Take a burst of `socket` into `buf`, cut into slots of `width` bytes, judging each
     /// datagram by `keeping` and dropping what `own` sent; `wait` as
     /// [`MulticastSocket::recv_burst`]'s. How many datagrams it took, those dropped among them:
-    /// 0 when none was queued.
+    /// 0 when none was queued. Out of line: the one body every receive of the half reads by.
+    #[inline(never)]
     fn fill<S: MulticastSocket>(
         &mut self,
         keeping: &mut Keeping,
@@ -1728,19 +1729,12 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if self.kept.is_some() {
             return true;
         }
-        if !self.waits {
+        if !self.waits || self.read.is_none() {
             return false;
         }
-        let bursts = self.bursts();
-        let width = self.width();
-        let Some(socket) = &*self.read else {
-            return false;
-        };
-        if bursts {
-            if let Some(held) = self.burst.next(width) {
-                self.kept = Some(held);
-                return true;
-            }
+        if let Some(held) = self.next_of_burst() {
+            self.kept = Some(held);
+            return true;
         }
         let deadline_us = since_us.saturating_add(timeout_us);
         let mut left_us = timeout_us;
@@ -1750,28 +1744,15 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 return false;
             }
             if arms_again(self.armed_ms, ms) {
+                let Some(socket) = &*self.read else {
+                    return false;
+                };
                 if !socket.set_receive_timeout(ms) {
                     return false;
                 }
                 self.armed_ms = Some(ms);
             }
-            let read = if bursts {
-                self.burst
-                    .fill(
-                        &mut self.keeping,
-                        socket,
-                        self.rx.as_mut_slice(),
-                        width,
-                        self.own,
-                        true,
-                    )
-                    .map(|taken| (taken > 0).then(|| self.burst.next(width)))
-            } else {
-                self.keeping
-                    .recv_waiting(socket, self.rx.as_mut_slice())
-                    .map(|got| got.map(|got| self.member(got)))
-            };
-            match read {
+            match self.read_socket(true) {
                 // Only datagrams the reader drops: the wait goes on for what is left of its time.
                 Ok(Some(None)) => left_us = deadline_us.saturating_sub(now_us()),
                 Ok(Some(Some(held))) => {
@@ -1800,30 +1781,12 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if self.kept.is_some() {
             return ReadyRead::Kept;
         }
-        let bursts = self.bursts();
-        let width = self.width();
-        let Some(socket) = &*self.read else {
+        if self.read.is_none() {
             return ReadyRead::Unread;
-        };
-        let read = if bursts {
-            match self.burst.next(width) {
-                Some(held) => Ok(Some(Some(held))),
-                None => self
-                    .burst
-                    .fill(
-                        &mut self.keeping,
-                        socket,
-                        self.rx.as_mut_slice(),
-                        width,
-                        self.own,
-                        false,
-                    )
-                    .map(|taken| (taken > 0).then(|| self.burst.next(width))),
-            }
-        } else {
-            self.keeping
-                .try_recv(socket, self.rx.as_mut_slice())
-                .map(|got| got.map(|got| self.member(got)))
+        }
+        let read = match self.next_of_burst() {
+            Some(held) => Ok(Some(Some(held))),
+            None => self.read_socket(false),
         };
         match read {
             Ok(Some(held)) => {
@@ -1846,15 +1809,48 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         }
     }
 
-    /// Whether the half reads its joined socket in bursts: where the host's sockets take several
-    /// datagrams in one call and the joiner cut the half's buffer into more than one slot.
-    fn bursts(&self) -> bool {
-        S::RECEIVES_BURSTS && self.slots > 1
-    }
-
     /// The bytes of each slot of the half's buffer: the whole buffer where it is one slot.
     fn width(&self) -> usize {
         self.rx.as_slice().len() / self.slots
+    }
+
+    /// The next datagram a member sent of the burst the last read took, not lent yet: none on a
+    /// host whose sockets read a datagram a call.
+    fn next_of_burst(&mut self) -> Option<Held> {
+        if !S::RECEIVES_BURSTS {
+            return None;
+        }
+        let width = self.width();
+        self.burst.next(width)
+    }
+
+    /// Read the joined socket once into the buffer: a burst and the first datagram of it a member
+    /// sent ([`Burst::fill`]) on a host whose sockets take several in one call, the one body its
+    /// receives read by; one datagram elsewhere. `wait`: the read waits for the socket's receive
+    /// timeout. `Ok(None)` when nothing was queued or the time ran out, `Ok(Some(None))` when the
+    /// reader drops all it read: cut, another group's, or the group's own.
+    fn read_socket(&mut self, wait: bool) -> Result<Option<Option<Held>>, S::Error> {
+        let width = self.width();
+        let Some(socket) = &*self.read else {
+            return Ok(None);
+        };
+        if S::RECEIVES_BURSTS {
+            let taken = self.burst.fill(
+                &mut self.keeping,
+                socket,
+                self.rx.as_mut_slice(),
+                width,
+                self.own,
+                wait,
+            )?;
+            return Ok((taken > 0).then(|| self.burst.next(width)));
+        }
+        let got = if wait {
+            self.keeping.recv_waiting(socket, self.rx.as_mut_slice())?
+        } else {
+            self.keeping.try_recv(socket, self.rx.as_mut_slice())?
+        };
+        Ok(got.map(|got| self.member(got)))
     }
 
     /// The datagram `got` tells of as it lies at the start of the buffer, `None` where the reader
@@ -1900,38 +1896,16 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             self.lend(held, f);
             return true;
         }
-        let bursts = self.bursts();
-        let width = self.width();
-        let Some(socket) = &*self.read else {
+        if self.read.is_none() {
             return false;
-        };
-        // Dropped here, as zenoh-pico's link drops it too.
-        let own = self.own;
+        }
         let held = loop {
-            if bursts {
-                if let Some(held) = self.burst.next(width) {
-                    break held;
-                }
+            if let Some(held) = self.next_of_burst() {
+                break held;
             }
-            let read = if bursts {
-                self.burst
-                    .fill(
-                        &mut self.keeping,
-                        socket,
-                        self.rx.as_mut_slice(),
-                        width,
-                        own,
-                        false,
-                    )
-                    .map(|taken| (taken > 0).then_some(None))
-            } else {
-                self.keeping
-                    .try_recv(socket, self.rx.as_mut_slice())
-                    .map(|got| got.map(|got| self.member(got)))
-            };
-            match read {
+            match self.read_socket(false) {
                 Ok(Some(Some(held))) => break held,
-                // Dropped, or a burst to lend from: the read goes on.
+                // Dropped, as zenoh-pico's link drops the group's own too: the read goes on.
                 Ok(Some(None)) => {}
                 // Nothing queued, or a signal cut the read short: the next step reads again.
                 Ok(None) => return false,
@@ -4086,7 +4060,7 @@ mod tests {
     /// keeps one to be lent again before the rest; reads the burst's rest before the socket in
     /// `read_once`; and tells that it holds input a wait on the socket would not see. Over the
     /// loopback address, which stands in for a group. Red when the half reads a datagram a call
-    /// (`HostGroupReceive::bursts`), lends two datagrams from one slot, reads the socket again before
+    /// (`MulticastSocket::RECEIVES_BURSTS` not read), lends two datagrams from one slot, reads the socket again before
     /// the burst is lent, or keeps an own or cut datagram.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
