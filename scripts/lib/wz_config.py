@@ -2194,7 +2194,14 @@ BINDINGS = ("build", "open", "live")
 BUILD_BINDING = "build"
 MUTABILITIES = ("fixed", "quiescent", "hot")
 WIRES = ("none", "timing", "visible", "negotiated")
-LIMIT_STORAGES = ("capacity", "quota", "both")
+LIMIT_STORAGES = ("capacity", "quota", "both", "build-constant")
+# A number the code runs with that sizes no storage and that only the build decides
+# (deploy/wz-config.toml, "Limits"): a constant of the build, as a capacity is, that no snapshot
+# holds and no document states, but that sizes nothing, so no reading of what the build reserves
+# counts it.
+LIMIT_BUILD_CONSTANT = "build-constant"
+# The storages only the build decides, which no snapshot holds and no `read` names.
+LIMIT_BUILD_ONLY = ("capacity", LIMIT_BUILD_CONSTANT)
 # A storage profile that does not read the limit binds it at no stage.
 LIMIT_BINDINGS = BINDINGS + ("none",)
 # What a limit's value is to the code (deploy/wz-config.toml, "Limits"): a bound, which a build
@@ -2599,9 +2606,9 @@ def validate_limit_crates(data: dict) -> list[str]:
                 or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
             out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
                        f"so the limit's zenoh value would be read nowhere")
-        if lim.get("storage") != "capacity" or "read" in lim or limit_reader_feature(lim):
-            out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
-                       f"the build, read from no snapshot")
+        if lim.get("storage") not in LIMIT_BUILD_ONLY or "read" in lim or limit_reader_feature(lim):
+            out.append(f"{where}: a limit a crate below the session core reads is a capacity or a "
+                       f"constant of the build, read from no snapshot")
     return out
 
 
@@ -2618,8 +2625,8 @@ def validate_open_counts(data: dict) -> list[str]:
             out.append(f"{where}: `open_count` is `true` or absent")
         elif lim.get("kind") != "bound":
             out.append(f"{where}: only a bound counts what an open reserves (`open_count`)")
-        elif lim.get("storage") == "capacity":
-            out.append(f"{where}: a capacity is fixed by the build, so no open counts it")
+        elif lim.get("storage") in LIMIT_BUILD_ONLY:
+            out.append(f"{where}: a {lim['storage']} is fixed by the build, so no open counts it")
     for lim in data["limit"]:
         if "process_open_count" not in lim:
             continue
@@ -2736,6 +2743,11 @@ def limit_binding_problems(lid: str, lim: dict) -> list[str]:
             if stage == "build":
                 out.append(f"{where}: a `quota` bounds storage that is already there, so it is "
                            f"decided at the open or later; its `{key}` is 'build'")
+    elif storage == LIMIT_BUILD_CONSTANT:
+        for key, stage in bindings:
+            if stage not in ("build", "none"):
+                out.append(f"{where}: a `build-constant` sizes nothing and only the build decides "
+                           f"it; its `{key}` is {stage!r}")
     elif storage == "both" and (fixed not in ("build", "open") or heap not in ("open", "live")):
         out.append(f"{where}: a limit that is `both` is the capacity of the fixed profile, decided at "
                    f"'build', or at 'open' for storage lent from the session's arena when it opens "
@@ -2750,9 +2762,9 @@ def limit_read_problems(lid: str, lim: dict) -> list[str]:
     holds it."""
     where = f"limit `{lid}`"
     out: list[str] = []
-    if lim.get("storage") == "capacity":
+    if lim.get("storage") in LIMIT_BUILD_ONLY:
         if "read" in lim:
-            out.append(f"{where}: a capacity alone is read from the build only, so it states no "
+            out.append(f"{where}: a {lim['storage']} is read from the build only, so it states no "
                        "`read`")
         return out
     stated_one_of(out, where, lim, "read", LIMIT_READS)
@@ -2798,6 +2810,9 @@ def limit_kind_problems(lid: str, lim: dict) -> list[str]:
             elif isinstance(lim.get("default"), int) and not least <= lim["default"] <= most:
                 out.append(f"{where}: its default {lim['default']} is outside its `range` {rng}")
     storage = lim.get("storage")
+    if storage == LIMIT_BUILD_CONSTANT and kind == "bound":
+        out.append(f"{where}: a `build-constant` is a number the code runs with, a parameter; a "
+                   "bound limits a table, which a `capacity` sizes or a `quota` refuses past")
     if storage == "both":
         on_heap = stated_one_of(out, where, lim, "on_heap", LIMIT_ON_HEAP)
         if on_heap == "advisory" and kind == "parameter":
@@ -5627,10 +5642,11 @@ def emit_rust_limit_bindings(decl: dict) -> str:
 
 
 def open_limits(decl: dict) -> list[dict]:
-    """The limits a stage after the build may decide: every limit that is not a capacity alone.
-    A capacity sizes storage only the build can size, so it stays a constant of `caps` and a
-    document that states one is refused by name."""
-    return [lim for lim in decl["limits"] if lim["storage"] != "capacity"]
+    """The limits a stage after the build may decide: every limit that is not a capacity alone or
+    a constant of the build. A capacity sizes storage only the build can size, and a build constant
+    is a number only the build decides, so each stays a constant of `caps` and a document that
+    states one is refused by name."""
+    return [lim for lim in decl["limits"] if lim["storage"] not in LIMIT_BUILD_ONLY]
 
 
 def is_runtime_limit(lim: dict) -> bool:
@@ -5985,12 +6001,16 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
 
 
 def capacity_limits_rust(decl: dict) -> list[str]:
-    """`CAPACITY_LIMITS`: the id of every limit that is a capacity alone (the limits `open_limits`
-    leaves out), so a reader that names a limit by its id tells a limit only the build sizes from
-    one the build does not have, and refuses each by its own reason; and `PROCESS_OPEN_COUNTS`,
-    those of them whose count the first open's config states (`process_open_count`)."""
+    """`CAPACITY_LIMITS`: the id of every limit that is a capacity alone, and
+    `BUILD_CONSTANT_LIMITS`, of every constant of the build (together the limits `open_limits`
+    leaves out), so a reader that names a limit by its id tells a limit only the build decides from
+    one the build does not have, and refuses each by its own reason, while a reading of what the
+    build reserves counts the capacities alone; and `PROCESS_OPEN_COUNTS`, those capacities whose
+    count the first open's config states (`process_open_count`)."""
     capacities = [lim for lim in decl["limits"] if lim["storage"] == "capacity"]
     ids = [rust_word(lim["id"]) for lim in capacities]
+    constants = [rust_word(lim["id"]) for lim in decl["limits"]
+                 if lim["storage"] == LIMIT_BUILD_CONSTANT]
     counted = [rust_word(lim["id"]) for lim in capacities
                if lim.get("process_open_count") is True]
     return [
@@ -5999,6 +6019,11 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the",
         "/// most the process reserves.",
     ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", ids) + [
+        "",
+        "/// Every limit that is a constant of the build, by its id: a number the code runs with that",
+        "/// sizes no storage and only the build decides, so neither snapshot holds it, a document that",
+        "/// states it is refused by name, and no reading of what the build reserves counts it.",
+    ] + packed_names_rust("BUILD_CONSTANT_LIMITS", "BUILD_CONSTANT_LIMIT_IDS", constants) + [
         "",
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
@@ -12177,7 +12202,7 @@ Close early.
     expect("a capacity alone that states `read` is refused",
            limit_refused(SAMPLE.replace('storage = "both"', 'storage = "capacity"')
                          .replace('on_heap = "advisory"\n', ""),
-                         "a capacity alone is read from the build only, so it states no `read`"))
+                         "a capacity is read from the build only, so it states no `read`"))
     expect("a limit held at two scopes validates",
            validate_decl(read_decl_toml(limit_text(scope='["runtime", "link"]'))) == [])
     expect("a scope array out of order is refused",
@@ -12421,9 +12446,10 @@ Close early.
     expect("a limit of a crate with no zenoh feature that states a zenoh preset is refused",
            limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-quic"'),
                          "wz-quic has no feature a zenoh preset's build turns on"))
-    expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
+    expect("a limit a crate below the session core reads is a capacity or a constant of the build, "
+           "read from no snapshot",
            limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
-                         "a capacity of the build, read from no snapshot"))
+                         "a capacity or a constant of the build, read from no snapshot"))
     expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
            (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
            and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
@@ -12538,6 +12564,53 @@ Close early.
            and "pub static CAPACITY_LIMITS: PackedNames<1, { packed_len(&CAPACITY_LIMIT_IDS) }>"
            in emit_rust_limit_snapshots(cdecl)
            and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in bsnap)
+
+    # A constant of the build: a parameter both profiles fix at the build, read from no snapshot.
+    def constant_text(**stated: str) -> str:
+        text = parameter.replace('on_heap = "capacity"\n', "").replace('read = "snapshot"\n', "")
+        fixed = {"storage": '"build-constant"', "binding_heap": '"build"',
+                 "binding_fixed": '"build"', **stated}
+        for key, value in fixed.items():
+            text = re.sub(rf"(?m)^{key} = .*$", f"{key} = {value}", text)
+        return text
+
+    expect("a build constant of a parameter both profiles fix at the build validates",
+           validate_decl(read_decl_toml(constant_text())) == [])
+    expect("a build constant only one profile reads validates",
+           validate_decl(read_decl_toml(constant_text(binding_heap='"none"'))) == [])
+    expect("a build constant decided at the open is refused",
+           limit_refused(constant_text(binding_heap='"open"'),
+                         "a `build-constant` sizes nothing and only the build decides it; its "
+                         "`binding_heap` is 'open'"))
+    expect("a build constant decided while running is refused",
+           limit_refused(constant_text(binding_fixed='"live"'), "its `binding_fixed` is 'live'"))
+    expect("a build constant that states where it is read is refused",
+           limit_refused(constant_text().replace('storage = "build-constant"\n',
+                                                 'storage = "build-constant"\nread = "snapshot"\n'),
+                         "a build-constant is read from the build only"))
+    expect("a build constant of a bound is refused",
+           limit_refused(constant_text().replace('kind = "parameter"\nrange = [1, 8]\n',
+                                                 'kind = "bound"\ndriven = "remote"\n'),
+                         "a `build-constant` is a number the code runs with, a parameter"))
+    kdecl = decl_of(read_decl_toml(constant_text()))
+    ksnap = emit_rust_limit_snapshots(kdecl)
+    expect("a build constant is no limit a later stage decides: no snapshot type, no schema entry",
+           open_limits(kdecl) == [] and "pub struct MaxA;" not in ksnap
+           and "MAX_A" not in json.loads(emit_config_schema(kdecl))["properties"]["zext"]
+           ["properties"]["limits"]["properties"])
+    expect("a build constant is named in BUILD_CONSTANT_LIMITS and is no capacity, so no reading of "
+           "what the build reserves counts it",
+           'const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in ksnap
+           and "pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }>"
+           in ksnap
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in ksnap
+           and "const BUILD_CONSTANT_LIMIT_IDS: [&str; 0] = [];" in emit_rust_limit_snapshots(cdecl))
+    expect("a build constant's binding row names its storage",
+           "    storage: Storage::BuildConstant,\n" in emit_rust_limit_bindings(kdecl))
+    expect("a crate below the session core may read a build constant",
+           not any("below the session core" in p
+                   for p in validate_limit_crates({"limit": [dict(kdecl["limits"][0],
+                                                                  crate="wz-quic")]})))
     podecl = decl_of(read_decl_toml(
         limit_text(storage='"capacity"', scope='"runtime"')
         .replace('kind = "bound"\n', 'kind = "bound"\nprocess_open_count = true\n', 1)))

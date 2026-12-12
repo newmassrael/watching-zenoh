@@ -286,6 +286,11 @@ class LaneDigest:
         return str(self._read(
             lambda: self.module.digest(self.root, rev, lane_id, decls_from=decls_from)))
 
+    def reader_version(self) -> str:
+        """The version of the code that computes these digests (the module's `_reader_version`): a
+        digest kept between runs is kept by it, so one reader's is never compared with another's."""
+        return str(self._read(self.module._reader_version))
+
     def told(self, base: str, head: str, lane_id: str) -> bool | None:
         """Whether the lane's digest at head differs from the one at base (read with head's
         declaration), told without making either; None where the digests must say."""

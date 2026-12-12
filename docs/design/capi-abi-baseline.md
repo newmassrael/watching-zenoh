@@ -70,6 +70,13 @@ The probe is compiled once for each pair of arm and target.
   - `x86-windows` (ILP32, MSVC's i686 layout), on platform `windows-x86-msvc`: the 32-bit
     package the release ships beside the 64-bit one.
 
+  A target names the Rust triple of the library a program there links, and its platform is the
+  one `wz_config.platform_of_triple` finds for that triple, as `pico_windows_package.package_header`
+  finds the platform a package's header is rendered for. So the `config.h` the gate reads of an
+  arm is the one the profile builds and the package ships, from the profile's text through the one
+  Kconfig resolver, never a header kept beside it; the selftest holds the two equal for every arch
+  the package script ships, and holds that a profile turning a capability on turns its macro on.
+
   The thumbv7em MCU target joins once a pico platform header for it compiles without a board's
   SDK. Today every MCU platform header of zenoh-pico includes its RTOS.
 
@@ -92,7 +99,8 @@ The probe is compiled once for each pair of arm and target.
   - `scripts/provision-zig.sh` installs it from ziglang.org's release archive, pinned by the
     SHA-256 ziglang.org publishes, in the checkout's products (`target/zig-0.16.0`), where the gate
     looks first; a zig on PATH serves when it is the same version.
-  - The gate runs in Layer C0 (which provisions the compiler first) and in the pre-push hook.
+  - The gate runs in Layer C0, which provisions the compiler first; a change of a profile selects
+    its unit (docs/design/abi-revision-at-landing.md, section 7).
     Where zig, `readelf` or kconfiglib is absent it defers out loud, which is not a pass; under
     `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE` it fails instead, because that job provisions them.
   - DWARF is read with `readelf`, which reads an ELF object of any architecture.
