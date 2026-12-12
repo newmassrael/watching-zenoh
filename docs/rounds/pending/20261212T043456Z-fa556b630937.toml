@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Scan only what a queue item adds, in one grep per word list.
+'''
+changes = '''
+- fix(push-refs): Grade a queue item for what it adds, from its base.
+- fix(nda-scan): Match a range's added lines once, not three greps a line.
+'''
+verification = '''
+- bash -n push-refs.sh, nda-scan.sh, pre-push rc0; nda_scan_selftest rc0 with the old range red
+'''
+carry = '''
+- none
+'''
