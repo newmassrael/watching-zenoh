@@ -884,7 +884,7 @@ fn dropping_a_fixed_table_drops_its_live_and_retired_rows_once() {
     drops_each_row_once(SlotMap::<Test, Counted<'_>, 4, Static>::new(), &drops);
 }
 
-/// The growable policy drops each of its rows once too, from the chunks it made them in. Turned red
+/// The growable policy drops each of its rows once too, from the pages it made them in. Turned red
 /// by a drop of `Chunked` that skips a written row, drops a retired row twice, or drops a place no
 /// row was written to.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
@@ -1297,15 +1297,16 @@ fn a_raw_walk_hands_each_live_row_where_its_handle_finds_it() {
     assert_eq!(map.release(retired), Some(3), "its last pin hands it back");
 }
 
-/// Rows of a growable table past its first chunk are found by their handle where they were put,
-/// and stay there as more rows come: the untyped core finds a row through the list of the chunks'
-/// places. Turned red by a row found in another chunk than the one it was written in, or a chunk
+/// Rows of a growable table past its first pages are found by their handle where they were put,
+/// and stay there as more rows come: the untyped core finds a row through the list of the pages'
+/// places. Turned red by a row found in another page than the one it was written in, or a page
 /// that moves when one is added.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_chunk() {
+fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_page() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
-    let count = 2 * CHUNK_ROWS + 3;
+    // Seven pages of rows of eight bytes: 63 rows fill the first six.
+    let count = 70;
     let mut handles = std::vec::Vec::new();
     for value in 0..count {
         handles.push(
@@ -1539,13 +1540,19 @@ fn a_fixed_id_map_of_zero_bytes_is_empty() {
     assert_eq!(ids.unbind(7), Some(70));
 }
 
-/// The rows a table the contract is read on is made to hold: past one chunk of the growable
-/// policy's column, so the clause that a row stays where it was put spans the insert that makes a
-/// second chunk there.
+/// The rows a table the contract is read on is made to hold: past the first pages of the growable
+/// and the on-use policies' columns, so the clause that a row stays where it was put spans the
+/// inserts that make a page there.
 const CONTRACT_ROWS: usize = 40;
 
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-const _: () = assert!(CONTRACT_ROWS > CHUNK_ROWS);
+#[cfg(feature = "alloc")]
+const _: () = assert!(
+    crate::on_use::page_of(
+        CONTRACT_ROWS - 1,
+        crate::on_use::page_shift(core::mem::size_of::<Option<u32>>())
+    )
+    .0 > 1
+);
 
 /// A table made to hold `CONTRACT_ROWS` rows.
 type ContractMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P>;
@@ -2077,7 +2084,7 @@ fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
 }
 
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
-/// chunks made as they are needed. Turned red by a column of that policy that moves its rows when
+/// pages made as they are needed. Turned red by a column of that policy that moves its rows when
 /// it grows, or that a limit does not bound.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
@@ -2448,9 +2455,9 @@ fn a_placed_tables_entry_works_on_the_place_its_look_found() {
 }
 
 /// A row is found again from an address inside it, by the place its column keeps it at: a fixed
-/// table by its base and stride, a growable one by the chunk the address lies in, past its first
-/// chunk too. An address in a row that went, or in no row, finds nothing. Turned red by a place
-/// read with another stride or base, or a chunk's rows counted from the column's first.
+/// table by its base and stride, a growable one by the page the address lies in, past its first
+/// page too. An address in a row that went, or in no row, finds nothing. Turned red by a place
+/// read with another stride or base, or a page's rows counted from the column's first.
 #[test]
 fn a_row_is_found_from_an_address_inside_it() {
     let mut map = Map::<4>::new();
@@ -2506,20 +2513,78 @@ fn a_retired_row_is_given_back_from_an_address_inside_it() {
     assert_eq!(map.unpin(pin), None);
 }
 
-/// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
+/// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several pages.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
-    let rows = CHUNK_ROWS + 3;
+    // Six pages of rows of eight bytes, the last holding three.
+    let rows = 34;
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
     map.limit_to(rows);
     let handles: std::vec::Vec<Handle<Test>> = (0..rows)
         .map(|value| map.insert(value as u32).unwrap())
         .collect();
-    for handle in [handles[0], handles[CHUNK_ROWS - 1], handles[CHUNK_ROWS + 1]] {
-        let at = core::ptr::from_ref(map.get(handle).unwrap()).cast::<u8>();
-        assert_eq!(map.handle_over(at), Some(handle));
+    for handle in &handles {
+        let at = core::ptr::from_ref(map.get(*handle).unwrap()).cast::<u8>();
+        assert_eq!(map.handle_over(at), Some(*handle));
     }
+}
+
+/// A growable table's column takes its pages as an on-use table's are laid out: one row in the
+/// first, twice the rows of the one before in each after it, up to a full page of memory, which
+/// every page after holds; a page is taken when the first row that lies in it is made room for,
+/// and nothing for a row whose page stands. A page the allocator refuses is not listed, and the
+/// row it was for is handed back. Turned red by a growable column of pages of one size, a page
+/// taken for a row whose page stands, or a row written where a refused page would have been.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_growable_columns_pages_double_from_one_row_to_a_full_page() {
+    let row = core::mem::size_of::<u64>();
+    let full = rows_of_a_page(row);
+    let count = 3 * full - 1;
+    let starts = page_starts(full, count + 1);
+    let mut column = Chunked::<u64>::empty();
+    // The list of the pages grown before the rows are weighed: only the pages are.
+    column.pages.reserve(starts.len());
+    let mut sizes = std::vec::Vec::new();
+    for at in 0..count {
+        let (made, weight) = crate::test_heap::weighed(|| column.room_for_one());
+        assert!(made, "the allocator gives row {at} its room");
+        if starts.contains(&at) {
+            sizes.push(weight.taken / row);
+        } else {
+            assert_eq!(weight.taken, 0, "row {at} lies in a page that stands");
+        }
+        assert!(column.push(at as u64).is_ok());
+    }
+    let doubling: std::vec::Vec<usize> =
+        (0..sizes.len()).map(|page| (1 << page).min(full)).collect();
+    assert_eq!(
+        sizes, doubling,
+        "the pages double from one row to a full page"
+    );
+    assert_eq!(
+        sizes.last(),
+        Some(&full),
+        "CONTROL: the rows reach full pages"
+    );
+    for at in 0..count {
+        let place = column.place(at).expect("a row put");
+        // SAFETY: a row put, read while the column is borrowed.
+        assert_eq!(unsafe { *place.as_ptr() }, at as u64);
+    }
+
+    assert!(
+        starts.contains(&count),
+        "CONTROL: the row after the last is the first of a page"
+    );
+    let pages = column.pages.len();
+    let refused = crate::test_heap::refused(|| column.room_for_one());
+    assert!(!refused, "a page the allocator refuses is no room");
+    assert_eq!(column.pages.len(), pages, "and is not listed");
+    assert!(matches!(column.push(7), Err(CapacityFull(7))));
+    assert!(column.room_for_one(), "the page once the allocator gives");
+    assert!(column.push(7).is_ok());
 }
 
 /// A row read where it lies through one lend stays valid, and where it was, while later lends of
@@ -2614,10 +2679,7 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         #[cfg(feature = "heap-tables-refused")]
         let heap = TypeId::of::<Flat>();
         #[cfg(not(feature = "heap-tables-refused"))]
-        let heap = {
-            assert_eq!(core::mem::size_of::<Paged<Chunks>>(), word);
-            TypeId::of::<Paged<Chunks>>()
-        };
+        let heap = TypeId::of::<Paged>();
         assert_eq!(
             TypeId::of::<<crate::bounded::Heap as Storage>::Layout>(),
             heap

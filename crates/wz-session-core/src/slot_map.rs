@@ -940,82 +940,24 @@ impl RowLayout for Flat {
     }
 }
 
-/// How many rows a page of a paged column holds, read off the bytes of a row, which every body that
-/// finds a row is handed: so a paged column's rows are found by the place of its list alone, a word,
-/// as a flat column's are by the place of its first row, and a body called with them takes the
-/// arguments it took for a flat one.
-#[cfg(feature = "alloc")]
-pub trait PageRows: Copy + fmt::Debug + sealed::Sealed + 'static {
-    /// The page the row `at` lies in, and its place in that page, rows of `stride` bytes.
-    fn locate(at: usize, stride: usize) -> (usize, usize);
-
-    /// The most rows the page `page` holds, rows of `stride` bytes.
-    fn rows_of_page(page: usize, stride: usize) -> usize;
-}
-
-/// Pages that double from one row to one page of memory, the most rows a power of two counts that
-/// fit (`on_use::page_of`): the on-use policy's.
+/// The rows of a column kept in pages, the place of each page listed at `pages`: the pages of an
+/// on-use table (`on_use::PagedRows`) and of a growable one (`Chunked`), which double from one
+/// row to a full page of memory (`on_use::page_of`), as many rows to a full page as fit, read off
+/// the bytes of a row every body that finds a row is handed. So a paged column's rows are found by
+/// the place of its list alone, a word, as a flat column's are by the place of its first row, and
+/// a row's place is its page's, loaded from the list, and its own in that page, read off its index.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
-pub struct MemoryPages;
-
-#[cfg(feature = "alloc")]
-impl sealed::Sealed for MemoryPages {}
-
-#[cfg(feature = "alloc")]
-impl PageRows for MemoryPages {
-    #[inline(always)]
-    fn locate(at: usize, stride: usize) -> (usize, usize) {
-        crate::on_use::locate_row(at, stride)
-    }
-
-    #[inline(always)]
-    fn rows_of_page(page: usize, stride: usize) -> usize {
-        crate::on_use::page_size(page, crate::on_use::page_shift(stride))
-    }
-}
-
-/// Chunks of [`CHUNK_ROWS`] rows whatever a row's bytes: the growable policy's.
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-#[derive(Clone, Copy, Debug)]
-pub struct Chunks;
-
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-impl sealed::Sealed for Chunks {}
-
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-impl PageRows for Chunks {
-    #[inline(always)]
-    fn locate(at: usize, _stride: usize) -> (usize, usize) {
-        (at >> CHUNK_SHIFT, at & (CHUNK_ROWS - 1))
-    }
-
-    #[inline(always)]
-    fn rows_of_page(_page: usize, _stride: usize) -> usize {
-        CHUNK_ROWS
-    }
-}
-
-/// The rows of a column kept in pages, the place of each page listed at `pages`, as many rows to a
-/// page as `S` reads off a row's bytes: the pages of an on-use table (`on_use::PagedRows`) and the
-/// chunks of a growable one (`Chunked`). A row's place is its page's, loaded from the list, and its
-/// own in that page, read off its index as `S` lays out its pages.
-#[cfg(feature = "alloc")]
-#[derive(Clone, Copy, Debug)]
-pub struct Paged<S: PageRows = MemoryPages> {
+pub struct Paged {
     /// The list of the places of the pages made.
     pages: NonNull<NonNull<u8>>,
-    rows: PhantomData<S>,
 }
 
 #[cfg(feature = "alloc")]
-impl<S: PageRows> Paged<S> {
+impl Paged {
     /// The rows of a column kept in pages, the place of each listed at `pages`.
     fn at(pages: NonNull<NonNull<u8>>) -> Self {
-        Self {
-            pages,
-            rows: PhantomData,
-        }
+        Self { pages }
     }
 
     /// The first row of the page the row at `at` lies in, and its place in that page, rows of
@@ -1024,17 +966,17 @@ impl<S: PageRows> Paged<S> {
     /// # Safety
     /// `at` is a place the column has made, and `stride` its rows' bytes.
     unsafe fn run_of(self, at: usize, stride: usize) -> (NonNull<u8>, usize) {
-        let (page, slot) = S::locate(at, stride);
+        let (page, slot) = crate::on_use::locate_row(at, stride);
         // SAFETY: the caller's: the page of a place made was made and its place is listed.
         (unsafe { self.pages.as_ptr().add(page).read() }, slot)
     }
 }
 
 #[cfg(feature = "alloc")]
-impl<S: PageRows> sealed::Sealed for Paged<S> {}
+impl sealed::Sealed for Paged {}
 
 #[cfg(feature = "alloc")]
-impl<S: PageRows> RowLayout for Paged<S> {
+impl RowLayout for Paged {
     fn none() -> Self {
         Self::at(NonNull::dangling())
     }
@@ -1054,23 +996,19 @@ impl<S: PageRows> RowLayout for Paged<S> {
 }
 
 /// [`RowLayout::place_over`] of a paged column: read back by the first row of each page. Out of
-/// line, the one body every paged table of a kind finds a row by its address through.
+/// line, the one body every paged table finds a row by its address through.
 ///
 /// # Safety
 /// As [`RowLayout::place_over`]'s.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-unsafe fn place_over_pages<S: PageRows>(
-    rows: Paged<S>,
-    slots: usize,
-    at: usize,
-    stride: usize,
-) -> Option<usize> {
+unsafe fn place_over_pages(rows: Paged, slots: usize, at: usize, stride: usize) -> Option<usize> {
+    let shift = crate::on_use::page_shift(stride);
     let (mut first, mut page) = (0_usize, 0_usize);
     while first < slots {
         // SAFETY: the caller's: a page holding a place made was made and is listed.
         let base = unsafe { rows.pages.as_ptr().add(page).read() };
-        let page_rows = S::rows_of_page(page, stride);
+        let page_rows = crate::on_use::page_size(page, shift);
         let run = slots.wrapping_sub(first).min(page_rows);
         if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
             return Some(first.wrapping_add(place));
@@ -1419,32 +1357,25 @@ fn paged_at(list: Option<NonNull<NonNull<u8>>>) -> Paged {
     }
 }
 
-/// How many rows a chunk of a [`Chunked`] column holds.
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-pub const CHUNK_ROWS: usize = 1 << CHUNK_SHIFT;
-
-/// [`CHUNK_ROWS`] as the shift of the pages its column is read by ([`Chunks`]).
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-const CHUNK_SHIFT: u32 = 5;
-
-/// The rows of a table of the growable policy, kept in chunks of [`CHUNK_ROWS`] that are only ever
-/// added: a chunk once made is neither moved nor grown, so a row stays where it was put however
-/// many rows come after it, and the column has no bound but the allocator's. A holder that keeps a
-/// row's address (a key's declaration, [`KeyexprHead`](crate::session_tables::KeyexprHead)) reads
-/// it there for as long as the row stands, as it does on a policy of a fixed table.
+/// The rows of a table of the growable policy, kept in pages that are only ever added, laid out
+/// as an on-use table's are (`on_use::page_of`): one row in the first, twice the rows of the one
+/// before in each after it, up to a full page of memory. A page once made is neither moved nor
+/// grown, so a row stays where it was put however many rows come after it, and the column has no
+/// bound but the allocator's. A holder that keeps a row's address (a key's declaration,
+/// [`KeyexprHead`](crate::session_tables::KeyexprHead)) reads it there for as long as the row
+/// stands, as it does on a policy of a fixed table.
 ///
-/// The chunks are kept as their places alone, so the list of them is what [`Paged`] finds a row
-/// by apart from its type, and every row is reached through the place its chunk was made at.
+/// The pages are kept as their places alone, so the list of them is what [`Paged`] finds a row by
+/// apart from its type, and every row is reached through the place its page was made at.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub struct Chunked<T> {
-    /// The place of each chunk, made for `CHUNK_ROWS` rows; growing this list moves the places and
-    /// none of the rows.
-    chunks: alloc::vec::Vec<NonNull<T>>,
-    /// The rows written, in place order: every chunk before the last is full.
+    /// The place of each page made; growing this list moves the places and none of the rows.
+    pages: alloc::vec::Vec<NonNull<T>>,
+    /// The rows written, in place order: every page before the last is full.
     len: usize,
 }
 
-// SAFETY: the column owns its rows, as a `Vec<T>` does; the places are of its own chunks.
+// SAFETY: the column owns its rows, as a `Vec<T>` does; the places are of its own pages.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 unsafe impl<T: Send> Send for Chunked<T> {}
 // SAFETY: a shared column hands out only `&T`, as a `Vec<T>` does.
@@ -1453,19 +1384,18 @@ unsafe impl<T: Sync> Sync for Chunked<T> {}
 
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> Chunked<T> {
-    /// The memory of one chunk.
-    fn chunk_layout() -> Option<core::alloc::Layout> {
-        core::alloc::Layout::array::<T>(CHUNK_ROWS).ok()
+    /// The memory of the page `page`.
+    fn page_layout(page: usize) -> Option<core::alloc::Layout> {
+        let shift = crate::on_use::page_shift(core::mem::size_of::<T>());
+        core::alloc::Layout::array::<T>(crate::on_use::page_size(page, shift)).ok()
     }
 
-    /// The place of the row at `at`, when it was written.
+    /// The place of the row at `at`, when its page was made.
     fn place(&self, at: usize) -> Option<NonNull<T>> {
-        if at >= self.len {
-            return None;
-        }
-        let chunk = self.chunks.get(at / CHUNK_ROWS)?;
-        // SAFETY: the chunk was made for `CHUNK_ROWS` rows, so the place lies in it.
-        Some(unsafe { chunk.add(at % CHUNK_ROWS) })
+        let (page, slot) = crate::on_use::locate_row(at, core::mem::size_of::<T>());
+        let page = self.pages.get(page)?;
+        // SAFETY: the page was made for the rows of its size, among which `at`'s place lies.
+        Some(unsafe { page.add(slot) })
     }
 }
 
@@ -1478,15 +1408,11 @@ impl<T> Drop for Chunked<T> {
                 unsafe { core::ptr::drop_in_place(row.as_ptr()) };
             }
         }
-        let Some(layout) = Self::chunk_layout() else {
-            return;
-        };
-        if layout.size() == 0 {
-            return;
-        }
-        for chunk in &self.chunks {
-            // SAFETY: the chunk was taken with this layout and is given back once.
-            unsafe { crate::on_use::give_block(chunk.cast::<u8>(), layout) };
+        for (page, rows) in self.pages.iter().enumerate() {
+            if let Some(layout) = Self::page_layout(page).filter(|layout| layout.size() != 0) {
+                // SAFETY: the page was taken with this layout and is given back once.
+                unsafe { crate::on_use::give_block(rows.cast::<u8>(), layout) };
+            }
         }
     }
 }
@@ -1495,7 +1421,7 @@ impl<T> Drop for Chunked<T> {
 impl<T> RowColumn<T> for Chunked<T> {
     fn empty() -> Self {
         Self {
-            chunks: alloc::vec::Vec::new(),
+            pages: alloc::vec::Vec::new(),
             len: 0,
         }
     }
@@ -1505,45 +1431,46 @@ impl<T> RowColumn<T> for Chunked<T> {
     }
 
     fn room_for_one(&mut self) -> bool {
-        if self.len < self.chunks.len().saturating_mul(CHUNK_ROWS) {
+        let (page, _) = crate::on_use::locate_row(self.len, core::mem::size_of::<T>());
+        // Rows are put one after another, so the next row's page is a made one or the one after.
+        if page < self.pages.len() {
             return true;
         }
-        let Some(layout) = Self::chunk_layout() else {
+        let Some(layout) = Self::page_layout(page) else {
             return false;
         };
-        if self.chunks.try_reserve(1).is_err() {
+        if self.pages.try_reserve(1).is_err() {
             return false;
         }
-        let chunk = if layout.size() == 0 {
+        let rows = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            let Some(chunk) = crate::on_use::take_block(layout, false) else {
+            let Some(rows) = crate::on_use::take_block(layout, false) else {
                 return false;
             };
-            chunk.cast()
+            rows.cast()
         };
-        self.chunks.push(chunk);
+        self.pages.push(rows);
         true
     }
 
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        let at = self.len;
-        let Some(chunk) = self.chunks.get(at / CHUNK_ROWS) else {
+        let Some(place) = self.place(self.len) else {
             return Err(CapacityFull(value));
         };
-        // SAFETY: the chunk was made for `CHUNK_ROWS` rows and its place at `at` holds none yet.
-        unsafe { chunk.add(at % CHUNK_ROWS).as_ptr().write(value) };
-        self.len = at.saturating_add(1);
+        // SAFETY: the page of the row at `len` was made, and that row holds no value yet.
+        unsafe { place.as_ptr().write(value) };
+        self.len = self.len.saturating_add(1);
         Ok(())
     }
 
-    type Layout = Paged<Chunks>;
+    type Layout = Paged;
 
-    fn rows_at(&self) -> Paged<Chunks> {
-        Paged::at(NonNull::from(self.chunks.as_slice()).cast())
+    fn rows_at(&self) -> Paged {
+        Paged::at(NonNull::from(self.pages.as_slice()).cast())
     }
 
-    fn rows_at_mut(&mut self) -> Paged<Chunks> {
+    fn rows_at_mut(&mut self) -> Paged {
         self.rows_at()
     }
 }
@@ -1759,7 +1686,7 @@ pub trait SlotColumns<T> {
 
 /// The two columns of a slot map of a policy whose tables keep their rows themselves: its own
 /// sequence of the slots' metadata and its own column of rows (`R`: the policy's sequence, or on
-/// the growable policy chunks that are only ever added).
+/// the growable policy pages that are only ever added).
 pub struct OwnSlots<T, const N: usize, P: Storage, R = BoundedVec<Option<T>, N, P>> {
     meta: BoundedVec<Meta, N, P>,
     rows: R,
