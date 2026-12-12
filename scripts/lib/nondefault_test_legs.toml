@@ -3412,6 +3412,11 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f multi-thread" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
+
+# An entropy source the program supplies (`entropy-source`): the doors' unit tests and two
+# sessions opened over the loopback from sources seeded alike (`entropy::tests::`).
+"wz-capi-pico:entropy::tests:::e94edc06" = "wz-capi-pico|hook|entropy::tests::|"
+"wz-capi-pico:entropy::tests:::e94edc06 entropy-source" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db" = "wz-capi-pico|lane|ffi::tests::|"
 "wz-capi-pico:ffi::tests:::9ec8c2db -default" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db advanced" = ""

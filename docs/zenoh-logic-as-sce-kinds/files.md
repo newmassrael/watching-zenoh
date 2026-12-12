@@ -498,6 +498,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/e2e_receiver.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_verdict.rs` | S12 | |
 | `crates/wz-capi-pico/src/e2e_sender.rs` | S12 | |
+| `crates/wz-capi-pico/src/entropy.rs` | S12 | |
 | `crates/wz-capi-pico/src/encoding.rs` | S7 | |
 | `crates/wz-capi-pico/src/encoding_parts.rs` | S7 | |
 | `crates/wz-capi-pico/src/endpoint.rs` | S7 | |
