@@ -1428,6 +1428,8 @@ paths  = [
     "crates/wz-session-core/src/feature_bits_generated.rs",
     "crates/wz-session-core/src/limits_generated.rs",
     "crates/wz-session-core/src/policy_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/none_generated.rs",
     "deploy/Kconfig",
     "deploy/Kconfig.axes",
     "deploy/Kconfig.capabilities",

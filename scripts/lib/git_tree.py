@@ -36,6 +36,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                own objects, so what was written is read inside the scope alone
     objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
                                again (a projection, `derive_inputs.py`) that no ref names
+    links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
+                               git run writes what it writes where it runs (a driver's files)
     Declaration(content, presence)
                                what a reader reads of a tree: the globs of the paths whose bytes it
                                reads and of those whose presence alone it reads
@@ -64,6 +66,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -203,6 +206,26 @@ def objects_beside(root: Path, directory: Path, alternates: tuple[Path, ...] = (
 def in_scratch(root: Path) -> bool:
     """Whether a `scratch_objects` scope of `root` is open."""
     return _repo_key(root) in _SCRATCH
+
+
+#: The files at a work tree's root that git reads without following a link (git 2.32 and later).
+_READ_UNLINKED = frozenset({".gitattributes", ".gitignore", ".mailmap"})
+
+
+def links_beside(top: Path, tree: Path) -> None:
+    """`tree` made a work tree of links to each entry of the checkout at `top` but its git
+    directory: the merge drivers' programs, and whatever else of the checkout they read, are the
+    checkout's, and what git writes where it runs (the three files it hands a driver) is `tree`'s.
+    A file git reads at the root without following a link is copied, so the work tree's attributes
+    are the checkout's."""
+    tree.mkdir()
+    for entry in os.scandir(top):
+        if entry.name == ".git":
+            continue
+        if entry.name in _READ_UNLINKED and entry.is_file(follow_symlinks=False):
+            shutil.copyfile(entry.path, tree / entry.name)
+        else:
+            (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
 
 
 def git(root: Path, *args: str, env: dict[str, str] | None = None) -> bytes:
@@ -1480,6 +1503,21 @@ def selftest() -> int:
         expect("a kept scope keeps its objects beside the repository, and a scratch scope inside it apart",
                seen == (b"kept\n", False) and back == b"kept\n" and stored(kept_oid) and not stored(passing)
                and not in_repo and not _SCRATCH and not _BESIDE, (seen, stored(kept_oid), in_repo))
+    # Red if a work tree of links loses the checkout's attributes (git reads no linked
+    # .gitattributes at the root), links the git directory, or names a file other than the checkout's.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-git-tree-links-") as side:
+        fx.commit({".gitattributes": "k.txt merge=fx-kept\n", "k.txt": "k\n", "d/e.txt": "e\n"})
+        tree = Path(side, "tree")
+        links_beside(fx.root, tree)
+        names = sorted(p.name for p in tree.iterdir())
+        said = subprocess.run(["git", "check-attr", "merge", "k.txt"], cwd=tree, capture_output=True, text=True,
+                              env={**clean_env(), "GIT_DIR": str(fx.root / ".git"), "GIT_WORK_TREE": str(tree)},
+                              check=False).stdout
+        expect("a work tree of links holds the checkout's entries but its git directory, and its attributes",
+               names == [".gitattributes", "d", "k.txt"] and not (tree / ".gitattributes").is_symlink()
+               and (tree / "k.txt").resolve() == (fx.root / "k.txt").resolve()
+               and (tree / "d" / "e.txt").read_text(encoding="utf-8") == "e\n" and said.endswith("merge: fx-kept\n"),
+               (names, said))
     print(f"git_tree selftest: {cases} cases pass")
     return 0
 

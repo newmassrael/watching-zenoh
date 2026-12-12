@@ -5657,6 +5657,70 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5557": {
+      "decision_summary": "Read x86_64 and aarch64 prologue frames with the one stack-frame reader, and print the frames of a case's functions.",
+      "changes_bullets": [
+        "build(size): Print the prologue frames of a case's functions.",
+        "build(stack-frame): Read x86_64 and aarch64 prologues too."
+      ],
+      "verification_bullets": [
+        "wz-verify stack_frame_gate 8 tests; clippy wz-verify; stack_frame_gate and capability_cost_gate selftests 246/246; static gates 13"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5558": {
+      "decision_summary": "Write the package fixtures the landed switches derive, so wz_config --check is green on main again.",
+      "changes_bullets": [
+        "build(config): Write the package fixtures the landed switches derive."
+      ],
+      "verification_bullets": [
+        "wz_package --write-fixtures; wz_config --check rc 0 (24 generated files current)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5559": {
+      "decision_summary": "Re-merge outside the checkout so a killed merge leaves nothing in the user's tree, end a gate's group by asking first, and return an item whose merge names a census row twice.",
+      "changes_bullets": [
+        "fix(land): Return an item whose merge names a census row twice.",
+        "fix(merge-gate): Re-merge outside the checkout, end it by asking."
+      ],
+      "verification_bullets": [
+        "merge_keeps_parents_gate, doc_rows (38 cases) and land_preflight selftests, each with red arms observed before the fix; merge_keeps_parents_gate --range rc 0 over 20 origin/main merges; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "doc_rows --check finds 5 numbered rows past the closed ranges on main (S1 104, S2 78 79, S6 117, S12 60), to be named"
+      ]
+    },
+    "Round 5560": {
+      "decision_summary": "Name the census rows numbered after numbering closed, run the derived driver's nested merge in a work tree of links, and declare the static key id tables as derived files.",
+      "changes_bullets": [
+        "build(merge): Declare the static key id tables as derived files.",
+        "fix(merge): Run the driver's nested merge in a work tree of links.",
+        "docs(census): Name the rows numbered after numbering closed."
+      ],
+      "verification_bullets": [
+        "doc_rows rows named with quotes repaired; logic_census_coverage rc 0; derived_merge selftest 94 and --check PASS; git_tree selftest 48; merge_keeps_parents_gate selftest and --check 20 merges 0 refused; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

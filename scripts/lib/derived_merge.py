@@ -96,7 +96,9 @@ program it runs (`GITHEAD_<commit>`); with it the driver asks `git merge-tree --
 checkout holds it at the merged commit) and derives there. That nested merge runs the drivers of
 the tree again, this one among them; `WZ_DERIVED_MERGE_NESTED` tells it so, and it keeps our copy,
 because a derived file's copy in the nested tree is never read: the merge that asked for the tree
-derives it.
+derives it. The nested merge runs in a scratch work tree of links to the checkout
+(`git_tree.links_beside`), where git writes the three files it hands each driver, so a merge ended
+while a driver runs leaves them in a scratch directory and never in the checkout.
 
 When there is no one commit merged (a pick, a rebase, an octopus merge) or the merge leaves another
 path unmerged, there is no merged tree to derive from: a lock is merged by stage 1 alone and a
@@ -190,7 +192,7 @@ from typing import Iterator
 # `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex, links_beside  # noqa: E402
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
 from wz_config import read_decl_toml  # noqa: E402
 
@@ -604,6 +606,8 @@ class GitHost:
         landing_derived() -> frozenset[str] the files the checkout's landing derives
         theirs() -> str | None              the one commit `git merge` merges
         merged_tree(commit) -> (tree, unmerged paths)
+                                            git's merge of HEAD and the commit, made in a
+                                            scratch work tree of links to the checkout
         merge_bases(commit) -> [commit]     the merge bases of HEAD and the commit
         materialize(tree)                   a context: the tree written out, its root
         fetch(root, path, sides) -> Path | None
@@ -665,9 +669,14 @@ class GitHost:
         return heads[0]
 
     def merged_tree(self, commit: str) -> tuple[str, list[str]]:
-        run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
-                              "HEAD", commit], cwd=self.top, env={**self.env, NESTED: "1"},
-                             capture_output=True, text=True, check=False)
+        gitdir = self._git("rev-parse", "--absolute-git-dir").strip()
+        with tempfile.TemporaryDirectory(prefix="wz-derived-merge-") as scratch:
+            tree = pathlib.Path(scratch, "tree")
+            links_beside(self.top, tree)
+            run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+                                  "HEAD", commit], cwd=tree,
+                                 env={**self.env, "GIT_DIR": gitdir, "GIT_WORK_TREE": str(tree), NESTED: "1"},
+                                 capture_output=True, text=True, check=False)
         if run.returncode not in (0, 1):
             said = [line for line in run.stderr.splitlines() if line.strip()]
             raise Refused(f"git merge-tree HEAD {commit[:10]} failed (status {run.returncode}): "
@@ -1759,6 +1768,41 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", a.read_text(encoding="utf-8"), re.M)})
             expect(f"git's text merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
+    # Red if the merge the driver asks git for runs in the checkout: git writes the three copies it
+    # hands a driver where it runs (`.merge_file_XXXXXX`), and a merge ended while a driver runs
+    # leaves them there. Red too if that merge loses the checkout's attributes, which git does not
+    # read through a link.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-derived-nested-") as held:
+        seen = pathlib.Path(held, "cwd")
+        start = fx.commit({".gitattributes": "k.txt merge=fx-nested\n", "k.txt": "0\n"})
+        other = fx.commit({"k.txt": "theirs\n"})
+        git(fx.root, "reset", "-q", "--hard", start)
+        fx.commit({"k.txt": "ours\n"})
+        host = GitHost.__new__(GitHost)
+        host.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        host.marker_size, host.missing, host.top = MARKER_SIZE, [], fx.root
+        checkout = pathlib.Path(os.path.realpath(fx.root))
+
+        def left() -> list[str]:
+            return sorted(p.name for p in checkout.iterdir() if p.name.startswith(".merge_file_"))
+
+        git(fx.root, "config", "merge.fx-nested.driver", f"pwd -P > {shlex.quote(str(seen))}; echo merged > %A")
+        _tree, unmerged = host.merged_tree(other)
+        where = pathlib.Path(seen.read_text(encoding="utf-8").strip()) if seen.exists() else None
+        expect("the nested merge runs the driver the checkout's attributes name", unmerged == [] and where is not None,
+               (unmerged, where))
+        expect("the nested merge runs outside the checkout, in a scope gone after it",
+               where is not None and checkout not in (where, *where.parents) and not where.exists(), where)
+        seen.unlink(missing_ok=True)
+        git(fx.root, "config", "merge.fx-nested.driver", f"pwd -P > {shlex.quote(str(seen))}; kill -KILL $PPID")
+        try:
+            host.merged_tree(other)
+            ended = False
+        except Refused:
+            ended = True
+        where = pathlib.Path(seen.read_text(encoding="utf-8").strip()) if seen.exists() else None
+        expect("a nested merge killed while its driver runs is refused and leaves no file in the checkout",
+               ended and where is not None and left() == [] and not where.exists(), (ended, where, left()))
     if not _rustfmt_case(expect):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
     if not _cargo_case(expect):
