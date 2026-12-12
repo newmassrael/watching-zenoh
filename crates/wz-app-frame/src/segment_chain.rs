@@ -378,9 +378,14 @@ impl Transfer {
         if at < to {
             fresh.push((at, to));
         }
+        // The buffer was grown to hold the chunk's end before it is taken.
         for &(a, b) in &fresh {
             let (sa, sb) = ((a - from) as usize, (b - from) as usize);
-            self.buffer[a as usize..b as usize].copy_from_slice(&chunk[sa..sb]);
+            let source = chunk.get(sa..sb).unwrap_or_default();
+            let held = self.buffer.get_mut(a as usize..);
+            if let Some(held) = held.and_then(|rest| rest.get_mut(..source.len())) {
+                held.copy_from_slice(source);
+            }
         }
         self.have = merge_ranges(&self.have, &fresh);
         self.high = self.high.max(to);
@@ -422,14 +427,17 @@ impl Transfer {
 /// does what a general sort of their union would, without carrying a sort.
 fn merge_ranges(have: &[(u64, u64)], fresh: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut merged: Vec<(u64, u64)> = Vec::with_capacity(have.len() + fresh.len());
-    let (mut i, mut j) = (0, 0);
-    while i < have.len() || j < fresh.len() {
-        let (a, b) = if j == fresh.len() || (i < have.len() && have[i] <= fresh[j]) {
-            i += 1;
-            have[i - 1]
-        } else {
-            j += 1;
-            fresh[j - 1]
+    let mut have = have.iter().copied().peekable();
+    let mut fresh = fresh.iter().copied().peekable();
+    loop {
+        let next = match (have.peek(), fresh.peek()) {
+            (Some(held), Some(new)) if held <= new => have.next(),
+            (_, Some(_)) => fresh.next(),
+            (Some(_), None) => have.next(),
+            (None, None) => None,
+        };
+        let Some((a, b)) = next else {
+            break;
         };
         match merged.last_mut() {
             Some(last) if a <= last.1 => last.1 = last.1.max(b),
@@ -513,7 +521,9 @@ impl SegmentLedger {
             match segment_profile::place(profile, piece) {
                 Err(why) => unjoined(Unjoined::Misplaced(why)),
                 Ok((total, offset)) => {
-                    let stream = profile.stream().iter().map(|&i| piece.values[i]).collect();
+                    // A piece of the profile has a value for each of its fields.
+                    let value = |i: usize| piece.values.get(i).copied().unwrap_or_default();
+                    let stream = profile.stream().iter().map(|&i| value(i)).collect();
                     self.join(
                         StreamKey {
                             list,
@@ -523,7 +533,7 @@ impl SegmentLedger {
                             stream,
                         },
                         &Part {
-                            transfer: piece.values[profile.transfer()],
+                            transfer: value(profile.transfer()),
                             total: Some(total),
                             offset,
                             last: false,
