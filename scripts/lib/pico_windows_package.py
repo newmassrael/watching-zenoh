@@ -4696,8 +4696,9 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
                then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
+    owed = row.get(ceiling.OWED) if isinstance(row, dict) else None
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
-                               budget if type(budget) is int else None, landing)
+                               budget if type(budget) is int else None, landing, owed if isinstance(owed, list) else None)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
@@ -8012,16 +8013,23 @@ def selftest() -> int:
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET
            and "debt" not in release_row and "verdict" not in release_row)
-    expect("a release DLL over zenoh-pico at its ratchet passes with no note",
-           then["wz_text"] > then["pico_text"]
-           and ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"])) == ([], []))
+    owes = ceiling.owed_target(release_case, release_row)
+    at_ratchet, at_ratchet_said = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"]))
+    expect("a release DLL over zenoh-pico at its ratchet passes, its one note, where its row owes growth, the "
+           "ratio it reads once that is taken back",
+           then["wz_text"] > then["pico_text"] and at_ratchet == []
+           and len(at_ratchet_said) == (0 if owes is None else 1)
+           and all(f"taken back is {owes}" in note for note in at_ratchet_said))
     grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100))
     expect("a release DLL that grew past its ratchet fails, saying the row refuses growth",
            len(grown) == 1 and "refuses growth" in grown[0])
     won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1))
-    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet",
-           won == [] and len(tighter) == 1 and '"target": "ratchet"' in tighter[0]
-           and "verdict" not in tighter[0])
+    asked = [note for note in tighter if "taken back is" not in note]
+    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
+           "its row owes",
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           and len(tighter) == (1 if owes is None else 2)
+           and (owes is None or json.dumps(release_row[ceiling.OWED]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
            ceiling.row_findings(release_case, {k: v for k, v in release_row.items() if k != "target"},
                                 CASE_TARGETS[release_case]) != []

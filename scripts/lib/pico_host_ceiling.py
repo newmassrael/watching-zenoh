@@ -41,14 +41,29 @@ the commit that changed the build and why. An entry the catalogue gains off, at 
 zenoh-pico's own value is no other build and moves no row. A library of the same build that grows
 fails as any growth does.
 
+A ratchet row may owe growth (`owed`, schema 2): growth its reading carries that is registered to be
+taken back, each item its id, the landing that brought it, its bytes at each width and the lane that
+takes it back. Graded, such a row prints beside its bound the ratio it reads once that growth is
+taken back (`owed_target`), and a re-lock keeps the list, so the bound never takes the growth as
+the case's own; an item paid leaves the list in the commit that locks the row lower.
+
+A consumer reads the table through its view (`--view --json`, schema `pico-host-ceiling-view/1`),
+not the file: `{"schema", "cases": [{"case", "arch", "crt", "form", "target", "rule", "debt",
+"reading", "owed", "ratio_after_owed"}]}` for every case of the Windows lanes, `rule` one of
+`"win"`, `{"budget": b}`, `{"ratio_at_most": r}` and `"unfilled"`, `reading` the five facts of its
+reading or null. A table that is malformed, or of another schema, gives no view: its findings on
+standard error and exit 2.
+
 Usage:
-    pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings; the
-                                        other rules of a row are graded by
-                                        capability_cost_gate.py --selftest
+    pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings, the
+                                        owed growth and the view; the other rules of a row are
+                                        graded by capability_cost_gate.py --selftest
+    pico_host_ceiling.py --view --json  the view of the committed table
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import pathlib
@@ -63,7 +78,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # The committed table: per pico case, the ratio it may not exceed, or its lock at WIN.
 HOST_CEILING = ROOT / "deploy" / "pico_host_ceiling.json"
-HOST_CEILING_SCHEMA = 1
+# Schema 2: a ratchet row may state the growth it owes (`OWED`).
+HOST_CEILING_SCHEMA = 2
 # How far over its ratchet a ratio may read before the case fails, relative to the ratchet. Two
 # readings of one tree on one host are equal (both builds are deterministic), so this is only the
 # spread between hosts, and it is MEASURED, not assumed: on 2026-11-21 one tree read
@@ -124,7 +140,30 @@ LANDING_KEYS = ("commit", "why")
 LANDING_COMMIT = re.compile(r"[0-9a-f]{10,40}")
 LANDING_UNNAMED = {"commit": "<the commit that changed the build>",
                    "why": "<what the change did to the build>"}
-ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading", LANDING))
+# The growth a ratchet row's reading carries that is registered to be taken back, item by item: a
+# re-lock from a reading of grown text would otherwise hold that growth as the case's own, and the
+# ratio, the row's only bound, would no longer show it. Each item names itself, the landing that
+# brought the growth, its bytes of text at each width (the same bodies compiled for each), and the
+# lane that takes it back. The row's target once every item is paid is its reading's text less the
+# bytes owed at its width (`owed_target`), printed beside the bound; an item paid leaves the list in
+# the commit that locks the row again from the smaller reading, so the bound only moves down. The
+# item is one growth of both widths, so the rows of the two widths of a case state the same list.
+OWED = "owed"
+OWED_KEYS = ("id", "landing", "x64", "x86", "lane")
+OWED_WIDTHS = ("x64", "x86")
+OWED_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+# The width a case of the Windows lanes names (`pico-release-windows-x64`, `pico-api-windows-x86-with-<feature>`).
+CASE_WIDTH = re.compile(r"-(x64|x86)(?=-|$)")
+ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading", LANDING, OWED))
+# What a consumer reads of the table instead of the file (`--view --json`, `ceiling_view`): per case
+# of a Windows lane its cell (width, C runtime arm, form), its rule, its debt, its reading and what it
+# owes. A change of what the view states is a new name here, as a change of the table's shape is a
+# new `HOST_CEILING_SCHEMA`; the selftest holds both shapes to the versions they are recorded under
+# (`TABLE_SHAPES`, `VIEW_SHAPES`).
+VIEW_SCHEMA = "pico-host-ceiling-view/1"
+VIEW_CASE = re.compile(r"pico-(?P<form>release|api)(?P<st>-st)?-windows-(?P<arch>x64|x86)"
+                       r"(?:-with-(?P<feature>[a-z0-9]+(?:-[a-z0-9]+)*))?")
+UNFILLED = "unfilled"
 CEILING_NO_BUDGET = ("no budget or row move clears it: take the bytes back, or the owner "
                      "decides (docs/upstream-parity.md D9)")
 
@@ -198,14 +237,94 @@ def within_budget(budget: object, reading: dict) -> bool:
 
 
 def ceiling_row(reading: dict, debt: str | None, target: str = TARGET_WIN,
-                budget: int | None = None, landing: dict | None = None) -> dict:
+                budget: int | None = None, landing: dict | None = None, owed: list | None = None) -> dict:
     """The row a reading sets (`target_row`); a reading of a build statement's library names the
     landing whose build it measures, `landing` when the caller knows it (the row's own, for a
-    reading of the same build), else the unnamed form, which is to be filled in."""
+    reading of the same build), else the unnamed form, which is to be filled in. A ratchet keeps the
+    growth the row it replaces owes (`owed`), so a re-lock never takes it into the case's bound; a
+    lock owes nothing."""
     row = target_row(reading, debt, target, budget)
     if BUILD_DIGEST in reading:
         row[LANDING] = dict(landing) if landing else dict(LANDING_UNNAMED)
+    if owed and "ratio_at_most" in row:
+        row[OWED] = [dict(item) for item in owed]
     return row
+
+
+def case_width(case_id: str) -> str | None:
+    found = CASE_WIDTH.search(case_id)
+    return found.group(1) if found else None
+
+
+def owed_bytes(case_id: str, row: dict) -> int:
+    """The bytes of text a well-formed row owes at its case's width."""
+    width = case_width(case_id)
+    return sum(item[width] for item in row.get(OWED) or []) if width else 0
+
+
+def owed_target(case_id: str, row: dict) -> float | None:
+    """The ratio a well-formed ratchet row's case reads once every growth it owes is taken back: its
+    reading's text less the bytes owed at its width, over the same zenoh-pico text, rounded up as a
+    ratchet is; None for a row that owes nothing."""
+    if not row.get(OWED):
+        return None
+    reading = row["reading"]
+    return ceil_ratio(reading["wz_text"] - owed_bytes(case_id, row), reading["pico_text"])
+
+
+def owed_findings(case_id: str, row: dict) -> list[str]:
+    """What keeps a row's `owed` from registering the growth it is to take back: owed beside no
+    ratchet set from a reading (a lock owes nothing, an unfilled row has no reading), a case of no
+    width, an empty list (a row that owes none states none), an item that is not exactly
+    `OWED_KEYS` (an id of the form `WR-1`, once in the row; a landing and a lane named; a positive
+    byte count at each width), or items that owe the reading's whole text."""
+    if OWED not in row:
+        return []
+    reading = row.get("reading")
+    if row.get("ratio_at_most") is None or not isinstance(reading, dict):
+        return [f"{case_id}: a row owes growth only beside a ratchet set from a reading: a lock owes "
+                f"nothing, and an unfilled row has no reading to take it back from"]
+    if case_width(case_id) is None:
+        return [f"{case_id}: growth is owed by width ({', '.join(OWED_WIDTHS)}), and the case names none"]
+    owed = row[OWED]
+    if not isinstance(owed, list) or not owed:
+        return [f"{case_id}: its `{OWED}` is the list of the growths it is to take back; a row that owes "
+                f"none states no `{OWED}`"]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in owed:
+        if not isinstance(item, dict) or set(item) != set(OWED_KEYS):
+            out.append(f"{case_id}: an item of its `{OWED}` states exactly {', '.join(OWED_KEYS)}")
+            continue
+        if not (isinstance(item["id"], str) and OWED_ID.fullmatch(item["id"])):
+            out.append(f"{case_id}: an owed item's id {item['id']!r} is not of the form WR-1")
+        elif item["id"] in seen:
+            out.append(f"{case_id}: it owes {item['id']} twice")
+        else:
+            seen.add(item["id"])
+        for width in OWED_WIDTHS:
+            if type(item[width]) is not int or item[width] <= 0:
+                out.append(f"{case_id}: the owed item {item['id']!r} states no positive byte count at {width}")
+        for key in ("landing", "lane"):
+            if not isinstance(item[key], str) or not item[key].strip():
+                out.append(f"{case_id}: the owed item {item['id']!r} names no {key}")
+    if not out and type(reading.get("wz_text")) is int and owed_bytes(case_id, row) >= reading["wz_text"]:
+        out.append(f"{case_id}: it owes {owed_bytes(case_id, row)} bytes, no less than its reading's whole text")
+    return out
+
+
+def owed_twin_findings(rows: dict) -> list[str]:
+    """Where the rows of the two widths of one case owe different growth: an item is one growth of
+    both widths, its bytes at each, so both rows state the same list."""
+    out: list[str] = []
+    for case_id, row in sorted(rows.items()):
+        if case_width(case_id) != "x64" or not isinstance(row, dict):
+            continue
+        twin = CASE_WIDTH.sub("-x86", case_id, count=1)
+        if twin in rows and isinstance(rows[twin], dict) and rows[twin].get(OWED) != row.get(OWED):
+            out.append(f"{case_id} and {twin} owe different growth: an owed item is one growth of both "
+                       f"widths, its bytes at each, so the two rows state the same `{OWED}`")
+    return out
 
 
 def target_row(reading: dict, debt: str | None, target: str = TARGET_WIN,
@@ -295,7 +414,7 @@ def build_moved(case_id: str, row: dict, reading: dict, said: str) -> list[str]:
     landing = row.get(LANDING)
     of = (f" (locked for {landing['commit']})" if isinstance(landing, dict)
           and isinstance(landing.get("commit"), str) else "")
-    sets = ceiling_row(reading, row.get("debt"), row_target(row), row.get("budget"))
+    sets = ceiling_row(reading, row.get("debt"), row_target(row), row.get("budget"), owed=row.get(OWED))
     return [f"{said}; the row was read from the build {then or 'of no digest'}{of}, and this library "
             f"is of {now or 'no stated build'}: a library of another build is another product, so its "
             f"size is not graded against the row. Lock the row again from this reading, its "
@@ -372,6 +491,7 @@ def row_findings(case_id: str, row: object, target: str = TARGET_WIN) -> list[st
         return [f"{case_id}: its row is not an object"]
     out = [f"{case_id}: its row has the unknown key {key!r}" for key in sorted(set(row) - ROW_KEYS)]
     out += landing_findings(case_id, row)
+    out += owed_findings(case_id, row)
     if "target" in row and row["target"] not in NO_WIN_TARGETS:
         return out + [f"{case_id}: its row states the target {row['target']!r}: a row held to WIN "
                       f"states none, and another states one of {', '.join(NO_WIN_TARGETS)}"]
@@ -442,7 +562,7 @@ def table_findings(table: dict | None, cases: dict[str, str]) -> list[str]:
             out.append(f"{case_id}: a row in {where} for no case of the lanes that measure one")
         else:
             out += row_findings(case_id, row, cases[case_id])
-    return out
+    return out + owed_twin_findings(rows)
 
 
 def grade_budget(case_id: str, row: dict, reading: dict, said: str) -> tuple[list[str], list[str]]:
@@ -545,9 +665,108 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
                         f"{then['pico_text']}){host}. {OVER_BOUND[target]}: {CEILING_NO_BUDGET}")
     elif ratio * (1 + RATIO_TOLERANCE) < at_most:
         notes.append(f"{case_id}: ratio {ratio:.4f} is under its ratchet {at_most} by more than the "
-                     f"tolerance; commit the tighter row: "
-                     f"{format_row(case_id, ceiling_row(reading, debt, target, budget, landing))}")
+                     f"tolerance; commit the tighter row, each owed item it paid taken out: "
+                     f"{format_row(case_id, ceiling_row(reading, debt, target, budget, landing, row.get(OWED)))}")
+    paid_target = owed_target(case_id, row)
+    if paid_target is not None:
+        said_owed = (f"{case_id}: ratio {ratio:.4f} against its ratchet {at_most}; it owes "
+                     f"{owed_bytes(case_id, row)} bytes of registered growth "
+                     f"({', '.join(item['id'] for item in row[OWED])}), and its target with that taken back "
+                     f"is {paid_target}")
+        notes.append(said_owed)
     return findings, notes
+
+
+def view_cell(case_id: str) -> dict | None:
+    """The cell of a case of the Windows lanes: its width (`arch`), the C runtime arm of zenoh-pico
+    it is built in (`crt`: `mt` multi-threaded, `st` single-threaded) and its form (`release`, the
+    DLL whole; `api`, its like-for-like twin; `api-with-<feature>`, one feature over the twin);
+    None for a case of no such name."""
+    found = VIEW_CASE.fullmatch(case_id)
+    if found is None or (found["form"] == "release" and found["feature"]):
+        return None
+    form = found["form"] + (f"-with-{found['feature']}" if found["feature"] else "")
+    return {"arch": found["arch"], "crt": "st" if found["st"] else "mt", "form": form}
+
+
+def view_rule(row: dict) -> object:
+    """A well-formed row's rule as the view states it: `win` (locked at WIN), `{"budget": b}` (a door
+    locked at its budget), `{"ratio_at_most": r}` (a ratchet) or `unfilled`."""
+    if "verdict" in row:
+        return TARGET_WIN if row["verdict"] == LOCKED[TARGET_WIN] else {"budget": row["budget"]}
+    if row.get("ratio_at_most") is None:
+        return UNFILLED
+    return {"ratio_at_most": row["ratio_at_most"]}
+
+
+def ceiling_view(table: dict | None) -> tuple[dict, list[str]]:
+    """The view of the table a consumer reads (`VIEW_SCHEMA`) in place of the file: per case of the
+    Windows lanes, in the order of its id, its cell (`view_cell`), its target, its rule
+    (`view_rule`), its debt, its reading's five facts, what it owes and the ratio it reads once that
+    is taken back (`owed_target`); and the findings that refuse it: a table of another schema, a
+    malformed row (`row_findings`, against the target the row states), a case of the Windows lanes
+    whose name gives no cell, and two widths that owe different growth."""
+    where = HOST_CEILING.relative_to(ROOT).as_posix()
+    if not isinstance(table, dict) or table.get("schema") != HOST_CEILING_SCHEMA:
+        return {}, [f"{where} is not schema {HOST_CEILING_SCHEMA}"]
+    rows = ceiling_rows(table)
+    findings: list[str] = []
+    cases: list[dict] = []
+    for case_id, row in sorted(rows.items()):
+        if "-windows-" not in case_id:
+            continue
+        cell = view_cell(case_id)
+        if cell is None:
+            findings.append(f"{case_id}: a case of the Windows lanes whose name gives no cell of the view")
+            continue
+        found = row_findings(case_id, row, row_target(row) if isinstance(row, dict) else TARGET_WIN)
+        if found:
+            findings += found
+            continue
+        reading = row.get("reading")
+        cases.append({"case": case_id, **cell, "target": row_target(row), "rule": view_rule(row),
+                      "debt": row.get("debt"),
+                      "reading": {key: reading[key] for key in READING_KEYS} if isinstance(reading, dict) else None,
+                      "owed": [dict(item) for item in row.get(OWED) or []],
+                      "ratio_after_owed": owed_target(case_id, row)})
+    findings += owed_twin_findings(rows)
+    return {"schema": VIEW_SCHEMA, "cases": cases}, findings
+
+
+def table_shape() -> str:
+    """The shape of a table of this schema: the keys of a row, of a reading, of a landing and of an
+    owed item, and the targets and verdicts a row states."""
+    shape = {"row": sorted(ROW_KEYS), "reading": list(READING_KEYS), "reading_beside": [DOOR_BYTES, BUILD_DIGEST],
+             "landing": list(LANDING_KEYS), "owed": list(OWED_KEYS), "targets": [TARGET_WIN, *NO_WIN_TARGETS],
+             "locked": sorted(LOCKED.values())}
+    return json_digest(shape)
+
+
+def view_shape(view: object) -> str:
+    """The shape of a view: every path its values sit at, each with the type of a value there."""
+    paths: set[str] = set()
+
+    def walk(value: object, at: str) -> None:
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                walk(inner, f"{at}.{key}")
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner, f"{at}[]")
+        paths.add(f"{at}:{type(value).__name__}")
+
+    walk(view, "")
+    return json_digest(sorted(paths))
+
+
+def json_digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+# The shape each version names, recorded when the version was set: a shape that moved under a
+# version that did not is red in the selftest, so a reader never meets two shapes under one name.
+TABLE_SHAPES = {2: "2b3305717f0a3b2e"}
+VIEW_SHAPES = {VIEW_SCHEMA: "a21a66a5b5f188e2"}
 
 
 def selftest() -> int:
@@ -666,6 +885,103 @@ def selftest() -> int:
            reading_findings("t", {**release["reading"], BUILD_DIGEST: "a724"}) != []
            and reading_findings("t", {**release["reading"], "statement_digest": built_then}) != []
            and reading_findings("t", release["reading"]) == [])
+    expect(f"the table's shape is the one schema {HOST_CEILING_SCHEMA} was recorded with ({table_shape()}): a "
+           "change of the shape moves the schema and records its shape",
+           TABLE_SHAPES.get(HOST_CEILING_SCHEMA) == table_shape())
+
+    # The growth a row owes, and the target it reads once that is taken back.
+    owe = [{"id": "WR-1", "landing": "0123456789", "x64": 30_000, "x86": 20_000, "lane": "one reader"},
+           {"id": "WR-2", "landing": "abcdef0123", "x64": 10_000, "x86": 5_000, "lane": "one writer"}]
+
+    def win_rd(wz: int) -> dict:
+        return ceiling_reading(wz, 400_000, "6a881c21dad1", f"{now}; cmake version 4.5.1", "2026-12-12")
+
+    owing = ceiling_row(win_rd(1_000_000), None, TARGET_RATCHET, owed=owe)
+    expect("a ratchet row keeps the growth it owes, and owes its target the reading less the bytes owed at "
+           "its width",
+           owing[OWED] == owe and row_findings("pico-release-windows-x64", owing, TARGET_RATCHET) == []
+           and owed_target("pico-release-windows-x64", owing) == ceil_ratio(960_000, 400_000) == 2.4
+           and owed_target("pico-release-windows-x86", owing) == ceil_ratio(975_000, 400_000)
+           and owed_target("pico-release-windows-x64", {k: v for k, v in owing.items() if k != OWED}) is None)
+    _, owing_notes = grade_ceiling("pico-release-windows-x64", owing, win_rd(1_000_000))
+    over_owing, _ = grade_ceiling("pico-release-windows-x64", owing, win_rd(1_100_000))
+    expect("a row that owes growth is graded on its bound and prints beside it the target with the growth taken "
+           "back, naming each item",
+           any("its target with that taken back is 2.4" in note and "WR-1, WR-2" in note and "40000 bytes" in note
+               for note in owing_notes)
+           and len(over_owing) == 1 and "refuses growth" in over_owing[0])
+    _, tighter_owing = grade_ceiling("pico-release-windows-x64", owing, win_rd(900_000))
+    expect("the tighter row a smaller reading prints keeps what the row owes, and a lock owes nothing",
+           any(json.dumps(owe) in note for note in tighter_owing)
+           and OWED not in ceiling_row(win_rd(300_000), "debt-known", owed=owe))
+    shapes_refused = [
+        {**owing, OWED: []},
+        {**owing, OWED: [{**owe[0], "x86": 0}]},
+        {**owing, OWED: [{k: v for k, v in owe[0].items() if k != "lane"}]},
+        {**owing, OWED: [owe[0], owe[0]]},
+        {**owing, OWED: [{**owe[0], "id": "wr1"}]},
+        {**owing, OWED: [{**owe[0], "x64": 1_000_000}]},
+        {"target": TARGET_RATCHET, "ratio_at_most": None, OWED: owe},
+    ]
+    expect("an owed list that is empty, an item with a byte count that is no positive number, a key missing, "
+           "an id twice or of another form, items that owe the whole text, and owed beside no reading, are "
+           "refused",
+           all(row_findings("pico-release-windows-x64", bad, TARGET_RATCHET) != [] for bad in shapes_refused)
+           and row_findings("pico-peer-all", owing, TARGET_RATCHET) != [])
+    twin_rows = {"pico-release-windows-x64": owing, "pico-release-windows-x86": {**owing, OWED: owe[:1]}}
+    expect("the two widths of a case that owe different growth are refused, and the same growth passes",
+           len(owed_twin_findings(twin_rows)) == 1
+           and owed_twin_findings({**twin_rows, "pico-release-windows-x86": owing}) == [])
+    expect("a table of schema 1 is refused by the gate and gives no view",
+           table_findings({"schema": 1, "cases": {}}, {}) != []
+           and ceiling_view({"schema": 1, "cases": {}}) == ({}, [f"{HOST_CEILING.relative_to(ROOT).as_posix()} "
+                                                                f"is not schema {HOST_CEILING_SCHEMA}"]))
+
+    # The view, over a table that states every form of row.
+    synthetic = {"schema": HOST_CEILING_SCHEMA, "cases": {
+        "pico-release-windows-x64": owing, "pico-release-windows-x86": owing,
+        "pico-release-st-windows-x64": {"target": TARGET_RATCHET, "ratio_at_most": None},
+        "pico-api-windows-x64": ceiling_row(win_rd(300_000), "debt-known"),
+        "pico-api-windows-x86": ceiling_row(win_rd(500_000), "debt-known"),
+        "pico-api-windows-x64-with-door": ceiling_row(rd(2_000_000, then, door_bytes=19_000), None, TARGET_BUDGET,
+                                                      20_000),
+        "pico-client": ceiling_row(win_rd(300_000), "debt-known")}}
+    view, view_found = ceiling_view(synthetic)
+    by_case = {case["case"]: case for case in view.get("cases", [])}
+    expect("the view names each case of the Windows lanes by its cell and leaves the Linux cases out",
+           view_found == [] and view["schema"] == VIEW_SCHEMA and "pico-client" not in by_case
+           and {k: by_case["pico-release-st-windows-x64"][k] for k in ("arch", "crt", "form")}
+           == {"arch": "x64", "crt": "st", "form": "release"}
+           and {k: by_case["pico-api-windows-x64-with-door"][k] for k in ("arch", "crt", "form")}
+           == {"arch": "x64", "crt": "mt", "form": "api-with-door"}
+           and view_cell("pico-release-windows-x64-with-door") is None)
+    expect("the view states each rule, the debt, the reading's five facts, what is owed and the target with it "
+           "taken back",
+           by_case["pico-api-windows-x64"]["rule"] == TARGET_WIN
+           and by_case["pico-api-windows-x86"]["rule"] == {"ratio_at_most": ceil_ratio(500_000, 400_000)}
+           and by_case["pico-api-windows-x86"]["debt"] == "debt-known"
+           and by_case["pico-release-st-windows-x64"]["rule"] == UNFILLED
+           and by_case["pico-release-st-windows-x64"]["reading"] is None
+           and by_case["pico-api-windows-x64-with-door"]["rule"] == {"budget": 20_000}
+           and set(by_case["pico-release-windows-x86"]["reading"]) == set(READING_KEYS)
+           and by_case["pico-release-windows-x86"]["owed"] == owe
+           and by_case["pico-release-windows-x86"]["ratio_after_owed"] == ceil_ratio(975_000, 400_000)
+           and by_case["pico-api-windows-x64"]["ratio_after_owed"] is None)
+    expect("a table with a malformed row, or a case of the Windows lanes whose name gives no cell, gives no view",
+           ceiling_view({**synthetic, "cases": {**synthetic["cases"],
+                                                "pico-release-windows-x86": {**owing, OWED: []}}})[1] != []
+           and ceiling_view({**synthetic, "cases": {**synthetic["cases"], "pico-odd-windows-x64": owing}})[1] != [])
+    expect(f"the view's shape is the one {VIEW_SCHEMA} was recorded with ({view_shape(view)}): a change of the "
+           "view is a new view schema",
+           VIEW_SHAPES.get(VIEW_SCHEMA) == view_shape(view))
+    committed, committed_found = ceiling_view(load_ceiling())
+    expect("the committed table gives its view, and each case's target with its owed growth taken back is its "
+           "reading less the bytes owed at its width",
+           committed_found == [] and committed.get("schema") == VIEW_SCHEMA and committed.get("cases")
+           and all(case["ratio_after_owed"] == (ceil_ratio(case["reading"]["wz_text"]
+                                                           - sum(item[case["arch"]] for item in case["owed"]),
+                                                           case["reading"]["pico_text"]) if case["owed"] else None)
+                   for case in committed.get("cases", [])))
     print(f"  pico-host-ceiling selftest: {'PASS' if not fails else f'{fails} FAIL'}")
     return 1 if fails else 0
 
@@ -673,6 +989,14 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--view", "--json"]:
+        view, findings = ceiling_view(load_ceiling())
+        for finding in findings:
+            print(f"  pico-host-ceiling view REFUSED: {finding}", file=sys.stderr)
+        if findings:
+            return 2
+        print(json.dumps(view, indent=1))
+        return 0
     print(__doc__.split("Usage:")[1], file=sys.stderr)
     return 64
 
