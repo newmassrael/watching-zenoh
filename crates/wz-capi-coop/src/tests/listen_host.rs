@@ -5057,3 +5057,252 @@ fn an_open_reads_the_processs_runtime_variable_before_it_goes_on() {
     );
     drop(listener);
 }
+
+/// A key the listener on a path hears on a link outside the path, whose callback blocks.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+const BLOCKING: &str = "demo/blocking/x";
+
+/// The name of the path [`listening_on_a_path`] bundles its port under.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+const OWN_PATH: &str = "own";
+
+/// An open's input of `config` and the links' statements `statements`.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+struct Pathed {
+    config: CoopConfig,
+    statements: wz_session_core::link_settings::LinkStatements,
+}
+
+#[cfg(all(feature = "link-tasks", wz_owners))]
+impl crate::open_source::OpenSource for Pathed {
+    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
+        let Self { config, statements } = self;
+        crate::open_source::OpenSource::open_with(
+            || config,
+            |mut input: crate::open_source::OpenInput<'_>| {
+                input.link_settings = statements;
+                open(input)
+            },
+        )
+    }
+}
+
+/// [`listening_to_own`] whose port's links are bundled under the path [`OWN_PATH`], which asks
+/// a receive task of its own (`link-tasks`), with the endpoint it is bound to. `tune` states
+/// what a test changes.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn listening_on_a_path(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+
+    let config = listener_config(tune);
+    let port = config.listen.first().expect("the listener's port").clone();
+    let mut statements = LinkStatements::new();
+    statements
+        .state_path(
+            OWN_PATH,
+            &[port.as_str()],
+            LinkSettings::default(),
+            PathTasks {
+                receive: true,
+                ..PathTasks::default()
+            },
+        )
+        .expect("a path of the listener's port");
+    let engine = Engine::open_made_in(
+        super::host_links(super::LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT)
+            .waited_by_owner(),
+        wz_runtime_posix::host::Clock,
+        wz_runtime_posix::host::Entropy,
+        Pathed { config, statements },
+        reading_concurrently(),
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    )
+    .expect("the session opens");
+    stepped_listener(engine)
+}
+
+/// The threads the callbacks of a subscriber of `session`'s on `key` ran on.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+type Threads = Arc<std::sync::Mutex<std::collections::BTreeSet<usize>>>;
+
+/// Declare a subscriber of `session`'s on `key` that counts what it hears and notes the
+/// thread each callback runs on.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn hearing_on_threads(session: &Engine, key: &str) -> (Arc<AtomicUsize>, Threads) {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let threads: Threads = Arc::default();
+    let (count, into) = (heard.clone(), threads.clone());
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.lock().unwrap().insert(wz_platform::os::current_word());
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    (heard, threads)
+}
+
+/// One put from `peer` heard by the subscriber counting in `heard`.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn put_heard(peer: &Engine, heard: &AtomicUsize) {
+    let before = heard.load(Ordering::SeqCst);
+    put(peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > before);
+}
+
+/// A path that asks a receive task has its links read by a task of its own: the session counts
+/// it and names it as the path, the face of a client's link taken on the path's port is the
+/// task's and no owner of the pool's, and the subscriber's callback for the client's puts runs on
+/// the task's thread. CONTROL: the same listener with no path gives the face to the pool. Turned
+/// red by a path's face given to the pool (`Session::give_owner`), a link placed with no path
+/// (`PathTasks::place`), or a path task the read task's start does not start
+/// (`Session::start_path_tasks`).
+#[cfg(all(feature = "link-tasks", wz_owners))]
+#[test]
+fn path_task_reads_its_links_and_no_owner_of_the_pool_does() {
+    let (plain, plain_endpoint) = listening_to_own(|config| {
+        config.zid = config_zid(0xa2);
+        config.lease_ms = 60_000;
+    });
+    let (plain_heard, _) = hearing_on_threads(&plain, QUIET);
+    let plain_peer = client_to_own(&plain_endpoint, 0xc2);
+    until_known(&plain_peer);
+    until_reporting(
+        "CONTROL: the face owned by the pool",
+        &[("plain", &plain)],
+        || {
+            put_heard(&plain_peer, &plain_heard);
+            plain.owners_holding() > 0
+        },
+    );
+    assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
+    drop(plain_peer);
+    drop(plain);
+
+    let (listener, endpoint) = listening_on_a_path(|config| config.lease_ms = 60_000);
+    assert_eq!(listener.path_task_count(), 1);
+    assert_eq!(listener.path_task_name(0), Some(c"own"));
+    assert_eq!(listener.path_task_name(1), None);
+    let (heard, threads) = hearing_on_threads(&listener, QUIET);
+    let peer = client_to_own(&endpoint, 0xc1);
+    until_known(&peer);
+    // The seat reads a face until it is up and quiet, and hands it on then.
+    until_reporting(
+        "the path's face owned by its task",
+        &[("listener", &listener)],
+        || {
+            put_heard(&peer, &heard);
+            listener.rows_of_path_task(0) == 1
+        },
+    );
+    threads.lock().unwrap().clear();
+    for _ in 0..3 {
+        put_heard(&peer, &heard);
+    }
+    let task = listener.path_task_thread(0);
+    assert_ne!(task, 0, "the path's task runs");
+    assert_eq!(
+        *threads.lock().unwrap(),
+        std::collections::BTreeSet::from([task]),
+        "the path's puts are heard on its task's thread"
+    );
+    assert_eq!(
+        listener.owners_holding(),
+        0,
+        "no owner of the pool holds a face"
+    );
+    drop(peer);
+}
+
+/// A callback that blocks on a link outside a path delays none of the path's: while the
+/// listener's subscriber on a key its dialled link brings blocks, a client's puts on the path's
+/// port are heard, each by the path's task. CONTROL: the blocking callback has begun and not
+/// returned when the path's puts are heard. Turned red by a path's face read by the thread that
+/// blocks (`Session::give_path`), or a path task that waits on more than its own faces.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+#[test]
+fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
+    use std::sync::{Condvar, Mutex};
+
+    let (other, other_endpoint) = listening_to_own(|config| {
+        config.zid = config_zid(0xb1);
+        config.lease_ms = 60_000;
+    });
+    let (listener, endpoint) = listening_on_a_path(|config| {
+        config.lease_ms = 60_000;
+        config.endpoints = vec![other_endpoint.clone()];
+    });
+    // Entered, and released: the callback waits for the release, up to STALL.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let held = gate.clone();
+    listener
+        .declare_entity_on_wire(
+            BLOCKING,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let (state, told) = &*held;
+                    let mut state = state.lock().unwrap();
+                    state.0 = true;
+                    told.notify_all();
+                    let _ = told
+                        .wait_timeout_while(state, STALL, |state| !state.1)
+                        .unwrap();
+                }),
+            ),
+        )
+        .expect("the listener declares the blocking subscriber");
+    let (heard, threads) = hearing_on_threads(&listener, QUIET);
+    let peer = client_to_own(&endpoint, 0xc1);
+    until_known(&peer);
+    until_reporting(
+        "the path's face owned by its task",
+        &[("listener", &listener)],
+        || {
+            put_heard(&peer, &heard);
+            listener.rows_of_path_task(0) == 1
+        },
+    );
+    until_known_on(&other, BLOCKING);
+    put_on(&other, BLOCKING);
+    {
+        let (state, told) = &*gate;
+        let state = state.lock().unwrap();
+        let (state, _) = told
+            .wait_timeout_while(state, STALL, |state| !state.0)
+            .unwrap();
+        assert!(state.0, "CONTROL: the blocking callback began");
+    }
+    threads.lock().unwrap().clear();
+    for _ in 0..3 {
+        put_heard(&peer, &heard);
+    }
+    {
+        let (state, told) = &*gate;
+        let mut state = state.lock().unwrap();
+        assert!(!state.1, "CONTROL: the blocking callback has not returned");
+        state.1 = true;
+        told.notify_all();
+    }
+    assert_eq!(
+        *threads.lock().unwrap(),
+        std::collections::BTreeSet::from([listener.path_task_thread(0)]),
+        "the path's puts are heard on its task's thread"
+    );
+    drop(peer);
+    drop(listener);
+    drop(other);
+}

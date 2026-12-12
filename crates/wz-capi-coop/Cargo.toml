@@ -1129,6 +1129,13 @@ key-set-closed = ["wz-session-core/key-set-closed"]
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
 link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
+# `link-tasks`: a path's receive task (`src/engine/path_tasks.rs`, `docs/design/link-paths.md`
+# section 4): the links of a path that asks one are read by a thread of the path's own, the owner of
+# their faces apart from the process's pool, so a link outside the path, or a callback blocked on
+# one, delays none of the path's. It owns faces as the pool's threads do, so it asks for
+# `read-team`; a build whose host or roles make no owners refuses such a path at open
+# (`PathTaskRefused::Unsupported`), as a build without the feature does.
+link-tasks = ["link-settings", "read-team"]
 # A key-wire form other than `declared`, for the session or one endpoint (`OpenKeyIds::new`):
 # each link names a key as its form says. Without it a session opened with a form other than
 # `declared` is refused.

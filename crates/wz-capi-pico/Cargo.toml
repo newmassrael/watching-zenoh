@@ -493,6 +493,21 @@ link-settings = [
     "wz-capi-coop?/stream-socket-buffers",
     "wz-runtime-posix?/stream-socket-buffers",
 ]
+# `link-tasks`: a path's receive task, asked by `zext_path_tasks_t`'s `receive` at
+# `zext_config_set_path` (`docs/design/link-paths.md` section 4): the path's links are read by a
+# thread of its own, named as the path is, which the session task doors count, name, arm and run
+# beside the read task, as zenoh reads each link on a task of its own. zenoh-pico reads every link
+# on its one read task, so off as the reference build is. The faces of a session then go to threads
+# that own them while its `concurrent-reads` policy is on (`wz-capi-coop`'s `read-team`), which a
+# session that asks the task must have on.
+link-tasks = [
+    "link-settings",
+    "concurrent-reads",
+    "wz-capi-coop?/link-tasks",
+    # On Windows each thread that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix?/owner-ports",
+]
 # `switch-doors`: an entity, a get or a put limited to a set of the session's links, the door
 # `zext_link_set_from_slots` and the `links` member of the declaring doors' options, of `zext_get`'s
 # and of `zext_put`'s (policy `entity-link-restriction`, which refuses a set while it is off).
@@ -1643,6 +1658,7 @@ pinning-lock = [
     "key-set-closed",
     "token-state",
     "link-settings",
+    "link-tasks",
     "gossip",
     "multi-thread",
     "single-thread",

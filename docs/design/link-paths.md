@@ -108,7 +108,13 @@ neither empty nor `read`, the session's own read task. A path gives its links:
   task doors (`zext_session_get_task_count`, `zext_session_get_task_name`, arm, run, cancel):
   - `receive`: a task named as the path reads the path's links and no other reader of the
     session reads them, so a link that floods, or a callback that blocks on one of them, delays
-    no link outside the path; the path's groups' beacons and leases are kept by it too;
+    no link outside the path; the path's groups' beacons and leases are kept by it too. It is an
+    owner of the path's faces as a thread of the process's pool is (`engine/path_tasks.rs`):
+    the seat brings each link up and hands its face to the path's task, never to the pool, and
+    the task takes no face of another owner. It starts and stops with the session's read task,
+    or runs on a thread the program makes (the task doors' arm and run). It reads beside the
+    session's other reads, so the open refuses it for a session whose `concurrent-reads` policy
+    is off, on a host whose threads own no faces, and past 8 paths;
   - `lease_apart`: a task `<path>/lease` sends the keep-alives of the path's links and ends a
     link whose peer's lease passed, apart from the path's read, as upstream's transmit task does;
   - `dispatch_bytes` (`link-dispatch`): what the path's links deliver is copied into a bounded
@@ -126,7 +132,7 @@ five asks is one statement of the same model.
 | switch | default | what it adds | a build without it |
 |---|---|---|---|
 | `link-settings` | off | every statement and path above, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
-| `link-tasks` | off | a path's `receive` and `lease_apart` tasks; implies `link-settings` and `read-team` | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-tasks` | off | a path's `receive` task, and its `lease_apart` task once that lands; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-dispatch` | off | a path's `dispatch_bytes`; implies `link-tasks` | refuses a path that asks it |
 
 Each is off in every preset, so an image built as upstream is costs nothing for them.

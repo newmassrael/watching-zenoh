@@ -400,9 +400,10 @@ unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
 }
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
-/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for any task asked: no engine of this
-/// library runs a path's task yet, and a path that asks one is refused rather than read by the
-/// session's read as though it had asked none.
+/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
+/// lease or a dispatch task, which no engine of this library runs yet, and a receive task in a
+/// build without `link-tasks`. A path that asks one is refused rather than read by the session's
+/// read as though it had asked none.
 fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
     let flag = |byte: u8| match byte {
         0 => Ok(false),
@@ -420,7 +421,11 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
             .try_into()
             .ok(),
     };
-    if tasks.any() {
+    if tasks.lease_apart || tasks.dispatch_bytes.is_some() {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    #[cfg(not(feature = "link-tasks"))]
+    if tasks.receive {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     Ok(tasks)
@@ -1061,11 +1066,13 @@ mod tests {
     /// between the session's and their own, a path stated again under its name is replaced whole,
     /// and the open refuses a path that bundles an endpoint the config neither dials nor listens
     /// on. A name the tasks could not be named by, no endpoint, an endpoint twice or another
-    /// path's, a task asked and a missing argument are refused and leave the config as it was.
-    /// Turned red by a door that keeps the path's statement as an endpoint's, or a path that asks
-    /// a task and is read as one that asks none.
+    /// path's, a task the build does not run and a missing argument are refused and leave the
+    /// config as it was; a receive task is held where the build runs it (`link-tasks`). Turned
+    /// red by a door that keeps the path's statement as an endpoint's, a path that asks a task the
+    /// build does not run and is read as one that asks none, or a receive task the build runs and
+    /// the door drops.
     #[test]
-    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_no_task_yet() {
+    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_the_tasks_built() {
         let stated = |cfg: &mut ConfigState,
                       name: &CStr,
                       endpoints: &[&CStr],
@@ -1185,13 +1192,6 @@ mod tests {
                 c"other",
                 &[DIAL][..],
                 null,
-                &tasks(1, 0, 0),
-                ZEXT_ERR_UNSUPPORTED,
-            ),
-            (
-                c"other",
-                &[DIAL][..],
-                null,
                 &tasks(0, 1, 0),
                 ZEXT_ERR_UNSUPPORTED,
             ),
@@ -1257,6 +1257,26 @@ mod tests {
             }
         }
         assert_eq!(cfg.link_settings, before);
+
+        // A receive task is a task the build runs or one it refuses whole.
+        let receive = stated(&mut cfg, c"other", &[DIAL], null, &tasks(1, 0, 0));
+        #[cfg(not(feature = "link-tasks"))]
+        {
+            assert_eq!(receive, ZEXT_ERR_UNSUPPORTED);
+            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+        }
+        #[cfg(feature = "link-tasks")]
+        {
+            assert_eq!(receive, Z_OK);
+            let path = cfg.link_settings.path("other").expect("the path");
+            assert_eq!(
+                path.tasks(),
+                PathTasks {
+                    receive: true,
+                    ..PathTasks::default()
+                }
+            );
+        }
 
         // A path that bundles an endpoint the config names nowhere is a statement no link reads.
         let mut unnamed = config(false);

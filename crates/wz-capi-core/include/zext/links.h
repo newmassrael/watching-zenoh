@@ -479,13 +479,17 @@ typedef struct zext_path_tasks_t {
  * twice or bundled by another path, a struct_size under either struct, a
  * reserved byte set, and every refusal zext_config_set_link_settings answers
  * for settings; ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_UNSUPPORTED for
- * any task asked, which no engine of this library runs yet;
+ * a lease or dispatch task, which no engine of this library runs yet, and a
+ * receive task in a build without link-tasks;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the path. A
  * refused call leaves the config as it was, the earlier path of the name
  * included. z_open then refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a path
  * that bundles an endpoint the config neither dials nor listens on, and
  * judges each endpoint's statement, read inside its path's, as it judges one
- * stated alone. Requires: link-settings. Experimental. */
+ * stated alone; it refuses a receive task with ZEXT_ERR_UNSUPPORTED on a
+ * host whose threads own no links, and with ZEXT_ERR_CONFIG_INVALID_VALUE on
+ * a session whose concurrent-reads policy is off or past 8 paths that ask
+ * one. Requires: link-settings. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_path(z_loaned_config_t *config, const char *name,
                      const char *const *endpoints, size_t count,

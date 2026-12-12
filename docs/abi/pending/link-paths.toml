@@ -2,6 +2,6 @@ summary = '''
 A named bundle of a session's endpoints (zext_config_set_path): its links read the path's
 statement, a zext_link_settings_t, as the layer between the session's and their endpoint's own,
 and the path names the tasks it runs apart from the session's read (zext_path_tasks_t, a sized
-struct). Every task is refused (ZEXT_ERR_UNSUPPORTED) until an engine runs it.
+struct). A task the build does not run is refused (ZEXT_ERR_UNSUPPORTED).
 '''
 change = "addition"
