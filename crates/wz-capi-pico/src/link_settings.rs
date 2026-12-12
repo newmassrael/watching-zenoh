@@ -20,18 +20,16 @@ use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
 use wz_session_core::link_settings::{
-    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements,
+    LinkCarrier, LinkSettings, LinkSettingsRefused, LinkStatements, PathRefused, PathTasks,
 };
 use wz_session_core::policy::{CrossingLinks, SnResolution};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
-#[cfg(not(feature = "app-transport"))]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::OpenConfig;
 
@@ -365,6 +363,165 @@ pub unsafe extern "C" fn zext_config_set_node_settings(
     })
 }
 
+/// The tasks a path asks to run apart from the session's read, sized by the program
+/// (`crate::sized_in`). Zero is every member's default: no task of the path's own, its links read
+/// by the session's read as every other link is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_path_tasks_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// 1: the path's links are read by a task of the path's own, named as the path is.
+    pub receive: u8,
+    /// 1: the keep-alives of the path's links are sent, and their peers' leases judged, by a task
+    /// `<path>/lease` apart from the reads.
+    pub lease_apart: u8,
+    /// Zero.
+    pub reserved: [u8; 6],
+    /// What the path's links deliver may wait this many bytes for a task `<path>/dispatch` that
+    /// runs the callbacks; 0 runs them where the links are read.
+    pub dispatch_bytes: u64,
+}
+
+// The layout `zext.h` declares, the same on every target.
+const _: () = {
+    assert!(core::mem::offset_of!(zext_path_tasks_t, receive) == 8);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, lease_apart) == 9);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, reserved) == 10);
+    assert!(core::mem::offset_of!(zext_path_tasks_t, dispatch_bytes) == 16);
+    assert!(size_of::<zext_path_tasks_t>() == 24);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
+unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
+    const BASE: usize = size_of::<zext_path_tasks_t>();
+}
+
+/// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
+/// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for any task asked: no engine of this
+/// library runs a path's task yet, and a path that asks one is refused rather than read by the
+/// session's read as though it had asked none.
+fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
+    let flag = |byte: u8| match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Z_EINVAL),
+    };
+    if raw.reserved != [0; 6] || raw.reserved_size.iter().any(|byte| *byte != 0) {
+        return Err(Z_EINVAL);
+    }
+    let tasks = PathTasks {
+        receive: flag(raw.receive)?,
+        lease_apart: flag(raw.lease_apart)?,
+        dispatch_bytes: usize::try_from(raw.dispatch_bytes)
+            .map_err(|_| Z_EINVAL)?
+            .try_into()
+            .ok(),
+    };
+    if tasks.any() {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(tasks)
+}
+
+/// The code the path door answers a refusal of the session core's with.
+fn path_refusal_code(refused: PathRefused) -> ZResult {
+    match refused {
+        PathRefused::Name
+        | PathRefused::NoMembers
+        | PathRefused::Member
+        | PathRefused::MemberOfAnother => Z_EINVAL,
+        PathRefused::Settings(refused) => refusal_code(refused),
+        PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
+}
+
+/// Bundle the `count` endpoints `endpoints` names under the path `name`, in place of the path
+/// stated under `name` before, whole: the path's links read `settings` as the layer between the
+/// session's statement and their endpoint's, and `tasks` names the tasks the path runs apart
+/// from the session's read (`docs/design/link-paths.md`, section 4). A NULL `settings` states
+/// nothing of the path's own, a NULL `tasks` asks none.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config or name, a NULL `endpoints` with a count, or a NULL
+/// endpoint among them; `Z_EINVAL` for a name that is empty, longer than 32 bytes, not UTF-8,
+/// holds a `/` or is `read`, a count of 0, an endpoint that is empty, not UTF-8, named twice or
+/// bundled by another path, a `struct_size` under either struct, a flag of `tasks` other than 0
+/// or 1, a reserved byte set, and every refusal [`zext_config_set_link_settings`] answers for
+/// `settings`; `ZEXT_ERR_POLICY_OFF` as it answers; `ZEXT_ERR_UNSUPPORTED` for a task asked;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the path. A refused call leaves
+/// the config as it was, the earlier path of the name included.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `name` is null or a NUL-terminated string;
+/// `endpoints` is null or holds `count` pointers, each null or a NUL-terminated string;
+/// `settings` and `tasks` are each null or hold their `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_set_path(
+    config: *mut z_loaned_config_t,
+    name: *const c_char,
+    endpoints: *const *const c_char,
+    count: usize,
+    settings: *const zext_link_settings_t,
+    tasks: *const zext_path_tasks_t,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null()
+            || (*config).handle.is_null()
+            || name.is_null()
+            || (endpoints.is_null() && count != 0)
+        {
+            return Z_ERR_NULL;
+        }
+        let settings = if settings.is_null() {
+            LinkSettings::default()
+        } else {
+            match crate::sized_in::read_in(settings).and_then(|raw| settings_of(&raw)) {
+                Ok(settings) => settings,
+                Err(code) => return code,
+            }
+        };
+        let tasks = if tasks.is_null() {
+            PathTasks::default()
+        } else {
+            match crate::sized_in::read_in(tasks).and_then(|raw| tasks_of(&raw)) {
+                Ok(tasks) => tasks,
+                Err(code) => return code,
+            }
+        };
+        let Ok(name) = CStr::from_ptr(name).to_str() else {
+            return Z_EINVAL;
+        };
+        let named: &[*const c_char] = if count == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(endpoints, count)
+        };
+        let mut members = alloc::vec::Vec::new();
+        if members.try_reserve_exact(named.len()).is_err() {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
+        for endpoint in named {
+            if endpoint.is_null() {
+                return Z_ERR_NULL;
+            }
+            let Ok(member) = CStr::from_ptr(*endpoint).to_str() else {
+                return Z_EINVAL;
+            };
+            members.push(member);
+        }
+        let state = &mut *((*config).handle as *mut ConfigState);
+        match state
+            .link_settings
+            .state_path(name, &members, settings, tasks)
+        {
+            Ok(()) => Z_OK,
+            Err(refused) => path_refusal_code(refused),
+        }
+    })
+}
+
 /// Whether the link to `locator` of a session opened from `cfg` rides the program's transport:
 /// its statement's carrier, or the config's when it states none.
 #[cfg(feature = "app-transport")]
@@ -452,11 +609,15 @@ pub(crate) fn admit_at_open(
     if statements.first_unnamed(named).is_some() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
+    // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_none()
         && statements
             .iter()
-            .any(|(_, settings)| settings.carrier == LinkCarrier::Program)
+            .map(|(_, settings)| settings)
+            .copied()
+            .chain(statements.paths().map(|path| path.settings()))
+            .any(|settings| settings.carrier == LinkCarrier::Program)
     {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -894,6 +1055,216 @@ mod tests {
             )),
             Z_EINVAL
         );
+    }
+
+    /// A path bundles endpoints under a name: its statement is the layer its endpoints read
+    /// between the session's and their own, a path stated again under its name is replaced whole,
+    /// and the open refuses a path that bundles an endpoint the config neither dials nor listens
+    /// on. A name the tasks could not be named by, no endpoint, an endpoint twice or another
+    /// path's, a task asked and a missing argument are refused and leave the config as it was.
+    /// Turned red by a door that keeps the path's statement as an endpoint's, or a path that asks
+    /// a task and is read as one that asks none.
+    #[test]
+    fn a_path_bundles_its_endpoints_under_a_layer_and_asks_no_task_yet() {
+        let stated = |cfg: &mut ConfigState,
+                      name: &CStr,
+                      endpoints: &[&CStr],
+                      settings: *const zext_link_settings_t,
+                      tasks: *const zext_path_tasks_t| {
+            let pointers: Vec<*const c_char> =
+                endpoints.iter().map(|endpoint| endpoint.as_ptr()).collect();
+            let mut config = loaned(cfg);
+            // SAFETY: a live config, NUL-terminated strings, and statements null or whole.
+            unsafe {
+                zext_config_set_path(
+                    &mut config,
+                    name.as_ptr(),
+                    pointers.as_ptr(),
+                    pointers.len(),
+                    settings,
+                    tasks,
+                )
+            }
+        };
+        let lease = zext_link_settings_t {
+            lease_ms: 2_000,
+            batch_size: 1024,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let mut cfg = config(true);
+        assert_eq!(
+            stated(
+                &mut cfg,
+                c"pair",
+                &[DIAL, LISTEN],
+                &lease,
+                core::ptr::null()
+            ),
+            Z_OK
+        );
+        let read = LinkSettings {
+            lease_ms: Some(2_000),
+            batch_size: Some(1024),
+            ..LinkSettings::default()
+        };
+        assert_eq!(held(&cfg, DIAL), Some(read), "the path's layer");
+        assert_eq!(held(&cfg, LISTEN), Some(read));
+        assert_eq!(
+            cfg.link_settings.iter().count(),
+            0,
+            "no endpoint's statement"
+        );
+        let own = zext_link_settings_t {
+            batch_size: 512,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &own), Z_OK);
+        assert_eq!(
+            held(&cfg, DIAL),
+            Some(LinkSettings {
+                batch_size: Some(512),
+                ..read
+            }),
+            "the endpoint's inside the path's"
+        );
+        assert!(admitted(&cfg).is_ok());
+        // Stated again with no statement, the path is a name alone.
+        assert_eq!(
+            stated(
+                &mut cfg,
+                c"pair",
+                &[LISTEN],
+                core::ptr::null(),
+                core::ptr::null()
+            ),
+            Z_OK
+        );
+        assert_eq!(held(&cfg, LISTEN), Some(LinkSettings::default()));
+        let path = cfg.link_settings.path("pair").expect("the path");
+        assert_eq!(
+            path.members().collect::<Vec<_>>(),
+            [LISTEN.to_str().unwrap()]
+        );
+        assert_eq!(path.tasks(), PathTasks::default());
+
+        let before = cfg.link_settings.clone();
+        let tasks = |receive, lease_apart, dispatch_bytes| zext_path_tasks_t {
+            struct_size: size_of::<zext_path_tasks_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            receive,
+            lease_apart,
+            reserved: [0; 6],
+            dispatch_bytes,
+        };
+        let none = tasks(0, 0, 0);
+        let mut reserved = none;
+        reserved.reserved[0] = 1;
+        let null = core::ptr::null::<zext_link_settings_t>();
+        let no_width = zext_link_settings_t {
+            sn_resolution: 9,
+            ..zext_link_settings_t::DEFAULT
+        };
+        for (name, endpoints, settings, asked, refused) in [
+            (c"", &[DIAL][..], null, &none, Z_EINVAL),
+            (c"read", &[DIAL][..], null, &none, Z_EINVAL),
+            (c"a/b", &[DIAL][..], null, &none, Z_EINVAL),
+            (
+                c"a-name-of-thirty-three-bytes-long",
+                &[DIAL][..],
+                null,
+                &none,
+                Z_EINVAL,
+            ),
+            (c"other", &[][..], null, &none, Z_EINVAL),
+            (c"other", &[DIAL, DIAL][..], null, &none, Z_EINVAL),
+            (c"other", &[c""][..], null, &none, Z_EINVAL),
+            (c"other", &[LISTEN][..], null, &none, Z_EINVAL),
+            (c"other", &[DIAL][..], null, &reserved, Z_EINVAL),
+            (c"other", &[DIAL][..], null, &tasks(2, 0, 0), Z_EINVAL),
+            (
+                c"other",
+                &[DIAL][..],
+                null,
+                &tasks(1, 0, 0),
+                ZEXT_ERR_UNSUPPORTED,
+            ),
+            (
+                c"other",
+                &[DIAL][..],
+                null,
+                &tasks(0, 1, 0),
+                ZEXT_ERR_UNSUPPORTED,
+            ),
+            (
+                c"other",
+                &[DIAL][..],
+                null,
+                &tasks(0, 0, 4096),
+                ZEXT_ERR_UNSUPPORTED,
+            ),
+            (
+                c"other",
+                &[DIAL][..],
+                core::ptr::from_ref(&no_width),
+                &none,
+                Z_EINVAL,
+            ),
+        ] {
+            assert_eq!(
+                stated(&mut cfg, name, endpoints, settings, asked),
+                refused,
+                "{name:?} {endpoints:?}"
+            );
+            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+        }
+        {
+            let mut config = loaned(&mut cfg);
+            // SAFETY: a live config; the NULL arguments are the ones refused.
+            unsafe {
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        core::ptr::null(),
+                        [DIAL.as_ptr()].as_ptr(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        c"other".as_ptr(),
+                        core::ptr::null(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_config_set_path(
+                        &mut config,
+                        c"other".as_ptr(),
+                        [core::ptr::null()].as_ptr(),
+                        1,
+                        null,
+                        core::ptr::null()
+                    ),
+                    Z_ERR_NULL
+                );
+            }
+        }
+        assert_eq!(cfg.link_settings, before);
+
+        // A path that bundles an endpoint the config names nowhere is a statement no link reads.
+        let mut unnamed = config(false);
+        assert_eq!(
+            stated(&mut unnamed, c"pair", &[DIAL, LISTEN], null, &none),
+            Z_OK
+        );
+        assert_eq!(admitted(&unnamed).err(), Some(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
     /// A node's statement is held by its zid, as zenoh writes a zid with its trailing zeros

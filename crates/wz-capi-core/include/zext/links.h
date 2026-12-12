@@ -443,6 +443,56 @@ zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
                               const zext_link_settings_t *settings);
 #endif
 
+/* Since revision @abi-revision(link-paths): the tasks a path asks to run apart
+ * from the session's read. Sized as zext_link_settings_t is, and zero is every
+ * member's default: no task of the path's own. receive: the path's links are
+ * read by a task named as the path is and by no other reader of the session;
+ * lease_apart: their keep-alives are sent and their peers' leases judged by a
+ * task <path>/lease apart from the reads; dispatch_bytes: what they deliver
+ * waits at most this many bytes for a task <path>/dispatch that runs the
+ * callbacks, the path's links not read past it; 0 runs them where the links
+ * are read. */
+typedef struct zext_path_tasks_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  bool receive;
+  bool lease_apart;
+  uint8_t reserved[6]; /* zero */
+  uint64_t dispatch_bytes;
+} zext_path_tasks_t;
+
+#if defined(ZEXT_FEATURE_LINK_SETTINGS) && ZEXT_FEATURE_LINK_SETTINGS == 1
+/* Since revision @abi-revision(link-paths): bundle the count endpoints
+ * endpoints names under the path name, in place of the path stated under name
+ * before, whole. The path's links read settings as the layer between the
+ * session's statement and their endpoint's own (an endpoint's member wins over
+ * the path's, the path's over the session's), and tasks names the tasks the
+ * path runs. A NULL settings states nothing of the path's own; a NULL tasks
+ * asks none. An endpoint belongs to one path at most.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or name, a NULL endpoints with a
+ * count, or a NULL endpoint among them; Z_EINVAL for a name that is empty,
+ * longer than 32 bytes, not UTF-8, holds a '/' or is "read" (the session's
+ * own read task), a count of 0, an endpoint that is empty, not UTF-8, named
+ * twice or bundled by another path, a struct_size under either struct, a
+ * reserved byte set, and every refusal zext_config_set_link_settings answers
+ * for settings; ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_UNSUPPORTED for
+ * any task asked, which no engine of this library runs yet;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the path. A
+ * refused call leaves the config as it was, the earlier path of the name
+ * included. z_open then refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a path
+ * that bundles an endpoint the config neither dials nor listens on, and
+ * judges each endpoint's statement, read inside its path's, as it judges one
+ * stated alone. Requires: link-settings. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_path(z_loaned_config_t *config, const char *name,
+                     const char *const *endpoints, size_t count,
+                     const zext_link_settings_t *settings,
+                     const zext_path_tasks_t *tasks);
+#endif
+
 /* ================================================ several groups
  *
  * One session in several multicast groups. Each group is a row of the config
@@ -752,6 +802,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_node_settings_t)(
     z_loaned_config_t *config, const z_id_t *zid,
     const zext_link_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_path_t)(
+    z_loaned_config_t *config, const char *name, const char *const *endpoints,
+    size_t count, const zext_link_settings_t *settings,
+    const zext_path_tasks_t *tasks);
 typedef void (ZEXT_CALL *zext_pfn_group_options_default_t)(
     zext_group_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_group_t)(

@@ -100,8 +100,10 @@ one path at most, a path holds one at least, and its name, at most 32 bytes with
 neither empty nor `read`, the session's own read task. A path gives its links:
 
 - **a layer of statements** between the session's and each endpoint's;
-- **a name a set of links may use** (`zext_link_set_of_path`), the slots of its links as they
-  come up, so an entity declared on the path's set reaches those links alone;
+- **a name its tasks are named by** (`<path>`, `<path>/lease`, `<path>/dispatch`). No set of
+  links is named by a path: a set (`zext_link_set_t`) names a link by its slot, and every link
+  the session dials shares slot 0, so a path of dialled endpoints would name links it does not
+  bundle; a set of a path's links is a set type of its own, with slots per dialled endpoint;
 - **tasks of its own** (`PathTasks`, the `link-tasks` capability), each a row of the session's
   task doors (`zext_session_get_task_count`, `zext_session_get_task_name`, arm, run, cancel):
   - `receive`: a task named as the path reads the path's links and no other reader of the
