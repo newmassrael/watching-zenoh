@@ -600,7 +600,7 @@ PERF_MATRIX_INSTRUMENT = (
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
 WINDOWS_GAP = ("bx places no run of this repository on Windows yet: bx.toml declares the Linux platform alone, and a "
                "second platform would make bx refuse every run that names none (bx RFC 0002 section 7), since bx reads "
-               "no default platform a declaration states; a `default_platform` of the declaration was asked of bx on "
+               "no default platform a declaration states; a default platform of the declaration was asked of bx on "
                "2026-12-11, and until it lands the board, whose packages a command of platform windows builds of the "
                "commit on the Windows measurement machine, is not placed")
 
