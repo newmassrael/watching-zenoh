@@ -4735,6 +4735,11 @@ layer_c0_test_discipline() {
     # runs, plans and jobs on fixtures, then this tree's workflows held to owing every unit to a run.
     _runci_leg commit_verdict.selftest --after lane_verdicts.selftest -- python3 scripts/lib/commit_verdict.py --selftest
     _runci_leg commit_verdict --after commit_verdict.selftest -- python3 scripts/lib/commit_verdict.py --check
+    # Every unit, lane and leg with its last verdict on main (verdict_ledger.py): its reading of runs,
+    # receipts and the legs' logs on fixtures, then this tree's rows held to a window each, so a
+    # workflow or a lane added with none fails here, not by going stale with no one to say so.
+    _runci_leg verdict_ledger.selftest --after commit_verdict.selftest -- python3 scripts/lib/verdict_ledger.py --selftest
+    _runci_leg verdict_ledger --after verdict_ledger.selftest -- python3 scripts/lib/verdict_ledger.py --check
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #

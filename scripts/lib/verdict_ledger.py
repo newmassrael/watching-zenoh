@@ -5,7 +5,9 @@
 each with the last verdict a run completed on main, and every place a red can be switched off.
 
     verdict_ledger.py [--at REV] [--days N] [--max-runs N] [--repo OWNER/NAME] [--json FILE] [--no-dll]
+    verdict_ledger.py --fresh [--at REV] [--days N] [--repo OWNER/NAME] [--apply] [--no-dll]
     verdict_ledger.py --switches [--at REV] [--json FILE] [--show N]
+    verdict_ledger.py --check
     verdict_ledger.py --selftest
 
 ## Why
@@ -26,7 +28,9 @@ The rows, by family, all read from the tree at REV (default `origin/main`):
   step, `<workflow>:<unit id>`; each owed by the kinds of run whose context lets its job run
   (`commit_verdict.contexts_of`, `lane_verdicts.on_event`). A job whose matrix the plan writes is
   one row, `<workflow>:<job>/<lane>/*`, its instances in one run judged together.
-- `workflows`: the units of every other workflow of `.github/workflows`, owed by any run of it.
+- `workflows`: the units of every other workflow of `.github/workflows` that runs on main (a
+  push to main, a schedule or another run's end starts it), owed by any run of it; a workflow only
+  a tag starts is judged on its tag, not here, and the report names it.
 - `lanes`: every lane of `scripts/lib/lanes.toml`, `lane:<id>`: what `scripts/run-ci.sh`
   dispatches, `bx --checks ci` and `scripts/verify-once.sh` run.
 - `legs`: every leg of `scripts/lib/nondefault_test_legs.toml`, `leg:<name>` (Layer C1bnl).
@@ -50,12 +54,33 @@ bx did not measure judge nothing. The sources:
   (`row_table.leg_part`), and its lane's only when it failed.
 - The logs of Layer C1bnl's jobs: a leg's pass line (`nondefault_legs.LEG_TIME`, which names its
   leg) is a pass of the leg, and a FAIL line a fail of the leg it names; a FAIL line that names a
-  label alone is the leg's when one leg of the table has that label, and no verdict otherwise. A
+  label alone (a log from before FAIL lines named their leg) is the leg's when one leg of the table
+  has that label, and no verdict otherwise. A leg its shard planned (`nondefault_legs.PLANNED`)
+  and that has neither line was never run there: no verdict, said with how its job ended. A
   reused shard's legs are read from the log of the run whose pass it reused.
 
 A row's state is its newest verdict, `pass` or `fail`, with the commit, day and source; `unknown`
 when it has none in the window. `after` counts the newer observations that judged nothing: a
 pass with an `after` is stale, the last run of it gave no word.
+
+## Freshness (`--fresh`)
+
+Every row must hold a fresh verdict: its newest observation is a verdict, within the window of the
+run that owes it (`WINDOW_H` by cadence: a unit by the kinds of run that owe it, a lane by its
+`cadence` in lanes.toml, a leg by its lane's, a DLL lane by its lane's; a unit of another workflow
+by `WORKFLOW_WINDOW_H`). A row is stale when it has no verdict, when a run after its verdict judged
+nothing (a cancelled or timed-out shard names each leg it planned and never ran), or when its
+verdict is older than its window; and a row that fails is listed, stale too when
+`deploy/red-lanes.json` holds no row of its lane, since a red nobody holds is a hidden one. `--fresh`
+exits 1 when a row is stale; with `--apply` it sets the status `STATUS` on REV, failure naming how
+many. `.github/workflows/verdict-freshness.yml` runs it on main after each run of the hosted
+workflows and on a schedule.
+
+## The declaration (`--check`)
+
+`--check` reads the checkout, not GitHub: every row it declares has a window (a workflow that runs
+on main and `WORKFLOW_WINDOW_H` does not name is a finding, and so is a window naming a workflow
+that does not run on main), and the lane of the legs is a lane of lanes.toml.
 
 ## Reading cost
 
@@ -75,9 +100,10 @@ inventory: it judges nothing and exits 0.
 
 ## Exit codes
 
-0 every row passes; 1 a row fails or has no verdict, or the DLL's lanes were not derived; 3 some
-runs could not be read (the ledger is partial, said on stderr); 4 the lists of runs could not be
-read; 2 usage.
+0 every row passes (`--fresh`: none is stale; `--check`: no finding); 1 a row fails or has no
+verdict, or the DLL's lanes were not derived (`--fresh`: a row is stale; `--check`: a finding);
+3 some runs could not be read (the ledger is partial, said on stderr); 4 the lists of runs could
+not be read; 2 usage.
 """
 
 from __future__ import annotations
@@ -117,6 +143,29 @@ FAILED = ("failure",)
 
 EXIT_PASS, EXIT_RED, EXIT_USAGE, EXIT_PARTIAL, EXIT_UNREAD = 0, 1, 2, 3, 4
 
+#: How old a row's newest verdict may be, in hours, by the cadence of the runs that owe it
+#: (lanes.toml `cadence`): a push run judges main at each landing, a change run each commit the
+#: night dispatcher reaches, and a night once a day; each window is that period with the slack of
+#: one late run, and no more, since a run that did not come is no verdict.
+WINDOW_H = {"push": 24, "change": 36, "nightly": 36}
+#: The window of the units of each workflow that runs on main outside `lane_verdicts.WORKFLOWS`,
+#: in hours, from what starts it: another run's end (a day of runs), its schedule (twice its period
+#: where that is a day or more, else six hours).
+WORKFLOW_WINDOW_H = {
+    "cache-prune.yml": 12,
+    "fuzz.yml": 48,
+    "jobs-judged.yml": 24,
+    "lane-verdicts.yml": 24,
+    "night-dispatch.yml": 6,
+    "push-range-verdict.yml": 24,
+    "stalled-run-watch.yml": 6,
+    "upstream-watch.yml": 48,
+    "verdict-freshness.yml": 6,
+}
+#: The status `--fresh --apply` sets on the commit it read.
+STATUS = "verdicts fresh"
+RED_LANES = "deploy/red-lanes.json"
+
 HOSTED = tuple(lane_verdicts.WORKFLOWS)
 FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll")
 
@@ -129,6 +178,10 @@ class Row(NamedTuple):
     kinds: tuple[str, ...] | None = None
     lane: str = ""
     workflow: str = ""
+    #: the job id of a unit's row
+    job: str = ""
+    #: how old its newest verdict may be, in hours (`WINDOW_H`); None where none is declared
+    window: int | None = None
 
 
 class Obs(NamedTuple):
@@ -164,7 +217,42 @@ def _templated(job: dict, matrix: tuple) -> bool:
     return not matrix and "matrix" in (job.get("strategy") or {})
 
 
-def unit_rows(wf: str, doc: dict, dispatched: dict[str, list[tuple[str, dict]]]
+def runs_on_main(wf: str, doc: dict) -> bool:
+    """Whether a run on main judges the workflow: a hosted one (its push run or a run of
+    nights.json), or one a push to main, a schedule or another run's end starts."""
+    if wf in HOSTED:
+        return True
+    triggers = lane_verdicts._triggers_of(doc)
+    if "schedule" in triggers or "workflow_run" in triggers:
+        return True
+    push = triggers.get("push")
+    if "push" not in triggers:
+        return False
+    if not isinstance(push, dict):
+        return True
+    branches = push.get("branches")
+    return "main" in (branches or []) if branches is not None else not push.get("tags")
+
+
+def window_of(kinds: tuple[str, ...] | None, change: set[str]) -> int | None:
+    """The window of a unit of a hosted workflow by the kinds of run that owe it."""
+    if not kinds:
+        return None
+    if commit_verdict.PUSH in kinds:
+        return WINDOW_H["push"]
+    return WINDOW_H["change"] if any(k in change for k in kinds) else WINDOW_H["nightly"]
+
+
+def change_titles(nights: str | None) -> set[str]:
+    """The titles of the change runs of nights.json."""
+    try:
+        doc = json.loads(nights) if nights else {}
+    except ValueError:
+        return set()
+    return {str(e.get("title")) for e in (doc.get("change") or []) if isinstance(e, dict)}
+
+
+def unit_rows(wf: str, doc: dict, dispatched: dict[str, list[tuple[str, dict]]], change: set[str] = frozenset()
               ) -> tuple[list[Row], dict, dict]:
     """The rows of a workflow's units, and their index entries (named, templated)."""
     jobs = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
@@ -186,7 +274,8 @@ def unit_rows(wf: str, doc: dict, dispatched: dict[str, list[tuple[str, dict]]]
             continue
         seen.add(rid)
         by = None if kinds is None else tuple(k for k, ctx in kinds if lane_verdicts.on_event(job, ctx))
-        rows.append(Row(rid, wf if hosted else "workflows", by, u.lane, wf))
+        window = window_of(by, set(change)) if hosted else WORKFLOW_WINDOW_H.get(wf)
+        rows.append(Row(rid, wf if hosted else "workflows", by, u.lane, wf, u.job, window))
     return rows, named, templated
 
 
@@ -218,13 +307,14 @@ def legs_of(text: str | None) -> Legs:
     return Legs([leg.name for leg in listed], by_label, {row_table.leg_part(leg.name): leg.name for leg in listed})
 
 
-def lane_ids(text: str | None) -> list[str]:
+def lane_cadences(text: str | None) -> dict[str, str]:
+    """Each lane of a declaration with its cadence."""
     import lane_decl
 
     if not text:
-        return []
+        return {}
     entries, _ = lane_decl.parse(text)
-    return [e.id for e in entries]
+    return {e.id: e.cadence for e in entries}
 
 
 class Declared(NamedTuple):
@@ -233,6 +323,8 @@ class Declared(NamedTuple):
     legs: Legs
     #: why the DLL's lanes are not rows, or ""
     dll_note: str
+    #: the workflows no run of main judges (a tag starts them)
+    off_main: tuple[str, ...] = ()
 
 
 def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[str],
@@ -240,12 +332,17 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
     """Every row the tree at `rev` declares (module docstring)."""
     nights = show(rev, commit_verdict.NIGHTS)
     dispatched = commit_verdict.kinds_of(nights) if nights else {}
+    change = change_titles(nights)
     rows: list[Row] = []
     named: dict = {}
     templated: dict = {}
+    off_main: list[str] = []
     for wf in workflows:
-        got, n, t = unit_rows(wf, commit_verdict.workflow_doc(show(rev, f"{commit_verdict.WORKFLOW_DIR}/{wf}")),
-                              dispatched)
+        doc = commit_verdict.workflow_doc(show(rev, f"{commit_verdict.WORKFLOW_DIR}/{wf}"))
+        if not runs_on_main(wf, doc):
+            off_main.append(wf)
+            continue
+        got, n, t = unit_rows(wf, doc, dispatched, change)
         rows += got
         named.update(n)
         templated.update(t)
@@ -253,18 +350,20 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
     for (wf, job, lane, _name), rid in named.items():
         by_place.setdefault((wf, job, lane), set()).add(rid)
     alone = {k: next(iter(v)) for k, v in by_place.items() if len(v) == 1}
-    rows += [Row(f"lane:{lane}", "lanes", None, lane, "") for lane in lane_ids(show(rev, LANES_TOML))]
+    cadences = lane_cadences(show(rev, LANES_TOML))
+    windows = {lane: WINDOW_H.get(c) for lane, c in cadences.items()}
+    rows += [Row(f"lane:{lane}", "lanes", None, lane, window=windows[lane]) for lane in cadences]
     legs = legs_of(show(rev, LEGS_TOML))
-    rows += [Row(f"leg:{name}", "legs", None, LEG_LANE, "") for name in legs.names]
+    rows += [Row(f"leg:{name}", "legs", None, LEG_LANE, window=windows.get(LEG_LANE)) for name in legs.names]
     note = ""
     if dll is None:
         note = "not asked (--no-dll)"
     else:
         try:
-            rows += [Row(f"dll:{lane}", "dll", None, lane, "") for lane in dll()]
+            rows += [Row(f"dll:{lane}", "dll", None, lane, window=windows.get(lane)) for lane in dll()]
         except Exception as err:  # noqa: BLE001 -- the derivation refuses in many ways; each is a reason said
             note = f"not derived: {err}"
-    return Declared(rows, Index(named, templated, alone), legs, note)
+    return Declared(rows, Index(named, templated, alone), legs, note, tuple(off_main))
 
 
 # -- the observations ------------------------------------------------------------------------------
@@ -283,8 +382,12 @@ def run_verdict(outcomes: list[str]) -> tuple[str | None, str]:
     return None, next(o for o in outcomes if o not in PASSED)
 
 
-#: A leg's FAIL line: its label, and the leg it names when the gate wrote one.
-LEG_FAIL = re.compile(r"nondefault-tests: FAIL -- (?P<label>.+?)(?: \[(?P<leg>[^\]\s]+)\])?(?: \(exit -?\d+\))?\s*$")
+#: The word a leg its shard planned and that has no verdict in the log is read as.
+PLANNED_WORD = "planned"
+#: A leg's FAIL line that names its leg (`nondefault_legs.judge`), and one of a log from before
+#: FAIL lines named it, which names a label.
+LEG_FAIL = re.compile(r"nondefault-tests: FAIL -- .*? \[(?P<leg>[^\]\s]+)\]")
+LEG_FAIL_LABEL = re.compile(r"nondefault-tests: FAIL -- (?P<label>.+?)(?: \(exit -?\d+\))?\s*$")
 
 
 def legs_said(log: str, legs: Legs) -> dict[str, str]:
@@ -295,17 +398,22 @@ def legs_said(log: str, legs: Legs) -> dict[str, str]:
     out: dict[str, str] = {}
     known = set(legs.names)
     for line in log.splitlines():
+        m = nondefault_legs.PLANNED.search(line)
+        if m:
+            if m.group(2) in known:
+                out.setdefault(m.group(2), PLANNED_WORD)
+            continue
         m = nondefault_legs.LEG_TIME.search(line)
         if m:
             if m.group(2) in known and out.get(m.group(2)) != FAIL:
                 out[m.group(2)] = PASS
             continue
         m = LEG_FAIL.search(line)
-        if not m:
+        if m and m.group("leg") in known:
+            out[m.group("leg")] = FAIL
             continue
-        if m.group("leg"):
-            if m.group("leg") in known:
-                out[m.group("leg")] = FAIL
+        m = LEG_FAIL_LABEL.search(line)
+        if not m:
             continue
         names = legs.by_label.get(m.group("label").strip()) or []
         if len(names) == 1:
@@ -453,7 +561,9 @@ def _legs_of_instance(src: Source, legs: Legs, seen: "commit_verdict.Seen", job:
             job = next((j for j in jobs if str(j.get("name") or "") == str(held.get("job") or name)), None)
         if not job or job.get("status") != "completed" or job.get("conclusion") == "skipped":
             return {}
-        return legs_said(src.log(int(job["id"])), legs)
+        said = legs_said(src.log(int(job["id"])), legs)
+        ended = f"planned in {name}, not run: its job ended {job.get('conclusion') or 'with no conclusion'}"
+        return {leg: ended if word == PLANNED_WORD else word for leg, word in said.items()}
     except (commit_verdict.Unreadable, ValueError, KeyError, TypeError) as err:
         unread.append(f"the legs of {name}: {err}")
         return {}
@@ -515,9 +625,10 @@ def fold(obs: list[Obs]) -> dict:
     last = next((o for o in ordered if o.verdict), None)
     after = [o for o in ordered if not o.verdict and (last is None or o.when > last.when)]
     out = {"state": last.verdict if last else UNKNOWN, "after": len(after),
-           "newest_unjudged": after[0].said if after else ""}
+           "newest_unjudged": f"{after[0].said} ({after[0].source})" if after else ""}
     if last:
-        out.update({"sha": last.commit, "date": last.when[:10], "said": last.said, "source": last.source})
+        out.update({"sha": last.commit, "date": last.when[:10], "at": last.when, "said": last.said,
+                    "source": last.source})
     return out
 
 
@@ -527,7 +638,7 @@ def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict
     out: list[dict] = []
     for r in d.rows:
         got = fold(observed.get(f"lane:{r.lane}" if r.family == "dll" else r.id) or [])
-        row = {"id": r.id, "family": r.family, **got}
+        row = {"id": r.id, "family": r.family, "window": r.window, "unit": red_unit(r), **got}
         if got["state"] == UNKNOWN:
             if r.kinds == ():
                 why = "owed by no run: no run of the push or of nights.json lets its job run"
@@ -544,6 +655,53 @@ def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict
     return out
 
 
+def red_unit(r: Row) -> str:
+    """The unit a row of deploy/red-lanes.json would name for the row (`red_lanes.py`): its lane, or
+    `job:<job id>` for a job that runs no lane step."""
+    if r.lane:
+        return r.lane
+    return f"job:{r.job}" if r.job else ""
+
+
+def held_reds(text: str | None) -> set[str]:
+    """The units deploy/red-lanes.json holds red: a row's lane, a part's lane, a test case's unit."""
+    try:
+        doc = json.loads(text) if text else {}
+    except ValueError:
+        return set()
+    out: set[str] = set()
+    for row in doc.get("rows") or [] if isinstance(doc, dict) else []:
+        unit = str((row or {}).get("lane") or "").split(" :: ")[0]
+        out.add(unit)
+        if not unit.startswith("job:"):
+            out.add(unit.split(":")[0])
+    return out
+
+
+def _hours(at: str, now: dt.datetime) -> float:
+    when = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    return (now - when).total_seconds() / 3600
+
+
+def stale(row: dict, now: dt.datetime, held: set[str]) -> str:
+    """Why a row of the ledger holds no fresh verdict (module docstring, "Freshness"), or ""."""
+    if row["window"] is None:
+        return "no window is declared for it"
+    if row["state"] == UNKNOWN:
+        return row.get("why") or "no verdict"
+    if row["after"]:
+        return f"the newest run after its {row['state']} on {row['date']} judged nothing: {row['newest_unjudged']}"
+    age = _hours(row["at"], now)
+    if age > row["window"]:
+        return f"its newest verdict ({row['state']} on {row['date']}) is {age:.0f} h old, past its window of " \
+               f"{row['window']} h"
+    if row["state"] == FAIL and row["unit"] not in held:
+        return f"failed on {row['date']} ({row['source']}), and {RED_LANES} holds no row of {row['unit'] or row['id']}"
+    return ""
+
+
 def counts(rows: list[dict]) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
     for row in rows:
@@ -554,7 +712,8 @@ def counts(rows: list[dict]) -> dict[str, dict[str, int]]:
     return {f: out[f] for f in FAMILIES if f in out}
 
 
-def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str) -> list[str]:
+def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str, off_main: Iterable[str] = ()
+           ) -> list[str]:
     lines = [f"verdict-ledger: {rev[:12]}, main's runs since {since}: {reading.read} read of "
              f"{reading.listed} listed, {len(reading.unread)} unread"]
     for fam, c in counts(rows).items():
@@ -562,6 +721,8 @@ def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str) 
                      f"{c[FAIL]} fail, {c[UNKNOWN]} unknown; {c['stale']} stale")
     if note:
         lines.append(f"  dll: {note}")
+    if off_main:
+        lines.append(f"  not judged on main (a tag starts them): {', '.join(off_main)}")
     for wf, first in sorted(reading.capped.items()):
         lines.append(f"  {wf}: --max-runs stopped the reading before the run of {first}")
     for row in rows:
@@ -571,6 +732,44 @@ def report(rows: list[dict], reading: Reading, rev: str, since: str, note: str) 
         if row["state"] == UNKNOWN:
             lines.append(f"UNKNOWN  {row['id']}  {row['why']}")
     return lines
+
+
+def fresh_report(rows: list[dict], now: dt.datetime, held: set[str]) -> tuple[list[str], int]:
+    """The stale rows, one a line, and how many."""
+    lines: list[str] = []
+    for row in rows:
+        why = stale(row, now, held)
+        if why:
+            lines.append(f"STALE    {row['id']}  {why}")
+    for row in rows:
+        if row["state"] == FAIL and row["unit"] in held and not stale(row, now, held):
+            lines.append(f"HELD RED {row['id']}  {row['sha'][:12]} {row['date']} ({RED_LANES})")
+    n = sum(line.startswith("STALE") for line in lines)
+    return [f"verdict-ledger: {n} of {len(rows)} row(s) hold no fresh verdict", *lines], n
+
+
+def set_status(repo: str, sha: str, stale_rows: int, total: int) -> None:
+    state = "failure" if stale_rows else "success"
+    said = (f"{stale_rows} of {total} rows hold no fresh verdict" if stale_rows
+            else f"each of {total} rows holds a fresh verdict")
+    done = subprocess.run(["gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}",
+                           "-f", f"context={STATUS}", "-f", f"description={said}"], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise commit_verdict.Unreadable(f"the status could not be set: {done.stderr.strip()}")
+
+
+def check_declared(d: Declared, workflows: dict[str, dict]) -> list[str]:
+    """What the declaration of rows and windows lacks (module docstring, "The declaration")."""
+    found = [f"WINDOW {r.id}: no window is declared for it ({'owed by no run' if r.kinds == () else 'its cadence'})"
+             for r in d.rows if r.window is None and r.family != "dll"]
+    on_main = {wf for wf, doc in workflows.items() if runs_on_main(wf, doc) and wf not in HOSTED}
+    found += [f"WINDOW {wf}: it runs on main and WORKFLOW_WINDOW_H names no window for it"
+              for wf in sorted(on_main - set(WORKFLOW_WINDOW_H))]
+    found += [f"WINDOW {wf}: WORKFLOW_WINDOW_H names it, and no run of main judges it"
+              for wf in sorted(set(WORKFLOW_WINDOW_H) - on_main)]
+    if not any(r.id == f"lane:{LEG_LANE}" for r in d.rows):
+        found.append(f"LEGS {LEG_LANE}: the lane of {LEGS_TOML} is no lane of {LANES_TOML}")
+    return list(dict.fromkeys(found))
 
 
 # -- the switches ----------------------------------------------------------------------------------
@@ -714,6 +913,28 @@ def main_commits(root: Path, rev: str) -> Callable[[str], bool]:
     return lambda sha: sha in held
 
 
+def disk_show(root: Path) -> Callable[[str, str], str | None]:
+    """A reader of the checkout's files, whatever commit is named: what a lane reads."""
+    def show(_rev: str, path: str) -> str | None:
+        target = root / path
+        return target.read_text(encoding="utf-8") if target.is_file() else None
+    return show
+
+
+def check(root: Path) -> int:
+    show = disk_show(root)
+    names = sorted(p.name for p in (root / commit_verdict.WORKFLOW_DIR).glob("*.y*ml"))
+    workflows = [w for w in HOSTED if w in names] + [w for w in names if w not in HOSTED]
+    docs = {wf: commit_verdict.workflow_doc(show("", f"{commit_verdict.WORKFLOW_DIR}/{wf}")) for wf in workflows}
+    d = declared(show, "", workflows, None)
+    found = check_declared(d, docs)
+    for line in found:
+        print(line)
+    print(f"verdict-ledger: {len(d.rows)} row(s) of {len(workflows)} workflow(s), lanes.toml and the legs table; "
+          f"{len(found)} finding(s)")
+    return EXIT_RED if found else EXIT_PASS
+
+
 def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: bool, today: dt.date
         ) -> tuple[list[dict], Reading, str, Declared]:
     import plan_store
@@ -762,7 +983,7 @@ def selftest() -> int:
 
     got = fold([o("2026-12-06", PASS), o("2026-12-08", None, "cancelled"), o("2026-12-09", None, "timed_out")])
     check("a pass then two runs that judged nothing: pass, stale by two",
-          got["state"] == PASS and got["after"] == 2 and got["newest_unjudged"] == "timed_out", got)
+          got["state"] == PASS and got["after"] == 2 and got["newest_unjudged"] == "timed_out (s)", got)
     got = fold([o("2026-12-06", None, "cancelled")])
     check("only a cancel: unknown", got["state"] == UNKNOWN and got["after"] == 1, got)
     got = fold([o("2026-12-06", PASS), o("2026-12-07", FAIL)])
@@ -795,6 +1016,16 @@ def selftest() -> int:
           said.get("a:*:00000002", "").startswith("a FAIL line"), said)
     said = legs_said("nondefault-tests: FAIL -- a --features <1> <whole crate> [a:*:00000002] (exit 1)", legs)
     check("a FAIL line that names its leg", said == {"a:*:00000002": FAIL}, said)
+    said = legs_said("nondefault-tests: FAIL -- a --features <1> <whole crate> [a:*:00000001] was not run: the build "
+                     "phase stopped before its key", legs)
+    check("a FAIL line that names its leg before its reason", said == {"a:*:00000001": FAIL}, said)
+    said = legs_said("\n".join([
+        "  nondefault-tests: planned a --features <1> <whole crate> [a:*:00000001]",
+        "  nondefault-tests: planned a --features <1> <whole crate> [a:*:00000002]",
+        "  nondefault-tests: a --features <1> <whole crate> -> 2 test(s) [a:*:00000002, 4s]",
+    ]), legs)
+    check("a leg planned and never judged is said planned, one judged is its verdict",
+          said == {"a:*:00000001": PLANNED_WORD, "a:*:00000002": PASS}, said)
 
     # Receipts: a whole lane's, a part's (its leg's; its lane's only when failed), off main, unmeasured.
     part = row_table.leg_part("b:t:::00000003")
@@ -878,7 +1109,9 @@ def selftest() -> int:
         # oldest: no row still lacks a verdict by then, so it is not read
         304: ("2026-12-09T00:00:00Z", "m3", [job(10, "ci", "failure", [("Layer C1", "failure")])]),
     }
-    logs = {2: "nondefault-tests: a --features <1> <whole crate> -> 1 test(s) [a:*:00000001, 3s]",
+    logs = {2: "nondefault-tests: planned a --features <1> <whole crate> [a:*:00000001]\n"
+               "nondefault-tests: planned WZ_P=1 b --features <2> t:: [b:t:::00000003]\n"
+               "nondefault-tests: a --features <1> <whole crate> -> 1 test(s) [a:*:00000001, 3s]",
             6: "nondefault-tests: a --features <1> <whole crate> -> 1 test(s) [a:*:00000002, 3s]\n"
                "nondefault-tests: FAIL -- WZ_P=1 b --features <2> t::",
             7: ""}
@@ -920,6 +1153,9 @@ def selftest() -> int:
           rows["leg:a:*:00000002"]["state"] == PASS and rows["leg:a:*:00000002"]["sha"] == "m2",
           rows["leg:a:*:00000002"])
     check("a leg failed by its label alone", rows["leg:b:t:::00000003"]["state"] == FAIL, rows["leg:b:t:::00000003"])
+    check("a leg its cancelled shard planned and never ran is said so, after its last verdict",
+          rows["leg:b:t:::00000003"]["after"] == 1 and rows["leg:b:t:::00000003"]["newest_unjudged"].startswith(
+              "planned in legs (shard 0/2), not run: its job ended cancelled"), rows["leg:b:t:::00000003"])
     check("a run off main or of a pull request is not read",
           not any("/runs/302/" in p or "/runs/399/" in p for p in asked), asked)
     check("a run nothing still waits on is not read", not any("/runs/304/" in p for p in asked), asked)
@@ -933,6 +1169,49 @@ def selftest() -> int:
           rows["leg:a:*:00000002"])
     c = counts(list(rows.values()))
     check("the counts by family", c.get("legs") == {PASS: 1, FAIL: 0, UNKNOWN: 2, "stale": 0}, c)
+
+    # Freshness: a row with no window, no verdict, a newer run that judged nothing, an old verdict,
+    # or a red no row of red-lanes.json holds, is stale; the rest is fresh.
+    now = dt.datetime(2026, 12, 12, 12, tzinfo=dt.timezone.utc)
+
+    def row(state: str, at: str = "2026-12-12T10:00:00Z", window: int | None = 24, after: int = 0,
+            unit: str = "C1") -> dict:
+        return {"id": "r", "family": "lanes", "window": window, "unit": unit, "state": state, "after": after,
+                "newest_unjudged": "cancelled (x)" if after else "", "sha": "m" * 40, "date": at[:10], "at": at,
+                "source": "s", "why": "no run"}
+
+    check("a recent pass is fresh", stale(row(PASS), now, set()) == "")
+    check("a pass with no window is stale", "no window" in stale(row(PASS, window=None), now, set()))
+    check("no verdict is stale", stale(row(UNKNOWN), now, set()) == "no run")
+    check("a pass a later run did not judge is stale", "judged nothing" in stale(row(PASS, after=1), now, set()))
+    check("a pass past its window is stale", "past its window" in stale(row(PASS, at="2026-12-11T06:00:00Z"), now,
+                                                                         set()))
+    check("a red a row holds is no hidden red", stale(row(FAIL), now, {"C1"}) == "")
+    check("a red no row holds is stale", "holds no row" in stale(row(FAIL), now, set()))
+    check("the units red-lanes.json holds", held_reds(json.dumps({"rows": [
+        {"lane": "C1cs:shard-0-of-2"}, {"lane": "C1bnl :: p|t|x"}, {"lane": "job:pico-dll"}]}))
+        == {"C1cs:shard-0-of-2", "C1cs", "C1bnl", "job:pico-dll"})
+    lines, n = fresh_report([{**row(PASS), "id": "a"}, {**row(UNKNOWN), "id": "b"}, {**row(FAIL), "id": "c"}],
+                            now, {"C1"})
+    check("the stale rows are counted and a held red named", n == 1 and lines[1].startswith("STALE    b")
+          and lines[2].startswith("HELD RED c"), lines)
+
+    # The declaration: where a workflow runs, and every row and workflow with a window.
+    check("a workflow a tag starts is not judged on main",
+          not runs_on_main("release.yml", {"on": {"push": {"tags": ["v*"]}, "workflow_dispatch": {}}}))
+    check("a scheduled workflow is", runs_on_main("x.yml", {"on": {"schedule": [{"cron": "1 1 * * *"}]}}))
+    check("a workflow another run's end starts is", runs_on_main("x.yml", {"on": {"workflow_run": {}}}))
+    check("a push to main is", runs_on_main("x.yml", {"on": {"push": {"branches": ["main"]}}}))
+    check("a workflow only a dispatch starts is not", not runs_on_main("x.yml", {"on": {"workflow_dispatch": {}}}))
+    check("a hosted workflow is, by nights.json", runs_on_main("nightly.yml", {"on": {"workflow_dispatch": {}}}))
+    found = check_declared(d, {"ci.yml": {}, "new.yml": {"on": {"schedule": [{"cron": "1 1 * * *"}]}}})
+    check("a leg row with no window, a new workflow on main and every table entry of no workflow are found",
+          any(f.startswith("WINDOW leg:a:*:00000001") for f in found)
+          and "WINDOW new.yml: it runs on main and WORKFLOW_WINDOW_H names no window for it" in found
+          and any(f.startswith("WINDOW fuzz.yml: WORKFLOW_WINDOW_H names it") for f in found)
+          and any(f.startswith("LEGS ") for f in found), found)
+    check("a unit owed by the push has the push window",
+          all(r.window == WINDOW_H["push"] for r in d.rows if r.family == "ci.yml"), [r.window for r in d.rows])
 
     # The switches, read from a tree of fixtures.
     with tempfile.TemporaryDirectory(prefix="verdict-ledger-") as tmp:
@@ -980,6 +1259,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="verdict_ledger.py", description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--switches", action="store_true")
+    mode.add_argument("--fresh", action="store_true")
+    mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--at", metavar="REV", default="origin/main")
     ap.add_argument("--days", type=int, default=DAYS)
@@ -987,6 +1268,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--json", metavar="FILE", type=Path)
     ap.add_argument("--no-dll", action="store_true")
+    ap.add_argument("--apply", action="store_true", help="--fresh: set the status on the commit read")
     ap.add_argument("--show", type=int, default=20, help="--switches: the sites shown of each kind")
     ap.add_argument("--root", type=Path, default=ROOT)
     try:
@@ -996,6 +1278,8 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     root = args.root.resolve()
+    if args.check:
+        return check(root)
     try:
         rev = commit_verdict.commit_of(root, args.at)
         if args.switches:
@@ -1019,10 +1303,24 @@ def main(argv: list[str]) -> int:
     except (commit_verdict.Unreadable, ValueError) as err:
         print(f"verdict-ledger: the runs could not be read: {err}", file=sys.stderr)
         return EXIT_UNREAD
-    for line in report(rows, reading, rev, since, d.dll_note):
-        print(line)
     for line in reading.unread:
         print(f"verdict-ledger: unread: {line}", file=sys.stderr)
+    if args.fresh:
+        lines, n = fresh_report(rows, dt.datetime.now(dt.timezone.utc),
+                                held_reds(commit_verdict.git_show(root)(rev, RED_LANES)))
+        for line in lines:
+            print(line)
+        if args.apply:
+            try:
+                set_status(repo, rev, n, len(rows))
+            except commit_verdict.Unreadable as err:
+                print(f"verdict-ledger: {err}", file=sys.stderr)
+                return EXIT_UNREAD
+        if reading.unread:
+            return EXIT_PARTIAL
+        return EXIT_RED if n else EXIT_PASS
+    for line in report(rows, reading, rev, since, d.dll_note, d.off_main):
+        print(line)
     if args.json:
         args.json.write_text(json.dumps({"schema": SCHEMA, "at": rev, "since": since, "counts": counts(rows),
                                          "read": reading.read, "listed": reading.listed, "unread": reading.unread,
