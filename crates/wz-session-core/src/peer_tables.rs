@@ -1127,7 +1127,7 @@ mod tests {
                 tables.subscribers.absorb_declare(
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, &key)),
-                    None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1257,7 +1257,7 @@ mod tests {
                 tables.subscribers.absorb_declare(
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
-                    None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                    None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1823,7 +1823,7 @@ mod lent_tests {
         tables.subscribers.absorb_declare(
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
-            None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
     }
 
@@ -2450,7 +2450,7 @@ mod on_use_tests {
         tables.subscribers.absorb_declare(
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
-            None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
         let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
             crate::decl_sink::BoxedDeclSink,

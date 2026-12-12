@@ -1230,7 +1230,7 @@ fn absorb_declare_view_into(
             let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                 &d.keyexpr.body,
                 MappingSpaces::peer_only(&aliases),
-                None::<OwnSpace<'_, crate::bounded::Heap>>,
+                None::<&OwnSpace<'_, crate::bounded::Heap>>,
                 &mut composed,
             ) {
                 Ok(Some(literal)) => alloc::string::String::from(literal),
