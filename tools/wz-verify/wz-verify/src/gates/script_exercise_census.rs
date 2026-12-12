@@ -122,11 +122,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",
     ),
     (
-        "scripts/install-rust-toolchain.sh",
-        "installs an upstream zenoh release's rust toolchain on a fleet machine that lacks it; hosted runners install it with rustup from the release record",
-        "run by bx as the rust-upstream-zenoh tool's install (bx.toml), on a machine a lane that builds the upstream router or zenoh-c lands on without that toolchain",
-    ),
-    (
         "scripts/install-shellcheck.sh",
         "installs the pinned shellcheck on a developer or fleet machine; hosted runners carry their own",
         "run by bx as the shellcheck tool's install (bx.toml), and by hand",
