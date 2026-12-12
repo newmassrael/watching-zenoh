@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+S4 layer walk: thin callback shims; no-unwind C for the TLS library under an abort panic from one flags source; the release library's unwind tables moved into its debug file with a GDB lane; a per-crate text bisect tool.
+'''
+changes = '''
+- test(ci): Walk the release library's frames with GDB in lane C1uw.
+- feat(capi-pico): Keep the release library's frames in its debug file.
+- feat(scripts): Read a built library's text by crate for a bisection.
+- build(tls-mbedtls): Build the C without unwind tables where none unwind.
+- refactor(capi-pico): Mark a program's callback through a thin one.
+- docs(census): Place the thin callback module in slice S2.
+- refactor(session-core): Read a key's write filters by a thin callback.
+- refactor(capi-coop): Hand room passes and group lends thin callbacks.
+- refactor(session-core): Bound thin callbacks and add a shared form.
+- refactor(capi-coop): Hand face sets and owner turns thin callbacks.
+- feat(session-core): Hand a borrowed callback as two words.
+- build(tls-mbedtls): Take P-256 from the p256-m driver.
+'''
+verification = '''
+- capi-pico ffi 3, two clippy forms; mbedtls 2; capi_library_build 55/55 and --check; package_row_text 10/10; unwind_debug_frame 25/25; static gates 16; size-verdict on one fingerprint vs 4d4e1e1afb nostd -432, pdef -2112, api -3448
+'''
+carry = '''
+- C1uw lane runs on its first postsubmit; toolchain share follows as its own item
+'''
