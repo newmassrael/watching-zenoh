@@ -5584,6 +5584,9 @@ layer_c0_test_discipline() {
     # section 9): its generic identity, its listing reader, its copies and its cells on synthetic
     # input, with the areas of the ledger above.
     _runci_leg size_form_share.selftest -- python3 scripts/lib/size_form_share.py --selftest
+    # The text of a built library by crate, which a bisection of a profile's library reads at each
+    # commit it builds: its crate attribution, its difference and its plan on synthetic input.
+    _runci_leg package_row_text.selftest -- python3 scripts/lib/package_row_text.py --selftest
     # The inline copies gate (docs/c-abi-migration/base-sessions.md section 6), which reads the
     # same cases by inlined function: its family names, its copy reader on a synthetic
     # .debug_info, its closure rule, threshold and ratchet on synthetic frames, and the committed
