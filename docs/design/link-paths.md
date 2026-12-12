@@ -66,6 +66,13 @@ a walk over several endpoints carries its own endpoint's bound, and the handshak
 link is held to the same bound in either role (`SessionTimeouts::opening_ms` and
 `accepting_inactivity_ms`), so the life and the machine never disagree on when it is over.
 
+The buffers of a link's socket are no member: upstream states them on the endpoint itself
+(`#so_sndbuf=`, `#so_rcvbuf=`, `io/zenoh-link-commons/src/lib.rs` @
+`pub const TCP_SO_SND_BUF: &str = "so_sndbuf";`), which is already one listener's or one link's,
+and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffers`). The pico
+ABI keeps the two keys on such an endpoint under `link-settings`, where pico's own reading of a
+config would leave them out.
+
 ## 4. Paths
 
 A path is a name and the endpoints it bundles (`zext_config_set_path`): an endpoint belongs to
