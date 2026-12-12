@@ -1217,6 +1217,15 @@
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
 
+# A listening peer's heap after the open where its links promise room, as the C library's
+# publish to a set of nodes builds them (`publish-targets`, in the shipped `c-library-form`):
+# a face accepted counts its promises in its row's word, so its making takes nothing of the heap
+# (`listener_heap::`).
+"wz-capi-coop:listener_heap:::9e662599" = "wz-capi-coop|hook|listener_heap::|"
+"wz-capi-coop:listener_heap:::9e662599 c-library-form" = ""
+"wz-capi-coop:listener_heap:::9e662599 listen" = ""
+"wz-capi-coop:listener_heap:::9e662599 publish-targets" = ""
+
 # A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
 # sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
 "wz-capi-coop:look_up::tests:::f7c60ffa" = "wz-capi-coop|hook|look_up::tests::|"
