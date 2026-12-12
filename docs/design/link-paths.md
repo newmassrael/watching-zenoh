@@ -115,8 +115,13 @@ neither empty nor `read`, the session's own read task. A path gives its links:
     or runs on a thread the program makes (the task doors' arm and run). It reads beside the
     session's other reads, so the open refuses it for a session whose `concurrent-reads` policy
     is off, on a host whose threads own no faces, and past 8 paths;
-  - `lease_apart`: a task `<path>/lease` sends the keep-alives of the path's links and ends a
-    link whose peer's lease passed, apart from the path's read, as upstream's transmit task does;
+  - `lease_apart`: a task `<path>/lease` sends the keep-alives of the path's links apart from
+    whatever reads them, as upstream's transmit task does (`engine/path_tasks.rs`), so a callback
+    that blocks a read of the path leaves its peers holding the session. The peers' leases stay
+    the read's to judge, as upstream judges them in the receive task: what a peer sent while a
+    callback blocked waits in the link until the read reads it, and a lease judged apart from the
+    read would end a link whose peer spoke. It reads no link, so it runs on a session of one
+    reader and on a host whose threads own no faces; a group's beacons stay its read's;
   - `dispatch_bytes` (`link-dispatch`): what the path's links deliver is copied into a bounded
     lane and the callbacks run on a task `<path>/dispatch`, in order; once the bytes waiting
     reach the bound the path's links are not read until the task caught up, so a slow callback
@@ -132,7 +137,7 @@ five asks is one statement of the same model.
 | switch | default | what it adds | a build without it |
 |---|---|---|---|
 | `link-settings` | off | every statement and path above, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
-| `link-tasks` | off | a path's `receive` task, and its `lease_apart` task once that lands; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-tasks` | off | a path's `receive` task and its `lease_apart` task; implies `link-settings` and `concurrent-reads` (`read-team` in the engine) | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
 | `link-dispatch` | off | a path's `dispatch_bytes`; implies `link-tasks` | refuses a path that asks it |
 
 Each is off in every preset, so an image built as upstream is costs nothing for them.

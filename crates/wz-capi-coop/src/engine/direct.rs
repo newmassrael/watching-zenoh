@@ -5990,6 +5990,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
             }
             state.bring_up_with(at, now_us, records.up_facts());
+            // The lease task of the link's path owes it a turn before its first tick ends.
+            #[cfg(feature = "link-tasks")]
+            self.engine.ring_path_leases(at);
         }
     }
 
@@ -9993,9 +9996,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The row is the group's from its join on, which its read walks to.
             self.direct.hold_group(at_place);
-            // The group's row goes to the task of the path its endpoint belongs to, where one
-            // reads it, as a link's does.
-            #[cfg(all(feature = "link-tasks", wz_owners))]
+            // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
+            // does.
+            #[cfg(feature = "link-tasks")]
             self.paths.place(
                 at_place,
                 core.engine
@@ -12270,8 +12273,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
         }
         face.end.ready();
-        // The link's face goes to the task of the path its endpoint belongs to, where one reads it.
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        // The link's face goes to the tasks of the path its endpoint belongs to, where it asks them.
+        #[cfg(feature = "link-tasks")]
         self.paths.place(
             face.at(),
             endpoint.map(|endpoint| endpoint.text(&state.engine.transport.endpoints)),

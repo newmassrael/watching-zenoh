@@ -2482,6 +2482,31 @@ impl Sim {
         engine
     }
 
+    /// [`Self::open`] of `config` whose links read the statements `statements`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating(
+        &self,
+        config: CoopConfig,
+        statements: wz_session_core::link_settings::LinkStatements,
+    ) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = Session::open_made_in(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            super::Stated { config, statements },
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &crate::arena::AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open_under`] holding the key ids `key_ids` names (`Session::open_with_key_ids`):
     /// a session whose link to the stand-in may take a key-wire form apart from the session's.
     #[cfg(feature = "keyexpr-declare-on-use")]

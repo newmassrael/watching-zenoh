@@ -331,8 +331,9 @@ pub(crate) mod owners;
 // The process's runtime variable, read once for the width of that pool.
 #[cfg(wz_owners)]
 mod runtime_variable;
-// The receive tasks of a session's paths, each the owner of its path's faces apart from the pool.
-#[cfg(all(feature = "link-tasks", wz_owners))]
+// The tasks of a session's paths: each path's receive task, the owner of its path's faces apart
+// from the pool, and its lease task.
+#[cfg(feature = "link-tasks")]
 mod path_tasks;
 #[cfg(wz_owners)]
 pub use runtime_variable::RuntimeVariableRefused;
@@ -479,6 +480,10 @@ compile_error!(
 mod transport;
 use transport::TransportState;
 
+// The judge of each link's keep-alive made apart from the read, by the session's turn beside it
+// and by a path's lease task.
+#[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+mod keep_alive_judge;
 // The keep-alives of a session whose config sends them beside the read.
 #[cfg(feature = "lease-beside-read")]
 mod lease_turn;
@@ -1869,14 +1874,14 @@ fn outer_layer_of<E>(
 #[cfg(feature = "link-settings")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathTaskRefused {
-    /// A task the build runs for no path: a receive task where it reads every face by the
-    /// session's read (no `link-tasks`, or no host whose threads own faces), and a lease or a
-    /// dispatch task, which no build runs yet.
+    /// A task the build runs for no path: a receive or a lease task where it runs no path's task
+    /// (no `link-tasks`), a receive task where it reads every face by the session's read (no
+    /// host whose threads own faces), and a dispatch task, which no build runs yet.
     Unsupported,
     /// A receive task on a session whose `concurrent-reads` policy is off: it has one reader,
     /// which a task of a path's own reading beside it would make two.
     OneReader,
-    /// More paths ask a receive task than a session runs.
+    /// More paths ask tasks than a session runs.
     TooMany,
 }
 
@@ -1886,30 +1891,42 @@ fn admit_path_tasks(
     statements: &wz_session_core::link_settings::LinkStatements,
     policy: &SessionPolicy,
 ) -> Result<(), PathTaskRefused> {
-    if statements.paths().any(|path| {
-        let tasks = path.tasks();
-        tasks.lease_apart || tasks.dispatch_bytes.is_some()
-    }) {
+    if statements
+        .paths()
+        .any(|path| path.tasks().dispatch_bytes.is_some())
+    {
         return Err(PathTaskRefused::Unsupported);
     }
-    let receiving = statements
+    let asking = statements
         .paths()
-        .filter(|path| path.tasks().receive)
+        .filter(|path| {
+            let tasks = path.tasks();
+            tasks.receive || tasks.lease_apart
+        })
         .count();
-    if receiving == 0 {
+    if asking == 0 {
         return Ok(());
     }
-    #[cfg(not(all(feature = "link-tasks", wz_owners)))]
+    let receiving = statements.paths().any(|path| path.tasks().receive);
+    #[cfg(not(feature = "link-tasks"))]
     {
-        let _ = policy;
+        let _ = (policy, receiving);
         Err(PathTaskRefused::Unsupported)
     }
-    #[cfg(all(feature = "link-tasks", wz_owners))]
+    #[cfg(feature = "link-tasks")]
     {
-        if !policy.concurrent_reads() {
+        #[cfg(wz_owners)]
+        if receiving && !policy.concurrent_reads() {
             return Err(PathTaskRefused::OneReader);
         }
-        if receiving > path_tasks::MOST_PATH_TASKS {
+        #[cfg(not(wz_owners))]
+        {
+            let _ = policy;
+            if receiving {
+                return Err(PathTaskRefused::Unsupported);
+            }
+        }
+        if asking > path_tasks::MOST_PATH_TASKS {
             return Err(PathTaskRefused::TooMany);
         }
         Ok(())
@@ -1945,23 +1962,22 @@ mod path_task_admission {
         dispatch_bytes: None,
     };
 
-    /// Paths that ask no task are admitted whatever the build and the policy; a lease or a
-    /// dispatch task, which no build runs, is refused. Turned red by `admit_path_tasks` reading a
-    /// lease or a dispatch task as none.
+    /// The tasks of a path whose keep-alives a task of its own sends.
+    const LEASE: PathTasks = PathTasks {
+        receive: false,
+        lease_apart: true,
+        dispatch_bytes: None,
+    };
+
+    /// Paths that ask no task are admitted whatever the build and the policy; a dispatch task,
+    /// which no build runs, is refused. Turned red by `admit_path_tasks` reading a dispatch task
+    /// as none.
     #[test]
-    fn a_path_of_no_task_is_admitted_and_a_lease_or_dispatch_task_refused() {
+    fn a_path_of_no_task_is_admitted_and_a_dispatch_task_refused() {
         let policy = SessionPolicy::defaults();
         assert_eq!(
             admit_path_tasks(&paths(3, PathTasks::default()), &policy),
             Ok(())
-        );
-        let lease = PathTasks {
-            lease_apart: true,
-            ..PathTasks::default()
-        };
-        assert_eq!(
-            admit_path_tasks(&paths(1, lease), &policy),
-            Err(PathTaskRefused::Unsupported)
         );
         let dispatch = PathTasks {
             dispatch_bytes: NonZeroUsize::new(4_096),
@@ -1973,8 +1989,40 @@ mod path_task_admission {
         );
     }
 
-    /// A build whose faces no thread owns refuses a receive task. Turned red by the `not` arm of
+    /// A build that runs no path's task refuses a lease task. Turned red by the `not` arm of
     /// `admit_path_tasks` admitting it.
+    #[cfg(not(feature = "link-tasks"))]
+    #[test]
+    fn a_lease_task_is_refused_where_the_build_runs_none() {
+        assert_eq!(
+            admit_path_tasks(&paths(1, LEASE), &SessionPolicy::defaults()),
+            Err(PathTaskRefused::Unsupported)
+        );
+    }
+
+    /// A lease task reads no link, so it runs on a session of one reader, in every build that
+    /// runs paths' tasks, for at most `MOST_PATH_TASKS` paths, a path that asks both tasks
+    /// counted once. Turned red by the lease task refused with the receive task's conditions, or
+    /// by the count's test in `admit_path_tasks`.
+    #[cfg(feature = "link-tasks")]
+    #[test]
+    fn a_lease_task_runs_on_one_reader_and_for_the_most_paths() {
+        use super::path_tasks::MOST_PATH_TASKS;
+
+        let policy = SessionPolicy::defaults();
+        assert_eq!(admit_path_tasks(&paths(1, LEASE), &policy), Ok(()));
+        assert_eq!(
+            admit_path_tasks(&paths(MOST_PATH_TASKS, LEASE), &policy),
+            Ok(())
+        );
+        assert_eq!(
+            admit_path_tasks(&paths(MOST_PATH_TASKS + 1, LEASE), &policy),
+            Err(PathTaskRefused::TooMany)
+        );
+    }
+
+    /// A build whose faces no thread owns refuses a receive task. Turned red by the `not` arms
+    /// of `admit_path_tasks` admitting it.
     #[cfg(not(all(feature = "link-tasks", wz_owners)))]
     #[test]
     fn a_receive_task_is_refused_where_the_build_runs_none() {
@@ -1985,14 +2033,18 @@ mod path_task_admission {
     }
 
     /// A receive task runs beside a session's other reads only where its `concurrent-reads`
-    /// policy is on, and for at most `MOST_PATH_TASKS` paths. Turned red by the policy's test or
-    /// the count's in `admit_path_tasks`.
+    /// policy is on, and for at most `MOST_PATH_TASKS` paths, each asking its lease task too
+    /// counted once. Turned red by the policy's test or the count's in `admit_path_tasks`.
     #[cfg(all(feature = "link-tasks", wz_owners))]
     #[test]
     fn a_receive_task_runs_beside_concurrent_reads_and_for_the_most_paths() {
         use super::path_tasks::MOST_PATH_TASKS;
         use wz_session_core::policy::ConcurrentReads;
 
+        let both = PathTasks {
+            lease_apart: true,
+            ..RECEIVE
+        };
         let mut off = SessionPolicy::defaults();
         off.select_concurrent_reads(ConcurrentReads::Off)
             .expect("every build admits concurrent-reads off");
@@ -2004,10 +2056,7 @@ mod path_task_admission {
         on.select_concurrent_reads(ConcurrentReads::On)
             .expect("a build with link-tasks admits concurrent-reads on");
         assert_eq!(admit_path_tasks(&paths(1, RECEIVE), &on), Ok(()));
-        assert_eq!(
-            admit_path_tasks(&paths(MOST_PATH_TASKS, RECEIVE), &on),
-            Ok(())
-        );
+        assert_eq!(admit_path_tasks(&paths(MOST_PATH_TASKS, both), &on), Ok(()));
         assert_eq!(
             admit_path_tasks(&paths(MOST_PATH_TASKS + 1, RECEIVE), &on),
             Err(PathTaskRefused::TooMany)
@@ -2640,7 +2689,7 @@ pub struct Session<
     owners: owners::Owners,
     /// The receive tasks of the session's paths, each the owner of the faces whose links stand at
     /// its path's endpoints (`path_tasks`).
-    #[cfg(all(feature = "link-tasks", wz_owners))]
+    #[cfg(feature = "link-tasks")]
     paths: path_tasks::PathTasks,
     /// A clone of the session's clock, which shares its source: what a read that leads while the
     /// dial role's row is lent reads its wait's end on with nothing of the session held
@@ -15759,7 +15808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        #[cfg(feature = "link-tasks")]
         let paths = path_tasks::PathTasks::of(&core.engine.transport.link_settings);
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         #[cfg(feature = "queryable")]
@@ -15912,7 +15961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
             addr_of_mut!((*at).owners).write(owners::Owners::new());
-            #[cfg(all(feature = "link-tasks", wz_owners))]
+            #[cfg(feature = "link-tasks")]
             addr_of_mut!((*at).paths).write(paths);
             #[cfg(all(
                 wz_leaders,
@@ -16061,7 +16110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     claim_room: _,
                 #[cfg(wz_owners)]
                     owners: _,
-                #[cfg(all(feature = "link-tasks", wz_owners))]
+                #[cfg(feature = "link-tasks")]
                     paths: _,
                 #[cfg(all(
                     wz_leaders,
@@ -16523,7 +16572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.store(true, Ordering::Release);
         #[cfg(wz_owners)]
         self.wake_owners();
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        #[cfg(feature = "link-tasks")]
         self.wake_path_tasks();
     }
 
@@ -24407,9 +24456,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = self.stop_reader();
             return Err(ReadTaskStartRefused::NoThread);
         }
-        // Each path's receive task starts with the read task, on a thread of its own, in the same
+        // Each path's tasks start with the read task, each on a thread of its own, in the same
         // run, so the stop that ends the one ends the others.
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        #[cfg(feature = "link-tasks")]
         if !self.start_path_tasks(run) {
             drop(reader);
             let _ = self.stop_reader();
@@ -24480,7 +24529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reclaim_owned(Some(stopped));
         // The paths' tasks of the run end at their next turn, which reads the run over, and give
         // their faces back to the seat as they end.
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        #[cfg(feature = "link-tasks")]
         self.stop_path_tasks(Some(stopped));
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`Session::lead_read`): the seat's sitter is ended by the wake, and the threads that
@@ -26025,7 +26074,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.store(true, Ordering::Release);
         // The paths' tasks end before anything of the session goes, as the read task did: one the
         // program runs with no read task beside it among them, waited for as the stop waits.
-        #[cfg(all(feature = "link-tasks", wz_owners))]
+        #[cfg(feature = "link-tasks")]
         self.stop_path_tasks(None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
@@ -28152,77 +28201,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine_ref().cancel_program_reader()
     }
 
-    /// How many receive tasks of its paths the session runs beside its read task: none where no
-    /// thread of the build owns faces, whose session's read reads every link.
+    /// How many tasks of its paths the session runs beside its read task: its receive tasks, none
+    /// where no thread of the build owns faces, whose session's read reads every link, then its
+    /// lease tasks.
     #[cfg(feature = "link-tasks")]
     pub fn path_task_count(&self) -> usize {
-        #[cfg(wz_owners)]
-        {
-            self.engine_ref().path_task_count()
-        }
-        #[cfg(not(wz_owners))]
-        {
-            0
-        }
+        self.engine_ref().path_task_count()
     }
 
-    /// The name of the session's path task `task`, its path's, held for the session's life.
+    /// The name of the session's path task `task`, held for the session's life: its path's for a
+    /// receive task, `<path>/lease` for a lease task.
     #[cfg(feature = "link-tasks")]
     pub fn path_task_name(&self, task: usize) -> Option<&core::ffi::CStr> {
-        #[cfg(wz_owners)]
-        {
-            self.engine_ref().path_task_name(task)
-        }
-        #[cfg(not(wz_owners))]
-        {
-            let _ = task;
-            None
-        }
+        self.engine_ref().path_task_name(task)
     }
 
     /// Arm the session's path task `task` for a thread the program makes, as
     /// [`Self::arm_program_read_task`] arms the read task.
     #[cfg(feature = "link-tasks")]
     pub fn arm_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
-        #[cfg(wz_owners)]
-        {
-            self.engine_ref().arm_path_task(task)
-        }
-        #[cfg(not(wz_owners))]
-        {
-            let _ = task;
-            Err(ProgramTaskRefused::NotArmed)
-        }
+        self.engine_ref().arm_path_task(task)
     }
 
     /// Run the session's armed path task `task` on the calling thread, as
     /// [`Self::run_program_read_task`] runs the read task.
     #[cfg(feature = "link-tasks")]
     pub fn run_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
-        #[cfg(wz_owners)]
-        {
-            self.engine_ref().run_path_task(task)
-        }
-        #[cfg(not(wz_owners))]
-        {
-            let _ = task;
-            Err(ProgramTaskRefused::NotArmed)
-        }
+        self.engine_ref().run_path_task(task)
     }
 
     /// Withdraw the arm of the session's path task `task`, as
     /// [`Self::cancel_program_read_task`] withdraws the read task's.
     #[cfg(feature = "link-tasks")]
     pub fn cancel_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
-        #[cfg(wz_owners)]
-        {
-            self.engine_ref().cancel_path_task(task)
-        }
-        #[cfg(not(wz_owners))]
-        {
-            let _ = task;
-            Err(ProgramTaskRefused::NotArmed)
-        }
+        self.engine_ref().cancel_path_task(task)
     }
 
     /// [`SessionDrive::read_task_is_running`].

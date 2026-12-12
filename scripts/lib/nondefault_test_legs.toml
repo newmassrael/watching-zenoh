@@ -1051,6 +1051,8 @@
 "wz-capi-coop:engine::path_task_admission:::269711be wz-session-core/limits-zenoh" = ""
 "wz-capi-coop:engine::path_task_admission:::5d9aa174" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::5d9aa174 link-settings" = ""
+"wz-capi-coop:engine::path_task_admission:::714e0762" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::714e0762 link-tasks" = ""
 
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
@@ -2193,6 +2195,17 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
+# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.
+"wz-capi-coop:tests::path_lease:::269711be" = "wz-capi-coop|hook|tests::path_lease::|"
+"wz-capi-coop:tests::path_lease:::269711be link-tasks" = ""
+"wz-capi-coop:tests::path_lease:::269711be listen" = ""
+"wz-capi-coop:tests::path_lease:::269711be query" = ""
+"wz-capi-coop:tests::path_lease:::269711be queryable" = ""
+"wz-capi-coop:tests::path_lease:::269711be wz-session-core/limits-zenoh" = ""
+"wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
+"wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.

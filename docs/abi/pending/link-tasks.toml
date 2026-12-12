@@ -1,8 +1,10 @@
 summary = '''
-A path's receive task (link-tasks): the links of a path that asks one at zext_config_set_path are
-read by a thread of the path's own, named as the path is, which the session task doors count,
-name, arm, run and withdraw after the read task, and the read task's start and stop start and
-stop. A session runs it only while its concurrent-reads policy is on.
+A path's receive and lease tasks (link-tasks): the links of a path that asks a receive task at
+zext_config_set_path are read by a thread of the path's own, named as the path is, and those of a
+path that asks a lease task have their keep-alives sent by a thread named <path>/lease; the
+session task doors count, name, arm, run and withdraw each after the read task, and the read
+task's start and stop start and stop them. A session runs a receive task only while its
+concurrent-reads policy is on.
 '''
 change = "addition"
 adds = ["link-tasks"]

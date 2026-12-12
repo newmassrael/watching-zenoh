@@ -233,8 +233,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * engine runs a read task per session ("read"), which reads every link of
  * the session, keeps each lease, dials a lost link again and runs what is
  * due, and, where link-tasks is built, after it the receive task of each
- * path that asks one (zext_config_set_path), named as its path is, which
- * the read task's start and stop start and stop too; a session the
+ * path that asks one (zext_config_set_path), named as its path is, then the
+ * lease task of each path that asks one, named <path>/lease, which the read
+ * task's start and stop start and stop too; a session the
  * application drives runs none. A program
  * that places its threads itself arms the task before it makes the thread,
  * and on that thread runs it until it is told to stop (zp_stop_read_task,
@@ -248,12 +249,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
 /* How many tasks session runs, in out: its read task and its paths' receive
- * tasks, or 0 when the application drives it. */
+ * and lease tasks, or 0 when the application drives it. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_get_task_count(
     const z_loaned_session_t *session, size_t *out);
 
 /* The name of task index, in out: "read", a static string of the library,
- * or a path's name, held by the session until it is dropped. */
+ * or a path's task's name, held by the session until it is dropped. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
                            const char **out);

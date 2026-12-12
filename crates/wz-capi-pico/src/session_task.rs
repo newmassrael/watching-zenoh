@@ -14,9 +14,10 @@
 //!
 //! The cooperative engine runs a read task per session, which reads every link of the session,
 //! keeps each lease, dials a lost link again and runs what is due, and, in a build with
-//! `link-tasks`, the receive task of each path that asks one, after it in the count, named as its
-//! path is, which reads the path's links apart from the rest; a session the application drives
-//! runs none. The doors count the tasks and name each, so an engine with more roles adds rows and
+//! `link-tasks`, after it in the count, the receive task of each path that asks one, named as its
+//! path is, which reads the path's links apart from the rest, then the lease task of each path
+//! that asks one, named `<path>/lease`, which sends the path's keep-alives apart from its reads;
+//! a session the application drives runs none. The doors count the tasks and name each, so an engine with more roles adds rows and
 //! not doors.
 
 use core::ffi::c_char;
@@ -75,8 +76,8 @@ fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<Task, ZResult> {
 }
 
 /// How many tasks `session` runs, in `out`: on the cooperative engine its read task and, in a
-/// build with `link-tasks`, each receive task of its paths, 0 for a session the application
-/// drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
+/// build with `link-tasks`, each receive and lease task of its paths, 0 for a session the
+/// application drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine, `out` left as it was.
 ///
 /// # Safety

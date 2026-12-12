@@ -2545,15 +2545,19 @@ kconfig = "WZ_CAP_LINK_TASKS"
 # zenoh reads each link on a task of its own on its receive runtime
 # (`io/zenoh-transport/src/unicast/universal/link.rs` @
 # `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`); a path's task reads its links so, apart
-# from the rest of the session's. The cooperative engine runs it on a host whose threads own faces,
-# for a session whose concurrent-reads policy is on, and refuses the path at open elsewhere; the
-# tokio engine refuses a config that states a path. The zenoh-c ABI adds no door and no type.
+# from the rest of the session's, and writes its KeepAlive from the link's transmit task, a task of
+# its own (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `let message: TransportMessage = KeepAlive.into();`), as a path's lease task sends its links'
+# keep-alives apart from what reads them. The cooperative engine runs a receive task on a host whose
+# threads own faces, for a session whose concurrent-reads policy is on, and a lease task on any
+# session, and refuses the path at open elsewhere; the tokio engine refuses a config that states a
+# path. The zenoh-c ABI adds no door and no type.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-settings", "concurrent-reads"]
-help = "A path's receive task: the links of a path that asks it at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's. The session task doors count, name, arm, run and withdraw it beside the read task, and the read task's start and stop start and stop it. A session runs it only while its concurrent-reads policy is on."
+help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on."
 
 [[capability]]
 id = "rx-callback-offload"
