@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declare the Windows platform and the pico programs run.
+'''
+changes = '''
+- build(bx): Declare the Windows platform and the pico programs run.
+- build(bx): Measure the pico programs on Windows apart from judging.
+'''
+verification = '''
+- driver selftest 23/23 with the refusal arms; perf_landings selftest and --check ok; bx-fleet decl validate valid, the measure command planned only on measure machines; static gates 14 rc0; no image source changed
+'''
+carry = '''
+- the first Windows run waits for bx debt 337 (per-run tool environment); pc3-win measure tag is an owner ruling.
+'''
