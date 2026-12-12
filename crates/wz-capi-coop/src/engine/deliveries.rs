@@ -4,7 +4,7 @@
 //! The threads that hand out a session's deliveries now, and the callbacks each of them runs.
 //!
 //! A callback that steps its session again hands out nothing itself: the delivery it is inside of
-//! goes on to hand out what the inner step queued, in order ([`Deliveries::within`]). A put or a
+//! goes on to hand out what the inner step queued, in order (`Deliveries::deliver`). A put or a
 //! get of the session's own calls each subscriber or queryable it reaches at once, from inside that
 //! entity's own callback too, as zenoh-pico does: a callback is called through a shared borrow and
 //! is not marked here.
@@ -266,7 +266,7 @@ pub(super) struct Deliveries {
 }
 
 /// A thread delivering beside the owner: its link in [`Deliveries::others`], which lies in the
-/// thread's frame of [`Deliveries::within`] and is taken out of the list before that frame ends.
+/// thread's frame of `Deliveries::deliver` and is taken out of the list before that frame ends.
 #[cfg(feature = "threads")]
 struct Beside {
     /// The thread's word, written before the link is put in the list.
@@ -403,15 +403,18 @@ impl Deliveries {
     /// inside of. A thread that delivers beside the owner holds a free place for as long as `f`
     /// runs, or, finding none, is linked into the list by a link in this frame. The entry and the
     /// leave are out of line, so each delivery site holds two calls and not the walk of the places.
+    // Built where a delivery site other than a hand-out of a read's record is.
+    #[cfg(any(
+        all(test, feature = "std"),
+        feature = "ticker",
+        feature = "query",
+        feature = "advanced",
+        feature = "local-queryable",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        // Written only where the thread is linked: the sites write nothing of it.
-        let link = MaybeUninit::<Beside>::uninit();
-        let entered = Entered {
-            set: self,
-            entry: self.enter(&link),
-            link: &link,
-        };
-        f(entered.entry != Entry::Inside)
+        self.deliver(false, f)
     }
 
     /// Stand the calling thread until what this hands back drops: the read task's, whose
@@ -431,27 +434,36 @@ impl Deliveries {
     }
 
     /// Run `f`, the hand-out of a read's record to its callbacks, as a delivery of this thread's
-    /// ([`Self::within`]). On the thread that stands, outside a hand-out of its own, the hand-out
+    /// (`Self::within`). On the thread that stands, outside a hand-out of its own, the hand-out
     /// is marked in flight by one store before `f` and parked by another after it, which then reads
     /// what is owed: no count in or out, and no call out of line where nothing is owed.
     #[inline(always)]
     pub(super) fn hand<R>(&self, f: impl FnOnce() -> R) -> R {
-        // Written only where the thread is linked, as in `Self::within`.
+        self.deliver(true, |_| f())
+    }
+
+    /// The one body of `Self::within` and [`Self::hand`]: `stands` says whether the thread that
+    /// stands may hand out by its mark, which a site that is no hand-out never reads.
+    #[inline(always)]
+    fn deliver<R>(&self, stands: bool, f: impl FnOnce(bool) -> R) -> R {
+        // Written only where the thread is linked: the sites write nothing of it.
         let link = MaybeUninit::<Beside>::uninit();
-        let word = os::current_word();
-        let _handing = Handing {
-            set: self,
-            entry: if word == self.standing.load(Ordering::Relaxed)
-                && self.handing.load(Ordering::Relaxed) != word
+        let entry = match stands.then(os::current_word) {
+            Some(word)
+                if word == self.standing.load(Ordering::Relaxed)
+                    && self.handing.load(Ordering::Relaxed) != word =>
             {
                 self.unpark(word);
                 None
-            } else {
-                Some(self.enter(&link))
-            },
+            }
+            _ => Some(self.enter(&link)),
+        };
+        let _entered = Entered {
+            set: self,
+            entry,
             link: &link,
         };
-        f()
+        f(entry != Some(Entry::Inside))
     }
 
     /// Mark the standing thread's hand-out in flight, before its first callback: a deferral
@@ -792,33 +804,18 @@ enum Entry {
     Linked,
 }
 
-/// A delivery of this thread's entered, left as it drops, so a callback that unwinds leaves it
-/// too, before the frame its link lies in ends.
+/// A delivery of this thread's (`Deliveries::deliver`), ended as it drops, so a callback that
+/// unwinds ends it too, before the frame its link lies in ends: the standing thread's hand-out,
+/// `None`, parked; any other entry left.
 #[cfg(feature = "threads")]
 struct Entered<'a> {
-    set: &'a Deliveries,
-    entry: Entry,
-    link: &'a MaybeUninit<Beside>,
-}
-
-#[cfg(feature = "threads")]
-impl Drop for Entered<'_> {
-    fn drop(&mut self) {
-        self.set.leave(self.entry, self.link);
-    }
-}
-
-/// A hand-out of this thread's ([`Deliveries::hand`]): the standing thread's, `None`, parked as
-/// it drops; any other thread's delivery entered, left as it drops.
-#[cfg(feature = "threads")]
-struct Handing<'a> {
     set: &'a Deliveries,
     entry: Option<Entry>,
     link: &'a MaybeUninit<Beside>,
 }
 
 #[cfg(feature = "threads")]
-impl Drop for Handing<'_> {
+impl Drop for Entered<'_> {
     fn drop(&mut self) {
         match self.entry {
             None => self.set.park(),
