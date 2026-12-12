@@ -1417,11 +1417,11 @@ pub type HeldPlanned<'k> = (
 pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
     if parts.senders && parts.id != 0 && parts.suffix.is_none() {
-        if let Some(found) = spaces.peer.declared_row(parts.id) {
+        if let Some(found) = spaces.0.half.peer.declared_row(parts.id) {
             return Ok(Some(found));
         }
     }
@@ -1483,11 +1483,11 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
 pub fn resolve_viewed_parts_planned<'f, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'_, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
 ) -> Result<Option<(KeyAt<'f>, Option<crate::session_tables::PlanHandle>)>, KeyexprPastBound> {
     if parts.senders && parts.id != 0 && parts.suffix.is_none() {
-        if let Some((text, _, plan)) = spaces.peer.declared_row(parts.id) {
+        if let Some((text, _, plan)) = spaces.0.half.peer.declared_row(parts.id) {
             out.clear();
             out.push_str(text).map_err(|_| KeyexprPastBound)?;
             return Ok(Some((KeyAt::Out, plan)));

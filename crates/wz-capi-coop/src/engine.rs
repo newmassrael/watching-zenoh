@@ -13595,13 +13595,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
     {
         while let Some(at) = self.engine.groups.let_go_next() {
             self.engine.rooms.forget(at);
-            self.departed.group_ended(
-                #[cfg(feature = "query")]
-                tables_mut(&mut self.app),
-                #[cfg(feature = "query")]
-                at,
-                &self.matching,
-            );
+            self.departed
+                .group_ended(tables_mut(&mut self.app), at, &self.matching);
         }
     }
 

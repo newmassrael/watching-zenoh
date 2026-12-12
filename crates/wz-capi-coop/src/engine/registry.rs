@@ -2042,18 +2042,20 @@ impl Departed {
     }
 
     /// A group's face went with its group at the close, its tables with it: nothing they owed is
-    /// owed any more, and no get's column keeps its place `at`. A unicast face's went with the
-    /// loss of its link (`Self::lose_face`).
+    /// owed any more, no get's column keeps its place `at`, nor do the session's tables keep a
+    /// delivery plan of a key its peers declared (`SessionTables::forget_face_plans`). A unicast
+    /// face's went with the loss of its link (`Self::lose_face`).
     #[cfg(feature = "group")]
-    pub(super) fn group_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
+    pub(super) fn group_ended<Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
-        #[cfg(feature = "query")] at: usize,
+        tables: &mut super::CoopTables<Abi>,
+        at: usize,
         matching: &MatchingRead,
     ) {
         matching.wrote();
         #[cfg(feature = "query")]
         tables.forget_face_legs(at);
+        tables.forget_face_plans(at);
     }
 }
 

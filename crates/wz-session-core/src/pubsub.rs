@@ -4406,7 +4406,7 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming
             .aliases_ref(keys)
             .into_entries()
-            .map(|(id, text)| (id, &**text))
+            .map(|(id, row)| (id, &**row.key()))
     }
 
     /// Forget the aliases the peer declared, and nothing else of the side: what names our side,
