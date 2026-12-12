@@ -302,6 +302,15 @@ pub fn put_all(out: &mut dyn PieceOut, parts: &[&dyn Pieces]) {
     }
 }
 
+/// `value` as it is: a literal piece of a [`sentence!`], handed by value from a call, which a
+/// constant is not made of, so the literal's address is computed by the code that says it.
+#[cfg(feature = "alloc")]
+#[doc(hidden)]
+#[inline(always)]
+pub fn piece<T>(value: T) -> T {
+    value
+}
+
 /// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
 #[cfg(feature = "alloc")]
 #[inline(never)]
@@ -337,11 +346,24 @@ impl PieceOut for Shown<'_, '_> {
 /// The sentence its pieces make, on the heap ([`crate::text_out::text_of`]): what `format!`
 /// builds of the same text, with no `core::fmt`. Each piece is a [`crate::text_out::Pieces`]:
 /// `sentence!["the key `", key, "` appears twice"]`.
+///
+/// A literal piece is handed through [`crate::text_out::piece`], so its text is addressed from the
+/// code that says the sentence: `&"..."` would make a constant that holds the text's address, which
+/// a shared library's loader relocates, writing its page in every process.
 #[cfg(feature = "alloc")]
 #[macro_export]
 macro_rules! sentence {
-    ($($piece:expr),+ $(,)?) => {
-        $crate::text_out::text_of(&[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    (@pieces [$($done:expr,)*]) => {
+        $crate::text_out::text_of(&[$($done as &dyn $crate::text_out::Pieces),*])
+    };
+    (@pieces [$($done:expr,)*] $text:literal $(, $($rest:tt)*)?) => {
+        $crate::sentence!(@pieces [$($done,)* &$crate::text_out::piece($text),] $($($rest)*)?)
+    };
+    (@pieces [$($done:expr,)*] $piece:expr $(, $($rest:tt)*)?) => {
+        $crate::sentence!(@pieces [$($done,)* &$piece,] $($($rest)*)?)
+    };
+    ($($pieces:tt)+) => {
+        $crate::sentence!(@pieces [] $($pieces)+)
     };
 }
 
@@ -1321,6 +1343,18 @@ mod tests {
             crate::sentence!["values: ", named, " (", name, ", ", &name, ")"],
             std::format!("values: {named} ({name}, {name})")
         );
+    }
+
+    /// A literal is a piece of its own, and one that a method or an operator continues is the
+    /// expression it begins; a trailing comma and a sentence of literals alone say the same text.
+    /// Turned red by a literal piece dropped or put out of order by the macro's walk.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_sentences_literals_are_its_pieces_in_order() {
+        assert_eq!(crate::sentence!["a", "b", 3, "c",], "ab3c");
+        assert_eq!(crate::sentence!["only"], "only");
+        assert_eq!(crate::sentence!["four".len(), "=", 2 + 2], "4=4");
+        assert_eq!(crate::sentence![-1, "/", 'x'.len_utf8()], "-1/1");
     }
 
     /// A formatter that refuses a piece ends the `Display` with its refusal, and nothing is put
