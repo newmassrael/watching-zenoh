@@ -10252,7 +10252,7 @@ fn a_growable_rows_key_length_takes_a_key_past_u16() {
 }
 
 /// Rows of a growable table stay where they were put however many declarations come after them,
-/// past the build's bound: the table grows by chunks that are only ever added, with no bound but
+/// past the build's bound: the table grows by pages that are only ever added, with no bound but
 /// the allocator's. Turned red by a column that moves its rows to grow (the first row's address
 /// changes) or one held to the build's bound (a declaration past it refused).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
@@ -10265,7 +10265,7 @@ fn growable_rows_stay_where_they_were_put_past_the_builds_bound() {
         tables.keyexprs().get(first.handle).unwrap().head()
     };
     let before = at(&tables);
-    let past = caps::MAX_DECLARED_KEYEXPRS + 2 * crate::slot_map::CHUNK_ROWS;
+    let past = caps::MAX_DECLARED_KEYEXPRS + 64;
     for n in 1..=past {
         tables.declare_keyexpr(&std::format!("k/{n}")).unwrap();
     }

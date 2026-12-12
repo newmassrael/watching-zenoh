@@ -3616,11 +3616,7 @@ impl ShmProviderBackend for ForeignBackend {
 /// The alignment of `layout` as zenoh-c spells it: the power of two.
 fn alignment_of(layout: &MemoryLayout) -> z_alloc_alignment_t {
     z_alloc_alignment_t {
-        pow: layout
-            .alignment()
-            .get_alignment_value()
-            .get()
-            .trailing_zeros() as u8,
+        pow: layout.alignment().get_alignment_value().trailing_zeros() as u8,
     }
 }
 

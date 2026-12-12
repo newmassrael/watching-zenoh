@@ -740,6 +740,36 @@ fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
     );
 }
 
+/// The walk every table shares names the last slot a handle can name by the handle `Handle::at`
+/// makes, and walks past a live slot after it, which no handle names, to its column's end. Turned
+/// red by a walk whose handle is made apart from `Handle::at` and wraps the index past
+/// [`MAX_SLOTS`], or by one that hands a slot no handle names.
+#[test]
+fn the_walk_names_the_last_nameable_slot_and_walks_past_the_next() {
+    let live = Meta {
+        generation: 7,
+        state: State::Live,
+        ..Meta::FREED
+    };
+    let mut meta = std::vec![Meta::FREED; MAX_SLOTS + 1];
+    meta[MAX_SLOTS - 1] = live;
+    meta[MAX_SLOTS] = live;
+    let mut bytes = std::vec![0u8; MAX_SLOTS + 1];
+    let first = NonNull::new(bytes.as_mut_ptr()).expect("a vector's place");
+    let rows = Flat::at(first);
+    let mut cursor = MAX_SLOTS - 2;
+    let (bits, place) =
+        next_row(&meta, rows, 1, &mut cursor, State::Live).expect("the last nameable slot");
+    assert_eq!(
+        Some(RawHandle::of_step(bits)),
+        RawHandle::at(MAX_SLOTS - 1, 7)
+    );
+    assert_eq!(place.as_ptr(), first.as_ptr().wrapping_add(MAX_SLOTS - 1));
+    assert_eq!(cursor, MAX_SLOTS);
+    assert_eq!(next_row(&meta, rows, 1, &mut cursor, State::Live), None);
+    assert_eq!(cursor, MAX_SLOTS + 1, "the walk reached the column's end");
+}
+
 /// A placed table holds the rows it was placed and no more, and gives a freed slot to the next
 /// insert. Turned red by a table that takes a row past its rows or keeps a freed slot.
 #[test]
@@ -854,7 +884,7 @@ fn dropping_a_fixed_table_drops_its_live_and_retired_rows_once() {
     drops_each_row_once(SlotMap::<Test, Counted<'_>, 4, Static>::new(), &drops);
 }
 
-/// The growable policy drops each of its rows once too, from the chunks it made them in. Turned red
+/// The growable policy drops each of its rows once too, from the pages it made them in. Turned red
 /// by a drop of `Chunked` that skips a written row, drops a retired row twice, or drops a place no
 /// row was written to.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
@@ -1267,15 +1297,16 @@ fn a_raw_walk_hands_each_live_row_where_its_handle_finds_it() {
     assert_eq!(map.release(retired), Some(3), "its last pin hands it back");
 }
 
-/// Rows of a growable table past its first chunk are found by their handle where they were put,
-/// and stay there as more rows come: the untyped core finds a row through the list of the chunks'
-/// places. Turned red by a row found in another chunk than the one it was written in, or a chunk
+/// Rows of a growable table past its first pages are found by their handle where they were put,
+/// and stay there as more rows come: the untyped core finds a row through the list of the pages'
+/// places. Turned red by a row found in another page than the one it was written in, or a page
 /// that moves when one is added.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_chunk() {
+fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_page() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
-    let count = 2 * CHUNK_ROWS + 3;
+    // Seven pages of rows of eight bytes: 63 rows fill the first six.
+    let count = 70;
     let mut handles = std::vec::Vec::new();
     for value in 0..count {
         handles.push(
@@ -1509,13 +1540,19 @@ fn a_fixed_id_map_of_zero_bytes_is_empty() {
     assert_eq!(ids.unbind(7), Some(70));
 }
 
-/// The rows a table the contract is read on is made to hold: past one chunk of the growable
-/// policy's column, so the clause that a row stays where it was put spans the insert that makes a
-/// second chunk there.
+/// The rows a table the contract is read on is made to hold: past the first pages of the growable
+/// and the on-use policies' columns, so the clause that a row stays where it was put spans the
+/// inserts that make a page there.
 const CONTRACT_ROWS: usize = 40;
 
-#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
-const _: () = assert!(CONTRACT_ROWS > CHUNK_ROWS);
+#[cfg(feature = "alloc")]
+const _: () = assert!(
+    crate::on_use::page_of(
+        CONTRACT_ROWS - 1,
+        crate::on_use::page_shift(core::mem::size_of::<Option<u32>>())
+    )
+    .0 > 1
+);
 
 /// A table made to hold `CONTRACT_ROWS` rows.
 type ContractMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P>;
@@ -1701,9 +1738,10 @@ fn an_on_use_table_refused_its_rows_takes_none_and_takes_them_after() {
 }
 
 /// Rows of more bytes and a wider alignment than a slot's metadata go in each at its own row's
-/// stride and alignment, through the one body every on-use table grows by, and read back as put.
-/// Turned red by a growth that writes a row at the metadata's stride or alignment, or by one that
-/// counts a slot it wrote no row for.
+/// stride and alignment, through the one body every on-use table grows by, and read back as put:
+/// the two rows of the second page, of two rows, lie one row's stride apart. Turned red by a growth
+/// that writes a row at the metadata's stride or alignment, or by one that counts a slot it wrote
+/// no row for.
 #[cfg(feature = "alloc")]
 #[test]
 fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
@@ -1723,11 +1761,8 @@ fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
         assert_eq!(row as *const Wide as usize % 16, 0, "aligned for its row");
         places[at] = row as *const Wide as usize;
     }
-    places.sort_unstable();
     let stride = core::mem::size_of::<Option<Wide>>();
-    for pair in places.windows(2) {
-        assert_eq!(pair[1] - pair[0], stride, "one row's stride apart");
-    }
+    assert_eq!(places[2] - places[1], stride, "one row's stride apart");
 }
 
 /// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
@@ -1775,8 +1810,8 @@ const BIG_ROWS: usize = 64;
 #[cfg(feature = "alloc")]
 type BigMap = SlotMap<Test, Big, BIG_ROWS, crate::bounded::OnUse>;
 
-/// The rows a page of an on-use table holds, its rows `row` bytes each: the most a power of two
-/// counts that fit in one page of memory, 4,096 B, or one.
+/// The rows a full page of an on-use table holds, its rows `row` bytes each: the most a power of
+/// two counts that fit in one page of memory, 4,096 B, or one.
 #[cfg(feature = "alloc")]
 const fn rows_of_a_page(row: usize) -> usize {
     let rows = 4096 / row;
@@ -1787,16 +1822,34 @@ const fn rows_of_a_page(row: usize) -> usize {
     }
 }
 
-/// The rows a page of an on-use table of `Big` rows holds.
+/// The rows a full page of an on-use table of `Big` rows holds.
 #[cfg(feature = "alloc")]
 const BIG_PAGE: usize = rows_of_a_page(core::mem::size_of::<Option<Big>>());
 
-/// An on-use table's first insert takes its metadata column, the list of its rows' pages and the
-/// one page its row lies in, not its whole count of rows, in two blocks: the metadata column, and
-/// the list with the first page after it, so a table's first row costs the allocations it did
-/// when its rows were taken whole. Turned red by a rows' column that takes all of its count at the
-/// first row, by a page of more rows than one page of memory holds, or by a list taken apart from
-/// the first page.
+/// The first row of each page of an on-use table of `count` rows, full pages of `full` rows: the
+/// first page of one row, each after it twice the one before up to a full page, as a walk of the
+/// pages in order lays them.
+#[cfg(feature = "alloc")]
+fn page_starts(full: usize, count: usize) -> std::vec::Vec<usize> {
+    let (mut starts, mut first, mut size) = (std::vec::Vec::new(), 0, 1);
+    while first < count {
+        starts.push(first);
+        first += size;
+        size = (2 * size).min(full);
+    }
+    starts
+}
+
+/// The first row of the first full page of an on-use table of `Big` rows: the rows before it fill
+/// the pages that double up to it.
+#[cfg(feature = "alloc")]
+const BIG_FULL: usize = BIG_PAGE - 1;
+
+/// An on-use table's first insert takes its metadata column, the list of its rows' pages and its
+/// first page, of one row, not its whole count of rows nor a full page, in two blocks: the metadata
+/// column, and the list with the first page after it, so a table's first row costs the allocations
+/// it did when its rows were taken whole. Turned red by a rows' column that takes all of its count
+/// or a full page at the first row, or by a list taken apart from the first page.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_takes_one_page_at_its_first_insert() {
@@ -1805,12 +1858,16 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
     assert!(put, "a row under the count");
     let row = core::mem::size_of::<Option<Big>>();
     let meta = BIG_ROWS * core::mem::size_of::<Meta>();
-    let list = BIG_ROWS.div_ceil(BIG_PAGE) * core::mem::size_of::<usize>();
+    let list = page_starts(BIG_PAGE, BIG_ROWS).len() * core::mem::size_of::<usize>();
     assert!(
         BIG_PAGE > 1 && BIG_PAGE < BIG_ROWS && BIG_PAGE * row <= 4096,
-        "CONTROL: a page holds some of the count's rows, within one page of memory"
+        "CONTROL: a full page holds some of the count's rows, within one page of memory"
     );
-    assert_eq!(weight.taken, meta + list + BIG_PAGE * row);
+    assert_eq!(
+        weight.taken,
+        meta + list + row,
+        "the first page holds one row"
+    );
     assert_eq!(
         weight.blocks, 2,
         "the metadata column, and the list with the first page"
@@ -1823,17 +1880,28 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
 }
 
 /// An on-use table reads, finds by address, removes and takes again rows on either side of its
-/// pages' edges, in slot order. Turned red by a row found in the wrong page or at the wrong place
-/// in it (`Paged::run_of`'s shift or mask), or by an address read back against one page only.
+/// pages' edges, in slot order: the edge of the pages that double and the first full page, and of
+/// two full pages. Turned red by a row found in the wrong page or at the wrong place in it
+/// (`Paged::run_of`), or by an address read back against one page only.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_reads_and_changes_rows_across_its_pages() {
-    let rows = 2 * BIG_PAGE + 1;
+    assert_eq!(
+        page_starts(BIG_PAGE, BIG_ROWS)[BIG_PAGE.ilog2() as usize],
+        BIG_FULL,
+        "CONTROL: the first full page"
+    );
+    let rows = BIG_FULL + BIG_PAGE + 2;
     let mut map = BigMap::counted(rows);
     let handles: std::vec::Vec<_> = (0..rows as u64)
         .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
         .collect();
-    for at in [BIG_PAGE - 1, BIG_PAGE, 2 * BIG_PAGE] {
+    for at in [
+        BIG_FULL - 1,
+        BIG_FULL,
+        BIG_FULL + BIG_PAGE - 1,
+        BIG_FULL + BIG_PAGE,
+    ] {
         assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
     }
     assert_eq!(map.iter().count(), rows);
@@ -1843,23 +1911,22 @@ fn a_paged_table_reads_and_changes_rows_across_its_pages() {
             .all(|((_, row), i)| *row == Big::of(i)),
         "in slot order"
     );
-    let over: *const u8 = (map.get(handles[BIG_PAGE + 1]).expect("a row put") as *const Big).cast();
+    for at in [1, BIG_FULL + 1, BIG_FULL + BIG_PAGE + 1] {
+        let over: *const u8 = (map.get(handles[at]).expect("a row put") as *const Big).cast();
+        assert_eq!(map.lend_ref(()).handle_over(over), Some(handles[at]));
+    }
     assert_eq!(
-        map.lend_ref(()).handle_over(over),
-        Some(handles[BIG_PAGE + 1])
+        map.remove(handles[BIG_FULL]).and_then(Removal::taken),
+        Some(Big::of(BIG_FULL as u64))
     );
     assert_eq!(
-        map.remove(handles[BIG_PAGE]).and_then(Removal::taken),
-        Some(Big::of(BIG_PAGE as u64))
-    );
-    assert_eq!(
-        map.get(handles[BIG_PAGE]),
+        map.get(handles[BIG_FULL]),
         None,
         "the removed row's handle names nothing"
     );
     let again = map.insert(Big::of(999)).expect("the slot let go of");
     assert_eq!(map.get(again), Some(&Big::of(999)));
-    for at in [BIG_PAGE - 1, BIG_PAGE + 1] {
+    for at in [BIG_FULL - 1, BIG_FULL + 1] {
         assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
     }
 }
@@ -1880,9 +1947,11 @@ fn a_paged_tables_rows_stay_where_they_were_put_as_pages_are_taken() {
         map.get(first).expect("the first row stands"),
         first_at
     ));
-    let last_of_page: *const Big = map.get(later[BIG_PAGE - 2]).expect("a row put");
+    // `later[i]` is the row `i + 1`: the first and the last row of the first full page.
+    let first_of_page: *const Big = map.get(later[BIG_FULL - 1]).expect("a row put");
+    let last_of_page: *const Big = map.get(later[BIG_FULL + BIG_PAGE - 2]).expect("a row put");
     assert_eq!(
-        last_of_page as usize - first_at as usize,
+        last_of_page as usize - first_of_page as usize,
         (BIG_PAGE - 1) * core::mem::size_of::<Option<Big>>()
     );
 }
@@ -1912,14 +1981,17 @@ fn a_paged_table_refuses_a_row_past_its_count() {
 #[test]
 fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
     let mut map = BigMap::counted(BIG_ROWS);
-    for i in 0..BIG_PAGE as u64 {
-        assert!(map.insert(Big::of(i)).is_ok(), "a row of the first page");
+    for i in 0..BIG_FULL as u64 {
+        assert!(
+            map.insert(Big::of(i)).is_ok(),
+            "a row of the pages before the first full one"
+        );
     }
     // The row handed back, or none where it went in with its page refused.
     let handed_back =
         crate::test_heap::refused(|| map.insert(Big::of(77)).err().map(|CapacityFull(back)| back));
     assert_eq!(handed_back, Some(Big::of(77)));
-    assert_eq!(map.len(), BIG_PAGE);
+    assert_eq!(map.len(), BIG_FULL);
     assert!(!map.is_full());
     assert!(
         map.iter()
@@ -1931,7 +2003,7 @@ fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
         .insert(Big::of(78))
         .expect("a row once its page is given");
     assert_eq!(map.get(after), Some(&Big::of(78)));
-    assert_eq!(map.len(), BIG_PAGE + 1);
+    assert_eq!(map.len(), BIG_FULL + 1);
 }
 
 /// An on-use table whose allocator gives its metadata column but refuses the block of its rows'
@@ -1997,17 +2069,22 @@ fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
     assert_eq!(counted, page + 2, "every row put");
     assert_eq!(Rc::strong_count(&held), 1, "every row dropped once");
     let row = core::mem::size_of::<Option<Rc<()>>>();
-    let list = ROWS.div_ceil(page) * core::mem::size_of::<usize>();
+    let starts = page_starts(page, ROWS);
+    let list = starts.len() * core::mem::size_of::<usize>();
+    // The pages the rows put reach, through the one their last row lies in: every row before the
+    // first of the next page.
+    let reached = starts.iter().filter(|&&first| first <= page).count();
+    let taken_rows = starts.get(reached).copied().unwrap_or(ROWS);
     assert_eq!(
         weight.taken,
-        ROWS * core::mem::size_of::<Meta>() + list + 2 * page * row,
-        "the metadata column, the list and two pages"
+        ROWS * core::mem::size_of::<Meta>() + list + taken_rows * row,
+        "the metadata column, the list and the pages the rows reached"
     );
     assert_eq!(weight.taken, weight.given_back, "every one given back");
 }
 
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
-/// chunks made as they are needed. Turned red by a column of that policy that moves its rows when
+/// pages made as they are needed. Turned red by a column of that policy that moves its rows when
 /// it grows, or that a limit does not bound.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
@@ -2378,9 +2455,9 @@ fn a_placed_tables_entry_works_on_the_place_its_look_found() {
 }
 
 /// A row is found again from an address inside it, by the place its column keeps it at: a fixed
-/// table by its base and stride, a growable one by the chunk the address lies in, past its first
-/// chunk too. An address in a row that went, or in no row, finds nothing. Turned red by a place
-/// read with another stride or base, or a chunk's rows counted from the column's first.
+/// table by its base and stride, a growable one by the page the address lies in, past its first
+/// page too. An address in a row that went, or in no row, finds nothing. Turned red by a place
+/// read with another stride or base, or a page's rows counted from the column's first.
 #[test]
 fn a_row_is_found_from_an_address_inside_it() {
     let mut map = Map::<4>::new();
@@ -2436,20 +2513,78 @@ fn a_retired_row_is_given_back_from_an_address_inside_it() {
     assert_eq!(map.unpin(pin), None);
 }
 
-/// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
+/// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several pages.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
-    let rows = CHUNK_ROWS + 3;
+    // Six pages of rows of eight bytes, the last holding three.
+    let rows = 34;
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
     map.limit_to(rows);
     let handles: std::vec::Vec<Handle<Test>> = (0..rows)
         .map(|value| map.insert(value as u32).unwrap())
         .collect();
-    for handle in [handles[0], handles[CHUNK_ROWS - 1], handles[CHUNK_ROWS + 1]] {
-        let at = core::ptr::from_ref(map.get(handle).unwrap()).cast::<u8>();
-        assert_eq!(map.handle_over(at), Some(handle));
+    for handle in &handles {
+        let at = core::ptr::from_ref(map.get(*handle).unwrap()).cast::<u8>();
+        assert_eq!(map.handle_over(at), Some(*handle));
     }
+}
+
+/// A growable table's column takes its pages as an on-use table's are laid out: one row in the
+/// first, twice the rows of the one before in each after it, up to a full page of memory, which
+/// every page after holds; a page is taken when the first row that lies in it is made room for,
+/// and nothing for a row whose page stands. A page the allocator refuses is not listed, and the
+/// row it was for is handed back. Turned red by a growable column of pages of one size, a page
+/// taken for a row whose page stands, or a row written where a refused page would have been.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_growable_columns_pages_double_from_one_row_to_a_full_page() {
+    let row = core::mem::size_of::<u64>();
+    let full = rows_of_a_page(row);
+    let count = 3 * full - 1;
+    let starts = page_starts(full, count + 1);
+    let mut column = Chunked::<u64>::empty();
+    // The list of the pages grown before the rows are weighed: only the pages are.
+    column.pages.reserve(starts.len());
+    let mut sizes = std::vec::Vec::new();
+    for at in 0..count {
+        let (made, weight) = crate::test_heap::weighed(|| column.room_for_one());
+        assert!(made, "the allocator gives row {at} its room");
+        if starts.contains(&at) {
+            sizes.push(weight.taken / row);
+        } else {
+            assert_eq!(weight.taken, 0, "row {at} lies in a page that stands");
+        }
+        assert!(column.push(at as u64).is_ok());
+    }
+    let doubling: std::vec::Vec<usize> =
+        (0..sizes.len()).map(|page| (1 << page).min(full)).collect();
+    assert_eq!(
+        sizes, doubling,
+        "the pages double from one row to a full page"
+    );
+    assert_eq!(
+        sizes.last(),
+        Some(&full),
+        "CONTROL: the rows reach full pages"
+    );
+    for at in 0..count {
+        let place = column.place(at).expect("a row put");
+        // SAFETY: a row put, read while the column is borrowed.
+        assert_eq!(unsafe { *place.as_ptr() }, at as u64);
+    }
+
+    assert!(
+        starts.contains(&count),
+        "CONTROL: the row after the last is the first of a page"
+    );
+    let pages = column.pages.len();
+    let refused = crate::test_heap::refused(|| column.room_for_one());
+    assert!(!refused, "a page the allocator refuses is no room");
+    assert_eq!(column.pages.len(), pages, "and is not listed");
+    assert!(matches!(column.push(7), Err(CapacityFull(7))));
+    assert!(column.room_for_one(), "the page once the allocator gives");
+    assert!(column.push(7).is_ok());
 }
 
 /// A row read where it lies through one lend stays valid, and where it was, while later lends of
@@ -2544,10 +2679,7 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         #[cfg(feature = "heap-tables-refused")]
         let heap = TypeId::of::<Flat>();
         #[cfg(not(feature = "heap-tables-refused"))]
-        let heap = {
-            assert_eq!(core::mem::size_of::<Paged<Chunks>>(), word);
-            TypeId::of::<Paged<Chunks>>()
-        };
+        let heap = TypeId::of::<Paged>();
         assert_eq!(
             TypeId::of::<<crate::bounded::Heap as Storage>::Layout>(),
             heap

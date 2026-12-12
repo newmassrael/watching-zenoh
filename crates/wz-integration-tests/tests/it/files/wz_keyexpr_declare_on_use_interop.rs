@@ -198,6 +198,8 @@ fn against_a_stock_pico_listener(form: &str) -> Vec<(Side, Vec<u8>)> {
 /// never declared, and the one put on is declared before its first put. Turned red by a session
 /// that declares a key expression as it is made under `on-use`, or puts by an id it never
 /// declared.
+// pico delivers a put that names its key only by the declaration the client told it first.
+// wz-proves: declare-keyexpr wz->pico
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI); Layer E runs via --ignored"]
 fn an_on_use_client_declares_only_the_key_it_puts_on_to_a_stock_pico_listener() {
@@ -207,6 +209,7 @@ fn an_on_use_client_declares_only_the_key_it_puts_on_to_a_stock_pico_listener() 
 }
 
 /// THE CONTROL: the same client under `declared` declares both keys before any put.
+// wz-proves: declare-keyexpr wz->pico
 #[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI); Layer E runs via --ignored"]
 fn a_declared_client_declares_every_key_to_a_stock_pico_listener() {
@@ -256,6 +259,7 @@ fn between_two_wz_peers(form: &str) -> Vec<(Side, Vec<u8>)> {
 /// A dialler under `on-use` and a listener under `declared`: the put arrives, resolved by the
 /// declaration told just before it, and the key never put on is never declared. Turned red by a
 /// dialler that declares as it makes under `on-use`, or a listener that cannot resolve the put.
+// wz-proves: none -- both ends are wz; the stock pico legs above are the foreign witness
 #[test]
 fn an_on_use_dialler_declares_only_the_key_it_puts_on_to_a_rust_preset_listener() {
     assert_declared_on_use(&dialler_declarations_and_puts(&between_two_wz_peers(
@@ -264,6 +268,7 @@ fn an_on_use_dialler_declares_only_the_key_it_puts_on_to_a_rust_preset_listener(
 }
 
 /// CONTROL: the same dialler under `declared` declares both keys before any put.
+// wz-proves: none -- both ends are wz; the stock pico legs above are the foreign witness
 #[test]
 fn a_rust_preset_dialler_under_declared_declares_every_key() {
     assert_declared_as_made(&dialler_declarations_and_puts(&between_two_wz_peers(

@@ -1580,12 +1580,13 @@ id = "GK4"
 title = "a member's owed answer an OwedAnswer as a link's, in the row's cells"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
-status = "branch"
-branch = "gk4-1212"
+status = "landed"
+commit = "9a33d7965b"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [400, 800]
+measured = ["pico-api-coop-nostd=-1159"]
 after = ["GKN-1"]
 deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "RowCells::take_owed"]
 
@@ -1594,28 +1595,69 @@ id = "GK2"
 title = "a group's look, step, telling and replies the Group arm of S1R-4's row turn"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
-status = "branch"
-branch = "group1-1212"
+status = "landed"
+commit = "a1604596ef"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [2300, 3600]
+measured = ["pico-api-coop-nostd=-621"]
 after = ["GK3"]
-deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces", "RowReplies", "GroupReplies"]
+deletes = ["lend_group", "GroupPlaces", "RowReplies", "GroupReplies"]
 
 [[step]]
 id = "GK3"
 title = "the facts of a group's join written where they lie in its row"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
-status = "branch"
-branch = "group1-1212"
+status = "landed"
+commit = "b4b90114be"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [800, 1500]
+measured = ["pico-api-coop-nostd=-295"]
 after = ["GK4"]
 deletes = ["hold_group_room", "GroupFace::carry_opening", "GroupFace::owe_liveliness_ask", "GroupFace::room"]
+
+[[step]]
+id = "GK2c"
+title = "a group's look in the order of a face's: its send place before the session's lock"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "gk3d-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+measured = ["pico-api-coop-nostd=-215"]
+after = ["GK2"]
+deletes = ["lead_group_row"]
+
+[[step]]
+id = "GK3c"
+title = "a group's transmit state written field by field, for the MCU images"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "gk3d-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+measured = ["pico-api-coop-nostd=+0"]
+after = ["GK3"]
+
+[[step]]
+id = "GK5"
+title = "a group's upkeep as its row's life, driven by the row's one look as a link's is"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK2c"]
+deletes = ["Session::group_row_turn", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "group_look_placed", "Groups::upkeep_group"]
 
 [[step]]
 id = "GKN-1"

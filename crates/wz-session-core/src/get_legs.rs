@@ -84,6 +84,9 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
 }
 
 /// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
+// Out of line, as are the step and the clear below: each is a body of tens of bytes, and every
+// table of faces and of told rows sets, steps and clears through it, so a site keeps a call.
+#[inline(never)]
 pub(crate) fn set_bit(owed: &mut [u64], at: usize) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
         Some((word, bit)) if *word & bit == 0 => {
@@ -95,6 +98,7 @@ pub(crate) fn set_bit(owed: &mut [u64], at: usize) -> bool {
 }
 
 /// The first place from `from` on whose bit `owed` sets, `None` past its words.
+#[inline(never)]
 pub(crate) fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
     // Every walk of the told rows and of the faces owed steps by this, so it reads no checked
     // arithmetic: a word's index times 64 is a place of a slice no larger than memory, and the
@@ -109,6 +113,7 @@ pub(crate) fn first_bit_from(owed: &[u64], from: usize) -> Option<usize> {
 }
 
 /// Clear the bit of place `at` in `owed`: whether it was set.
+#[inline(never)]
 pub(crate) fn clear_bit(owed: &mut [u64], at: usize) -> bool {
     match owed_bit(at).and_then(|(word, bit)| Some((owed.get_mut(word)?, bit))) {
         Some((word, bit)) if *word & bit != 0 => {
