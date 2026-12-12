@@ -1312,7 +1312,7 @@ PLATFORM_KEYS = {
 SONAME_RE = re.compile(r"^[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$")
 # What identifies the SDK a cross build used (docs/target-build-contract.md T2): the entry knows how
 # to read each kind, and a platform that names one the entry cannot read is refused by the entry.
-SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp")
+SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp", "gcc-multilib")
 PLATFORM_REQUIRED = {"id", "triple", "os", "libc", "std", "lane", "support", "help"}
 # What is known of a build for the platform, in words a person reads (docs/target-build-contract.md
 # T11). `lane` says the strongest lane that is green; `support` says why it is `none` when it is:
@@ -12782,6 +12782,8 @@ Close early.
            caps_refused('support = "built"', 'support = "built"\nsdk_kind = "gcc"', "sdk_kind is `gcc`"))
     expect("an sdk kind of the list validates",
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "android-ndk"'))) == [])
+    expect("the host's multilib compiler validates as an sdk kind",
+           validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "gcc-multilib"'))) == [])
     yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(

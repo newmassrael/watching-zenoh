@@ -13643,6 +13643,125 @@
       "carry_forward_bullets": [
         "transfer endpoint binding as a door next."
       ]
+    },
+    "Round 5488": {
+      "decision_summary": "Declare 32-bit x86 Linux as a platform.",
+      "changes_bullets": [
+        "build(wz-config): Declare 32-bit x86 Linux as a platform."
+      ],
+      "verification_bullets": [
+        "wz_config --check rc0 (8 platforms agree with rustc); static gates 14 rc0; generated outputs unchanged by --write; no image source changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the package verifies the i686 loader on its first build."
+      ]
+    },
+    "Round 5489": {
+      "decision_summary": "Lay the pinned library example out the way a consumer builds it, wz under the workspace root.",
+      "changes_bullets": [
+        "build(pinned-library): Hold wz under the fixture's workspace root."
+      ],
+      "verification_bullets": [
+        "pinning_layout selftest 8/8; pinned_library_gate selftest 19/19; derived_merge selftest 91 and --check pass; nondefault legs --check ok; cargo metadata --locked in the laid-out copy rc0; no image source changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1pl, Layer L and the Windows pinned-library job run once after landing; two-place byte equality read there."
+      ]
+    },
+    "Round 5490": {
+      "decision_summary": "Name the same-host multilib build's SDK, and measure a loader only by an executable.",
+      "changes_bullets": [
+        "test(wz-package): Regenerate the fixtures for the entropy source switch.",
+        "feat(wz-package): Read a multilib SDK and measure loaders by PT_INTERP."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest ok (fixture corpus current again; gcc-multilib accept and six refusals; loader arms four); wz_config selftest 905/905, --write no change, --check ok; static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the package builds and verifies the i686 twin."
+      ]
+    },
+    "Round 5491": {
+      "decision_summary": "Keep the lock check alive when cargo fails offline.",
+      "changes_bullets": [
+        "fix(githooks): Keep the lock check alive when cargo fails."
+      ],
+      "verification_bullets": [
+        "lock-offline-grade --selftest 11/11; the pre-commit hook on the returned item 1897 merged with this fix runs to the end rc0 (it died silently with rc 101 before); static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "resubmit item 1897 and the merge-landed items after this lands."
+      ]
+    },
+    "Round 5492": {
+      "decision_summary": "Read a lane's pass as a verdict only with its tests, and judge an older pin again before comparing.",
+      "changes_bullets": [
+        "fix(verify): read a lane's pass as a verdict only with its tests.",
+        "fix(ci): hand a layer's test record to the scripts it runs.",
+        "fix(dll-lanes): judge an older-schema pass again before comparing."
+      ],
+      "verification_bullets": [
+        "bash -n run-ci.sh rc0; postsubmit --selftest rc0; dll_lanes --check rc0; lane_digest --check rc0; selftests gate_ledger, dll_lanes 85, test_sets 57, verdict_ledger ok; test_sets --check pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "refill receipts by dll-judge for the pin and main, then (a) records with the pending names."
+      ]
+    },
+    "Round 5493": {
+      "decision_summary": "Dial a lost endpoint again from a peer by default, at the preset's pace.",
+      "changes_bullets": [
+        "test(capi-pico): Show a lost stream dialled again in the sim world.",
+        "fix(capi-pico): Dial a lost endpoint again from a peer by default.",
+        "docs(census): Place the sim world's redial tests as test-only.",
+        "docs(abi): Record that a peer dials a lost endpoint again.",
+        "fix(capi-pico): Choose the redial by the no-redial policy alone.",
+        "refactor(coop): Hold the redial wait in a NonZeroU64.",
+        "fix(session-core): Keep a link life's waits in the row's layout.",
+        "test(capi-pico): Time a lost stream's dials against the reopen period."
+      ],
+      "verification_bullets": [
+        "size-verdict -21 / -110 / -126; redial_world 4 passed incl. the dial timing test; pico redial 5 and 2, entropy 5, coop redial 26, link_life 48, statement vector digest 1 passed; wz_config --check rc0; clippy pico forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5494": {
+      "decision_summary": "Lend our key space to the resolver by reference, so no call site copies it.",
+      "changes_bullets": [
+        "refactor(session-core): Lend the resolver the spaces where they lie.",
+        "refactor(session-core): Lend each space from a place of its own.",
+        "refactor(session-core): Lend the resolver the whole pair as it lies.",
+        "refactor(session-core): Lend the space given apart where it lies.",
+        "refactor(session-core): Take our own space lent by the caller."
+      ],
+      "verification_bullets": [
+        "size-verdict -101 / -220 / -878; pc5 receive per 3809.7 (main 3808.1), put op 2843.9 (main 2843.9); clippy session-core two forms rc0; wireexpr_resolve tests 23 passed in two forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

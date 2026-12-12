@@ -466,29 +466,12 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
         done <<<"$asked_locks"
         asked_locks=""
     fi
-    lock_stale=""
-    while IFS= read -r lock; do
-        [[ -n "$lock" ]] || continue
-        lock_dir="."
-        [[ "$lock" == */* ]] && lock_dir="${lock%/*}"
-        if lock_out="$(cd "$lock_dir" && cargo metadata --locked --offline --format-version 1 \
-            2>&1 >/dev/null)"; then
-            continue
-        fi
-        if [[ "$lock_out" == *"because --locked was passed"* ]]; then
-            lock_stale+="$lock"$'\n'
-            continue
-        fi
-        lock_why="cargo metadata failed"
-        while IFS= read -r line; do
-            if [[ "$line" == error* ]]; then
-                lock_why="$line"
-                break
-            fi
-        done <<<"$lock_out"
-        echo "pre-commit: $lock does not resolve offline ($lock_why); passed," \
-            "hosted Layer L judges it" >&2
-    done <<<"$asked_locks"
+    if ! source scripts/lib/lock-offline-grade.sh; then
+        echo "pre-commit: scripts/lib/lock-offline-grade.sh missing or unreadable." >&2
+        exit 1
+    fi
+    wz_lock_offline_grade "$asked_locks" 'pre-commit' || exit 1
+    lock_stale="$WZ_LOCK_STALE"
 
     if [[ -n "$lock_stale" ]]; then
         if (( lock_concludes_merge )); then
@@ -514,6 +497,8 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
         else
             echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+            echo "  (a workspace that holds wz under its root is refreshed in its layout," >&2
+            echo "  scripts/lib/pinning_layout.py --lay-out, and its lock copied back)" >&2
             exit 1
         fi
     fi

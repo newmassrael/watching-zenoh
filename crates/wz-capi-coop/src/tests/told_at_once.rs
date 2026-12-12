@@ -207,7 +207,7 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
                 ..config.tx_queue
             },
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..config
         });

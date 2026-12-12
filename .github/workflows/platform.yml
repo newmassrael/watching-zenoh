@@ -2033,7 +2033,8 @@ jobs:
 
   # The release profile's package under another library's name, built from the pinning repository
   # of examples/pinned-library (`--library pinned_pico --crate wz-example-pinned-library
-  # --manifest-path examples/pinned-library/Cargo.toml`), and tested as every package is: the proof
+  # --manifest-path examples/pinned-library/Cargo.toml`, laid out by the action outside the checkout
+  # with wz under its root, scripts/lib/pinning_layout.py), and tested as every package is: the proof
   # that a repository which pins wz ships the same checked package under its own name, by reference
   # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
   # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's

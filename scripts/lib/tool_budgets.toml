@@ -1112,6 +1112,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."pinning_layout.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pinning_layout.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."plan_store.py"]
 mem_mb = 512
 where = "local"

@@ -131,7 +131,11 @@ newest first, and the one picked holds the fewest reds and units not judged, cou
 that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
 commit that holds none moves to the newest candidate that holds none. A commit that cannot be
 derived has no verdict: as the pinned commit, any candidate a receipt judges holds fewer; as a
-candidate, it is passed and the reading goes on (`pick` says what is never picked).
+candidate, it is passed and the reading goes on (`pick` says what is never picked). A unit whose
+newest receipt is a pass of an older receipt schema (`gate_ledger.tests_unread`) is in `"rejudge"`,
+counted neither as judged nor as a red, and `--judge` runs it again as it runs a unit not judged:
+while the pinned commit holds one the answer is `"pick": null`, `"held": true` and why, since its
+count and a candidate's would be of two readers; a candidate that holds one is passed.
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
@@ -162,7 +166,9 @@ HEAD and no changes (`ready_tree`), moved to each commit judged. The receipts ar
 (`<git common directory>/wz-receipts`): run it in a worktree of the clone whose receipts count. One
 judging of a clone runs at a time: a second waits for the first and then finds its receipts, or with
 `--no-wait` ends at once. It ends with the process that started it, and its bx job a while after
-nobody waits for it (`--orphan cancel`).
+nobody waits for it (`--orphan cancel`). Each call asks bx for a passing unit's output too
+(`--show-passing`): a pass whose output shows no block of the tests its layer ran is no verdict
+(`gate_ledger.record`), and `test_sets.py --pend-kept` pends the rows the kept logs hold.
 
 Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged, or the
 commit cannot be derived (`--plan`: one is to run); 2 a usage error, a derivation that fails other than
@@ -207,6 +213,9 @@ RECEIPTS_DIR, JUDGE_LOCK = "wz-receipts", "dll-judge.lock"
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
+#: Why a unit is judged again: its newest receipt is a pass of a receipt schema before the
+#: reader's (`gate_ledger.tests_unread`), so it is counted neither as judged nor as a red.
+REJUDGE = "judged under an older receipt schema; to be judged again"
 #: A unit bx ran and did not measure this often at one digest is not run again for this long: what
 #: does not measure it (no machine that can) is seldom gone by the next judging.
 UNMEASURED_RUNS, UNMEASURED_WAIT_S = 2, 6 * 3600
@@ -657,11 +666,14 @@ def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
              "conclusion": "flaky" if u["stands"] == "flaky" else "failure", "judged_at": u["judged_at"]}
             for u in mine if u["stands"] in ("fail", "flaky")]
     unjudged = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]], "why": u["why"]}
-                for u in mine if u["stands"] is None]
+                for u in mine if u["stands"] is None and u["why"] != REJUDGE]
+    rejudge = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]]}
+               for u in mine if u["stands"] is None and u["why"] == REJUDGE]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "unit": "", "job": jobs[lane], "why": NOT_OWED} for lane in lanes if lane not in owed]
     return {"sha": sha, "at": at, "lanes": lanes, "jobs": sorted({step[0] for lane in lanes for step in derived["units"].get(lane, [])}),
             "digests": {u["unit"]: u["digest"] for u in mine}, "reds": reds, "unjudged": unjudged,
+            **({"rejudge": rejudge} if rejudge else {}),
             **({"predates": derived["predates"]} if derived.get("predates") else {}),
             **({"underivable": derived["underivable"]} if derived.get("underivable") else {})}
 
@@ -678,7 +690,7 @@ def debt(line: dict) -> int:
 
 def judged_any(line: dict) -> bool:
     """Whether a receipt judges any unit of the line."""
-    return len(line["digests"]) > unjudged_count(line)
+    return len(line["digests"]) > unjudged_count(line) + len(line.get("rejudge", []))
 
 
 def named(line: dict) -> list[str]:
@@ -686,6 +698,7 @@ def named(line: dict) -> list[str]:
     judged with why, then the lanes that are not owed, which count nothing."""
     out = [f"red {r['unit']} ({r['conclusion']}), judged at {str(r['judged_at'])[:12]}" for r in line["reds"]]
     out += [f"not judged {u['unit']} ({u['why']})" for u in line["unjudged"] if u["why"] != NOT_OWED]
+    out += [f"to judge again {u['unit']} ({REJUDGE})" for u in line.get("rejudge", [])]
     return out + [f"not owed {u['lane']}" for u in line["unjudged"] if u["why"] == NOT_OWED]
 
 
@@ -726,6 +739,15 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
 
     base = line_of(pinned)
     tell(pinned, "pinned")
+    if base.get("rejudge"):
+        # The two counts would be of two readers: a pass the older one wrote counts as a red here, so
+        # the pinned commit would lose to any candidate for the reader's change alone.
+        return {**base, "pinned": pinned, "pick": None, "held": True,
+                "because": f"decision held, the pinned commit is being judged again: {len(base['rejudge'])} "
+                           "unit(s) of it were judged under an older receipt schema",
+                "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
+                "lines": [{"sha": base["sha"], "reds": len(base["reds"]), "unjudged": unjudged_count(base),
+                           "rejudge": len(base["rejudge"])}]}
     held = math.inf if base.get("underivable") else debt(base)
     best: dict | None = None
     newest: dict | None = None
@@ -734,7 +756,8 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
             continue
         line = line_of(sha)
         newest = newest or line
-        barred = line.get("predates") or line.get("underivable") or base.get("predates") or not judged_any(line)
+        barred = (line.get("predates") or line.get("underivable") or base.get("predates") or line.get("rejudge")
+                  or not judged_any(line))
         if not barred and (debt(line) < held or held == debt(line) == 0) and (best is None or debt(line) < debt(best)):
             best = line
             tell(sha, "qualifies")
@@ -857,9 +880,12 @@ def standing_of(recs: list[dict], ledger) -> dict:
     measured with the time of the last (`unmeasured`, `last_ns`)."""
     stands = ledger.standing(ledger.verdicts_of(recs))
     judged = [r for r in recs if r.get("verdict") in ("pass", "fail")]
-    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE]
+    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE
+            and r.get("stale_schema") is None]
     why = ""
-    if stands is None:
+    if stands is None and recs and recs[-1].get("stale_schema") is not None:
+        why = REJUDGE
+    elif stands is None:
         why = f"not measured: {recs[-1].get('unmeasured_why') or 'no reason kept'}" if recs else NOT_RUN
     return {"stands": stands, "judged_at": str(judged[-1].get("commit") or "") if judged else "", "why": why,
             "unmeasured": len(ours), "last_ns": int(ours[-1].get("recorded_ns") or 0) if ours else 0}
@@ -1011,7 +1037,10 @@ def bx_run(tree: Path, plan: Path, results: Path, log: Path, bx: str | None = No
     import tool_memory  # noqa: E402
 
     mine = os.getpid()
-    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--results", str(results), "--", "cat", str(plan)]
+    # A passing unit's output is where its layer prints the tests it ran: without it the receipt of
+    # a pass is no verdict (`gate_ledger.record`).
+    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--show-passing", "--results", str(results),
+            "--", "cat", str(plan)]
     with log.open("wb") as kept:
         proc = subprocess.Popen(argv, cwd=tree, env=apart(os.environ), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1624,6 +1653,29 @@ def selftest() -> int:
     expect("a candidate that holds none ends the reading",
            answer["pick"] == "f" * 40 and taken == ["d", "e", "f"]
            and heard == [("d", "pinned"), ("e", "qualifies"), ("f", "qualifies")], (answer, taken, heard))
+    # Red if a pass of an older receipt schema counts as a red or as judged, or if a pinned commit
+    # that holds one is compared with a candidate judged under the current schema.
+    import gate_ledger  # noqa: PLC0415
+
+    stale = {"verdict": "unmeasured", "stale_schema": 1, "mode": JUDGE_MODE, "recorded_ns": 5, "commit": other}
+    expect("a unit whose newest receipt is an older schema's pass is to be judged again, no unmeasured run",
+           standing_of([stale], gate_ledger) == {"stands": None, "judged_at": "", "why": REJUDGE,
+                                                "unmeasured": 0, "last_ns": 0},
+           standing_of([stale], gate_ledger))
+
+    def schema_line(name: str, stands: str) -> dict:
+        words = {"p": ("pass", ""), "f": ("fail", ""), "s": (None, REJUDGE)}
+        return verdict_line(name * 40, name * 40, pin_def,
+                            [unit(lane, *words[w]) for lane, w in zip(lanes4, stands)])
+    old_pin = schema_line("d", "fsss")
+    held_answer = pick([old_pin, schema_line("e", "fppp")], "d" * 40, ["e" * 40])
+    expect("a pinned commit judged under an older schema holds the decision until it is judged again",
+           (held_answer["pick"], held_answer.get("held"), unjudged_count(old_pin), debt(old_pin),
+            len(old_pin["rejudge"])) == (None, True, 0, 1, 3)
+           and held_answer["because"].startswith("decision held, the pinned commit is being judged again: 3 unit(s)")
+           and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
+    expect("a candidate judged in part under an older schema is passed",
+           picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",
            (answer["sha"], answer["pick"], answer["pinned"], answer["pin_reds"], answer["pin_unjudged"], answer["lines"])
@@ -1799,7 +1851,7 @@ def selftest() -> int:
             status = bx_run(own, sent, results, log, bx=str(fake_bx))
         expect("the units go to one bx --checks ci call, its output said and kept",
                status == 7 and log.read_text(encoding="utf-8")
-               == f"--checks ci --orphan cancel --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
+               == f"--checks ci --orphan cancel --show-passing --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
                and echoed.getvalue() == log.read_text(encoding="utf-8"), (status, log.read_text(encoding="utf-8")))
     expect("a run's reservation is its own, in place of inside this process's",
            (HELD_ENV in apart({HELD_ENV: "1", "x": "y"}), apart({"x": "y"})) == (INSIDE, {"x": "y"}))
@@ -2378,7 +2430,8 @@ def answer(root: Path, args: argparse.Namespace) -> int:
         # read whole by every one after, where a candidate's is read only where main did not move it.
         for sha in dict.fromkeys([pinned, *candidates]):
             lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
-            missing += todo if args.plan else unjudged_count(lines[sha]) + bool(lines[sha].get("underivable"))
+            missing += todo if args.plan else (unjudged_count(lines[sha]) + len(lines[sha].get("rejudge", []))
+                                               + bool(lines[sha].get("underivable")))
     if args.follow:
         chosen = pick([lines[pinned], *(lines[sha] for sha in candidates)], pinned, candidates, say=told)
         out(chosen, [pinned, chosen["sha"]])

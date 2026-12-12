@@ -263,7 +263,7 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         let (high, high_at) = listening_on(&sim, host(4), policy, |config| {
             config.zid = config_zid(0x99);
             config.endpoints = vec![low_at.clone()];
-            config.redial_ms = Some(50);
+            config.redial_ms = core::num::NonZeroU64::new(50);
         });
         // The low node dials the high one as well: the two dials cross, and the one the low node
         // made is kept at both ends.
@@ -314,7 +314,7 @@ fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
         let (stays, stays_at) = listening_on(&sim, host(4), policy, |config| {
             config.zid = config_zid(0x99);
             config.endpoints = vec![back_at.clone()];
-            config.redial_ms = Some(50);
+            config.redial_ms = core::num::NonZeroU64::new(50);
         });
         sim.turns_until("the first link", || {
             gone.faces_up() == 1 && stays.faces_up() == 1

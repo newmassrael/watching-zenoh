@@ -164,7 +164,7 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "that its lockfile holds every package a build can bring; it reaches both engines, which no "
         "build holds at once, and Layer C1pl resolves the fixture's lock through it",
         (
-            ("examples/pinned-library/Cargo.toml", 'wz-lock = ["abi/pinning-lock"]'),
+            ("examples/pinned-library/library/Cargo.toml", 'wz-lock = ["abi/pinning-lock"]'),
             ("scripts/run-ci.sh", "run_layer C1pl layer_c1pl_pinned_library"),
         ),
     ),

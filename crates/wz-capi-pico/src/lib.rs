@@ -840,6 +840,17 @@ pub mod transmit_hold;
     feature = "time-base"
 ))]
 mod sim_world;
+// Sessions of the simulated world whose stream the program's stack loses, and the dial again.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod redial_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
