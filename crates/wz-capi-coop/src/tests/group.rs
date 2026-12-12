@@ -1268,14 +1268,21 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 /// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it.
+/// (`Declarations::publish_verdicts_at`), or by a member's join or leave that forgets it; and,
+/// where the session's groups leave a put's frame open, by a droppable put dropped at a hold of the
+/// group's place the session made itself (`Session::waits_for_group_place`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     use wz_capi_port::FilteredPut;
 
     let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    // A put waits for a hold of the session's own for at most the queue's wait before a drop,
+    // 1 ms by default, which a holder the host puts off outlasts on a loaded test host: the
+    // first's wait is set past any such stall, so the run of puts below judges the wait itself.
+    let mut first_config = member_config(1, GROUP);
+    first_config.tx_queue.wait_before_drop_us = 5_000_000;
+    let first = open_member(&network, 1, first_config).expect("the first joins");
     let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -1382,6 +1389,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
     // Each declaration of the session's own leaves a frame open that the read task's step holds the
     // group's place to send: no droppable put of a run made behind those holds is dropped.
+    #[cfg(wz_tx_coalesce)]
     for made in 0..64 {
         if made % 4 == 0 {
             let _ = subscriber(&first, &format!("other/run/{made}/**"));
