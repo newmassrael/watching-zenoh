@@ -611,8 +611,7 @@ zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * the first sequence numbers of its links. A session opened from a config
  * given none draws from the operating system's generator. z_random_* are the
  * program's own calls and stay the system's. Requires: the entropy-source
- * capability, off by default; a package profile turns it on with
- * CONFIG_WZ_CAP_ENTROPY_SOURCE=y. Since revision
+ * capability, off by default and on in the release profiles. Since revision
  * @abi-revision(entropy-source).
  *
  * THE FILL. fill(context, buf, len) writes len random bytes at buf and
