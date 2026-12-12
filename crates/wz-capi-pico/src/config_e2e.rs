@@ -619,10 +619,19 @@ fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) {
     permute(rows, &order);
 }
 
-/// The positions of `keys` in the order of the keys.
+/// The positions of `keys` in the order of the keys, each placed by a binary search among those
+/// placed before it. Not the library's sort: over positions, a type it sorts with networks of
+/// compares unrolled, it compiles to more than a session's few rows are worth.
+#[inline(never)]
 fn key_order(keys: &[&str]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    order.sort_unstable_by(|&a, &b| keys.get(a).cmp(&keys.get(b)));
+    let mut order: Vec<usize> = Vec::with_capacity(keys.len());
+    for (at, key) in keys.iter().enumerate() {
+        let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
+        order.push(at);
+        if let Some(after) = order.get_mut(place..) {
+            after.rotate_right(1.min(after.len()));
+        }
+    }
     order
 }
 
