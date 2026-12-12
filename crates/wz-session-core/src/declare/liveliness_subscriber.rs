@@ -2164,6 +2164,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
     /// retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    // Inline: a forward of its one caller to the one reading, which is out of line.
+    #[inline]
     pub(crate) fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
         lent: crate::table_view::SetLent<'_, P::Keys>,

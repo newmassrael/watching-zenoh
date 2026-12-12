@@ -264,7 +264,7 @@ impl Missed {
 
     /// The key a declaration's wire expression resolved to, or what the rows miss of one that did
     /// not resolve: one past the bound of a composed key (`Err`), or one of no key yet known.
-    pub(super) fn resolved<'k, E>(resolution: Result<Option<&'k str>, E>) -> Result<&'k str, Self> {
+    pub(super) fn resolved<E>(resolution: Result<Option<&str>, E>) -> Result<&str, Self> {
         match resolution {
             Ok(Some(key)) => Ok(key),
             Ok(None) => Err(Self::UNCOUNTED),
@@ -819,13 +819,13 @@ impl<P: Storage> RemoteDeclPeer<P> {
         self.unheld.of(kind).missing()
     }
 
-    /// A declaration of `kind` the rows do not hold (`missed`), which changes what every reach
-    /// of the kind answers, and so moves its counter: the one mark of every way a declaration goes
-    /// unheld, made where its caller learns it.
+    /// A declaration of `kind` the rows do not hold (`missed`): the one mark of every way a
+    /// declaration goes unheld, made where its caller learns it. It changes what every reach of
+    /// the kind answers, so the caller moves the kind's counter ([`Self::changed`]) as it does
+    /// after a bind.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(super) fn miss(&mut self, kind: DeclKind, missed: Missed) {
         self.unheld.of_mut(kind).mark(missed);
-        self.changed(kind);
     }
 
     /// The rows of `kind` miss nothing again: the link they were declared over is gone, and so is
@@ -1437,17 +1437,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
-        let resolved = match Missed::resolved(resolve_wireexpr_into(
+        let resolved = Missed::resolved(resolve_wireexpr_into(
             wire,
             peer_keyexpr_table,
             &mut composed,
-        )) {
-            Ok(s) => s,
-            Err(missed) => {
-                self.missed(kind, peer, keys, local_matching, missed);
-                return;
-            }
-        };
+        ));
         self.apply_declared(
             kind,
             crate::table_view::TableViewMut::new(peer, keys),
@@ -1493,14 +1487,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
-        let resolved = match Missed::resolved(resolve_wireexpr_viewed(
+        let resolved = Missed::resolved(resolve_wireexpr_viewed(
             wire,
             peer_keyexpr_table,
             &mut composed,
-        )) {
-            Ok(s) => s,
-            Err(missed) => return Told::of(self.missed(kind, peer, keys, reads.local, missed)),
-        };
+        ));
         Told::of(self.apply_declared(
             kind,
             crate::table_view::TableViewMut::new(peer, keys),
@@ -1511,31 +1502,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         ))
     }
 
-    /// A declaration of `kind` the peer's rows do not hold (`missed`), refused or of a key that
-    /// did not resolve: the one place the table marks the miss ([`RemoteDeclPeer::miss`]). The
-    /// rows are read as reaching every entity, so it flips the matching watches and moves what the
-    /// session watches whatever its key. Every miss answers so, the first and a repeat alike, as
-    /// no first is kept apart.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn missed<Q: Storage>(
-        &mut self,
-        kind: DeclKind,
-        peer: &mut RemoteDeclPeer<Q>,
-        keys: &Q::Keys,
-        local_matching: &dyn Fn(&Criterion) -> bool,
-        missed: Missed,
-    ) -> bool {
-        peer.miss(kind, missed);
-        #[cfg(feature = "session-matching")]
-        self.reread_reach(kind, peer, keys, local_matching);
-        #[cfg(not(feature = "session-matching"))]
-        let _ = (kind, peer, keys, local_matching);
-        true
-    }
-
-    /// What a declaration does once its keyexpr and completeness are read, whichever form carried
-    /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
-    /// text), tell the observers once per entity, and flip-fire the matching watches.
+    /// What a declaration does once its keyexpr, or what the rows miss of a key that did not
+    /// resolve, and its completeness are read, whichever form carried it: bind it in the peer's
+    /// rows (refusing and counting past the room, the quota or a row's text), tell the observers
+    /// once per entity, and flip-fire the matching watches. A declaration the rows do not hold is
+    /// marked missed here, the one place the table learns of every such way
+    /// ([`RemoteDeclPeer::miss`]): the rows are then read as reaching every entity, so it moves
+    /// what the session watches whatever its key, the first miss and a repeat alike, as no first
+    /// is kept apart.
     // Out of line where a peer's rows are inline (no `peer-row-pools`), whose case read smaller
     // with it; inline where they are pooled, whose case read larger by the body it made.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -1545,7 +1519,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         kind: DeclKind,
         peer: crate::table_view::TableViewMut<'_, RemoteDeclPeer<Q>>,
         id: u64,
-        resolved: &str,
+        resolved: Result<&str, Missed>,
         complete: bool,
         reads: Reads<'_>,
     ) -> bool {
@@ -1557,60 +1531,76 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let keys = lent.keys();
         // Consumed only by the `session-matching` re-evaluation below.
         let _ = &local_matching;
-        #[cfg(feature = "alloc")]
-        let told_as = peer.told_as(keys, kind, resolved, complete);
-        // A repeat is kept as an alias, whose rows may be taken at their first alias: one they
-        // find no memory for is refused before anything of it is kept, as a declaration the
-        // table has no room for, so no id stands that the application was not told of.
-        #[cfg(feature = "alloc")]
-        if told_as.is_some_and(|told| told != id)
-            && !RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
-                .is_some_and(|mut aliases| aliases.take_rows())
-        {
-            RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, keys, kind).count_refused();
-            return self.missed(kind, peer, keys, local_matching, Missed::UNCOUNTED);
-        }
-        // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
-        // or the quota it is refused and counted by the table, and announced to no observer, so
-        // what they are told is what the table holds; the rows then miss it.
-        if let Err(missed) = peer.bind(keys, kind, id, resolved, complete) {
-            return self.missed(kind, peer, keys, local_matching, missed);
-        }
+        let held = resolved.and_then(|resolved| {
+            #[cfg(feature = "alloc")]
+            let told_as = peer.told_as(keys, kind, resolved, complete);
+            // A repeat is kept as an alias, whose rows may be taken at their first alias: one
+            // they find no memory for is refused before anything of it is kept, as a declaration
+            // the table has no room for, so no id stands that the application was not told of.
+            #[cfg(feature = "alloc")]
+            if told_as.is_some_and(|told| told != id)
+                && !RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
+                    .is_some_and(|mut aliases| aliases.take_rows())
+            {
+                RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, keys, kind).count_refused();
+                return Err(Missed::UNCOUNTED);
+            }
+            // A declaration of an id already held replaces it, as zenoh-pico's does. Past the
+            // room or the quota it is refused and counted by the table, and announced to no
+            // observer, so what they are told is what the table holds.
+            peer.bind(keys, kind, id, resolved, complete)?;
+            // No repeat is kept apart without `alloc`: every declaration is news.
+            #[cfg(not(feature = "alloc"))]
+            let told_as: Option<u64> = None;
+            Ok((resolved, told_as))
+        });
+        // A bind and a miss alike change what the rows answer.
         peer.changed(kind);
-        let met = meets(resolved);
-        // An entity the peer already declared with this completeness is not news: the row is
-        // kept for a withdrawal by either id and the application hears of it once.
-        #[cfg(feature = "alloc")]
-        match told_as {
-            Some(told) => {
-                if told != id {
-                    if let Some(mut aliases) =
-                        RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
-                    {
-                        aliases.insert(id, told);
+        let met = match held {
+            Err(missed) => {
+                peer.miss(kind, missed);
+                true
+            }
+            Ok((resolved, told_as)) => {
+                let met = meets(resolved);
+                // An entity the peer already declared with this completeness is not news: the row
+                // is kept for a withdrawal by either id and the application hears of it once.
+                #[cfg(feature = "alloc")]
+                match told_as {
+                    Some(told) => {
+                        if told != id {
+                            if let Some(mut aliases) =
+                                RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
+                            {
+                                aliases.insert(id, told);
+                            }
+                        }
+                        return met;
+                    }
+                    None => {
+                        if let Some(mut aliases) =
+                            RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
+                        {
+                            aliases.remove(id);
+                        }
                     }
                 }
-                return met;
+                #[cfg(not(feature = "alloc"))]
+                let _ = told_as;
+                // The key as the row just bound keeps it, so a holder that reads it past the call
+                // holds its block rather than copy it.
+                let view = BorrowedDecl {
+                    id,
+                    keyexpr: resolved,
+                    held: RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind)
+                        .find(id)
+                        .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
+                };
+                self.dispatch_declared_borrowed(&view);
+                met
             }
-            None => {
-                if let Some(mut aliases) =
-                    RemoteDeclPeer::<Q>::aliases_mut(&mut peer.aliases, keys, kind)
-                {
-                    aliases.remove(id);
-                }
-            }
-        }
-        // The key as the row just bound keeps it, so a holder that reads it past the call holds
-        // its block rather than copy it.
-        let view = BorrowedDecl {
-            id,
-            keyexpr: resolved,
-            held: RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind)
-                .find(id)
-                .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
         };
-        self.dispatch_declared_borrowed(&view);
-        // The rows changed: flip-fire the matching watches.
+        // The rows changed, or what they miss did: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
         self.reread_reach(kind, peer, keys, local_matching);
         met
@@ -2122,8 +2112,8 @@ mod tests {
     /// watches though no watched key meets it, a second one nothing more, and the queryables'
     /// rows are not touched. The CONTROL is the reach before the refusal, of a key the held row
     /// does not meet. Turned red by rows read as whole after a refusal
-    /// (`RemoteDeclPeer::reaches`), by a refusal that moves nothing (`RemoteDeclTable::missed`),
-    /// or by a forget that keeps the miss.
+    /// (`RemoteDeclPeer::reaches`), by a refusal that moves nothing
+    /// (`RemoteDeclTable::apply_declared`), or by a forget that keeps the miss.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_declaration_refused_past_the_quota_reads_the_rows_as_reaching_every_key() {
