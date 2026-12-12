@@ -4451,19 +4451,24 @@ impl<
         let Some(mut place) = faces.place_mut(at) else {
             return HandshakeEnd::Ended(HandshakeLoss::LinkLost);
         };
-        let end = match place.face.link().wire() {
-            Some(wire) => {
-                let end = wire
-                    .close_reason()
-                    .map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed);
+        // Read as data before the link is let go, so the let-go is one tail whichever way the
+        // link stood, not one copy for a face with a wire and another for one without.
+        let (closed, loss) = {
+            let wire = place.face.link().wire();
+            let closed = wire.as_ref().and_then(|wire| wire.close_reason());
+            let loss = if wire.is_some() {
+                loss
+            } else {
+                HandshakeLoss::LinkLost
+            };
+            if let Some(wire) = wire {
                 wire.abort();
-                end
             }
-            None => HandshakeEnd::Ended(HandshakeLoss::LinkLost),
+            (closed, loss)
         };
         self.link_in(&mut place, Link::Idle);
         Dial::let_go_in(place.dials);
-        end
+        closed.map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed)
     }
 
     /// End the task of the link of the face at `at`, if it holds one.
