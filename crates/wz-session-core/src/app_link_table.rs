@@ -54,7 +54,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::Write as _;
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -64,6 +63,7 @@ use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolic
 mod remainder;
 use crate::duty_outbox::DutyOutbox;
 use crate::limit_binding::Quota;
+use crate::text_out::TextOut as _;
 use remainder::Remainder;
 
 /// The id every link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
@@ -1407,12 +1407,12 @@ impl AppLinkTable {
         };
         let port = udp.group().port();
         for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
-            // A scope is no part of the text a destination is handed in.
-            let _ = write!(
-                link.aimed_at,
-                "udp/{} ",
-                core::net::SocketAddr::new(address, port)
-            );
+            // A scope is no part of the text a destination is handed in. Written by the core's
+            // address writer, so the image carries no `core::net` text form for it.
+            link.aimed_at.push_str("udp/");
+            link.aimed_at
+                .push_socket_addr(core::net::SocketAddr::new(address, port));
+            link.aimed_at.push(' ');
         }
         if let Some(iface) = udp.iface() {
             link.iface.push_str(iface);

@@ -17324,11 +17324,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .held_back_puts
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        if so_far.is_power_of_two() {
+        // Only a publisher's put is held back, so the filter is named; by its number, as the
+        // log takes no `Debug` form of an absent one.
+        if let Some(filter) = put.filter().filter(|_| so_far.is_power_of_two()) {
             wz_session_core::diag_info!(
-                "publish: a put of write filter {:?} was held back, as no peer declared what it \
-                 counts; {so_far} held back so far",
-                put.filter()
+                "publish: a put of write filter {filter} was held back, as no peer declared what \
+                 it counts; {so_far} held back so far"
             );
         }
         FilteredPut::Suppressed
