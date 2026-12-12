@@ -3311,8 +3311,11 @@ def zenohd_pin(text: str) -> str | None:
 
 def run_provider(script: str, env: dict[str, str]) -> int:
     """Run the provisioning script `script` (its path from the checkout's root) with bash from the
-    root, `env` over the process's environment, its output the run's own: its exit status."""
-    return subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, env={**os.environ, **env}).returncode
+    root, `env` over the process's environment, its output on the run's standard error, as every
+    diagnostic is (standard output carries what a caller reads, `--list`'s ids): its exit status."""
+    sys.stdout.flush()
+    return subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, env={**os.environ, **env},
+                          stdout=sys.stderr.fileno()).returncode
 
 
 def provide(script: str, run: Callable[[str, dict[str, str]], int], env: dict[str, str] | None = None) -> None:
@@ -6941,6 +6944,20 @@ def selftest() -> int:
            and set(played_ids("linux", ["tests"], None, False, frozenset())) < set(played_ids("linux", ["tests"], None,
                                                                                                True, frozenset())),
            (plain_ids, gated_ids))
+    if sys.platform.startswith("linux"):
+        # The whole door as a caller runs it, through the real header of a release profile: the
+        # provisioning script and the command traces print, and none of it may reach the ids.
+        listed_profile = pwp.RELEASE_PROFILES[0]
+        listed = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--list", "--host-library",
+                                 listed_profile, "--sets", "tests"], cwd=ROOT, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        header = host_header(listed_profile, host_triple())[2]
+        want_ids = played_ids("linux", ["tests"], None, header_multi_thread(header, listed_profile),
+                              frozenset(wz_config.pico_flag_states(header)[0]))
+        expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
+               "rendered header plays them, and every diagnostic of rendering it on standard error",
+               listed.returncode == 0 and want_ids and listed.stdout.splitlines() == want_ids
+               and "+ rustc -vV" in listed.stderr, (listed.returncode, listed.stdout, listed.stderr[-2000:]))
     expect("a list narrowed to both a host library and a tree built once is refused",
            refused(lambda: cmd_list(argparse.Namespace(host_library="p", prebuilt="d", sets=None, only=None))))
 

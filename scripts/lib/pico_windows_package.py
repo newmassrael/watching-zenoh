@@ -3249,8 +3249,14 @@ def size_findings(facts: dict, wz_image: bytes, pico_image: bytes, header: str,
 # ---------------------------------------------------------------------------
 
 
+def trace(cmd: list[str]) -> None:
+    """The command about to run, on standard error as a shell's trace is: a diagnostic, never part of
+    what a caller reads from standard output (`pico_upstream_programs.py --list`'s ids)."""
+    print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
+
+
 def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
-    print("+ " + " ".join(cmd), flush=True)
+    trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
@@ -4115,7 +4121,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           ARCHES[arch][0], form, target_root):
-                    print("+ " + " ".join(cmd), flush=True)
+                    trace(cmd)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
