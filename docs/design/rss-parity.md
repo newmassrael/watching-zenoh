@@ -435,7 +435,7 @@ By bytes of `.data.rel.ro`: the app plane 16.2 KB (4 pages), the vtables about 1
 capability names 3.2 KB, the encoding views 3.0 KB, the policy table 2.9 KB.
 
 **The `.bss`.** 84,864 B: PSA Crypto's key slots 57,352 (`MBEDTLS_PSA_KEY_SLOT_COUNT` 1,024,
-written once the secure channel starts), the log sink's ring 10,776, AES's round tables 8,192, the
+written a slot at a time as keys are held, D3), the log sink's ring 10,776, AES's round tables 8,192, the
 host's process record 5,760.
 
 **The arena.** Its pages are mapped fresh and told they are zero (`Arena::over_zeroed`), so a row
@@ -471,10 +471,18 @@ an enum over the set, an open extension point left a trait object; the app plane
 values rendered in one place, not pieces at each site. Each moves what a process never reads out of
 the written pages; none adds a heap.
 
-**D3, the PSA key store sized by use.** The static store holds 1,024 slots whether a session holds
-four keys or none. TF-PSA-Crypto's dynamic key store (`MBEDTLS_PSA_KEY_STORE_DYNAMIC`) takes slots in
-slices from the allocator, which the secure channel already serves from its arena, as keys are
-held: the store follows the sessions' keys, as the arena follows its rows.
+**D3, the PSA key store: no change.** The static store's 1,024 slots (57,352 B of `.bss`) are
+virtual size, not resident set. The library writes none at its start (`psa_initialize_key_slots`
+does nothing for a static store: the zeroed `.bss` is the empty state), a key takes the first empty
+slot from the front (`psa_reserve_free_key_slot`), so the pages written are those up to the highest
+slot in use, four keys a held session and four a handshake in flight, 56 B a slot, and wz never
+calls `mbedtls_psa_crypto_free`, whose wipe would write every slot. A read of a slot never written
+maps the zero page, which the resident set does not count. The dynamic store
+(`MBEDTLS_PSA_KEY_STORE_DYNAMIC`) would take its slices from the channel's static arena
+(`HOST_ARENA`, every Mbed TLS allocation of the program, no heap), so it would be resident in the
+same pages, plus its slice code; and the count derived from the sessions the arena holds (4 MiB at
+about 20 KB a session, four keys each, four more a handshake) is the 1,024 the static store has. The
+lever moves no resident page, so it is not pulled.
 
 **D4, the arena written as used.** The arena's rows are already untouched until taken; what remains is
 read off a run, part by part, before a structure is chosen (section 5's rule: the verdict is the
@@ -487,5 +495,17 @@ run's).
 | S1 | D1, the stage of stacked links | +0, +0, +0 | the release library's frames, `objdump -d` of its first link |
 | S2 | D2, the generated name tables and the policy selector | | |
 | S3 | D2, the closed sets of link drivers | | |
-| S4 | D3 | | the `.bss` and a TLS run's resident set |
-| S5 | D4 | | `PERF_SMAPS=1` of the release library |
+| S4 | D4 | | `PERF_SMAPS=1` of the release library |
+
+S1 read at `a298443eb5` (the release profile's first link, frames from each function's prologue,
+the deepest chain of direct calls from `z_open` counted statically): `open_on_coop` 17,000 B to
+14,568, `stacked_links` 6,568 beside it and not on the deepest chain (its own deepest is 7,456 under
+the open's 17,472), so the deepest chain through the open 34,480 B to 32,048 (-2,432). What the
+open's frame still holds, by `addr2line -i` of the instructions that address it: the host's links
+and their TLS wrapper, the engine's config and its input, the memory basis, and the session's state
+and handle each moved through by-value builders. Set aside: the state and the handle made whole at
+once (what the state keeps of the config written in place, the handle given its drive thread and
+memory basis as it is made), which grew `z_open` of the api image by 109 B for a reason its symbols
+do not name. The deepest chain from `z_open` statically is not the open's but a config's
+`zext/e2e` read (44,800 B, `SessionE2e::make` to the CRC table), which a run that states none does
+not take.
