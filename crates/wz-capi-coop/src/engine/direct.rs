@@ -5762,6 +5762,13 @@ pub(super) type FaceSlots<L, C, Abi> = wz_runtime_coop::once_rows::LentOnceRows<
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 pub(super) type FaceSlots<L, C, Abi> =
     OnceRows<DirectFace<L, C, Abi>, { crate::arena::MAX_FACE_SETS }>;
+/// The rows of the read slots' table the open's lend lent, no table made over them yet: what the
+/// open holds until it makes the dial role's row (`with_dial_row`).
+#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
+pub(super) type UnmadeFaceSlots<L, C, Abi> = wz_runtime_coop::once_rows::UnmadeOnceRows<
+    DirectFace<L, C, Abi>,
+    { crate::arena::MAX_FACE_SETS },
+>;
 
 /// Every face the read steps itself, the pump's rows of the session's faces in the order of the
 /// face table's places (`wz_runtime_coop::pump_rows`): the dial role's first, held for the
@@ -5831,25 +5838,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 }
 
-/// The rows of the table, `rows` of them lent from `arena` and one at least, the dial role's alone
-/// made: its face in the row `0`, with a Router of its own under `policy` where faces hold one
-/// (`reassembly-router`), staging its chains as `chains` says. Each other row's face is made where
-/// its row lies at its place's first face or its group's join (`make_face_row`), so the open
-/// writes no row but the dial role's and a page of rows no face took stays unwritten. Refused past
-/// what the arena has left.
+/// The rows of the table the open's lend lent in its one pass (`FaceSlots`, one at least), the
+/// dial role's alone made: its face in the row `0`, with a Router of its own under `policy` where
+/// faces hold one (`reassembly-router`), staging its chains as `chains` says. Each other row's
+/// face is made where its row lies at its place's first face or its group's join
+/// (`make_face_row`), so the open writes no row but the dial role's and a page of rows no face
+/// took stays unwritten.
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-pub(super) fn lend_face_rows<
+pub(super) fn with_dial_row<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
-    arena: &mut Arena,
-    rows: usize,
+    rows: UnmadeFaceSlots<L, C, Abi>,
     #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
     #[cfg(feature = "reassembly-router")] chains: &ChainSource,
-) -> Result<FaceSlots<L, C, Abi>, LendRefused> {
-    // The first row is the dial role's, which every table holds (`PumpRows::dial`).
-    let table = FaceSlots::<L, C, Abi>::lent(arena, rows.max(1))?;
+) -> FaceSlots<L, C, Abi> {
+    let table = rows.rows();
     #[cfg(feature = "reassembly-router")]
     let router = chain_router(policy, chains);
     // SAFETY: `init_at` leaves a whole face in the row it is handed, which the table keeps where
@@ -5868,7 +5873,7 @@ pub(super) fn lend_face_rows<
         dial.is_some(),
         "a table of one row at least holds the dial role's"
     );
-    Ok(table)
+    table
 }
 
 /// The rows of the table where the session's tables take their memory on use, `rows` of them and
@@ -5913,7 +5918,7 @@ pub(super) fn count_face_rows<
 /// The face of the face table's row `at` of `rows`, made where the row holds none yet: where its
 /// row lies in the session's arena, or, where the tables take their memory on use, in an
 /// allocation of its own; with the Router `router` makes where faces hold one, kept where it lies
-/// for every face of its place after. The dial role's row is made at the open (`lend_face_rows`, `count_face_rows`).
+/// for every face of its place after. The dial role's row is made at the open (`with_dial_row`, `count_face_rows`).
 /// `None` past the rows the open lent or counted, or when the allocator has no room for the face,
 /// which a face's take answers as a face past `max_faces` and a group's join as memory the open
 /// cannot be given. Asked under the session's lock, where a face or a group is given its row, so
@@ -5939,7 +5944,7 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
 }
 
 /// The faces, made in `at`: the dial role's with `router` where its row lies inline, or the rows
-/// `rows` the open lent or counted (`lend_face_rows`, `count_face_rows`).
+/// `rows` the open lent or counted (`with_dial_row`, `count_face_rows`).
 ///
 /// # Safety
 /// `at` is valid for writes of the table and aligned for it, and what it held is overwritten
@@ -5959,7 +5964,7 @@ pub(super) unsafe fn init_face_rows<
 ) {
     // SAFETY: `at` is valid for writes of the table that stays there (the caller's contract);
     // the dial role's row is the first of the rows written, made with them: inline, an array of
-    // one face laid out as the face; lent, each pushed whole (`lend_face_rows`); on use, the first
+    // one face laid out as the face; lent, the first made at the open (`with_dial_row`); on use, the first
     // made at the count (`count_face_rows`).
     unsafe {
         PumpRows::init_at(at, |store| {

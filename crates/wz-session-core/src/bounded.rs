@@ -4399,6 +4399,35 @@ impl fmt::Display for LendRefused {
 
 impl core::error::Error for LendRefused {}
 
+/// The rows of a table a lender lent ([`TableLender::unmade`]) with no table made over them yet:
+/// it holds no value and drops none, so whoever holds it until the table is made owes nothing on a
+/// refusal between. The one table over the rows is made by consuming it ([`Self::table`]).
+pub struct UnmadeTable<T, const N: usize> {
+    at: NonNull<T>,
+    room: u32,
+}
+
+impl<T, const N: usize> UnmadeTable<T, N> {
+    /// The table over the rows, none of them holding a value.
+    pub fn table(self) -> BoundedVec<T, N, Lent> {
+        // SAFETY: `TableLender::unmade` lent a span of `room` rows of `T` to nothing before, or a
+        // span of no rows, starting on `ARENA_ALIGN`, which is at least `T`'s alignment (asserted
+        // there); consumed here, so no other table is made over it. Or the dangling rows of none
+        // of `Default`, which reach no memory.
+        unsafe { BoundedVec::lent_over(self.at, self.room) }
+    }
+}
+
+/// Rows of none: what is left once the table is made over the rows a holder kept.
+impl<T, const N: usize> Default for UnmadeTable<T, N> {
+    fn default() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            room: 0,
+        }
+    }
+}
+
 /// Lends the tables of a set from an [`Arena`] in the order they are asked, keeping the first
 /// refusal: every table asked after it is lent no rows, as a table made without an arena is, and
 /// [`Self::finish`] hands the refusal back. The set is built whole either way and given up whole,
@@ -4485,6 +4514,13 @@ impl<'a> TableLender<'a> {
     /// A table of `rows` rows of `T`, at most the build's ceiling `N`, as [`Arena::lend`] lends
     /// one; a table of no rows, which takes no value, once a table is refused, this one among them.
     pub fn table<T, const N: usize>(&mut self, rows: usize) -> BoundedVec<T, N, Lent> {
+        self.unmade(rows).table()
+    }
+
+    /// The rows of a table of `rows` rows of `T`, at most the build's ceiling `N`, lent as
+    /// [`Self::table`] lends them with no table made over them yet ([`UnmadeTable`]); rows of none
+    /// once a table is refused, this one among them.
+    pub fn unmade<T, const N: usize>(&mut self, rows: usize) -> UnmadeTable<T, N> {
         const {
             assert!(
                 core::mem::align_of::<T>() <= ARENA_ALIGN,
@@ -4492,10 +4528,10 @@ impl<'a> TableLender<'a> {
             )
         };
         let (at, room) = self.lend_stride(rows, N, core::mem::size_of::<T>());
-        // SAFETY: `lend_stride` handed out a span of `room` rows of `T` lent to nothing before,
-        // or a span of no rows, starting on `ARENA_ALIGN`, which is at least `T`'s alignment
-        // (asserted above).
-        unsafe { BoundedVec::lent_over(at.cast::<T>(), room) }
+        UnmadeTable {
+            at: at.cast::<T>(),
+            room,
+        }
     }
 
     /// A table of `count` buffers of `size` bytes, as [`Arena::lend_byte_cells`] lends one; a
@@ -5508,6 +5544,30 @@ mod tests {
         assert_eq!(short.high_water(), 0);
         assert_eq!((past.free_slots(), rows.free_slots()), (0, 0));
         assert!(cells.claim().is_none());
+    }
+
+    /// The rows a lender lent with no table made take their bytes at the lend, and the table made
+    /// over them later holds each of them; rows a refused lend lent, and rows of none
+    /// (`Default`), make a table of no row. Turned red by an unmade lend that takes no bytes, or
+    /// a table over it whose room is not the rows lent.
+    #[test]
+    fn a_table_made_over_rows_lent_before_holds_each_of_them() {
+        let mut arena = arena_of(1 << 10);
+        let mut lend = TableLender::new(&mut arena);
+        let rows: UnmadeTable<u32, 4> = lend.unmade(3);
+        assert!(lend.finish().is_ok());
+        assert!(arena.high_water() > 0, "the rows are taken at the lend");
+        let mut table = rows.table();
+        assert_eq!(table.free_slots(), 3);
+        assert!((0..3).all(|at| table.push(at).is_ok()));
+        assert!(table.push(3).is_err(), "no row past the rows lent");
+
+        let mut short = arena_of(1 << 10);
+        let mut lend = TableLender::new(&mut short);
+        let past: UnmadeTable<u32, 4> = lend.unmade(5);
+        assert!(lend.finish().is_err());
+        assert_eq!(past.table().free_slots(), 0);
+        assert_eq!(UnmadeTable::<u32, 4>::default().table().free_slots(), 0);
     }
 
     /// A table of byte buffers lent over memory that held other bytes, for each form of hold: its

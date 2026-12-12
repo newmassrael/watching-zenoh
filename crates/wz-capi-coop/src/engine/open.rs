@@ -49,8 +49,9 @@ pub(in crate::engine) struct LentBeside {
     ))]
     pub(in crate::engine) router: Option<SessionReassembly>,
     /// The rows of the faces' read slots and send places the plan laid out, the dial role's
-    /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// first (`ArenaPlan::lay_direct_faces`): what the open counts them by where the tables take
+    /// their memory on use, and the claims of the faces' leaders by.
+    #[cfg(all(any(feature = "listen", feature = "group"), any(wz_on_use, wz_leaders)))]
     pub(in crate::engine) face_rows: usize,
     /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
     /// of its gate table where the tables take their memory on use.
@@ -87,6 +88,11 @@ pub(in crate::engine) struct OpenHold<
     /// Let go of first on a refusal, before the parts written in place: each is lent from the
     /// arena the place holds last.
     beside: core::mem::ManuallyDrop<LentBeside>,
+    /// The rows of the faces and the groups the lend lent from the arena, no table made over them
+    /// until the open makes it (`Self::face_slots`, `Self::group_table`): they hold no value, so
+    /// neither a refusal nor the hold given up drops anything of them.
+    #[cfg(all(not(wz_on_use), any(feature = "listen", feature = "group")))]
+    rows: region::LentRows<L, C, Abi>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
     claim: SharedClaim<Session<L, C, Abi>>,
 }
@@ -104,6 +110,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the claim's place is valid for writes of an engine, aligned for it, so the place
         // of its lock lies inside it and is not null.
         unsafe { Session::state_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
+    }
+
+    /// The table of chain buffers the faces' Routers stage their chains in.
+    #[cfg(any(
+        feature = "group",
+        all(feature = "listen", feature = "reassembly-router")
+    ))]
+    fn chains(&self) -> &ChainSource {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { &(*self.state_at()).engine.face_chains }
     }
 
     /// The lookup of the dial walk, where the session looks its node up.

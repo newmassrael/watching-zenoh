@@ -257,16 +257,6 @@ pub(in crate::engine) fn lend_session<
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
-    /// The table of chain buffers the faces' Routers stage their chains in.
-    #[cfg(any(
-        feature = "group",
-        all(feature = "listen", feature = "reassembly-router")
-    ))]
-    fn chains(&self) -> &ChainSource {
-        // SAFETY: as `Self::endpoints`.
-        unsafe { &(*self.state_at()).engine.face_chains }
-    }
-
     /// A place for one `T` the session keeps for its life, nothing written in it yet: an
     /// allocation of its own, reserved while what the open would write the value from is still
     /// whole and filled once nothing after it refuses; given back unwritten by a refusal before the

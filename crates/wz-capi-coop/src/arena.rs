@@ -1750,6 +1750,13 @@ impl TransportRows {
         (buffers > 0).then(|| lend.byte_cells(bytes, buffers))
     }
 
+    /// The rows of the table of groups the plan lays out, one for each group it counts
+    /// (`ArenaPlan::lay_group_rows`), which the open lends the table.
+    #[cfg(all(feature = "group", not(wz_on_use)))]
+    pub(crate) const fn group_rows(&self) -> usize {
+        self.group_rx.0
+    }
+
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
     /// as the buffer the arena would lend it (`Self::group_rx_from`), the plan's group batch;
     /// unsized for a plan that counts no group, which joins none.

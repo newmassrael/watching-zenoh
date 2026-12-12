@@ -132,6 +132,20 @@ pub(in crate::engine) fn lend_session<
     // Where the plan laid out no table of its own for the looks, each takes a transmit slot.
     #[cfg(all(feature = "lookup-walk", wz_links_lent))]
     let lookup = lookup.or(Some(transport.links.tables.tx()));
+    // The rows of the faces and of the groups, the plan's count of each, none made: the open makes
+    // each where it lies once the keys and the Routers it is made with are drawn (`LentRows`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    let rows = LentRows {
+        // The first row is the dial role's, which every table holds (`PumpRows::dial`).
+        faces: lend.lend_with(|arena| {
+            direct::FaceSlots::<L, C, Abi>::unmade(arena, plan.peers().sets().max(1))
+        }),
+        #[cfg(feature = "group")]
+        groups: group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_rows(
+            &mut lend,
+            plan.transport().group_rows(),
+        ),
+    };
     // The span of the session's runtime, the last of the arena's tables: none with a refusal,
     // which the lender answers below.
     let runtime = lend.span(from.runtime_bytes());
@@ -323,7 +337,7 @@ pub(in crate::engine) fn lend_session<
                 feature = "reassembly-router"
             ))]
             router,
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             face_rows: plan.peers().sets(),
             #[cfg(feature = "link-admission")]
             link_rows: plan.links(),
@@ -331,8 +345,27 @@ pub(in crate::engine) fn lend_session<
             #[cfg(wz_gossip_rows)]
             gossip,
         }),
+        #[cfg(any(feature = "listen", feature = "group"))]
+        rows,
         claim,
     })
+}
+
+/// The rows of the session's faces and groups the lend lent in its one pass, no table made over
+/// them, held by the open until it makes the tables where they lie (`OpenHold::face_slots`,
+/// `OpenHold::group_table`). They hold no value and drop none, so a refusal of the open before
+/// then owes nothing for them: the arena they lie in goes back whole.
+#[cfg(any(feature = "listen", feature = "group"))]
+pub(in crate::engine) struct LentRows<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    /// The read slots and send places of the faces, the dial role's first.
+    faces: direct::UnmadeFaceSlots<L, C, Abi>,
+    /// The rows of the groups the plan counts.
+    #[cfg(feature = "group")]
+    groups: group::LentGroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -342,18 +375,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn arena(&mut self) -> &mut SessionArena {
         // SAFETY: as `Self::endpoints`.
         unsafe { &mut (*self.state_at()).holds.arena }
-    }
-
-    /// The arena and the table of chain buffers the faces' Routers stage their chains in, to lend
-    /// the faces' rows from and over.
-    #[cfg(any(
-        feature = "group",
-        all(feature = "listen", feature = "reassembly-router")
-    ))]
-    fn arena_and_chains(&mut self) -> (&mut SessionArena, &ChainSource) {
-        let core = self.state_at();
-        // SAFETY: as `Self::endpoints`, for two fields apart.
-        unsafe { (&mut (*core).holds.arena, &(*core).engine.face_chains) }
     }
 
     /// A place for one `T` the session keeps for its life, nothing written in it yet: lent by the
@@ -377,46 +398,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(ArenaRefused::Lend)
     }
 
-    /// The read slots and send places of the faces, lent by the arena, the dial role's first,
-    /// each with a Router of its own under `policy` where faces hold one, over the session's chain
-    /// buffers (`direct::lend_face_rows`).
+    /// The read slots and send places of the faces, the rows the lend lent, the dial role's first,
+    /// made there with a Router of its own under `policy` where faces hold one, over the session's
+    /// chain buffers (`direct::with_dial_row`). Never refused: the lend answered for the rows.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(in crate::engine) fn face_slots(
         &mut self,
         #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
-    ) -> Result<direct::FaceSlots<L, C, Abi>, ArenaRefused> {
-        let face_rows = self.beside.face_rows;
-        #[cfg(feature = "reassembly-router")]
-        let (arena, chains) = self.arena_and_chains();
-        #[cfg(not(feature = "reassembly-router"))]
-        let arena = self.arena();
-        direct::lend_face_rows::<L, C, Abi>(
-            arena.arena_mut(),
-            face_rows,
+    ) -> direct::FaceSlots<L, C, Abi> {
+        let rows = core::mem::take(&mut self.rows.faces);
+        direct::with_dial_row::<L, C, Abi>(
+            rows,
             #[cfg(feature = "reassembly-router")]
             policy,
             #[cfg(feature = "reassembly-router")]
-            chains,
+            self.chains(),
         )
-        .map_err(ArenaRefused::Lend)
     }
 
-    /// The table of `rows` groups' rows, lent by the arena, each made where it lies and kept there
-    /// for the session's life, their member tables hashing under `member_keys`.
+    /// The table of the config's `rows` groups over the rows the lend lent, each made where it
+    /// lies and kept there for the session's life, their member tables hashing under
+    /// `member_keys`. Never refused: the lend answered for the rows.
     #[cfg(feature = "group")]
     pub(in crate::engine) fn group_table(
         &mut self,
         rows: usize,
         member_keys: group::MemberKeys,
-    ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        let (arena, chains) = self.arena_and_chains();
-        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(
-            arena.arena_mut(),
+    ) -> group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi> {
+        let lent = core::mem::take(&mut self.rows.groups);
+        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::over(
+            lent,
             rows,
-            chains,
+            self.chains(),
             member_keys,
         )
-        .map_err(ArenaRefused::Lend)
     }
 
     /// The rows of the ports the config lists, one for each port, lent by the arena as the plan

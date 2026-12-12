@@ -62,8 +62,6 @@ use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
-#[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-use wz_session_core::bounded::Arena;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
 use wz_session_core::bounded::{KeyBacking, LendRefused};
@@ -14233,14 +14231,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let taken = held.face_slots(
             #[cfg(feature = "reassembly-router")]
             &policy,
-        )?;
+        );
+        // Lent in the lend's one pass where the arena holds the rows; counted here where the
+        // tables take their memory on use, which the allocator may refuse.
+        #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+        let taken = taken?;
         // The rows of the groups the config states, as many as the open makes a place for (one, the
         // session's transport, unless `multicast-beside-unicast` holds groups beside its links),
         // each made where it lies and kept there for the session's life: the arena's, or, where the
         // tables take their memory on use, the allocator's, taken now.
         #[cfg(feature = "group")]
         let group_rows =
-            held.group_table(crate::arena::group_rows(config.groups.len()), member_keys)?;
+            held.group_table(crate::arena::group_rows(config.groups.len()), member_keys);
+        #[cfg(all(feature = "group", wz_on_use))]
+        let group_rows = group_rows?;
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
@@ -14363,7 +14367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "reassembly-router"
             ))]
             router,
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(all(any(feature = "listen", feature = "group"), any(wz_on_use, wz_leaders)))]
                 face_rows: _,
             #[cfg(feature = "link-admission")]
                 link_rows: _,
