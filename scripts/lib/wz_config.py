@@ -11221,7 +11221,7 @@ Close early.
                                    f"upstream = {json.dumps(note)}")
 
     picooff = noted("Leaves the operating system's own setting: `os-default`. zenoh-pico turns it "
-                    "off (`vendor/zenoh-pico/src/x.c` @ `y`): `off`.")
+                    "off (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write`): `off`.")
     expect("a note that says an original runs another value than the default, which its "
            "`original_default` does not state, is refused",
            own_refused("wire-mode", {"zenoh-c": "on"}, "says zenoh-pico runs `off`", picooff)
@@ -11282,7 +11282,8 @@ Close early.
                    "wire-mode", {"zenoh-pico": "off"}))))
     expect("an original named inside a code span, a citation's path, is not read as the original "
            "a sentence speaks of",
-           validate_decl(with_own(noted("Leaves it (`zenoh/src/a.rs` @ `b`): `os-default`."),
+           validate_decl(with_own(noted("Leaves it (`zenoh/src/net/runtime/adminspace.rs` @ `diffs.push(`): "
+                                        "`os-default`."),
                                   "wire-mode", {"zenoh": "off"})) == [])
     held = next(p for p in decl["policies"] if p["id"] == "held-publish-drop")
     expect("held-publish-drop runs every-face in zenoh-pico's own build and held-faces in zenoh's "
