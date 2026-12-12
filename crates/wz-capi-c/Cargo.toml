@@ -1098,3 +1098,41 @@ libc = "0.2"
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+one-of = ["os-host", "engine-tokio"]
+says = "a build needs an engine to run its sessions"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["engine-tokio", "os-host"]
+says = "a build has one engine, and this one names both"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["engine-tokio"]
+one-of = ["router-node"]
+says = "runs the router node (`router-node`) alone"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["tls-material-at-link", "tls-empty-roots-refused"]
+one-of = ["transport_tls", "transport_quic"]
+says = "are what a TLS link provides"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["app-transport", "engine-tokio"]
+says = "opens sessions over the program's transport on the cooperative"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["reassembly-router", "engine-tokio"]
+says = "chooses the cooperative engine's (`os-host`) reassembly stage"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["config-drive", "engine-tokio"]
+says = "lets the application drive a session on the cooperative engine"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["session-step", "engine-tokio"]
+says = "steps a session on the cooperative engine (`os-host`) alone"
