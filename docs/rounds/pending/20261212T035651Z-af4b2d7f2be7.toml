@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Derive lane forms from declared arms and hold each row to what cargo tree and config.h answer.
+'''
+changes = '''
+- feat(verify): List each lane, unit and leg with its last verdict.
+- feat(verify): Fail a row that holds no fresh verdict on main.
+- feat(verify): Keep each run read and name each stale row's owner.
+- fix(verify): Read a leg's log line by the table its run checked out.
+- feat(verify): Fail an arm of a gated feature that no build compiles.
+- fix(verify): Judge a red's inputs at its commit with today's reader.
+- fix(verify): Count no form a reader cannot name as an arm's coverage.
+- feat(verify): Fail a cargo call whose features no reader can name.
+- feat(verify): Name the forms that compile a listed gap's arm now.
+- fix(verify): Read a lane's own bindings in a function its body defines.
+- feat(verify): Declare the forms a lane's matrix builds in one table.
+- fix(verify): Read a call's features through the words its callers give.
+'''
+verification = '''
+- no crates touched; row_table, wz_config 890, lane_digest 477, form_coverage selftests and checks rc0; fixtures --check OK 36; derived_merge --check OK
+'''
+carry = '''
+- Arm gap 50 remains; step 2(c) next.
+'''
