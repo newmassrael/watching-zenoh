@@ -165,7 +165,7 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
 /// A bare put the hub's take prepared before its router is made is sent as prepared no more once
 /// the router speaks for the session: the make of the router forgets it as its hold lets go, and
 /// the router routes each of the session's puts by its own tables (`Session::route_own_put`), so
-/// the put goes the general way and reaches C through the router. CONTROL: before the router is
+/// a plain put is left to the general way, which reaches C through the router. CONTROL: before the router is
 /// made, a bare put after the first two is sent as prepared. Turned red by a make of the router
 /// whose let-go leaves the put kept (`Declarations::publish_verdicts_at` and the inputs' `speaks`),
 /// or by a prepared put read before the router's case (`Session::put_on_links`).
@@ -189,17 +189,12 @@ fn a_put_prepared_before_the_router_is_made_goes_through_the_router() {
             });
         });
         let prepared = || hub.takes.prepared.load(Ordering::SeqCst);
-        let bare_put = |payload: &[u8]| {
-            assert!(matches!(
-                hub.publish_filtered(filter, payload, super::bare()),
-                FilteredPut::Sent(Ok(_))
-            ));
-        };
+        let bare_put = || hub.publish_filtered(filter, b"v", super::bare());
         for _ in 0..3 {
-            bare_put(b"before");
+            assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "CONTROL: sent");
         }
         let ready = prepared();
-        bare_put(b"before");
+        assert_eq!(bare_put(), FilteredPut::Sent(Ok(0)), "CONTROL: sent");
         assert_eq!(
             prepared() - ready,
             1,
@@ -211,12 +206,17 @@ fn a_put_prepared_before_the_router_is_made_goes_through_the_router() {
             "the make of the router forgot the prepared put"
         );
         let ready = prepared();
-        bare_put(b"routed");
         assert_eq!(
-            prepared(),
-            ready,
-            "the put after it is not sent as prepared"
+            bare_put(),
+            FilteredPut::NotPlain,
+            "the put after it is left to the general way, which the router routes"
         );
+        assert_eq!(prepared(), ready, "and is not sent as prepared");
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(matches!(
+            hub.publish_filtered(filter, b"routed", FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
         sim.turns_until("C to hear the routed put", || {
             heard(&at_c).iter().any(|got| got == b"routed")
         });
