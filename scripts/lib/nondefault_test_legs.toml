@@ -4369,15 +4369,6 @@
 # `locator-iface` ran in no lane.
 "wz-host-net:*:ffffffff" = "wz-host-net|lane||"
 
-# The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
-# `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
-# way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
-# two poisoning tests only this feature compiles). The whole crate: the census refused the
-# tree with "wz-host-sync has 2 test(s) only a feature build reaches ... leaving 2 claimed by
-# NOTHING", the feature being new and no row naming it.
-"wz-host-sync:*:2d3220c0" = "wz-host-sync|hook||"
-"wz-host-sync:*:2d3220c0 std" = ""
-
 # The model checker (`wz-host-sync`'s `model`): the models of the crate's lock, condition
 # variable, parker, clock and threads, each run under every schedule of its threads up to the
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
