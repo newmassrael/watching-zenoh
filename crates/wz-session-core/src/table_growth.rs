@@ -20,7 +20,9 @@
 
 use core::hash::Hash;
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
+
+use crate::bounded::{room, rows_of, rows_of_mut};
 
 /// Whether a table grows past its fixed rows, as the types of what it holds for growth.
 pub trait TableGrowth {
@@ -33,6 +35,10 @@ pub trait TableGrowth {
 
     /// The rows of the members by a key, kept so a member is found without a scan.
     type Index<K: Hash + Eq>: RowIndex<K>;
+
+    /// The rows up to the table's bound `N`: laid out with the table ([`InlineRows`]), or taken
+    /// as a member first reaches them ([`OnUseTable`]).
+    type Fixed<T, const N: usize>: FixedRows<T>;
 }
 
 /// A table of its fixed rows only: no row is added and no index is kept, so a member is found by a
@@ -45,6 +51,7 @@ impl TableGrowth for FixedTable {
     const GROWS: bool = false;
     type Rows<T> = [T; 0];
     type Index<K: Hash + Eq> = NoIndex<K>;
+    type Fixed<T, const N: usize> = InlineRows<T, N>;
 }
 
 /// A table that adds rows past its fixed ones, up to a stated cap, and finds its members by an
@@ -60,6 +67,148 @@ impl TableGrowth for GrowingTable {
     const GROWS: bool = true;
     type Rows<T> = alloc::vec::Vec<T>;
     type Index<K: Hash + Eq> = hashbrown::HashMap<K, usize>;
+    type Fixed<T, const N: usize> = InlineRows<T, N>;
+}
+
+/// A table whose rows up to its bound are taken from the allocator as a member first reaches
+/// them, in the pages a slot map of the on-use policy keeps its rows in
+/// ([`PagedRows`](crate::on_use::PagedRows)), and past the bound grown as `G` grows: a group
+/// holds the rows of the members it has, not of the most it admits. A page is never moved, so a
+/// row keeps its place, and its index, while the table stands, as the rows laid out with the
+/// table do.
+#[cfg(feature = "alloc")]
+pub struct OnUseTable<G = FixedTable>(PhantomData<G>);
+
+#[cfg(feature = "alloc")]
+impl<G: TableGrowth> TableGrowth for OnUseTable<G> {
+    const GROWS: bool = G::GROWS;
+    type Rows<T> = G::Rows<T>;
+    type Index<K: Hash + Eq> = G::Index<K>;
+    type Fixed<T, const N: usize> = crate::on_use::PagedRows<T, N>;
+}
+
+/// The rows a table holds up to its bound ([`TableGrowth::Fixed`]), row `i` at index `i`, made
+/// in index order and never removed: a row keeps its index while the table stands.
+pub trait FixedRows<T>: Sized {
+    /// Whether the rows are made one by one as they are first reached ([`Self::make_with`]),
+    /// rather than all with the table: a constant, so a table whose rows are laid out with it
+    /// compiles no walk that makes them.
+    const ON_USE: bool;
+
+    /// Write the rows in `place`: every row of the bound, each written in its own cell by
+    /// `init`, where they are laid out with the table; none, `init` not called, where they are
+    /// made on use.
+    ///
+    /// # Safety
+    ///
+    /// `init` writes a whole `T` into the cell it is given.
+    unsafe fn init_in(place: &mut MaybeUninit<Self>, init: impl FnMut(&mut MaybeUninit<T>));
+
+    /// How many rows are made: rows `0` to it, less one.
+    fn made(&self) -> usize;
+
+    /// Row `at`, or `None` where it is not made.
+    fn get(&self, at: usize) -> Option<&T>;
+
+    /// Row `at` to change, or `None` where it is not made.
+    fn get_mut(&mut self, at: usize) -> Option<&mut T>;
+
+    /// The rows made, in index order.
+    fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
+    where
+        T: 'r;
+
+    /// The rows made, in index order, to change.
+    fn iter_mut<'r>(&'r mut self) -> impl Iterator<Item = &'r mut T>
+    where
+        T: 'r;
+
+    /// Make the row after the last one made, written in its place by `init`, and return its
+    /// index; `None`, without calling `init`, past the bound or where the allocator refuses
+    /// the memory of its page.
+    ///
+    /// # Safety
+    ///
+    /// `init` writes a whole `T` into the cell it is given.
+    unsafe fn make_with(&mut self, init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize>;
+}
+
+/// Every row of a table's bound `N`, laid out inline with the table and made with it.
+// Dropped by its own walk, which every row type shares: the array's own drop would be its loop
+// written out row by row for the table's `N` (a kilobyte for a group's members); the walk over
+// the rows is one body, called with the count and the stride as values.
+pub struct InlineRows<T, const N: usize>(ManuallyDrop<[T; N]>);
+
+impl<T, const N: usize> Drop for InlineRows<T, N> {
+    fn drop(&mut self) {
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: each of the `N` rows holds a `T` (`init_in`'s contract), dropped once
+            // here, as the array is never dropped otherwise and nothing reads it after.
+            unsafe {
+                crate::bounded::drop_rows(
+                    self.0.as_mut_ptr().cast::<u8>(),
+                    room::<N>(),
+                    core::mem::size_of::<T>(),
+                    crate::bounded::drop_row::<T>,
+                );
+            }
+        }
+    }
+}
+
+// Every walk reads the rows with their count read as data (`rows_of`), so it is one body whatever
+// the table's `N`, where the array's own is compiled to it.
+impl<T, const N: usize> FixedRows<T> for InlineRows<T, N> {
+    const ON_USE: bool = false;
+
+    unsafe fn init_in(place: &mut MaybeUninit<Self>, mut init: impl FnMut(&mut MaybeUninit<T>)) {
+        let rows = place.as_mut_ptr().cast::<MaybeUninit<T>>();
+        // SAFETY: `place` is storage for `N` rows side by side, the array's, each written by
+        // `init`, the caller's contract; with all written the rows are whole.
+        unsafe {
+            for index in 0..room::<N>() {
+                init(&mut *rows.add(index));
+            }
+        }
+    }
+
+    #[inline]
+    fn made(&self) -> usize {
+        room::<N>()
+    }
+
+    // A row by its index is read off the array, its bound a constant: one compare, where the walks
+    // read the bound as data.
+    #[inline]
+    fn get(&self, at: usize) -> Option<&T> {
+        self.0.get(at)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, at: usize) -> Option<&mut T> {
+        self.0.get_mut(at)
+    }
+
+    #[inline]
+    fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
+    where
+        T: 'r,
+    {
+        rows_of(&self.0).iter()
+    }
+
+    #[inline]
+    fn iter_mut<'r>(&'r mut self) -> impl Iterator<Item = &'r mut T>
+    where
+        T: 'r,
+    {
+        rows_of_mut(&mut self.0).iter_mut()
+    }
+
+    #[inline]
+    unsafe fn make_with(&mut self, _init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize> {
+        None
+    }
 }
 
 /// The rows a table holds past its fixed ones ([`TableGrowth::Rows`]).

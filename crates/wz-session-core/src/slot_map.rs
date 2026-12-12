@@ -928,12 +928,15 @@ impl RowLayout for Flat {
 /// arguments it took for a flat one.
 #[cfg(feature = "alloc")]
 pub trait PageRows: Copy + fmt::Debug + sealed::Sealed + 'static {
-    /// How many rows of `stride` bytes a page holds, as a power of two's exponent.
-    fn shift(stride: usize) -> u32;
+    /// The page the row `at` lies in, and its place in that page, rows of `stride` bytes.
+    fn locate(at: usize, stride: usize) -> (usize, usize);
+
+    /// The most rows the page `page` holds, rows of `stride` bytes.
+    fn rows_of_page(page: usize, stride: usize) -> usize;
 }
 
-/// Pages of one page of memory each, the most rows a power of two counts that fit
-/// (`on_use::page_shift`): the on-use policy's.
+/// Pages that double from one row to one page of memory, the most rows a power of two counts that
+/// fit (`on_use::page_of`): the on-use policy's.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryPages;
@@ -944,8 +947,13 @@ impl sealed::Sealed for MemoryPages {}
 #[cfg(feature = "alloc")]
 impl PageRows for MemoryPages {
     #[inline(always)]
-    fn shift(stride: usize) -> u32 {
-        crate::on_use::page_shift(stride)
+    fn locate(at: usize, stride: usize) -> (usize, usize) {
+        crate::on_use::locate_row(at, stride)
+    }
+
+    #[inline(always)]
+    fn rows_of_page(page: usize, stride: usize) -> usize {
+        crate::on_use::page_size(page, crate::on_use::page_shift(stride))
     }
 }
 
@@ -960,15 +968,20 @@ impl sealed::Sealed for Chunks {}
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl PageRows for Chunks {
     #[inline(always)]
-    fn shift(_stride: usize) -> u32 {
-        CHUNK_SHIFT
+    fn locate(at: usize, _stride: usize) -> (usize, usize) {
+        (at >> CHUNK_SHIFT, at & (CHUNK_ROWS - 1))
+    }
+
+    #[inline(always)]
+    fn rows_of_page(_page: usize, _stride: usize) -> usize {
+        CHUNK_ROWS
     }
 }
 
 /// The rows of a column kept in pages, the place of each page listed at `pages`, as many rows to a
 /// page as `S` reads off a row's bytes: the pages of an on-use table (`on_use::PagedRows`) and the
 /// chunks of a growable one (`Chunked`). A row's place is its page's, loaded from the list, and its
-/// own in that page, a shift and a mask of its index.
+/// own in that page, read off its index as `S` lays out its pages.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
 pub struct Paged<S: PageRows = MemoryPages> {
@@ -987,15 +1000,15 @@ impl<S: PageRows> Paged<S> {
         }
     }
 
-    /// The first row of the page the row at `at` lies in, and its place in that page, a page
-    /// `1 << shift` rows.
+    /// The first row of the page the row at `at` lies in, and its place in that page, rows of
+    /// `stride` bytes.
     ///
     /// # Safety
-    /// `at` is a place the column has made, and `shift` its pages'.
-    unsafe fn run_of(self, at: usize, shift: u32) -> (NonNull<u8>, usize) {
+    /// `at` is a place the column has made, and `stride` its rows' bytes.
+    unsafe fn run_of(self, at: usize, stride: usize) -> (NonNull<u8>, usize) {
+        let (page, slot) = S::locate(at, stride);
         // SAFETY: the caller's: the page of a place made was made and its place is listed.
-        let page = unsafe { self.pages.as_ptr().add(at >> shift).read() };
-        (page, at & (1_usize << shift).wrapping_sub(1))
+        (unsafe { self.pages.as_ptr().add(page).read() }, slot)
     }
 }
 
@@ -1009,8 +1022,8 @@ impl<S: PageRows> RowLayout for Paged<S> {
     }
 
     unsafe fn row(self, at: usize, stride: usize) -> NonNull<u8> {
-        // SAFETY: the caller's; the shift is the one the column's pages were taken by.
-        let (first, at) = unsafe { self.run_of(at, S::shift(stride)) };
+        // SAFETY: the caller's; the stride is the one the column's pages were taken by.
+        let (first, at) = unsafe { self.run_of(at, stride) };
         // SAFETY: the caller's: the place lies among the rows of its page, so it is in the same
         // allocation and not null.
         unsafe { NonNull::new_unchecked(first.as_ptr().add(at.wrapping_mul(stride))) }
@@ -1035,17 +1048,17 @@ unsafe fn place_over_pages<S: PageRows>(
     at: usize,
     stride: usize,
 ) -> Option<usize> {
-    let shift = S::shift(stride);
-    let page_rows = 1_usize << shift;
-    let mut first = 0_usize;
+    let (mut first, mut page) = (0_usize, 0_usize);
     while first < slots {
-        // SAFETY: the caller's: a page holding a place made was made.
-        let (base, _) = unsafe { rows.run_of(first, shift) };
+        // SAFETY: the caller's: a page holding a place made was made and is listed.
+        let base = unsafe { rows.pages.as_ptr().add(page).read() };
+        let page_rows = S::rows_of_page(page, stride);
         let run = slots.wrapping_sub(first).min(page_rows);
         if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
             return Some(first.wrapping_add(place));
         }
         first = first.saturating_add(page_rows);
+        page = page.wrapping_add(1);
     }
     None
 }
