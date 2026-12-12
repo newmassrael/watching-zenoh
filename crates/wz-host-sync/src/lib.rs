@@ -842,12 +842,18 @@ impl ThreadRecord {
         }
     }
 
-    /// Let go of the record for `ends`; the last end gives it back to its pool. The release orders
-    /// what the ends did with the record before the next spawn that takes it.
+    /// Let go of the record for `ends`; the last end gives it back to its pool ([`Self::give_back`]).
     fn let_go(&self, ends: u8) {
         if (self.holders.fetch_and(!ends, Ordering::AcqRel) & !ends) != 0 {
             return;
         }
+        self.give_back();
+    }
+
+    /// Give the record back to its pool: clear its bit of the pool's word, once no end holds it,
+    /// whether the last end let go or no end was ever handed it (a spawn that started no thread).
+    /// The release orders what was done with the record before the next spawn that takes it.
+    fn give_back(&self) {
         // SAFETY: written by the take before either end could reach the record (`Sync` above).
         let (home, index) = unsafe { (*self.home.get(), *self.index.get()) };
         if let Some(taken) = home {
@@ -857,7 +863,7 @@ impl ThreadRecord {
 }
 
 /// Records and the word that says which of them an end holds: bit `i` is set from the take of
-/// `records[i]` until its last end lets go. A spawn finds a free record by the word's lowest clear
+/// `records[i]` until it is given back ([`ThreadRecord::give_back`]). A spawn finds a free record by the word's lowest clear
 /// bit and takes it by one exchange of the word, so a take reads no record but the one it takes:
 /// a walk of the records, an exchange on each, is unrolled over a pool of constant length into a
 /// copy for each record at the one place a spawn is compiled.
@@ -1090,8 +1096,10 @@ fn spawn_in<F: FnOnce() + Send + 'static>(
         record.run.get().write(Some(run_body::<F>));
         let thread = start(record);
         if thread.is_none() {
+            // No thread runs the body and no handle names it, so this spawn is the record's one
+            // holder and gives it back whole, with no end to count.
             drop(record.room.get().cast::<F>().read());
-            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+            record.give_back();
         }
         thread
     }
@@ -1948,6 +1956,29 @@ mod tests {
             record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
         }
         assert_eq!(free_records(&POOL), 3);
+    }
+
+    /// A record no thread was started for is given back whole by the spawn that took it: its bit
+    /// clears with no end letting go, and the next take answers it again. CONTROL: the take sets
+    /// the bit. Turned red by a give back that leaves the bit set or clears another record's.
+    #[test]
+    fn a_record_no_thread_was_started_for_is_given_back_whole() {
+        static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
+        let first = take_record(&POOL).expect("a free record");
+        let second = take_record(&POOL).expect("a free record");
+        assert_eq!(
+            POOL.taken.load(Ordering::SeqCst),
+            0b11,
+            "CONTROL: both taken"
+        );
+        first.give_back();
+        assert_eq!(POOL.taken.load(Ordering::SeqCst), 0b10);
+        let again = take_record(&POOL).expect("the record given back");
+        assert!(core::ptr::eq(again, first));
+        for record in [again, second] {
+            record.give_back();
+        }
+        assert_eq!(free_records(&POOL), 2);
     }
 
     /// A pool of a whole word of records answers each of them, the last at the word's last bit,
