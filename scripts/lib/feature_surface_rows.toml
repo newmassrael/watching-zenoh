@@ -733,6 +733,7 @@
 # `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico publish-retry" = ""
+"off_axis wz-capi-pico publisher-link-gate" = ""
 "off_axis wz-capi-pico publisher-metadata" = ""
 "off_axis wz-capi-pico publisher-settings" = ""
 

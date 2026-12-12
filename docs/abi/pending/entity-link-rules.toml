@@ -1,0 +1,10 @@
+summary = '''
+The capability entity-link-rules: the link_rule member, with reserved_rule, appended to
+zext_subscriber_options_t, zext_queryable_options_t, zext_querier_options_t and
+zext_publisher_options_t, and the ZEXT_LINK_RULE_* bits it is stated in: how an entity's set of
+links is read (the link and the peer as two conditions, the registered peers alone, a subscriber
+that hears every link). A struct_size that ends before link_rule states no rule, and the set reads
+as before; a library built without the capability refuses a rule stated.
+'''
+change = "addition"
+adds = ["entity-link-rules"]

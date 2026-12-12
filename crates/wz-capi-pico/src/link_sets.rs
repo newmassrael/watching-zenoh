@@ -115,8 +115,15 @@ pub(crate) unsafe fn links_on(zs: *const z_loaned_session_t, links: zext_link_se
 /// The options of a declaring door of this module, whose one member is the set of links the
 /// entity or the key is declared on.
 pub(crate) trait DeclareOptions: SizedIn + Default {
+    /// Whether the entity hears samples, which a rule that hears every link is stated for alone.
+    const HEARS: bool = false;
     /// The set the options state.
     fn links(&self) -> zext_link_set_t;
+    /// The bits of the rule the set is read by (`ZEXT_LINK_RULE_*`): none from options that have
+    /// no `link_rule`.
+    fn rule(&self) -> u8 {
+        0
+    }
     /// Whether every reserved byte is zero, as the program must leave it.
     fn reserved_zero(&self) -> bool;
     /// Options of this build's size stating `links`.
@@ -141,8 +148,58 @@ unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *cons
     match unsafe { read_in(ext) } {
         Ok(options) if !options.reserved_zero() => DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED)),
         // SAFETY: the caller's.
-        Ok(options) => unsafe { links_on(zs, options.links()) },
+        Ok(options) => unsafe { ruled_on(zs, options.links(), options.rule(), T::HEARS) },
         Err(code) => DoorLinks::of(Err(code)),
+    }
+}
+
+/// The set `links` read by the rule of `bits` (`ZEXT_LINK_RULE_*`), for an entity that hears
+/// samples where `hears`, admitted on the session `zs` names: [`links_on`]'s answer for no rule;
+/// `ZEXT_ERR_UNSUPPORTED` for a bit no rule names, and for any rule in a build without
+/// `entity-link-rules`; `Z_EINVAL` for a rule its bits cannot be (the registered peers alone
+/// without the two conditions it narrows, every link heard by an entity that hears nothing); then
+/// the session and its policy as for a set, a rule admitted by `entity-link-restriction` as a set
+/// is, whatever set it reads.
+///
+/// # Safety
+/// `zs` must be null or a live loaned session.
+// Out of line with `stated_on`: one body for every declaring door's options.
+#[inline(never)]
+pub(crate) unsafe fn ruled_on(
+    zs: *const z_loaned_session_t,
+    links: zext_link_set_t,
+    bits: u8,
+    hears: bool,
+) -> DoorLinks {
+    if bits == 0 {
+        // SAFETY: the caller's.
+        return unsafe { links_on(zs, links) };
+    }
+    #[cfg(not(feature = "entity-link-rules"))]
+    {
+        let _ = hears;
+        DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED))
+    }
+    #[cfg(feature = "entity-link-rules")]
+    {
+        use wz_session_core::link_restriction::{EntityLinks, LinkRule, LinkRuleError};
+        let rule = match LinkRule::of_bits(bits, hears) {
+            Ok(rule) => rule,
+            Err(LinkRuleError::Unknown(_)) => return DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED)),
+            Err(LinkRuleError::RegisteredOnlyAlone | LinkRuleError::HearAllNotSubscriber) => {
+                return DoorLinks::of(Err(Z_EINVAL))
+            }
+        };
+        // SAFETY: the caller's.
+        let Some(handle) = (unsafe { crate::session::session_handle(zs) }) else {
+            return DoorLinks::of(Err(Z_ERR_NULL));
+        };
+        if !handle.ext.policy.entity_link_restriction() {
+            return DoorLinks::of(Err(ZEXT_ERR_POLICY_OFF));
+        }
+        // SAFETY: the caller's.
+        let set = unsafe { links_on(zs, links) }.admitted();
+        DoorLinks::ruled(set.map(|set| EntityLinks::ruled(set, rule)))
     }
 }
 
@@ -157,6 +214,12 @@ pub struct zext_subscriber_options_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
+    /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
+    /// no rule, either name of a link admitting it, which a struct of a program built before the
+    /// member reads.
+    pub link_rule: u8,
+    /// Zero.
+    pub reserved_rule: [u8; 7],
 }
 
 impl Default for zext_subscriber_options_t {
@@ -166,21 +229,30 @@ impl Default for zext_subscriber_options_t {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
+            link_rule: 0,
+            reserved_rule: [0; 7],
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
+// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
+// the base and is read with no rule.
 unsafe impl SizedIn for zext_subscriber_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
 impl DeclareOptions for zext_subscriber_options_t {
+    const HEARS: bool = true;
     fn links(&self) -> zext_link_set_t {
         self.links
     }
+    fn rule(&self) -> u8 {
+        self.link_rule
+    }
     fn reserved_zero(&self) -> bool {
         self.reserved_size.iter().all(|byte| *byte == 0)
+            && self.reserved_rule.iter().all(|byte| *byte == 0)
     }
     #[cfg(test)]
     fn on(links: zext_link_set_t) -> Self {
@@ -216,6 +288,12 @@ pub struct zext_queryable_options_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
+    /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
+    /// no rule, either name of a link admitting it, which a struct of a program built before the
+    /// member reads.
+    pub link_rule: u8,
+    /// Zero.
+    pub reserved_rule: [u8; 7],
 }
 
 impl Default for zext_queryable_options_t {
@@ -225,21 +303,29 @@ impl Default for zext_queryable_options_t {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
+            link_rule: 0,
+            reserved_rule: [0; 7],
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
+// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
+// the base and is read with no rule.
 unsafe impl SizedIn for zext_queryable_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
 impl DeclareOptions for zext_queryable_options_t {
     fn links(&self) -> zext_link_set_t {
         self.links
     }
+    fn rule(&self) -> u8 {
+        self.link_rule
+    }
     fn reserved_zero(&self) -> bool {
         self.reserved_size.iter().all(|byte| *byte == 0)
+            && self.reserved_rule.iter().all(|byte| *byte == 0)
     }
     #[cfg(test)]
     fn on(links: zext_link_set_t) -> Self {
@@ -275,6 +361,12 @@ pub struct zext_querier_options_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
+    /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
+    /// no rule, either name of a link admitting it, which a struct of a program built before the
+    /// member reads.
+    pub link_rule: u8,
+    /// Zero.
+    pub reserved_rule: [u8; 7],
 }
 
 impl Default for zext_querier_options_t {
@@ -284,21 +376,29 @@ impl Default for zext_querier_options_t {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
+            link_rule: 0,
+            reserved_rule: [0; 7],
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
+// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
+// the base and is read with no rule.
 unsafe impl SizedIn for zext_querier_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
 impl DeclareOptions for zext_querier_options_t {
     fn links(&self) -> zext_link_set_t {
         self.links
     }
+    fn rule(&self) -> u8 {
+        self.link_rule
+    }
     fn reserved_zero(&self) -> bool {
         self.reserved_size.iter().all(|byte| *byte == 0)
+            && self.reserved_rule.iter().all(|byte| *byte == 0)
     }
     #[cfg(test)]
     fn on(links: zext_link_set_t) -> Self {
@@ -826,6 +926,142 @@ pub(crate) mod tests {
             zext_queryable_options_t::default().links,
         ] {
             assert_eq!(defaults.slots, 0, "no set");
+        }
+    }
+
+    /// A program built before `link_rule` hands the struct short of it, whatever lies past its
+    /// `struct_size`, and is read with no rule: its set by either name of a link, as it was. A
+    /// reserved byte of the rule set is refused by name, as every reserved byte is. Turned red by a
+    /// base past `link_rule` (an old struct refused `Z_EINVAL`), a read past `struct_size` (the rule
+    /// behind it taken), or a `reserved_zero` that skips `reserved_rule`.
+    #[test]
+    fn an_old_struct_reads_no_rule_and_a_reserved_byte_of_it_is_refused() {
+        use wz_session_core::link_restriction::EntityLinks;
+        fn old<T: DeclareOptions>(mut full: T) -> T {
+            // SAFETY: `struct_size` is the struct's first member, a `usize` (`SizedIn`).
+            unsafe {
+                core::ptr::from_mut(&mut full)
+                    .cast::<usize>()
+                    .write(T::BASE)
+            };
+            full
+        }
+        let subscriber = old(zext_subscriber_options_t {
+            link_rule: 0xFF,
+            ..zext_subscriber_options_t::default()
+        });
+        let querier = old(zext_querier_options_t {
+            link_rule: 0xFF,
+            ..zext_querier_options_t::default()
+        });
+        let queryable = old(zext_queryable_options_t {
+            link_rule: 0xFF,
+            ..zext_queryable_options_t::default()
+        });
+        assert_eq!(
+            zext_subscriber_options_t::BASE,
+            core::mem::offset_of!(zext_subscriber_options_t, link_rule),
+            "the base ends where the rule starts"
+        );
+        // SAFETY: no session is read but for null; the options are live values of this frame.
+        unsafe {
+            for read in [
+                stated_on(core::ptr::null(), &subscriber),
+                stated_on(core::ptr::null(), &querier),
+                stated_on(core::ptr::null(), &queryable),
+            ] {
+                assert_eq!(
+                    read.admitted_links(),
+                    Ok(EntityLinks::ANY),
+                    "no rule, no set"
+                );
+            }
+            let reserved = zext_subscriber_options_t {
+                reserved_rule: [0, 0, 0, 0, 0, 0, 1],
+                ..zext_subscriber_options_t::default()
+            };
+            assert_eq!(
+                stated_on(core::ptr::null(), &reserved).admitted(),
+                Err(ZEXT_ERR_UNSUPPORTED)
+            );
+        }
+    }
+
+    /// A rule's bits are judged before the session is read: a bit no rule names is refused by
+    /// name, the registered peers alone without the two conditions and every link heard by an
+    /// entity that hears nothing are `Z_EINVAL`; a rule the bits can be is read on a session, a
+    /// missing one `Z_ERR_NULL`. Turned red by a door that reads the session first, or answers a
+    /// rule it cannot be as one it does not know.
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn a_rules_bits_are_judged_before_the_session() {
+        use wz_session_core::link_restriction::LinkRule;
+        let one = zext_link_set_t { slots: 1 };
+        // SAFETY: no session is read but for null.
+        unsafe {
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, 1 << 7, true).admitted(),
+                Err(ZEXT_ERR_UNSUPPORTED)
+            );
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, LinkRule::REGISTERED_ONLY, true).admitted(),
+                Err(Z_EINVAL)
+            );
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, LinkRule::HEAR_ALL, false).admitted(),
+                Err(Z_EINVAL)
+            );
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, LinkRule::HEAR_ALL, true).admitted(),
+                Err(Z_ERR_NULL)
+            );
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, LinkRule::PATH_AND_PEERS, false).admitted(),
+                Err(Z_ERR_NULL)
+            );
+        }
+        let rule = zext_subscriber_options_t {
+            link_rule: LinkRule::HEAR_ALL,
+            ..zext_subscriber_options_t::default()
+        };
+        let queryable = zext_queryable_options_t {
+            link_rule: LinkRule::HEAR_ALL,
+            ..zext_queryable_options_t::default()
+        };
+        // SAFETY: as above; the options are live values of this frame.
+        unsafe {
+            assert_eq!(
+                stated_on(core::ptr::null(), &rule).admitted(),
+                Err(Z_ERR_NULL),
+                "a subscriber may hear every link"
+            );
+            assert_eq!(
+                stated_on(core::ptr::null(), &queryable).admitted(),
+                Err(Z_EINVAL),
+                "a queryable hears nothing"
+            );
+        }
+    }
+
+    /// A build without rules refuses one by name before anything else is read, and reads a struct
+    /// that states none as it did. Turned red by a build that steps over the member.
+    #[cfg(not(feature = "entity-link-rules"))]
+    #[test]
+    fn a_build_without_rules_refuses_one_by_name() {
+        let ruled = zext_querier_options_t {
+            link_rule: 1,
+            ..zext_querier_options_t::default()
+        };
+        // SAFETY: no session is read but for null; the options are live values of this frame.
+        unsafe {
+            assert_eq!(
+                stated_on(core::ptr::null(), &ruled).admitted(),
+                Err(ZEXT_ERR_UNSUPPORTED)
+            );
+            assert_eq!(
+                stated_on(core::ptr::null(), &zext_querier_options_t::default()).admitted(),
+                Ok(LinkRestriction::Any)
+            );
         }
     }
 

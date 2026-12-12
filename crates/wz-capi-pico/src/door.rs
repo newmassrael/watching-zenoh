@@ -18,7 +18,7 @@
 use core::ffi::c_void;
 
 use wz_capi_port::{Declared, EntityRow, LetGo, OwnPrefix, WireKey};
-use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
+use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::WhatAmI;
 
 use crate::abi::z_loaned_keyexpr_t;
@@ -127,6 +127,10 @@ pub(crate) struct Stated {
     /// The matching listeners reserved for a publisher; none from every door but a publisher's.
     #[cfg(feature = "publisher-metadata")]
     pub(crate) matching_listeners: u32,
+    /// The declaration of the queryable that gates a publisher on each link
+    /// (`crate::link_gate::history_on`); none from every door but a publisher's.
+    #[cfg(feature = "publisher-link-gate")]
+    pub(crate) history: Option<EntityRow>,
 }
 
 impl Stated {
@@ -138,6 +142,8 @@ impl Stated {
         metadata: crate::publisher_record::MetadataRoom::NONE,
         #[cfg(feature = "publisher-metadata")]
         matching_listeners: 0,
+        #[cfg(feature = "publisher-link-gate")]
+        history: None,
     };
 
     /// A set of links and no node: what every door on a set but a publisher's states.
@@ -352,7 +358,7 @@ unsafe fn declare_entity(
     background: bool,
     links: DoorLinks,
 ) -> Result<Option<crate::entity_handle::EntityHandle>, ZResult> {
-    let prologue = match links.admitted() {
+    let prologue = match links.admitted_links() {
         // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
         Ok(links) => unsafe {
             crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)
@@ -369,9 +375,10 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
-    // A door that stated no set takes the one its session's config gives the key, if any.
+    // A door that stated no set takes the one its session's config gives the key, if any, read by
+    // the rule the door stated.
     #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, links);
+    let links = links.with_set(handle.ext.entity_links.entity_set(ke, links.set()));
     let engine = crate::session::engine_held(handle);
     // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
@@ -385,7 +392,7 @@ unsafe fn declare_entity(
             crate::keyexpr::wire_key_on(
                 keyexpr,
                 EngineHold::as_ref(engine),
-                RowLinks::keeping(links),
+                RowLinks::keeping(links.set()),
             )
         }
     });
@@ -428,7 +435,7 @@ pub(crate) fn declare_by(
     existing: Option<&DeclaredKeyexpr>,
     announced_on: Option<WireKey>,
     order: Order,
-    links: LinkRestriction,
+    links: EntityLinks,
 ) -> Result<Declared<EntityRow>, ZResult> {
     let Some(retracts_naming_key) = facts.retraction.names_key(role) else {
         return Err(Z_ERR_GENERIC);
@@ -436,10 +443,11 @@ pub(crate) fn declare_by(
     let request = wz_capi_port::DeclareRequest {
         keyexpr,
         own: facts.own,
-        held: existing.and_then(|existing| existing.held_on(engine, RowLinks::keeping(links))),
+        held: existing
+            .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
         announced_on,
         retracts_naming_key,
-        links: links.into(),
+        links,
         order,
     };
     // The session's record holds the declaration the key is announced on from here on, by the
@@ -462,6 +470,7 @@ pub(crate) const fn out_bytes<T>() -> u16 {
 mod tests {
     use super::*;
     use core::cell::Cell;
+    use wz_session_core::link_restriction::LinkRestriction;
 
     /// The handle a kind writes, which the tests never read through.
     const PLACE: usize = 0x5150;

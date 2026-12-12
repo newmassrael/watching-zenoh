@@ -656,6 +656,10 @@ pub mod link_reads;
 // while the session's `entity-link-restriction` policy is off.
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
+// A publisher gated on each link by a history queryable of its session: a wz door (`zext.h`) of
+// the unstable surface, and the gate's report.
+#[cfg(feature = "publisher-link-gate")]
+pub mod link_gate;
 #[cfg(any(
     feature = "switch-doors",
     feature = "token-state",

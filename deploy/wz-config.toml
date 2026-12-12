@@ -2723,6 +2723,38 @@ implies = ["switch-doors"]
 help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
 
 [[capability]]
+id = "entity-link-rules"
+kconfig = "WZ_CAP_ENTITY_LINK_RULES"
+# Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
+# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
+# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
+# registered peers alone, or a subscriber that hears every link while it is declared to its set
+# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# selects its entity-link-rules. Without it a rule stated is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
+
+[[capability]]
+id = "publisher-link-gate"
+kconfig = "WZ_CAP_PUBLISHER_LINK_GATE"
+# Off by default: zenoh-pico sends a publisher's puts on every link as it comes up. The pico ABI's
+# history_gate member of zext_publisher_options_t, a queryable of the same session that keeps the
+# publisher off each unicast link until it answers a query of that link or the wait the config's
+# document states passes (zext/publisher-link-gate-ms), and the read of what the gate held back;
+# the options are switch-doors', which it implies. On the cooperative engine it selects its
+# publisher-link-gate. Without it a gate stated, and the document's wait, are refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "A publisher kept off each unicast link until its history queryable answers a query of that link or the session's wait passes, and what it held back (the history_gate member of zext_publisher_options_t, zext/publisher-link-gate-ms, zext_publisher_get_link_gate, wz-own)."
+
+[[capability]]
 id = "peer-slots"
 kconfig = "WZ_CAP_PEER_SLOTS"
 # Off by default: zenoh-pico names a link by nothing a program states. The pico ABI's table of a

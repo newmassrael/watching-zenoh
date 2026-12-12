@@ -3544,6 +3544,11 @@
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 session-groups" = ""
+
+# The document's wait of a publisher's gate (`zext/publisher-link-gate-ms`, `publisher-link-gate`).
+"wz-capi-pico:config_policy::tests::the_document_door_reads_the_wait:9c8fea99" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_the_wait|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_the_wait:9c8fea99 config-document" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_the_wait:9c8fea99 publisher-link-gate" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_e2e_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
@@ -3596,6 +3601,10 @@
 # A kind that writes its own handle, handed its door's node (`switch-doors`).
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03" = "wz-capi-pico|hook|door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node|"
 "wz-capi-pico:door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node:e56bee03 switch-doors" = ""
+
+# A door's rule handed on with its set (`entity-link-rules`).
+"wz-capi-pico:door_links:::731e8679" = "wz-capi-pico|hook|door_links::|"
+"wz-capi-pico:door_links:::731e8679 entity-link-rules" = ""
 "wz-capi-pico:door_links:::e51edeb8" = "wz-capi-pico|hook|door_links::|"
 "wz-capi-pico:door_links:::e51edeb8 publish-retry" = ""
 "wz-capi-pico:door_links:::e51edeb8 switch-doors" = ""
@@ -4216,6 +4225,20 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c link-facts" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c session-step" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
+
+# A publisher gated by a history queryable of its session (`publisher-link-gate`), in the
+# simulated world: the door that names the queryable, the gate's refusals and its report, the
+# wait stated by the config's document (`config-document`).
+"wz-capi-pico:link_gate:::481e8dc0" = "wz-capi-pico|hook|link_gate::|"
+"wz-capi-pico:link_gate:::481e8dc0 app-transport" = ""
+"wz-capi-pico:link_gate:::481e8dc0 config-document" = ""
+"wz-capi-pico:link_gate:::481e8dc0 config-drive" = ""
+"wz-capi-pico:link_gate:::481e8dc0 config-limits" = ""
+"wz-capi-pico:link_gate:::481e8dc0 config-policy" = ""
+"wz-capi-pico:link_gate:::481e8dc0 connectivity" = ""
+"wz-capi-pico:link_gate:::481e8dc0 publisher-link-gate" = ""
+"wz-capi-pico:link_gate:::481e8dc0 session-step" = ""
+"wz-capi-pico:link_gate:::481e8dc0 time-base" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 "wz-capi-pico:link_reads:::381637ad" = "wz-capi-pico|hook|link_reads::|"
@@ -4248,6 +4271,10 @@
 "wz-capi-pico:link_report:::db5e7839 link-report" = ""
 "wz-capi-pico:link_report:::db5e7839 session-step" = ""
 "wz-capi-pico:link_report:::db5e7839 time-base" = ""
+
+# A declaring door's rule of its set (`entity-link-rules`): its bits judged before the session.
+"wz-capi-pico:link_sets:::731e8679" = "wz-capi-pico|hook|link_sets::|"
+"wz-capi-pico:link_sets:::731e8679 entity-link-rules" = ""
 
 # An entity, a get or a put limited to a set of the session's links
 # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
@@ -4428,6 +4455,12 @@
 "wz-capi-pico:publication:::aec5aad3 unstable-api" = ""
 "wz-capi-pico:publication:::d590d835" = "wz-capi-pico|hook|publication::|"
 "wz-capi-pico:publication:::d590d835 publication-options" = ""
+
+# A publisher's options with a rule and a gate (`entity-link-rules`, `publisher-link-gate`): a
+# struct of a program built before them states neither.
+"wz-capi-pico:publication::publisher_options:::f205dbf0" = "wz-capi-pico|hook|publication::publisher_options::|"
+"wz-capi-pico:publication::publisher_options:::f205dbf0 entity-link-rules" = ""
+"wz-capi-pico:publication::publisher_options:::f205dbf0 publisher-link-gate" = ""
 "wz-capi-pico:publish_retry:::3fa26c23" = "wz-capi-pico|hook|publish_retry::|"
 "wz-capi-pico:publish_retry:::3fa26c23 publish-retry" = ""
 

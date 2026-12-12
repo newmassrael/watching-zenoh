@@ -1,0 +1,10 @@
+summary = '''
+The capability publisher-link-gate: the history_gate member, with reserved_gate, appended to
+zext_publisher_options_t, zext_link_gate_t and zext_publisher_get_link_gate: a publisher kept off
+each unicast link until its history queryable answers a query of that link or the wait the config's
+document states (zext/publisher-link-gate-ms) passes, and what it held back and whether the
+queryable was undeclared first, read back. A struct_size that ends before history_gate states no
+gate; a library built without the capability refuses a gate stated.
+'''
+change = "addition"
+adds = ["publisher-link-gate"]
