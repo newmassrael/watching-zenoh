@@ -78,19 +78,21 @@ read; nor is a `cargo test` a quoted message or a step's name only mentions.
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
 the fleet, so a record is gathered from that run rather than from running the lanes again:
 `--harvest RUN` reads the logs of the run's jobs (`gh api`), takes the rows of each layer that
-passed, judges and pends them as `--pend` does, and commits the pending files, each with a line
+passed and every timing a job printed, judges and pends them as `--pend` does, and commits the pending files, each with a line
 and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
 and closed (the rule `--unjudged` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
 completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
-commit is an ancestor of `--base`.
+commit is an ancestor of `--base`. A timing is taken from a failed or cancelled job too, since a
+lane prints one only for a piece that finished (below).
 
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
 (the tier is the class of machine, `[a-z0-9][a-z0-9.-]*`; a key holds no space; the stamp is
-ISO 8601 UTC to the second). `--pend` writes them beside the grown names (`pending/times/`),
+ISO 8601 UTC to the second), and only for a piece that finished: one that stopped early says
+nothing of its cost. `--pend` writes them beside the grown names (`pending/times/`),
 keyed `<tier>/<key>`, `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
 and `--timed <layer> --tier <tier>` prints the record and its pending files folded,
 `<key> <seconds rounded up>` a line, for a planner that weighs the keys: a key read on the tier
@@ -421,15 +423,15 @@ class Harvest(NamedTuple):
     """What a hosted run's logs give the records."""
 
     blocks: dict[str, set[str]]           # the rows of each layer some job shows passed
-    times: dict[str, dict[str, str]]      # the timings those layers printed
+    times: dict[str, dict[str, str]]      # the timings every job printed
     said: list[str]                       # each layer or job left out, and why
     refused: str | None                   # why the whole run is not read; None when it is
 
 
 def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
-    """The rows and timings of the layers a hosted run's jobs show passed (`layer_passes`), the
-    unit of a verdict being the layer and not its job: a job that failed holds the layers before
-    its red, passed. Only a completed push or schedule run of main is read, and only when its
+    """The rows of the layers a hosted run's jobs show passed (`layer_passes`), the unit of a
+    verdict being the layer and not its job: a job that failed holds the layers before its red,
+    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed push or schedule run of main is read, and only when its
     commit is an ancestor of the target."""
     sha = str(run.get("head_sha") or "")
     if run.get("status") != "completed":
@@ -450,9 +452,12 @@ def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bo
         taken, refused = layer_passes(text)
         for layer, rows in taken.items():
             blocks.setdefault(layer, set()).update(rows)
+        # A time is printed for a piece that finished and for no other, so it is taken from every
+        # job whatever its layers' verdicts: a census shard cancelled at its timeout hands on the
+        # times of the units it finished, and the next plan weighs them by what they cost instead
+        # of guessing them again.
         for layer, table in times_from_log(text).items():
-            if layer in taken:
-                times[layer] = fold_times(times.get(layer, {}), table)
+            times[layer] = fold_times(times.get(layer, {}), table)
         said += [f"job {job.get('name')}: layer {layer} not read, {why}" for layer, why in sorted(refused.items())]
     return Harvest(blocks, times, said, None)
 
@@ -1533,6 +1538,12 @@ def selftest() -> int:
     run = {"id": 7, "status": "completed", "head_branch": "main", "event": "push", "head_sha": "ab"}
     jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"}]
     got = hosted_blocks(run, jobs, {1: hosted(cut_c), 2: hosted(passed_h, refused_r)}, True)
+    timed_cut = timed_lines("C1cn", "hosted-ubuntu22", {"wz-a:population": "2026-12-09T07:00:00Z 12"})
+    cancelled = hosted_blocks(run, [{"id": 3, "name": "three", "conclusion": "cancelled"}],
+                              {3: hosted(timed_cut, cut_c)}, True)
+    expect("a job cancelled before its layer closed hands on the timings of the pieces it finished",
+           cancelled.blocks == {} and cancelled.times
+           == {"C1cn": {"hosted-ubuntu22/wz-a:population": "2026-12-09T07:00:00Z 12"}}, cancelled)
     expect("a layer that passed in a failed job is taken, its lines' stamps and all; a layer its last "
            "reading refused and one whose block lost a line are not",
            got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
