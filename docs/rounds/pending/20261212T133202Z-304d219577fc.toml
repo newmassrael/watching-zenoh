@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+List only the ids a library's run plays, read from its profile or a prebuilt directory.
+'''
+changes = '''
+- feat(pico-upstream): List the ids a library's run plays.
+'''
+verification = '''
+- pico_upstream_programs --selftest 282/282; --list --host-library host-peer-ext-admin printed the played ids, rc 0; only scripts/lib/pico_upstream_programs.py changes
+'''
+carry = '''
+- none
+'''
