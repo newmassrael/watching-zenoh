@@ -238,6 +238,8 @@ fn holds_bit(words: &[u64], at: usize) -> bool {
 }
 
 /// How many bits `words` set.
+// Out of line: its loop over the words was a copy at each count of every width.
+#[inline(never)]
 fn count_bits(words: &[u64]) -> usize {
     words
         .iter()
