@@ -2540,6 +2540,24 @@ implies = ["unstable-api", "key-wire-forms"]
 help = "Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says."
 
 [[capability]]
+id = "static-key-ids"
+kconfig = "WZ_CAP_STATIC_KEY_IDS"
+# Off by default: a key named by an id of the build's table is read only by a node built with the
+# same table, which a stock peer is not. Neither upstream has a table of keys made at build time:
+# zenoh-pico numbers a key when the program declares it, at run time
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
+# The table is read-only data the build is given (WZ_STATIC_KEY_IDS, the table
+# `wz_config.py --static-key-ids` writes from a list in the shape of zext/key-ids), so a build with
+# no heap has it too, and it adds no door.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. Each Init announces the table's digest, and only on a link whose peer announced the same table is a put's key of the table named by its id with nothing declared, and a received id no declaration names read in the table; a link to any other peer names its keys as a build without the table does."
+
+[[capability]]
 id = "link-settings"
 kconfig = "WZ_CAP_LINK_SETTINGS"
 # Off by default: a stock node offers its session's width on every link, derives each link's first
@@ -2553,6 +2571,48 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf)."
+
+[[capability]]
+id = "link-tasks"
+kconfig = "WZ_CAP_LINK_TASKS"
+# Off by default: zenoh-pico reads every link of a session on its one read task
+# (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a path's
+# links are read apart only where a deployment asks for it (docs/design/link-paths.md section 4).
+# zenoh reads each link on a task of its own on its receive runtime
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`); a path's task reads its links so, apart
+# from the rest of the session's, and writes its KeepAlive from the link's transmit task, a task of
+# its own (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `let message: TransportMessage = KeepAlive.into();`), as a path's lease task sends its links'
+# keep-alives apart from what reads them. The cooperative engine runs a receive task on a host whose
+# threads own faces, for a session whose concurrent-reads policy is on, and a lease task on any
+# session, and refuses the path at open elsewhere; the tokio engine refuses a config that states a
+# path. The zenoh-c ABI adds no door and no type.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-settings", "concurrent-reads"]
+help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on."
+
+[[capability]]
+id = "link-dispatch"
+kconfig = "WZ_CAP_LINK_DISPATCH"
+# Off by default: zenoh runs a link's callbacks inside its receive task's read
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @ `transport.read_messages(batch, link,`), and
+# zenoh-pico inside its one read task (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+# `z_result_t _zp_unicast_read(`), so a callback that blocks stops the read at once. A path's
+# dispatch task copies what the path's links deliver into a lane of the bytes the path names and
+# runs the callbacks on a thread of the path's own, the path's read going on until the bytes waiting
+# reach the bound (docs/design/link-paths.md section 4). The cooperative engine runs it beside the
+# path's receive task, whose conditions it shares; the tokio engine refuses a config that states a
+# path. The zenoh-c ABI adds no door and no type.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["link-tasks"]
+help = "A path's dispatch task: the samples the links of a path that asks one at zext_config_set_path (zext_path_tasks_t's dispatch_bytes, beside its receive) deliver are copied into a lane of that many bytes, and the subscribers' callbacks run, in the order the samples came, on a thread of the path's own named <path>/dispatch; once the bytes waiting reach the bound the path's read waits for the thread to catch up, so a slow callback holds back the path's peers by flow control and loses nothing. The session task doors count, name, arm, run and withdraw it after the path's other tasks."
 
 [[capability]]
 id = "rx-callback-offload"
@@ -4947,6 +5007,8 @@ id = "MAX_SCOUT_HELLOS"
 kconfig = "WZ_LIMIT_MAX_SCOUT_HELLOS"
 kind = "bound"
 driven = "remote"
+# A table counts its Hellos in 16 bits.
+most = 65535
 default = 16
 storage = "capacity"
 scope = "runtime"
@@ -4954,10 +5016,11 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The Hellos one scouting window records: the rows of its table, each a node
-that answered with its locators. A Hello past them is not recorded and the
-window counts it; the window still runs its budget out. The open's lookup,
-which ends at the first Hello, takes one.
+The Hellos one scouting window records, each a node that answered with its
+locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
+ABI's). A Hello past them is not recorded and the window counts it; the window
+still runs its budget out. The open's lookup, which ends at the first Hello,
+takes one.
 '''
 
 [limit.upstream]
@@ -4976,14 +5039,45 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The locators a scouting window keeps of one Hello, each at most
-MAX_LOCATOR_LEN bytes, in a text of the Hello's row. A locator past them, or
-a longer one, is skipped, never cut short, and counted with the Hello.
+The locators of one Hello a scout lends its callback, each at most
+MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
+lookup keeps. A locator past them, or a longer one, is skipped, never cut
+short, and counted with the Hello.
 '''
 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a Hello's locators in a vector of their heap. Eight holds a node that listens on two endpoints on each of four interfaces."
+
+[[limit]]
+id = "SCOUT_RECORD_BYTES"
+kconfig = "WZ_LIMIT_SCOUT_RECORD_BYTES"
+kind = "bound"
+driven = "remote"
+# A build that states the batch a group's datagrams are read into and not this reads a scout into
+# as many bytes as zenoh-pico would.
+default = 2048
+default_from = "PICO_MULTICAST_BATCH_BYTES"
+# A table keeps where each of its Hellos ends in 16 bits.
+most = 65535
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The bytes one scouting window of the pico C ABI reads its datagrams into and
+records the Hellos it takes in, each kept where it was read, after the ones
+before it. With the marks of where each ends, two bytes for each of
+MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
+caller's stack, and what zext_scout_storage_size answers. A datagram longer
+than the bytes left is read cut short; a Hello cut so, or past
+MAX_SCOUT_HELLOS, is not recorded and the window counts it.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico keep a window's Hellos in a list of their heap, and zenoh-pico reads each datagram of the window into a buffer of its multicast batch, which is where this starts."
 
 [[limit]]
 id = "CONFIG_DOCUMENT_DEPTH"

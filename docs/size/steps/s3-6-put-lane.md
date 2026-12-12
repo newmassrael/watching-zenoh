@@ -63,7 +63,7 @@ row table of the session's region.
 
 ### 2.2 What a lane stands on: inputs checked where they move
 
-Built (`crates/wz-session-core/src/rising_count.rs`, `crates/wz-capi-coop/src/engine/deciding.rs`):
+Built (`crates/wz-session-core/src/rising_count.rs`, `crates/wz-capi-coop/src/engine/push/deciding.rs`):
 a lane is invalidated where what it stands on moves, once, by the hold that moved it, and not
 checked at each put.
 

@@ -504,6 +504,11 @@ struct PeerNaming<P: Storage = Profile> {
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
     shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    /// How an id neither declared space holds is read in the build's key table: as the receive of
+    /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
+    /// unread until it does.
+    #[cfg(feature = "static-key-ids")]
+    key_table: crate::driver_loop::KeyTableReading,
     /// R231 — this session's own zid prefix (1..=16 bytes),
     /// negotiated during the session-FSM open handshake. When set,
     /// [`dispatch_push`](SubscriberTable::dispatch_push) suppresses wire-arrived
@@ -3208,6 +3213,8 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3256,6 +3263,8 @@ impl SubscriberPeer<crate::bounded::Static> {
                 own_mapping_space: crate::bounded::ZeroOption::NONE,
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3769,6 +3778,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.clear_shared_key_ids()
     }
 
+    /// [`SubscriberPeer::follow_link`] for this registry's peer.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.parts().0.follow_link(event)
+    }
+
     /// Hold the peer's alias table to admit at least the most `quota` states: its quota raised to
     /// `quota` where it admits fewer, and a table whose rows are counted when it is made counted
     /// up to it where it is counted fewer and holds no alias ([`PeerIds::recount`]). A quota that
@@ -4100,6 +4115,15 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.naming.shared_key_ids.set(None);
+    }
+
+    /// Read an id neither declared space holds in the build's key table as `event` tells, where
+    /// it is the receive's report of the link this side reads (`IterationEvent::KeyTable`), on
+    /// every plane that resolves through `mapping_spaces`; any other event leaves it. The report
+    /// follows each handshake message, before the records after it.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.naming.key_table.follow(event);
     }
 
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
@@ -4476,6 +4500,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
     /// `(interest id, key, aggregate)`, in no stated order: `None` for one that named no key.
     #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
         feature = "storage-profile",
         feature = "declare-subscriber",
         feature = "interest-future"
@@ -4668,6 +4694,8 @@ impl<P: Storage> PeerNaming<P> {
         #[cfg(not(feature = "alloc"))]
         let own = tables;
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
+        #[cfg(feature = "static-key-ids")]
+        let spaces = spaces.reading_key_table(self.key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.shared_key_ids.as_ref() {
             return spaces.with_shared(ids);
@@ -5860,6 +5888,12 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.peer.clear_shared_key_ids();
+    }
+
+    /// [`SubscriberPeer::follow_link`] for this registry's peer.
+    #[cfg(all(feature = "static-key-ids", feature = "storage-profile"))]
+    pub fn follow_link(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.peer.follow_link(event);
     }
 
     /// `SubscriberPeer::mapping_spaces` for this registry's peer.

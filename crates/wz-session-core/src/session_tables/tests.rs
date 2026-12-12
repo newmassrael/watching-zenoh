@@ -6191,6 +6191,24 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     );
 }
 
+/// The session mints no id the build's table lists, whose ids name the table's keys on every node
+/// already: from just below the fixture's ids, the first ids free of it are taken, in order. Turned
+/// red by a mint that takes an id of the table.
+#[cfg(feature = "static-key-ids")]
+#[test]
+fn a_minted_id_passes_over_every_id_of_the_builds_table() {
+    let mut tables = of_build::<Calls>();
+    tables.expr_ids_from(60_994);
+    let ids: [ExprId; 3] = ["demo/a", "demo/b", "demo/c"]
+        .map(|key| tables.declare_keyexpr(key).expect("room for three").id);
+    // 60995 to 61000 and 61003 are the fixture's (`static_key_ids/fixture.json`).
+    assert_eq!(ids, [60_994, 61_001, 61_002]);
+    assert_eq!(
+        tables.declare_keyexpr("demo/d").map(|declared| declared.id),
+        Ok(61_004)
+    );
+}
+
 /// A row's key is judged by the wire's pre-emit gate once, when the row is made, and the key the
 /// tables name for each send carries that judgement: proven for a key the gate admits, unproven
 /// for one it refuses, which each send then judges and refuses. A key the program names by an id
@@ -8771,6 +8789,58 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
         tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
         assert_eq!(head(&tables), None, "the whole key has none");
     }
+}
+
+/// A plain way on a key the build's table lists, named by no declaration, carries the head of
+/// the key's id there, written when the way is kept, and is planned by the key as a link whose
+/// peer holds the table names it, by that id, so its put is read back with no read of the table;
+/// the key as the session names it, whole, plans nothing. A key the table does not list still has
+/// no head. Turned red by a way on a key of the table that keeps no head, or by a head that the
+/// key as such a link names it does not match.
+#[cfg(all(feature = "static-key-ids", feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
+    use crate::lent_push::PutHead;
+    use crate::publish_options::PlainPutParams;
+    use crate::sample::QosLevel;
+    use crate::wire_key::{MappedId, WireKey};
+    let mut tables = of_build::<Calls>();
+    let mut declare = |key| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    // `static_key_ids/fixture.json` lists `built/rig` under 60996.
+    let (listed, other) = (declare("built/rig"), declare("demo/x"));
+    let params = PlainPutParams {
+        destination: Locality::Any,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    for filter in [listed, other] {
+        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+    }
+    let row = |filter| tables.write_filters().get(filter).expect("declared");
+    let head = |filter| row(filter).plain().expect("a way kept").head;
+    assert_eq!(head(listed), PutHead::new(60_996, QosLevel::DEFAULT));
+    assert_eq!(head(other), None, "a key the table does not list has none");
+    let whole = tables
+        .named_at("built/rig", KeyexprRef::by_id(0))
+        .expect("a key");
+    assert_eq!(
+        Some(whole),
+        crate::named_key::NamedKey::literal("built/rig")
+    );
+    assert!(!row(listed).keep_plan(whole), "the key whole plans nothing");
+    let named = crate::named_key::NamedKey::by_key_table("built/rig").expect("listed");
+    assert_eq!(named.wire(), WireKey::Id(MappedId::new(60_996).unwrap()));
+    assert!(row(listed).keep_plan(named));
+    let planned = row(listed).planned_put("built/rig").expect("planned");
+    assert_eq!(planned.key().wire(), named.wire());
+    assert_eq!(Some(planned.head()), head(listed));
 }
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is

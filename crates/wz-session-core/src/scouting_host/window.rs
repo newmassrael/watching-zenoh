@@ -41,6 +41,16 @@ pub trait HelloRecord {
     /// The staged Hello recorded after the others: the machine took it. A record with no room for
     /// it counts it.
     fn commit(&mut self);
+    /// A datagram whose header names a Hello, read cut short at the end of the room the record
+    /// lent for it ([`ScoutWindow::cut`]): a Hello the record had no room for, which a record that
+    /// counts those counts.
+    fn cut_short(&mut self) {}
+    /// Where the next datagram is read in the bytes lent with the record: past the Hellos it
+    /// keeps there, each where it was read. A record that keeps none in the bytes a datagram is
+    /// read into has each read to their start.
+    fn read_from(&self) -> usize {
+        0
+    }
     /// One datagram the window observed and did not take as a Hello, already counted by the
     /// window.
     #[cfg(feature = "scout-rx-verdicts")]
@@ -207,27 +217,36 @@ impl ScoutWindow {
     /// ignored counts.
     pub fn datagram(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) {
         let exit_on_first = self.params().exit_on_first;
-        let advanced =
-            if bytes.first().map(|h| h & 0x1f) == Some(wz_codecs::wire_const::S_MID_HELLO) {
-                let staged = record.stage(bytes, exit_on_first);
-                if staged {
-                    let marked = self.machine.actions().trace.record_hello;
-                    // The mode rides the event: the generated machine has no datamodel, so its two
-                    // `hello.received` arms guard on this typed field.
-                    self.machine
-                        .process_hello_received_with(ScoutingHelloReceivedRef {
-                            exit_on_first: u8::from(exit_on_first),
-                        });
-                    if self.machine.actions().trace.record_hello != marked {
-                        record.commit();
-                    }
+        let advanced = if names_hello(bytes) {
+            let staged = record.stage(bytes, exit_on_first);
+            if staged {
+                let marked = self.machine.actions().trace.record_hello;
+                // The mode rides the event: the generated machine has no datamodel, so its two
+                // `hello.received` arms guard on this typed field.
+                self.machine
+                    .process_hello_received_with(ScoutingHelloReceivedRef {
+                        exit_on_first: u8::from(exit_on_first),
+                    });
+                if self.machine.actions().trace.record_hello != marked {
+                    record.commit();
                 }
-                staged
-            } else {
-                false
-            };
+            }
+            staged
+        } else {
+            false
+        };
         if !advanced {
             self.not_taken(record, bytes);
+        }
+    }
+
+    /// Hand the window `head`, all a socket read of a datagram longer than the room `record` lent
+    /// for it: one whose header names a Hello is counted by the record as a Hello it had no room
+    /// for ([`HelloRecord::cut_short`]), and none advances the window, as zenoh-pico's decoder
+    /// takes nothing from a datagram read cut short.
+    pub fn cut(&mut self, record: &mut dyn HelloRecord, head: &[u8]) {
+        if names_hello(head) {
+            record.cut_short();
         }
     }
 
@@ -341,6 +360,11 @@ impl ScoutWindow {
             }
         }
     }
+}
+
+/// Whether `bytes` begin with the header of a Hello: the scouting message the window takes.
+fn names_hello(bytes: &[u8]) -> bool {
+    bytes.first().map(|h| h & 0x1f) == Some(wz_codecs::wire_const::S_MID_HELLO)
 }
 
 #[cfg(test)]

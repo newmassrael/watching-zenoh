@@ -21,7 +21,9 @@ use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
 use wz_session_core::scouting_host::hello_list::HelloList;
-use wz_session_core::scouting_host::hello_table::{hello_wire_bytes, HelloSummary, HelloTable};
+use wz_session_core::scouting_host::hello_table::{
+    hello_wire_bytes, HelloSummary, HelloTable, MARKS_BYTES,
+};
 use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 
 use super::*;
@@ -49,11 +51,10 @@ impl ClockSource for FrozenClock {
     }
 }
 
-/// A table for a window, where a test keeps it: on the heap, as a host's scout keeps none of its
-/// own on a stack.
-fn table() -> Box<HelloTable> {
-    Box::new(HelloTable::new())
-}
+/// The bytes a test's table is lent: its marks, and `MAX_SCOUT_HELLOS` Hellos of the largest whose
+/// every locator a reader lends.
+const TABLE_BYTES: usize = MARKS_BYTES
+    + caps::MAX_SCOUT_HELLOS * hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN);
 
 /// One window over `members` on `clock`, recording in a list, as the host's loop runs it.
 fn run_window<S: ReadableAmong, C: ClockSource>(
@@ -254,14 +255,14 @@ fn a_lookup_ends_at_the_first_answer() {
 }
 
 /// The answers a window over one datagram socket of a stack hands over for `ask`, each Hello read
-/// into the buffer `buffer` lends: its zid's first byte and its locators, in the order delivered.
-fn datagram_answers(ask: ScoutAsk, buffer: &mut [u8]) -> Vec<(u8, Vec<String>)> {
+/// into `bytes`, which its table records in: its zid's first byte and its locators, in the order
+/// delivered.
+fn datagram_answers(ask: ScoutAsk, bytes: &mut [u8]) -> Vec<(u8, Vec<String>)> {
     let mut seen = Vec::new();
     let delivered = crate::scout_datagram::run_scout::<host::UdpSocket, _>(
         &host::Clock,
         ask,
-        &mut table(),
-        buffer,
+        &mut HelloTable::over(bytes).expect("the bytes hold the marks"),
         |hello| {
             let (summary, locators) = read(hello);
             seen.push((summary.zid[0], locators));
@@ -322,8 +323,7 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
                 chains,
                 ..ask(responder.at, None, 300)
             },
-            &mut table(),
-            &mut [0u8; 2048],
+            &mut HelloTable::over(&mut [0u8; 2048]).expect("the bytes hold the marks"),
             |hello| seen.push(read(hello).0.zid[0]),
         );
         let taken: &[u8] = if chains == ScoutingExtRule::ReadPast {
@@ -594,8 +594,7 @@ fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
             150,
         ),
         auto(),
-        &mut table(),
-        &mut [0u8; 2048],
+        &mut HelloTable::over(&mut [0u8; 2048]).expect("the bytes hold the marks"),
         |_| seen += 1,
     );
     let after = host::Clock.now_us();
@@ -637,8 +636,9 @@ fn the_collection_has_no_bound_and_a_table_counts_past_its_count() {
     assert_eq!(all.len(), past, "the collection records every Hello");
     assert_eq!(all[past - 1].locators, ["tcp/10.0.0.1:7447"]);
 
-    let mut kept = table();
-    pump(&mut *kept);
+    let mut bytes = vec![0u8; TABLE_BYTES];
+    let mut kept = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
+    pump(&mut kept);
     assert_eq!(kept.len(), caps::MAX_SCOUT_HELLOS);
     assert_eq!(kept.refused(), 2);
     assert_eq!(kept.first().map(|hello| read(hello).0.zid[0]), Some(1));
@@ -662,15 +662,16 @@ fn a_window_holds_no_table() {
 /// that records elsewhere, or counts a datagram twice.
 #[test]
 fn a_window_over_a_table_records_in_it() {
-    let mut kept = table();
+    let mut bytes = vec![0u8; TABLE_BYTES];
+    let mut kept = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     let mut window = ScoutWindow::new(params(1_000, false));
     let scout = window.open().expect("a window opens with a Scout");
     window.sent(0, true);
     // Its own Scout looped back, a Hello cut short, and an answer.
-    window.datagram(&mut *kept, &scout);
-    window.datagram(&mut *kept, &[0x22, 0x09]);
+    window.datagram(&mut kept, &scout);
+    window.datagram(&mut kept, &[0x22, 0x09]);
     window.datagram(
-        &mut *kept,
+        &mut kept,
         &hello_datagram(1, &[0x44; 4], &["tcp/10.0.0.4:7447"]),
     );
     let counts = window.ignored_counts();
@@ -695,13 +696,14 @@ fn a_window_over_a_table_records_in_it() {
 #[test]
 fn a_window_reads_verdicts_only_where_its_host_asks() {
     for verdicts in [false, true] {
-        let mut kept = table();
+        let mut bytes = vec![0u8; TABLE_BYTES];
+        let mut kept = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
         let mut window = ScoutWindow::new(params(1_000, false));
         window.read_verdicts(verdicts);
         let scout = window.open().expect("a window opens with a Scout");
         window.sent(0, true);
-        window.datagram(&mut *kept, &scout);
-        window.datagram(&mut *kept, &[0x22, 0x09]);
+        window.datagram(&mut kept, &scout);
+        window.datagram(&mut kept, &[0x22, 0x09]);
         let counts = window.ignored_counts();
         assert_eq!(
             counts.total(),
@@ -717,17 +719,20 @@ fn a_window_reads_verdicts_only_where_its_host_asks() {
     }
 }
 
-/// The window reads each datagram into the buffer its caller lends and no further: a Hello longer
-/// than the buffer is read cut short and is no Hello, as zenoh-pico's read into its multicast batch
-/// cuts one. Turned red by a window that reads into a buffer of its own.
+/// The window reads each datagram into the bytes its caller lends the table and no further: a Hello
+/// longer than them is read cut short and recorded nowhere, as zenoh-pico's read into its multicast
+/// batch cuts one. Turned red by a window that reads into a buffer of its own.
 #[test]
-fn the_window_reads_into_the_buffer_its_caller_lends() {
+fn the_window_reads_into_the_bytes_its_caller_lends() {
     let responder = Responder::start(vec![hello_datagram(1, &[0x55; 4], &["tcp/10.0.0.5:7447"])]);
     let short = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut [0u8; 8],
+        &mut [0u8; MARKS_BYTES + 8],
     );
-    assert!(short.is_empty(), "a Hello cut to the buffer is no Hello");
+    assert!(
+        short.is_empty(),
+        "a Hello cut to the bytes is recorded nowhere"
+    );
     let whole = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut [0u8; 2048],
@@ -735,7 +740,7 @@ fn the_window_reads_into_the_buffer_its_caller_lends() {
     assert_eq!(
         whole.first().map(|(zid, _)| *zid),
         Some(0x55),
-        "CONTROL: a buffer of the batch reads the whole Hello"
+        "CONTROL: bytes of the batch read the whole Hello"
     );
 }
 

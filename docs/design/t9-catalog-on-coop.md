@@ -82,8 +82,11 @@ claiming that a host build can leave out its pub/sub or declaration codecs.
    `declare-queryable`, `query-*` forward to `wz-capi-coop?/query` and `?/queryable`, the
    codecs and the getter's slots to `?/query`, `query-queryable`, `query-reply-err` and
    `declare-queryable` (the answering side) to `?/queryable`, beside a facade feature `runtime-coop-host` that carries the engine on a host.
-2. The liveliness group: `declare-token`, `liveliness-*` to `?/liveliness`, `?/liveliness-get`.
-3. The scouting group: `codec-scout`, `codec-hello`, `scouting-active` to the engine's scouting.
+2. The liveliness group: `declare-token`, `liveliness-token`, `liveliness-subscriber` and
+   `liveliness-history` to `?/liveliness`, `liveliness-get` to `?/liveliness-get`.
+3. The scouting group: `codec-scout`, `codec-hello` to `?/scout-datagram`, `scouting-active` to
+   `?/scout`, `scouting-responder` to `?/scout-answer`. `scouting-autoconnect` stays a label on
+   both engines.
 4. The members the engine fixes, one feature each, named by every crate that builds the engine
    today; each such commit checks the engine with the feature off.
 5. `session-reconnect`, `keyexpr-canon` and the links, to the engine's retry schedule, its key
