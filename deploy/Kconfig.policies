@@ -2498,6 +2498,52 @@ config WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_GROUP_TX_COALESCE
+	prompt "group-tx-coalesce"
+	default WZ_POLICY_GROUP_TX_COALESCE_PER_PUT
+	help
+	  When a message the session sends on a multicast group leaves its batch.
+	  `per-put` sends the batch at each message, as zenoh-pico's group send does,
+	  unless the program opened a batch window. `until-drive` leaves the frame open
+	  for the messages sent after it, as zenoh's transmit task does: the batch leaves
+	  once it is full, at an express message, ahead of the group's JOIN, KeepAlive or
+	  Close, and at the next step of the session's reader, which a message that left
+	  the frame open wakes. A message sent while no reader of the session waits on
+	  the session's wake (none runs, or it waits in the group's receive) is sent at
+	  once, as under `per-put`.
+	  Upstream: zenoh's group link is handed what its transmit queue holds by a task
+	  of its own, which takes the batch once nothing was written into it since its
+	  last look, so messages put in a row share a datagram
+	  (`io/zenoh-transport/src/common/pipeline.rs` @
+	  `fn try_pull_deep(&mut self) -> Pull {`): `until-drive`. zenoh-pico writes
+	  each message into a datagram of its own unless its program opened a batch
+	  window (`vendor/zenoh-pico/src/transport/common/tx.c` @
+	  `static z_result_t _z_transport_tx_flush_or_incr_batch(`): `per-put`.
+
+config WZ_POLICY_GROUP_TX_COALESCE_PER_PUT
+	bool "per-put"
+
+config WZ_POLICY_GROUP_TX_COALESCE_UNTIL_DRIVE
+	bool "until-drive"
+
+endchoice
+
+config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_PER_PUT
+	bool "group-tx-coalesce allows per-put" if !WZ_POLICY_GROUP_TX_COALESCE_PER_PUT
+	default y
+	help
+	  Whether `per-put` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GROUP_TX_COALESCE_ALLOWS_UNTIL_DRIVE
+	bool "group-tx-coalesce allows until-drive" if !WZ_POLICY_GROUP_TX_COALESCE_UNTIL_DRIVE
+	default y
+	help
+	  Whether `until-drive` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

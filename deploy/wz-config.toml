@@ -9634,6 +9634,37 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "group-tx-coalesce"
+kind = "choice"
+kconfig = "WZ_POLICY_GROUP_TX_COALESCE"
+choices = ["per-put", "until-drive"]
+default = "until-drive"
+upstream = "zenoh's group link is handed what its transmit queue holds by a task of its own, which takes the batch once nothing was written into it since its last look, so messages put in a row share a datagram (`io/zenoh-transport/src/common/pipeline.rs` @ `fn try_pull_deep(&mut self) -> Pull {`): `until-drive`. zenoh-pico writes each message into a datagram of its own unless its program opened a batch window (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_or_incr_batch(`): `per-put`."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is timing: the members read the same messages, in fewer datagrams.
+wire = "timing"
+since = 2
+help = '''
+When a message the session sends on a multicast group leaves its batch.
+`per-put` sends the batch at each message, as zenoh-pico's group send does,
+unless the program opened a batch window. `until-drive` leaves the frame open
+for the messages sent after it, as zenoh's transmit task does: the batch leaves
+once it is full, at an express message, ahead of the group's JOIN, KeepAlive or
+Close, and at the next step of the session's reader, which a message that left
+the frame open wakes. A message sent while no reader of the session waits on
+the session's wake (none runs, or it waits in the group's receive) is sent at
+once, as under `per-put`.
+'''
+
+[policy.original_default]
+# zenoh-pico's group send writes the batch at each message outside a batch window
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_or_incr_batch(`).
+zenoh-pico = "per-put"
+
+[[policy]]
 id = "govern-multicast"
 kind = "bool"
 kconfig = "WZ_POLICY_GOVERN_MULTICAST"
@@ -10124,6 +10155,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "until-drive"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
@@ -10218,6 +10250,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-bytes"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "until-drive"
 query-unanswerable-final = "empty-final"
 zid-derivation = "address-ports"
 handshake-stray-message = "fail"
@@ -10309,6 +10342,7 @@ routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
 link-tie-order = "zid-number"
 crossing-links = "tie-by-zid"
+group-tx-coalesce = "until-drive"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"

@@ -25,11 +25,12 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReplyEnqueue};
 use wz_session_core::owned_send::{with_send, OwnedSend};
-use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceWire};
+use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceRide, PlaceWire};
 use wz_session_core::transport_tx::OutboundMessage;
-use wz_session_core::tx_deadline::PushOutcome;
+use wz_session_core::tx_deadline::{PushDeadline, PushOutcome};
 
 use super::driver::{try_batch, GroupBatch};
+use super::tx_state::open_outside_window;
 use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace, ReplyOffer};
 
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
@@ -42,24 +43,40 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// message leaves behind its JOIN, sent at once ahead of it; one whose JOIN cannot leave now
     /// is a drop of its conduit, answered congested.
     pub fn push_encoded(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+        self.push_riding(message, false).0
+    }
+
+    /// [`Self::push_encoded`], the message riding, where `coalesce`, a frame left open for the
+    /// messages sent after it, as a batch window holds one (the `group-tx-coalesce` policy at
+    /// `until-drive`): the frame leaves once it is full, at an express message, ahead of what the
+    /// state sends unframed, and at the holder's next step ([`Self::offer_held`]). Answered with
+    /// whether the place keeps a frame open outside a batch window, which that step owes the socket.
+    pub fn push_riding(
+        &self,
+        message: &OutboundMessage<'_>,
+        coalesce: bool,
+    ) -> (PushOutcome, bool) {
         let conduit = conduit_of(self.params.is_qos, message.outbound.conduit.priority);
         if !self.lead() {
             self.count_drop(conduit);
-            return PushOutcome::Congested;
+            return (PushOutcome::Congested, false);
         }
         // Another sender inside the place is the dropping send's held lock; a refusal past the
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
-        let outcome = self
+        let (outcome, open) = self
             .with_place(|place, wire| {
-                place.push(
-                    wire,
-                    PlaceMessage::of(&message.outbound),
-                    message.body,
-                    &self.params.tx_queue,
-                )
+                let placed = PlaceMessage::of(&message.outbound);
+                let ride = PlaceRide {
+                    in_window: place.windowed()
+                        || (coalesce && cfg!(feature = "transport-batching")),
+                    reserved: false,
+                };
+                let deadline = PushDeadline::new(placed.droppable, &self.params.tx_queue);
+                let pushed = place.push_riding(wire, placed, message.body, ride, deadline);
+                (pushed, open_outside_window(place))
             })
-            .unwrap_or(Ok(PushOutcome::Held))
-            .unwrap_or(PushOutcome::Pushed);
+            .unwrap_or((Ok(PushOutcome::Held), false));
+        let outcome = outcome.unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => self.count_sent(conduit, &message.count),
             // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
@@ -68,7 +85,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             }
             PushOutcome::Refused(_) => {}
         }
-        outcome
+        (outcome, open)
     }
 }
 
@@ -1209,6 +1226,85 @@ mod tests {
         stage.batch_stop();
         assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
         assert_eq!(taken(&wire), ["join", "second", "third"]);
+    }
+
+    /// Send a put of `payload`, riding a frame left open where `coalesce`
+    /// (`GroupTxCore::push_riding`): what the push answered, and whether a frame is left open.
+    #[cfg(feature = "transport-batching")]
+    fn coalesced_put<D: PlaceWire>(
+        stage: &GroupTxCore<Rt, D>,
+        payload: &str,
+        coalesce: bool,
+    ) -> (PushOutcome, bool) {
+        let meta = wz_session_core::metadata::PushMetadata::default();
+        let open = core::cell::Cell::new(false);
+        let outcome = wz_session_core::multicast_tx::multicast_tx_publication(
+            wz_session_core::declare_form::GroupKey::literal("demo/stage"),
+            wz_session_core::sample::SampleKind::Put,
+            payload.as_bytes(),
+            &meta,
+            true,
+            Priority::DEFAULT,
+            |message| {
+                let (outcome, left) = stage.push_riding(message, coalesce);
+                open.set(left);
+                outcome
+            },
+        )
+        .expect("a put");
+        (outcome, open.get())
+    }
+
+    /// A message that coalesces leaves its frame open for the messages after it, which join it,
+    /// and the holder's next step sends that frame as one datagram; one that does not coalesce
+    /// leaves as it is sent; and a frame a batch window holds is the window's, which the step
+    /// leaves alone. The CONTROL is the message that does not coalesce. Turned red by a coalescing
+    /// message that leaves alone (the ride of `GroupTxCore::push_riding`), by a step that does not
+    /// send the open frame, or sends a window's (`GroupTxCore::offer_held`).
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_message_that_coalesces_leaves_with_the_holders_next_step() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(
+            coalesced_put(stage, "first", false),
+            (PushOutcome::Pushed, false),
+            "CONTROL: per put"
+        );
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert_eq!(
+            coalesced_put(stage, "second", true),
+            (PushOutcome::Pushed, true)
+        );
+        assert_eq!(
+            coalesced_put(stage, "third", true),
+            (PushOutcome::Pushed, true)
+        );
+        assert_eq!(taken(&wire), ["join", "first"], "the frame left open");
+        assert!(!stage.offer_held(), "nothing refused");
+        assert_eq!(
+            taken(&wire),
+            ["join", "first", "third"],
+            "one frame, ending in the third"
+        );
+        assert_eq!(advertised(stage), 2, "one number for the frame");
+        assert!(!stage.offer_held());
+        assert_eq!(
+            taken(&wire).len(),
+            3,
+            "a step with no frame open sends none"
+        );
+        stage.batch_start();
+        assert_eq!(
+            coalesced_put(stage, "first", true),
+            (PushOutcome::Pushed, false),
+            "a frame the window holds"
+        );
+        assert!(!stage.offer_held());
+        assert_eq!(taken(&wire).len(), 3, "the step leaves the window's frame");
+        stage.batch_stop();
+        assert_eq!(taken(&wire), ["join", "first", "third", "first"]);
     }
 
     /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the

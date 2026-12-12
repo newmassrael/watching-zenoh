@@ -994,6 +994,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "group-tx-coalesce",
+        "WZ_POLICY_GROUP_TX_COALESCE",
+        &["per-put", "until-drive"],
+        "until-drive",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1169,6 +1175,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_CONCURRENT_READS", "zenoh-c", "on"),
     ("WZ_POLICY_CONCURRENT_READS", "zenoh", "on"),
+    ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh-pico", "per-put"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
