@@ -100,7 +100,7 @@ through `CoopEngine::live` (`engine.rs:14762`, out of line) or through `planned`
 | `engine/gossip.rs` | 4 | 262, 287, 295, 348 |
 | `engine/faces_added.rs` | 3 | 501, 539, 570 |
 | `engine/room_wait.rs` | 2 | 97, 127 |
-| `engine/published.rs` | 2 | 211, 230 |
+| `engine/push/published.rs` | 2 | 211, 230 |
 | `engine/queries.rs` | 1 | 178 |
 
 | file | takes by `planned*`, `unreleased` | lines |
@@ -154,7 +154,7 @@ nothing held (`engine/room_wait.rs`), and the marks of droppable sends behind it
 ### 3.5 Side tables with a lock of their own
 
 `engine.rs` 2758 `handed`, 2856 `reader`, 2864 `reader_ended`, 2888 `cache`, 4065 `rooms`;
-`engine/published.rs` 64, 65; `engine/decl_watch.rs` 224, 509; `engine/told.rs:609`;
+`engine/push/published.rs` 64, 65; `engine/decl_watch.rs` 224, 509; `engine/told.rs:609`;
 `engine/lease_task.rs` 37, 44, 45; `engine/router_role.rs` 166 to 209 and 564; `time_base.rs:57`.
 
 ### 3.6 Locks that stay

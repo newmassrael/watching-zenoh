@@ -269,7 +269,9 @@ codec-fragment = ["transport-fragmentation", "wz-runtime-tokio?/codec-fragment"]
 # spelled out in the wz-runtime-tokio + wz-codecs codec-frame comment
 # blocks and the §5.12 codec atomic caveat.
 codec-frame = ["wz-runtime-tokio?/codec-frame", "wz-runtime-coop?/codec-frame"]
-codec-hello = ["wz-runtime-tokio?/codec-hello"]
+# The cooperative engine carries the scouting codecs with the window they are read and written in
+# (its `scout-datagram`): it has no codec of its own to switch.
+codec-hello = ["wz-runtime-tokio?/codec-hello", "wz-capi-coop?/scout-datagram"]
 codec-init-body = ["wz-runtime-tokio?/codec-init-body", "wz-runtime-coop?/codec-init-body"]
 codec-join = ["session-multicast", "wz-runtime-tokio?/codec-join"]
 # R311b — codec-keep-alive forwards to wz-runtime-tokio (and through
@@ -305,7 +307,7 @@ codec-response-final = [
     "wz-session-lwip?/codec-response-final",
     "wz-capi-coop?/query",
 ]
-codec-scout = ["wz-runtime-tokio?/codec-scout"]
+codec-scout = ["wz-runtime-tokio?/codec-scout", "wz-capi-coop?/scout-datagram"]
 
 # ----- domain: declare (7 atomic, all active) -----
 # R309 — 7 declare-domain features forwarded into wz-runtime-tokio via
@@ -319,7 +321,7 @@ declare-interest = ["wz-runtime-tokio?/declare-interest"]
 declare-keyexpr = ["keyexpr-mapping", "wz-runtime-tokio?/declare-keyexpr"]
 declare-queryable = ["wz-runtime-tokio?/declare-queryable", "wz-capi-coop?/queryable"]
 declare-subscriber = ["wz-runtime-tokio?/declare-subscriber"]
-declare-token = ["wz-runtime-tokio?/declare-token"]
+declare-token = ["wz-runtime-tokio?/declare-token", "wz-capi-coop?/liveliness"]
 declare-undeclare = ["wz-runtime-tokio?/declare-undeclare"]
 
 # ----- domain: encoding (7 atomic, 0 active / 7 reserved) -----
@@ -407,22 +409,29 @@ link-tx-cache = []
 # Declare(DeclToken) replies -> Declare(DeclFinal)), so pulling
 # query-get / codec-request was both dead weight and interop-wrong. The
 # reply-delivery surface reuses the un-gated reply_sink::ReplySink seam.
-liveliness-get = ["wz-runtime-tokio?/liveliness-get"]
+#
+# On the cooperative engine the liveliness domain is two parts: its `liveliness` (tokens, the
+# subscriber and the current state a subscriber with history asks) and its `liveliness-get`.
+liveliness-get = ["wz-runtime-tokio?/liveliness-get", "wz-capi-coop?/liveliness-get"]
 liveliness-historical-samples = ["liveliness-history"]
 # R311xy — liveliness-history is now a real cfg gate (the subscriber-side
 # CURRENT-state-replay request), forwarded into the runtime crate; was a
 # no-op `= []` facade. liveliness-historical-samples stays FOUNDATIONAL
 # (the responder current-token replay is shared with the active
 # liveliness-get path) and just composes the request prerequisite here.
-liveliness-history = ["wz-runtime-tokio?/liveliness-history"]
+liveliness-history = ["wz-runtime-tokio?/liveliness-history", "wz-capi-coop?/liveliness"]
 # R302b — first source-gated atomic features. Forward into
 # wz-runtime-tokio iff the runtime-tokio feature is also enabled
 # (cargo's `?` syntax: forward only if the optional crate is active).
-liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber"]
+liveliness-subscriber = ["wz-runtime-tokio?/liveliness-subscriber", "wz-capi-coop?/liveliness"]
 # R311mc — liveliness-token additionally weak-forwards to wz-session-lwip: the
 # MCU multicast loop's DeclareReplySink (MulticastReplyQueue) auto-replies to an
 # inbound liveliness Interest over the group, gated on this same-named feature.
-liveliness-token = ["wz-runtime-tokio?/liveliness-token", "wz-session-lwip?/liveliness-token"]
+liveliness-token = [
+    "wz-runtime-tokio?/liveliness-token",
+    "wz-session-lwip?/liveliness-token",
+    "wz-capi-coop?/liveliness",
+]
 
 # ----- domain: locator (9 atomic, 0 active / 9 reserved) -----
 # R311ce — audit-only ratify. Locator URI parser (scheme://host:port)
@@ -817,12 +826,15 @@ runtime-zero-copy = ["wz-runtime-tokio?/runtime-zero-copy"]
 # the multicast scouting link and both body codecs with it — which is
 # why `scouting-multicast` (FOUNDATIONAL, "always-on under
 # scouting-active") needs no separate edge here.
-scouting-active = ["wz-runtime-tokio?/scouting-active"]
+#
+# On the cooperative engine on a host, the asking half is its `scout` (the window on the host's
+# sockets) and the answering half its `scout-answer`.
+scouting-active = ["wz-runtime-tokio?/scouting-active", "wz-capi-coop?/scout"]
 # R311y846 — the ANSWERING half (`scouting_responder`), forwarded the same way
 # and kept SEPARATE from `scouting-active` for the reason its module comment
 # gives: discovering and being discoverable are opposite directions, and a deploy
 # routinely wants one alone.
-scouting-responder = ["wz-runtime-tokio?/scouting-responder"]
+scouting-responder = ["wz-runtime-tokio?/scouting-responder", "wz-capi-coop?/scout-answer"]
 scouting-autoconnect = []
 scouting-gossip = ["routing-router"]
 scouting-multicast = ["transport-link-udp"]

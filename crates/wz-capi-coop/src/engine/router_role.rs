@@ -1050,7 +1050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         shm: InShm<'_>,
-        opts: &PublishOptions,
+        opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
     ) -> Result<(), FanoutError> {
         let Some(router) = self.router() else {
