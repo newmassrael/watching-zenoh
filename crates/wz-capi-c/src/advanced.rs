@@ -760,12 +760,12 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // `ze_declare_advanced_publisher` answers any construction error `Z_EGENERIC`.
         let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
         let plane = crate::advanced_plane::CPlane::new(held.engine());
-        let Ok(publisher) = crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
+        let Ok(advanced) = crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
         else {
             return Z_EGENERIC;
         };
         let mut boxed = Box::new(AdvPubState {
-            publisher,
+            publisher: advanced,
             zid: held.zid(),
             keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
         });
