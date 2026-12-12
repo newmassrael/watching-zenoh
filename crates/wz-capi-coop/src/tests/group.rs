@@ -1087,19 +1087,18 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
     SessionDrive::close(&*member);
 }
 
-/// A put kept for the groups stands on what the session states of it, and on nothing a member
-/// writes: each write of the session's own tables it reads forgets it as the hold that wrote lets
-/// go, and the next bare put takes the session; a member's declaration and a member that joins
-/// leave it kept, as its key, its way and the groups it goes to are the session's alone and its
-/// filter's word is read at each put; a filter a member's retraction shuts holds the put back
-/// though it is kept. Each member is stepped by its read task. Turned red by a write of the
-/// session's tables that moves none of the counts (`VerdictInputs`: the session's declarations,
-/// its own subscribers), by a let-go that leaves the put kept after one
-/// (`Declarations::publish_verdicts_at`), by a member's write that forgets it, or by a kept put
-/// sent past its filter's word (`Session::put_on_links`).
+/// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
+/// go, and the next bare put takes the session: a declaration of the session's own, and a
+/// member's declaration that moves a filter's verdict, as every verdict published forgets every
+/// kept put. A member that joins leaves it kept: its key, its way and the groups it goes to are
+/// the session's alone. A filter a member's retraction shuts holds the put back though it is
+/// kept, as its word is read at each put. Each member is stepped by its read task. Turned red by
+/// a write that moves none of the inputs the let-go compares (`VerdictInputs`), by a let-go that
+/// leaves the put kept after one (`Declarations::publish_verdicts_at`), by a member's join that
+/// forgets it, or by a kept put sent past its filter's word (`Session::put_on_links`).
 #[cfg(all(wz_face_places, feature = "std"))]
 #[test]
-fn a_put_kept_for_the_groups_stands_on_the_sessions_writes_alone() {
+fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     use wz_capi_port::FilteredPut;
 
     let network = Arc::new(Network::default());
@@ -1136,7 +1135,7 @@ fn a_put_kept_for_the_groups_stands_on_the_sessions_writes_alone() {
             .id
     };
     let filter = write_filter("demo/group/x");
-    // What shows the first read a member's declaration elsewhere: its filter on that key opens.
+    // A filter a member's declaration elsewhere opens.
     let elsewhere = write_filter("other/group/x");
     let wanted = subscriber(&second, "demo/group/**");
     eventually("the announcement to open the first's filter", || {
@@ -1175,6 +1174,16 @@ fn a_put_kept_for_the_groups_stands_on_the_sessions_writes_alone() {
         ("a write filter of the session declared", &|| {
             let _ = write_filter("other/own/x");
         }),
+        (
+            "a member's declaration moved another filter's verdict",
+            &|| {
+                let _ = subscriber(&second, "other/group/**");
+                eventually(
+                    "the declaration elsewhere to open the first's filter",
+                    || !first.write_filter_active(elsewhere),
+                );
+            },
+        ),
     ];
     for &(what, write) in forgetting {
         kept_now(what);
@@ -1190,24 +1199,14 @@ fn a_put_kept_for_the_groups_stands_on_the_sessions_writes_alone() {
     }
 
     let third = std::cell::RefCell::new(None);
-    let keeping: &[(&str, &dyn Fn())] = &[
-        ("the other member declared a subscriber elsewhere", &|| {
-            let _ = subscriber(&second, "other/group/**");
-            eventually(
-                "the declaration elsewhere to open the first's filter",
-                || !first.write_filter_active(elsewhere),
-            );
-        }),
-        ("a third member joined", &|| {
-            let member =
-                open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-            SessionDrive::start_read_task(&*member).expect("the third's read task starts");
-            *third.borrow_mut() = Some(member);
-            eventually("the first to list the third", || {
-                first.group_member_zids().len() == 2
-            });
-        }),
-    ];
+    let keeping: &[(&str, &dyn Fn())] = &[("a third member joined", &|| {
+        let member = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
+        SessionDrive::start_read_task(&*member).expect("the third's read task starts");
+        *third.borrow_mut() = Some(member);
+        eventually("the first to list the third", || {
+            first.group_member_zids().len() == 2
+        });
+    })];
     for &(what, write) in keeping {
         kept_now(what);
         write();
