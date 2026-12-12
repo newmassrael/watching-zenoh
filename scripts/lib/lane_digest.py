@@ -320,7 +320,7 @@ import tempfile
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 #: This file, resolved once at import: `lanes` plans inside a checkout (`_chdir`), where a
 #: `__file__` given relative names another file.
@@ -419,7 +419,7 @@ _POSITIONAL = re.compile(r"\$(?:([1-9])|\{([1-9])\})")
 #: What gives a function's positional parameters other values than its call's words.
 _REPOSITIONS = re.compile(r"(?<![\w-])(?:shift|getopts)(?![\w-])|(?<![\w-])set[ \t]+--")
 #: A word a call gives that is one literal word.
-_LITERAL = re.compile(r"[A-Za-z0-9_.+-]+")
+_LITERAL = re.compile(r"[A-Za-z0-9_.,+-]+")
 #: The reserved word each closing word closes.
 _CLOSES = {"fi": "if", "done": "do", "esac": "case"}
 #: Reserved words after which a command starts.
@@ -4097,6 +4097,12 @@ class Call(NamedTuple):
     #: whether it compiles a target that links its packages' dev-dependencies
     #: (`lane_graph.Ask.dev`, `_compiles_dev`)
     dev: bool = True
+    #: whether `features` is what its words ask: False where they are None for a value this reader
+    #: cannot read, not for `--all-features` (`_features_known`); such a call is a build of a form
+    #: no one can name (`_Reach.form`)
+    features_known: bool = True
+    #: the value that made `features_known` False, as it stands after the text's assignments
+    unread_features: str = ""
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
@@ -4237,6 +4243,36 @@ def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] |
             return None, default
         out.extend(x for x in re.split(r"[\s,]+", v) if x)
     return (None if every else tuple(out)), default
+
+
+def _features_known(args: str, assigned: dict[str, str]) -> bool:
+    """Whether `_features_of` reads every feature value of a cargo call's words."""
+    return not _features_unread(args, assigned)
+
+
+def _features_unread(args: str, assigned: dict[str, str]) -> str:
+    """The first feature value of a cargo call's words this reader cannot read, as it stands after
+    the text's assignments; empty when it reads them all."""
+    words = _shell_words(args)
+    if words is None:
+        return "words this reader cannot split"
+    for i, w in enumerate(words):
+        if w == "--":
+            break
+        if w in ("--features", "-F"):
+            if i + 1 >= len(words):
+                return f"{w} with no value"
+            value = words[i + 1]
+        elif w.startswith("--features="):
+            value = w.split("=", 1)[1]
+        elif w.startswith("-F") and len(w) > 2:
+            value = w[2:]
+        else:
+            continue
+        value = _expand(value, assigned)
+        if "$" in value or "`" in value:
+            return value
+    return ""
 
 
 #: The targets each subcommand compiles of a package when its call names none
@@ -4388,6 +4424,140 @@ def _literal_arrays(lines: list[str]) -> dict[str, list[str]]:
         if len(binds) == 1 and not changes:
             out[name] = words
     return out
+
+
+#: A lane's statement that binds two arrays to the forms of a set of the lane forms' table
+#: (`row_table.forms`): `_runci_forms_into NAMES FEATURES SET [BASE]` (scripts/run-ci.sh).
+_FORMS_INTO = re.compile(r"^\s*_runci_forms_into\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s+([\w.-]+)"
+                         r"(?:\s+([\w.-]+))?\s*(?:\|\|.*)?$")
+_FOR_INDEX = re.compile(r'^\s*for\s+([A-Za-z_]\w*)\s+in\s+"\$\{!([A-Za-z_]\w*)\[@\]\}"\s*;\s*do\s*$')
+
+
+def _forms_parsed(tables: str | Sequence[str] | None) -> list[row_table.Table] | None:
+    """The tables of lane forms `tables` (a text, or the texts of each), parsed; None where there is
+    none, or one is no table."""
+    texts = [] if tables is None else [tables] if isinstance(tables, str) else list(tables)
+    try:
+        return [row_table.parse(text) for text in texts] or None
+    except row_table.Malformed:
+        return None
+
+
+#: A statement of a lane that names a set of the lane forms' tables, `_runci_forms_into` or
+#: `_runci_form_of` (scripts/lib/lane-forms.sh), with the set.
+_FORMS_NAMED = re.compile(r"^\s*_runci_form(?:s_into\s+\w+\s+\w+|_of\s+\w+)\s+([\w.-]+)", re.M)
+
+
+def forms_tables_read(text: str, tables: dict[str, str]) -> set[str]:
+    """The paths of `tables` (path -> text) that hold a set `text` names (`_FORMS_NAMED`): what a
+    lane that runs the text reads its forms from. One that is no table is read by every such text."""
+    names = set(_FORMS_NAMED.findall(text))
+    if not names:
+        return set()
+    out: set[str] = set()
+    for path, table in tables.items():
+        try:
+            if names & set(row_table.grouped(row_table.parse(table), "forms")):
+                out.add(path)
+        except row_table.Malformed:
+            out.add(path)
+    return out
+
+
+#: A lane's statement that binds a variable to one form of a set of the lane forms' tables
+#: (`row_table.form`): `_runci_form_of VAR SET MEMBER` (scripts/lib/lane-forms.sh).
+_FORM_OF = re.compile(r'^(\s*)_runci_form_of\s+([A-Za-z_]\w*)\s+([\w.-]+)\s+("?)([^\s"|;&]+)\4\s*(?:\|\|.*)?$')
+_MEMBER = re.compile(r"[\w.-]+")
+
+
+def declared_form_values(text: str, tables: str | Sequence[str] | None) -> str:
+    """A shell text with each `_FORM_OF` statement read as the assignment of the form's feature
+    list to its variable, as the lane binds it: a member that is a word, its form; any other
+    word, the one list every form of the set holds where they hold one, whichever the lane picks;
+    else the variable bound to the member as written, so a call that reads the variable is unread
+    by the word that decides it, and a function's parameter is read again with the word each call
+    gives (`_given_calls`). A set the tables do not hold, or a member the set lacks, leaves the
+    statement as it is: what it binds is then read by nothing."""
+    if "_runci_form_of" not in text:
+        return text
+    parsed = _forms_parsed(tables)
+    if parsed is None:
+        return text
+    out: list[str] = []
+    for line in text.splitlines(keepends=True):
+        bound = _FORM_OF.match(line.rstrip("\n"))
+        if bound:
+            indent, var, name, _, member = bound.groups()
+            try:
+                held: dict[str, str] | None = dict(row_table.forms(parsed, name))
+            except row_table.Malformed:
+                held = None
+            if held is not None:
+                word = (held.get(member) if _MEMBER.fullmatch(member)
+                        else next(iter(held.values())) if len(set(held.values())) == 1 else f'"{member}"')
+                if word is not None:
+                    line = f"{indent}{var}={word}" + ("\n" if line.endswith("\n") else "")
+        out.append(line)
+    return "".join(out)
+
+
+def declared_forms(text: str, table: str | Sequence[str] | None) -> str:
+    """A shell text with each loop over the forms it binds from the lane forms' tables (`table`,
+    one text or the texts of each; `_FORMS_INTO`, then `for i in "${!FEATURES[@]}"; do`)
+    unrolled: its body once for each form, `${NAMES[i]}` and `${FEATURES[i]}` in it that form's name and feature list, as the
+    lane builds them; any array the table bound is read at the loop's index in it, as bash reads
+    it. A loop over an array the text binds another way too, or over a set the table does not
+    hold, is left as it is, and so is a loop whose body binds its index."""
+    if table is None or "_runci_forms_into" not in text:
+        return text
+    parsed = _forms_parsed(table)
+    if parsed is None:
+        return text
+    lines = text.splitlines()
+    values: dict[str, list[str] | None] = {}
+    for line in lines:
+        bound = _FORMS_INTO.match(line)
+        if not bound:
+            continue
+        try:
+            got = row_table.forms(parsed, bound.group(3), bound.group(4))
+        except row_table.Malformed:
+            got = None
+        names, features = bound.group(1), bound.group(2)
+        for array, held in ((names, got and [n for n, _ in got]), (features, got and [f for _, f in got])):
+            values[array] = held if array not in values or values[array] == held else None
+    body = "\n".join(lines)
+    for array in list(values):
+        other = re.search(rf"(?<![\w$]){re.escape(array)}(?:\[[^\]]*\])?\+?=", body) or re.search(
+            rf"\b(?:read|mapfile|readarray|unset)\b[^\n]*(?<![\w$]){re.escape(array)}\b", body)
+        if other or values[array] is None:
+            values.pop(array)
+    if not values:
+        return text
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        loop = _FOR_INDEX.match(lines[i])
+        out.append(lines[i])
+        i += 1
+        if not loop or loop.group(2) not in values:
+            continue
+        index, depth, start = loop.group(1), 1, i
+        while i < len(lines) and depth:
+            depth += len(_DO.findall(lines[i])) - len(_DONE.findall(lines[i]))
+            i += 1
+        inside = lines[start:i - 1] if depth == 0 else lines[start:i]
+        if depth or any(re.match(rf"^\s*(?:local\s+)?{index}=", line)
+                        or (_REBINDS.search(line) and re.search(rf"(?<![\w$]){index}\b", line)) for line in inside):
+            out.extend(lines[start:i])
+            continue
+        # As bash reads it: `${A[i]}` is the i-th form of any array the table bound, none past its end.
+        use = re.compile(r"\$\{(" + "|".join(map(re.escape, values)) + rf")\[\$?{index}\]\}}")
+        for k in range(len(values[loop.group(2)] or [])):
+            out.extend(use.sub(lambda m: (values[m.group(1)] or [])[k:k + 1] and (values[m.group(1)] or [])[k] or "",
+                               line) for line in inside)
+        out.append(lines[i - 1])
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
 def _array_loops(body: str) -> str:
@@ -4700,13 +4870,34 @@ def outside_names(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
 
 
 
-def cargo_calls(text: str) -> list[Call]:
-    """Every cargo call of an executed shell text (see `_cargo_calls`)."""
-    return list(_cargo_calls(text))
+def cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> list[Call]:
+    """Every cargo call of an executed shell text (see `_cargo_calls`); `scope` is what the text
+    that defines it binds once (`text_constants`), which a function defined in a body sees."""
+    return list(_cargo_calls(text, scope))
+
+
+def text_constants(text: str) -> tuple[tuple[str, str], ...]:
+    """Each variable a shell text binds exactly once, by a plain assignment of a value whose
+    variables are such constants too, with that value: what a function the text defines sees of
+    it whenever it runs. A variable bound twice, or by any other way, is none."""
+    body = executed(text)
+    counts: dict[str, int] = {}
+    for m in re.finditer(r"(?:^|[\s;(])(?:local\s+|export\s+|readonly\s+|declare\s+(?:-\w+\s+)?)?([A-Za-z_]\w*)\+?=", body):
+        counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+    for m in re.finditer(r"\b(?:read|for|mapfile|readarray)\s+(?:-\w+\s+)*([A-Za-z_]\w*)", body):
+        counts[m.group(1)] = counts.get(m.group(1), 0) + 2
+    out: dict[str, str] = {}
+    for line in body.splitlines():
+        a = _ASSIGN.match(line)
+        if a and counts.get(a.group(1)) == 1:
+            value = _expand(a.group(3), out)
+            if "$" not in value and "`" not in value:
+                out[a.group(1)] = value
+    return tuple(sorted(out.items()))
 
 
 @functools.lru_cache(maxsize=None)
-def _cargo_calls(text: str) -> tuple[Call, ...]:
+def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Call, ...]:
     """Every cargo call of an executed shell text (see `Call`). A selector that is the variable
     of a `for` over literal words (`for crate in a b; do ... -p "$crate"`) names every word of
     every such `for` since the variable was last bound another way (a `read`, a `local`, an
@@ -4721,6 +4912,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     substituted."""
     out: list[Call] = []
     assigned: dict[str, str] = {}
+    # What the text that defines this one binds once is seen by its features (`text_constants`);
+    # the packages and the directory are read from this text's own bindings alone.
+    seen = dict(scope)
     looped: dict[str, list[str]] = {}
     last_cd: str | None = None
     last_cd_raw: str | None = None
@@ -4825,7 +5019,7 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if quoted and not packages and manifest_raw is None:
                 continue
             manifests = [None] if manifest_raw is None else _word_values(manifest_raw, assigned, looped, constant)
-            features, default = _features_of(m.group(2), assigned)
+            features, default = _features_of(m.group(2), {**seen, **assigned})
             held = (tuple(sorted({h[1] for h in holds if h is not None}))
                     if all(h is not None and [h[0]] == packages for h in holds) else None)
             targets = _targets_of(m.group(1), m.group(2), held)
@@ -4835,8 +5029,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
+            unread = _features_unread(m.group(2), {**seen, **assigned})
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside, dev)
+                            outside, dev, not unread, unread)
                        for manifest in manifests)
     return tuple(out)
 
@@ -5508,7 +5703,8 @@ def _units(ctx: Ctx, lane: str) -> list[formal_units.Unit]:
     except GitError as err:
         raise DigestError(f"lane {lane} at {commit[:12]}: its units: {err}") from err
     try:
-        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE)
+        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE,
+                                     formal_units.LAY)
     except formal_units.Refused as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: its units: {err}") from err
 
@@ -6144,6 +6340,20 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
+    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask, known: bool = True,
+             unread: str = "") -> None:
+        """One cargo call's build: the packages it names, each asked `ask`, in one feature
+        resolution (`Analysis.why` "forms", `lane_forms`). A call whose features this reader
+        cannot read builds a form it cannot name, and is none: its packages' arms are unknown."""
+        if not known:
+            self.unnamed.update((root, f"{sub} --features {unread}" if unread else sub, key) for root, key in got)
+            return
+        held: dict[str, set[str]] = {}
+        for root, key in got:
+            held.setdefault(root, set()).add(key)
+        for root, keys in held.items():
+            self.forms.add((root, sub, tuple(sorted(keys)), ask.features, ask.default, ask.dev))
+
     def build(self, root: str, key: str, ask: lane_graph.Ask, tests: bool = False) -> None:
         """A package a cargo call builds, and what the call asks of it (merged with every other's);
         `tests` when the call runs the tests of the targets it builds (`cargo test`)."""
@@ -6167,6 +6377,12 @@ class _Reach:
         #: one), by workspace
         self.tested: dict[str, dict[str, frozenset[str] | None]] = {}
         self.unresolved: list[str] = []
+        #: each cargo call this reader read, as (workspace, subcommand, packages, features or None
+        #: for every one, with the default set, dev) (`form`): each is one resolution of features,
+        #: which the lane's merged `asks` are not
+        self.forms: set[tuple] = set()
+        #: (workspace, subcommand, package) of each call whose features this reader cannot read
+        self.unnamed: set[tuple[str, str, str]] = set()
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
         #: whether a text names the dispatch script as a script it runs, not only one it reads
@@ -6239,7 +6455,7 @@ class _Space:
         self.everything = False
         #: the texts whose cargo calls a function's parameters decide, read with the words its calls
         #: give (`_given_calls`) once every text that may call it is read
-        self.positional: list[str] = []
+        self.positional: list[tuple[str, str]] = []
 
 
 #: The fields of a node that hold a block of statements (or of handlers, or of cases).
@@ -6443,14 +6659,30 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 _Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str, str]
 
 
+def _forms_tables(tree: GitTree) -> dict[str, str]:
+    """The tables of lane forms `tree` holds (`row_table.FORMS_TABLES`), by path."""
+    return {path: tree.text(path) for path in row_table.FORMS_TABLES if path in tree.entries}
+
+
 def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     """Read each text of `queue` and every text it runs or imports, into `r`: the scripts, the
     files and directories it names, the cargo builds it makes and what this reader cannot read."""
     tree = ctx.tree
     gitlinks = tree.gitlinks()
+    forms_tables = _forms_tables(tree)
     while queue:
         text, base, kind, where, modes, used, parent, shell = queue.pop()
         reading = (where, parent)
+        # The text a function's calls are read again in (`_given_calls`), before a form a word
+        # decides is bound: the word each call gives is put in first.
+        given_text = text
+        if kind == "shell":
+            # What a text builds of a set is the table's rows: a change of them moves the lane.
+            for path in sorted(forms_tables_read(text, forms_tables)):
+                r.files.add(path)
+                r.named_by.setdefault(path, set()).add(reading)
+            given_text = declared_forms(text, list(forms_tables.values()))
+            text = declared_form_values(given_text, list(forms_tables.values()))
         # A script read whole is a shell of its own: no other text reads its variables.
         whole = kind == "shell" and not shell
         body = executed(text)
@@ -6483,6 +6715,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
                             r.build(root, key, lane_graph.EVERY_FEATURE)
+                        r.form(f"argv of {where}", pairs, lane_graph.EVERY_FEATURE, known=False)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -6507,22 +6740,28 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.graph_by.add(reading)
                     continue
                 calls.append((call, *_resolve_call(ctx, call)))
-            # A call a function's parameters decide is read with the words its calls give, once
-            # every text of its shell is read (`_given_calls`).
-            given = bool(_PARAMETERS.search(body)) and any(why and call.sub not in CARGO_FORMATS
-                                                           for call, _, _, why in calls)
+            # A call a function's parameters decide, what it builds or the features it builds them
+            # with, is read with the words its calls give, once every text of its shell is read
+            # (`_given_calls`).
+            waits = [bool(why and call.sub not in CARGO_FORMATS)
+                     or bool(not call.features_known and _PARAMETERS.search(call.unread_features))
+                     for call, _, _, why in calls]
+            given = bool(_PARAMETERS.search(body)) and any(waits)
             if given:
-                space.positional.append(text)
-            for call, got, call_links, why in calls:
+                space.positional.append((given_text, where))
+            for (call, got, call_links, why), wait in zip(calls, waits):
                 if why and call.sub in CARGO_FORMATS:
                     # A formatter in a workspace not seen reads the sources of whichever it is.
                     r.formats = True
                     r.format_by.add(reading)
                     continue
-                if given and why:
+                if given and wait:
                     continue
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
+                if got and not why:
+                    r.form(call.sub, got, call.ask(), call.features_known,
+                           f"{call.unread_features} in {where}" if call.unread_features else "")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6545,8 +6784,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             for named_then, text_then, where_then, reading_then in _resolve_reads(r):
                 _apply_named(ctx, r, named_then, "python", text_then, where_then, reading_then, set(), queue)
     for space in r.spaces.values():
-        for text in space.positional:
-            _given_calls(ctx, r, space, text)
+        for text, where in space.positional:
+            _given_calls(ctx, r, space, text, where)
         space.positional.clear()
 
 
@@ -6729,12 +6968,15 @@ def _read_in_shell(ctx: Ctx, r: _Reach, shell: str, text: str, where: str, sourc
             queue.append((definition, posixpath.dirname(path), "shell", path, None, None, where, shell))
 
 
-def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
+def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str, where: str) -> None:
     """The cargo calls of `text` that a function's parameters decide, read in each function it
     defines (`units`) as each call of the function runs them (`given_sites`, `given_texts`); a call
     that leaves one unread is unresolved, as the text alone would leave it. A forward of the words
     a wrapper of cargo itself is given is the call each cargo call makes where it stands."""
     gitlinks = ctx.tree.gitlinks()
+    tables = list(_forms_tables(ctx.tree).values())
+    # A function defined in the text runs where the text's own bindings are in scope.
+    scope = text_constants(declared_form_values(text, tables))
     for name, unit in units(text):
         if name is None or name == "cargo" or not _PARAMETERS.search(unit):
             given = [unit]
@@ -6743,11 +6985,14 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
             if sites is None or not (sites or covered):
                 given = [unit]
             else:
-                # Each call of it runs it with its words; a forward into cargo's own wrapper is
-                # the cargo call of that wrapper's caller, read where that stands.
+                # Each call of it runs it with its words, a word that is what the text binds once
+                # (`text_constants`) that value; a forward into cargo's own wrapper is the cargo
+                # call of that wrapper's caller, read where that stands.
+                bound = dict(scope)
+                sites = [[_expand(word, bound) for word in words] for words in sites]
                 given = given_texts(unit, sites) if sites else []
         for once in given:
-            for call in cargo_calls(once):
+            for call in cargo_calls(declared_form_values(once, tables), scope):
                 if call.sub in CARGO_READS:
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
@@ -6755,6 +7000,9 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                     continue
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
+                if got and not why:
+                    r.form(call.sub, got, call.ask(), call.features_known,
+                           f"{call.unread_features} in {where}" if call.unread_features else "")
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6968,6 +7216,12 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if r.tested:
         why["tests"] = sorted([root, key, None if t is None else sorted(t)]
                               for root, ran in r.tested.items() for key, t in ran.items())
+    if r.unnamed:
+        why["unnamed"] = sorted([root, sub, key] for root, sub, key in r.unnamed)
+    if r.forms:
+        why["forms"] = sorted(([root, sub, list(keys), None if feats is None else sorted(feats), default, dev]
+                               for root, sub, keys, feats, default, dev in r.forms),
+                              key=lambda f: json.dumps(f, sort_keys=True))
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built) | {p for p in named if p.endswith((".rs", ".py"))},
                     why, dict(r.via))
@@ -7364,7 +7618,7 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
     script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
     id, and every part of it at the judged tree differs from it. `only` names the lanes asked
     for: the units of any other lane are neither analysed nor returned."""
-    ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged)
+    ctx, units = _planned(root, rev, tables=tables, decls_from=decls_from, judged=judged, only=only)
     if only is not None:
         units = [u for u in units if _split_id(u["name"])[0] in only]
     analyse_all(ctx, [_split_id(u["name"]) for u in units])
@@ -7384,8 +7638,10 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
 
 
 def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
-             judged: bool = True) -> tuple[Ctx, list[dict]]:
-    """The context of rev and the planner's units there, which `lanes` analyses (see it)."""
+             judged: bool = True, only: set[str] | None = None) -> tuple[Ctx, list[dict]]:
+    """The context of rev and the planner's units there, which `lanes` analyses (see it). A lane
+    parted by a product that `only` does not name is not planned: its product is made only by
+    building the judge it lists with, which no other lane's units need."""
     ctx = context(root, rev, decls_from=decls_from)
     tables = tables if tables is not None else {}
     parted = tables.get("parted")
@@ -7399,6 +7655,10 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
     # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
     # under a key the product's units would not have.
     unjudged: set[str] = set()
+    if only is not None:
+        unjudged = {lane for lane in listing if lane in runci_plan.PRODUCT_PARTED and lane not in only}
+        if unjudged:
+            listing = parted = {k: v for k, v in listing.items() if k not in unjudged}
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
             listed[lane] = formal_units.parts_of(_units(ctx, lane))
@@ -7843,6 +8103,61 @@ EXPLAIN_STORE: Path | None = plan_store.store("lane-digest/explanations")
 #: The sentences of each pair of trees as named, by (checkout, names, commits, reader), with the
 #: file they are kept in and whether this process added one.
 _EXPLAINED: dict[tuple, tuple[Path | None, dict[str, str], list[bool]]] = {}
+
+
+class Form(NamedTuple):
+    """One cargo call of a lane, as one resolution of features (`lane_forms`)."""
+    root: str
+    sub: str
+    keys: tuple[str, ...]
+    ask: lane_graph.Ask
+
+
+def text_forms(ctx: Ctx, text: str) -> list[Form]:
+    """Each cargo call of a shell text outside the dispatch script (a hosted job's step) that this
+    reader reads whole, as `lane_forms` gives a lane's: its words name its packages and features."""
+    out: list[Form] = []
+    for call in cargo_calls(text):
+        if call.sub in CARGO_READS or call.sub in CARGO_FORMATS or not call.features_known:
+            continue
+        got, _links, why = _resolve_call(ctx, call)
+        if why or not got:
+            continue
+        held: dict[str, list[str]] = {}
+        for root, key in got:
+            held.setdefault(root, []).append(key)
+        out += [Form(root, call.sub, tuple(sorted(keys)), call.ask()) for root, keys in sorted(held.items())]
+    return out
+
+
+def lane_unnamed(ctx: Ctx, lane: str) -> list[tuple[str, str, str]]:
+    """(workspace, subcommand, package) of each cargo call of the lane whose features this reader
+    cannot read (`Call.features_known`), and so builds no form `lane_forms` names."""
+    return [tuple(x) for x in analyse(ctx, lane).why.get("unnamed", [])]
+
+
+def text_unnamed(ctx: Ctx, text: str) -> list[tuple[str, str, str]]:
+    """(workspace, subcommand, package) of each cargo call of a shell text whose features this
+    reader cannot read, which `text_forms` leaves out."""
+    out: list[tuple[str, str, str]] = []
+    for call in cargo_calls(text):
+        if call.sub in CARGO_READS or call.sub in CARGO_FORMATS or call.features_known:
+            continue
+        got, _links, why = _resolve_call(ctx, call)
+        out += [(root, call.sub, key) for root, key in got] if not why else []
+    return out
+
+
+def lane_forms(ctx: Ctx, lane: str) -> list[Form]:
+    """Each cargo call lane `lane` makes that this reader reads, the workspace and packages it
+    names and what it asks of them: a build compiles each package with the features one call's
+    resolution gives it, so the calls are kept apart where the lane's `asks` merge them. A call
+    this reader cannot read is in none (the analysis's `opaque` and its unresolved calls)."""
+    out: list[Form] = []
+    for root, sub, keys, feats, default, dev in analyse(ctx, lane).why.get("forms", []):
+        out.append(Form(root, sub, tuple(keys), lane_graph.Ask(None if feats is None else frozenset(feats),
+                                                                bool(default), None, bool(dev))))
+    return out
 
 
 def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None = None) -> str:
@@ -9675,6 +9990,17 @@ def selftest() -> int:
             except DigestError:
                 refused = True
             expect("a product that cannot be made refuses the tree a verdict is asked of", refused)
+            # Red if the units of another lane make the product, which only the judge's build makes.
+            others = set(context(fx7.root, later).decls) - {"FM"}
+            asked7 = len(laid_at)
+            try:
+                other7 = lanes(fx7.root, later, tables=fm_tables, only=others)
+                untouched = True
+            except DigestError:
+                other7, untouched = [], False
+            expect("the units of other lanes neither make nor need the product",
+                   untouched and bool(others) and bool(other7) and len(laid_at) == asked7
+                   and all(u["lane"] != "FM" for u in other7), (sorted(others), len(other7)))
             base7 = [u["id"] for u in lanes(fx7.root, later, tables=fm_tables, only={"FM"}, judged=False)]
             expect("and has no unit at a tree only compared", base7 == [], base7)
     finally:
@@ -10756,19 +11082,95 @@ def selftest() -> int:
                stored_output(key) == "out\n" and stored_output(keys[1]) == 2 and stored_output(keys[2]) is None
                and stored_output("not a key") is None)
         PROGRAMS_STORE = None
+    # Red if a function a lane defines in its body reads none of the lane's bindings, or a variable
+    # bound twice is read as either value.
+    scoped_text = ('layer_x() {\n    local base="a,b"\n    local feats="$base,c"\n    local twice=p\n    twice=q\n'
+                   '    _neg() {\n        cargo test -p x --features "$feats"\n        cargo test -p x --features "$twice"\n'
+                   '    }\n}\n')
+    expect("a text's bindings made once are its constants, a binding made twice is none",
+           dict(text_constants(scoped_text)) == {"base": "a,b", "feats": "a,b,c"}, text_constants(scoped_text))
+    nested = dict(units(scoped_text))["_neg"]
+    expect("a function defined in a body reads its features through the body's constants",
+           [(c.features, c.unread_features) for c in cargo_calls(nested, text_constants(scoped_text))]
+           == [(("a", "b", "c"), ""), (None, "$twice")]
+           and [c.features for c in cargo_calls(nested)] == [None, None],
+           cargo_calls(nested, text_constants(scoped_text)))
+    # Red if a loop over the forms a lane binds from the table is not read as one build of each.
+    forms_lane = ('layer_q() {\n    local -a names feats\n    _runci_forms_into names feats planes one || return 1\n'
+                  '    for i in "${!feats[@]}"; do\n'
+                  '        _runci_leg "b.${names[i]}" -- cargo build -p x --no-default-features --features "${feats[i]}"\n'
+                  '    done\n}\n')
+    forms_table = '# t\n\n"base one" = "a"\n"forms planes" = "p"\n"forms planes m" = "b"\n"forms planes n" = ""\n'
+    unrolled = declared_forms(forms_lane, forms_table)
+    expect("a loop over a declared set is one build of each form, on its base",
+           [c.features for c in cargo_calls(unrolled)] == [("a", "b"), ("a",)]
+           and '"b.m"' in unrolled and '"b.n"' in unrolled, unrolled)
+    two = forms_lane.replace("    for i", "    _runci_forms_into names more planes || return 1\n    for i").replace(
+        '"${feats[i]}"', '"${feats[i]}" --target "${more[i]}"')
+    two_unrolled = declared_forms(two, forms_table)
+    expect("every array the table bound is read at the loop's index",
+           '"a,b" --target "b"' in two_unrolled and '"a" --target ""' in two_unrolled, two_unrolled)
+    for what, table_text, lane_text in (
+            ("a set the table does not hold", forms_table.replace("planes", "other"), forms_lane),
+            ("an array the lane binds another way too", forms_table,
+             forms_lane.replace("    done\n", "    done\n    feats=(z)\n"))):
+        kept = declared_forms(lane_text, table_text)
+        expect(f"{what} leaves the loop unread", kept == lane_text
+               and [c.features_known for c in cargo_calls(kept)] == [False], kept)
+    of_table = ('# t\n\n"forms arms" = "a"\n"forms arms m" = "p,q"\n"forms arms n" = "abi/r"\n'
+                '"forms same" = "s"\n"forms same x" = "w"\n"forms same y" = "w"\n')
+    of_lane = ('f() {\n    _runci_form_of lit arms m || return 1\n    cargo build -p x --features "$lit"\n'
+               '    _runci_form_of one same "$t"\n    cargo build -p x --features "$one"\n'
+               '    _runci_form_of open arms "$1" || return 1\n    cargo build -p x --features "$open"\n'
+               '    _runci_form_of gone arms z\n    cargo build -p x --features "$gone"\n}\n')
+    of_read = [(c.features, c.unread_features) for c in cargo_calls(declared_form_values(of_lane, [of_table]))]
+    # Red if a form a lane binds is not read as its features, a member no word names is read as
+    # one form where the set's forms differ, or one the set lacks as any.
+    expect("a form a lane binds by its member is that form's features, and none where a word decides it",
+           of_read == [(("p", "q"), ""), (("w",), ""), (None, "$1"), (None, "$gone")], of_read)
+    expect("a lane reads the table that holds the set it names, and not the other",
+           forms_tables_read(of_lane, {"a.toml": of_table, "b.toml": '# t\n\n"forms o" = "o"\n"forms o k" = "k"\n'})
+           == {"a.toml"})
     fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
+    # Red if a computed value is read as known, or `--all-features` as unknown.
+    expect("a call's features are known unless a value is computed",
+           [c.features_known for c in fcalls] == [True, True, False, True, True], fcalls)
     # Red if a computed or an all-features value narrows a build, or words after `--` are read.
     expect("a call's features are read, and every one where they are computed or all asked",
            [(c.features, c.default) for c in fcalls] == [(("x", "y", "z", "w"), False), (None, True), (None, True),
                                                        ((), True), (("m",), True)], fcalls)
     feat_runci = _RUNCI_FIXTURE.replace(
         'exit "$overall"', 'layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\n'
-        'run_layer F layer_f_feat || overall=1\nexit "$overall"')
-    feat_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+        'layer_f_forms() {\n    (cd feat && cargo test -p top) || return 1\n'
+        '    (cd feat && cargo build -p top --no-default-features --features x) || return 1\n'
+        '    (cd feat && cargo build -p top --features "$F") || return 1\n'
+        '    local one=x\n'
+        '    _ff_check() {\n        (cd feat && cargo check -p top --no-default-features --features "$1")\n    }\n'
+        '    _ff_doc() {\n        local f="$1"\n        (cd feat && cargo clippy -p top --no-default-features --features "$f")\n    }\n'
+        '    _ff_check x,x || return 1\n    _ff_doc "$one" || return 1\n'
+        '    local -a tn tf\n    _runci_forms_into tn tf fset || return 1\n    for i in "${!tf[@]}"; do\n'
+        '        (cd feat && cargo build -p top --no-default-features --features "${tf[i]}") || return 1\n'
+        '    done\n'
+        '    local lit same nope\n    _runci_form_of lit dset y || return 1\n'
+        '    (cd feat && cargo build -p top --no-default-features --features "$lit") || return 1\n'
+        '    _ff_arm() {\n        local got\n        _runci_form_of got dset "$1" || return 1\n'
+        '        (cd feat && cargo test -p top --no-default-features --features "$got")\n    }\n'
+        '    _ff_arm z || return 1\n'
+        '    _runci_form_of same eset "$mystery" || return 1\n'
+        '    (cd feat && cargo check -p top --no-default-features --features "$same") || return 1\n'
+        '    _runci_form_of nope dset "$mystery" || return 1\n'
+        '    (cd feat && cargo build -p top --no-default-features --features "$nope") || return 1\n}\n'
+        'run_layer F layer_f_feat || overall=1\nrun_layer FF layer_f_forms || overall=1\nexit "$overall"')
+    feat_decl = (_DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+                 '\n[[lane]]\nid = "FF"\nfn = "layer_f_forms"\nclass = "D"\n')
+    ff_derived = ('# GENERATED\n\n"forms dset" = "d"\n"forms dset y" = "y"\n"forms dset z" = "zz"\n'
+                  '"forms eset" = "e"\n"forms eset p" = "w"\n"forms eset q" = "w"\n')
     with Fixture() as fx6:
         frevs = [fx6.commit({**FIXTURE, **lane_graph.FEATURE_FIXTURE, RUNCI: feat_runci, lane_decl.DECL_PATH: feat_decl,
+                             row_table.LANE_FORMS: '# t\n\n"forms fset" = "f"\n"forms fset a" = "x"\n"forms fset b" = ""\n',
+                             row_table.LANE_FORMS_DERIVED: ff_derived,
                              "feat/never/src/lib.rs": "pub fn n() {}\n", "feat/deep/src/lib.rs": "pub fn d() {}\n",
                              "feat/imp/src/lib.rs": "pub fn i() {}\n"}, lane_graph.FIXTURE_LINKS)]
 
@@ -10784,6 +11186,44 @@ def selftest() -> int:
                not fmoved({"feat/imp/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/imp/Cargo.toml"] + "# note\n"}, "F"))
         expect("the workspace's own manifest does",
                fmoved({"feat/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/Cargo.toml"] + "# note\n"}, "F"))
+        # Red if a lane's calls are merged into one form (`_Reach.asks`), or a computed value is
+        # read as no feature: each call is its own resolution of features.
+        forms = sorted(((f.root, f.sub, f.keys, f.ask.features, f.ask.default, f.ask.dev)
+                        for f in lane_forms(context(fx6.root, frevs[-1]), "FF")),
+                       key=lambda f: (f[1], f[3] is not None, sorted(f[3] or ())))
+        top = sorted({k for f in lane_forms(context(fx6.root, frevs[-1]), "FF") for k in f.keys})
+        step_forms = text_forms(context(fx6.root, frevs[-1]),
+                                'cd feat && cargo build -p top --features x\ncargo build -p top --features "$Q"\n'
+                                "cargo fmt --all\n")
+        expect("a step's cargo call is a form when its words are read, and none when they are computed",
+               [(f.root, f.sub, f.ask.features) for f in step_forms] == [("feat", "build", frozenset({"x"}))],
+               step_forms)
+        step_unnamed = text_unnamed(context(fx6.root, frevs[-1]), 'cd feat && cargo build -p top --features "$Q"\n')
+        expect("and the computed one is unnamed", [(r, s) for r, s, _ in step_unnamed] == [("feat", "build")],
+               step_unnamed)
+        expect("each cargo call of a lane is one form, its features and default set as it asks them, "
+               "and a call whose features are computed is none",
+               len(top) == 1 and [(s, fs, d, dev) for _, s, _, fs, d, dev in forms]
+               == [("build", frozenset(), False, False), ("build", frozenset({"x"}), False, False),
+                   ("build", frozenset({"y"}), False, False), ("check", frozenset({"w"}), False, False),
+                   ("check", frozenset({"x"}), False, False),
+                   ("clippy", frozenset({"x"}), False, False), ("test", frozenset(), True, True),
+                   ("test", frozenset({"zz"}), False, True)]
+               and all(r == "feat" for r, *_ in forms), forms)
+        # Red if a call whose features alone a function's parameters decide is read before its
+        # callers give them, a caller's word the lane binds once is not that value, or a loop over
+        # the forms the table declares is not read as one build of each.
+        # Red, too, if a form a lane binds by its member is not that form's features (`lit`, and
+        # `got` through the word `_ff_arm` is given), one whose member is unread is not the list
+        # every form of its set holds (`same`), or is read as any list where they differ (`nope`).
+        ff_unnamed = lane_unnamed(context(fx6.root, frevs[-1]), "FF")
+        expect("a function's parameter in a call's features is the word each call of it gives",
+               sorted(s.split()[0] for _, s, _ in ff_unnamed) == ["build", "build"]
+               and sum("$mystery" in s for _, s, _ in ff_unnamed) == 1, ff_unnamed)
+        # Red if the rows of the derived table a lane reads do not move it (`forms_tables_read`).
+        expect("a row of the derived table a lane reads moves it",
+               fmoved({row_table.LANE_FORMS_DERIVED: ff_derived.replace('"forms dset y" = "y"', '"forms dset y" = "y2"')},
+                      "FF"))
     with Fixture() as fx7:
         core_src = ('pub fn f() {}\nconst G: &str = include_str!("../../../gen/core.txt");\n'
                     '#[cfg(test)]\nmod t {\n    fn t() {}\n}\n')

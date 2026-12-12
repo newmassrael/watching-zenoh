@@ -228,8 +228,8 @@ pub struct MulticastConfig {
     /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
-    /// ([`crate::session_init_params::LinkRxConf::chain_rules`]) where the config is a group
-    /// session's ([`Self::of_group`]), the build's for one built of the lease alone.
+    /// (`crate::session_init_params::LinkRxConf::chain_rules`) where the config is a group
+    /// session's (`Self::of_group`), the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
 }
 

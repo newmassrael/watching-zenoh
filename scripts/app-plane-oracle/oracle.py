@@ -282,9 +282,6 @@ def read_profile(name: object, features: str) -> dict[str, str]:
     return profiles[name]
 
 
-KEY_FORMS = ("declared", "shared", "literal")
-
-
 def read_key_ids(key_ids: object, features: str) -> tuple[list[tuple[int, str]], dict[str, str]]:
     """The shared key-id dictionary and the per-endpoint forms, checked; refused by name."""
     if "shared-key-ids" not in features.split(","):
@@ -322,8 +319,9 @@ def read_key_ids(key_ids: object, features: str) -> tuple[list[tuple[int, str]],
     for side, form in forms.items():
         if side not in ("listen", "connect"):
             raise Refused(f"key_ids.forms names {side!r}: a form is stated for listen or connect")
-        if form not in KEY_FORMS:
-            raise Refused(f"key_ids.forms.{side} {form!r} is not one of {', '.join(KEY_FORMS)}")
+        forms_declared = key_wire_declared()[0]
+        if form not in forms_declared:
+            raise Refused(f"key_ids.forms.{side} {form!r} is not one of {', '.join(forms_declared)}")
     return out, dict(forms)
 
 
@@ -972,7 +970,12 @@ def selftest() -> int:
 
         # The deployment's party: its key wire and dictionary bound to the lane file's.
         values, default = key_wire_declared()
-        expect("the lane's forms are the policy's values", values == KEY_FORMS)
+        for form in values:
+            try:
+                read_key_ids(dict(KEY_IDS, forms={"listen": form}), "shared-key-ids")
+            except Refused as err:
+                failures.append(f"the policy's form {form!r} is refused for a side: {err}")
+        expect("the declaration's default is one of its forms", default in values)
         expect("nothing stated: the party takes the declaration's default",
                (root / "plain" / "party-key-wire").read_text() == default + "\n")
         expect("no dictionary: the party is handed an empty one",

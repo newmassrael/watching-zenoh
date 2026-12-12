@@ -369,7 +369,7 @@ fuzz_target!(|data: &[u8]| {
             6 => links_and_memory(&far),
             7 => watch(&far, &mut watches, &mut ended, &mut a),
             8 => write(&far, &mut a),
-            9 => publisher(&entities, &mut a),
+            9 => publisher(&far, &entities, &mut a),
             10 => snapshot(&far, &source, &mut snapshots, &mut a),
             11 => tasks(&far),
             _ => declare_to(&far, &mut a),
@@ -840,7 +840,7 @@ fn write(far: &FarEnd, a: &mut Reader) {
     statement.written(if delete { "zext_delete" } else { "zext_put" }, rc);
 }
 
-fn publisher(entities: &Entities, a: &mut Reader) {
+fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     // SAFETY: the publisher is live while the session is.
     let publisher = unsafe { z_publisher_loan(&*entities.publisher) };
     let mut before: zext_publisher_settings_t = unsafe { core::mem::zeroed() };
@@ -865,8 +865,15 @@ fn publisher(entities: &Entities, a: &mut Reader) {
     stated(
         "publisher_set_settings",
         rc,
-        &[Z_OK, Z_EINVAL, ZEXT_ERR_UNSUPPORTED],
+        &[Z_OK, Z_EINVAL, ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC],
     );
+    // A publisher of a closed session is refused as a filter's row on one is.
+    if rc == Z_ERR_GENERIC {
+        assert!(
+            far.closed(),
+            "publisher_set_settings answered {rc} and no step said the session closed"
+        );
+    }
     if cut > 0 {
         assert_eq!(
             rc, Z_EINVAL,

@@ -10,7 +10,7 @@
 //! one projection of the lease's unit.
 //!
 //! The hoist exists because a SECOND consumer arrived that is not a multicast
-//! participant. [`crate::inbound::parse_inbound`] is the transport-message
+//! participant. `crate::inbound::parse_inbound` is the transport-message
 //! parser the PASSIVE observer reads a capture through, and it reported every
 //! JOIN as `Unknown { mid: 0x07 }` — so an analyzer looking at zenoh's
 //! multicast session group, where JOIN is how a peer announces its zid, lease
@@ -36,7 +36,7 @@ use wz_codecs::wire_const;
 ///
 /// `None` for another message id or a JOIN that does not decode. The document
 /// reads the chain to the entry whose `Z` flag is clear, whatever its length,
-/// as the Join arm of [`crate::inbound::parse_inbound`] does.
+/// as the Join arm of `crate::inbound::parse_inbound` does.
 pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
     if bytes.first()? & 0x1f != wire_const::T_MID_JOIN {
         return None;

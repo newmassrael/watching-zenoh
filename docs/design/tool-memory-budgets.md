@@ -144,9 +144,12 @@ were first set, and runs through bx.
 
 ## lane_digest
 
-`lane_digest` analyses a whole tree, and its callers (`lane_verdicts`, `red_lanes`,
-`commit_verdict`, ...) analyse trees through it, so they share its budget (6144 MB), and its
-`--check` and theirs run through bx. Its pool of forked workers was sized by cores and by the
+`lane_digest` analyses a whole tree, and the runs of its callers (`lane_verdicts`, `red_lanes`,
+`commit_verdict`, ...) that analyse trees through it are budgeted as it is; a mode of a caller
+that analyses no tree is budgeted by its own measurement (`red_lanes.py --check` and
+`commit_verdict.py --check` read tables and workflows, some 40 MB, and run anywhere), and a
+budget of the first kind run where the second is meant holds back every tool beside it on the
+machine's share, which serialised Layer C0 on a hosted runner. Its pool of forked workers was sized by cores and by the
 machine's free memory, not by what the tool may hold; it is now also sized by the room its
 budget leaves (`tool_memory.pool_size`, `_WORKER_MB` a worker, measured at 260 MB and taken
 twice), and the parent freezes what it made before the fork (`gc.freeze`), so the workers'

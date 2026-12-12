@@ -396,6 +396,10 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
+// What a session holds a key it declares to before a face is told it. Unconditional: the tables'
+// own declaration step reads it in every build. Documented from inside.
+pub mod outbound_key_gate;
+
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]
@@ -1470,6 +1474,10 @@ pub mod atomic64;
 // and the row whose resolves count their holds where the holders share no lock. Unconditional,
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
+
+// The counts, which only rise, that a put's plan is checked against under the lock.
+// Unconditional, no_std and no_alloc.
+pub mod rising_count;
 
 // The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
 // from their documents, each proved by `sce-codegen formal seams`

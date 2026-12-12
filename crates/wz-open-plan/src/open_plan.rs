@@ -599,12 +599,19 @@ pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] = &["plugins_loading/sea
 /// `plugins` section the reader honours, whose plugins the session hosts or does not), and
 /// `None` for any other key.
 ///
+/// A key whose reader this build was made without ([`config_key_in_build`]) is `None` whatever
+/// the session reaches: the build refuses the key by its name before any session could act on it,
+/// so the more specific fact answers, and the doors say it is out of the build.
+///
 /// A shared-memory key the session does not act on is [`KeyState::Inert`] in a build without
 /// shared memory, as upstream's built so ignores it, and [`KeyState::Unmapped`] in one with it,
 /// where upstream acts on it. `messages` is acted on only by a session that copies every kind of
 /// message it can name: one that copies some kinds and not others would leave a kind the
 /// document names uncopied.
 pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyState> {
+    if !config_key_in_build(path) {
+        return None;
+    }
     let acted_on = match path {
         // A plugin the session does not host is upstream's to load, so stating one asks for
         // something that will not happen here. A key of the section the reader does not honour
@@ -3237,7 +3244,12 @@ mod tests {
             plugin_host: true,
             ..SessionReach::default()
         };
-        for key in ["plugins_loading/enabled", "plugins_loading/search_dirs"] {
+        // `plugins_loading/enabled` is the loader capability's key, which a build without the
+        // loader answers before any session (`a_capability_the_build_lacks_comes_before_the_session`).
+        for key in ["plugins_loading/enabled", "plugins_loading/search_dirs"]
+            .into_iter()
+            .filter(|key| config_key_in_build(key))
+        {
             for (state, reach) in [(KeyState::Mapped, loading), (KeyState::Unmapped, hosting)] {
                 assert_eq!(key_state::<Nothing>(key, reach), Some(state), "{key}");
                 assert_eq!(key_state::<Everything>(key, reach), Some(state), "{key}");
@@ -3248,6 +3260,60 @@ mod tests {
                 "{key}: a session that hosts plugins and loads no library does not look one up"
             );
         }
+    }
+
+    /// A key whose reader the build was made without is out of the build before any session
+    /// decides it: whatever the session reaches, the doors answer it `NotInBuild`, and a plan
+    /// leaves it unmapped. The loader's `plugins_loading/enabled` is the one capability key a
+    /// session decides; in a build with the loader the session's answer stands (the CONTROL, with
+    /// `plugins_loading/search_dirs`, which no capability holds). Turned red by
+    /// `session_key_state` answering before `config_key_in_build`.
+    #[test]
+    fn a_capability_the_build_lacks_comes_before_the_session() {
+        use ConfigKeyDisposition as D;
+        let loading = SessionReach {
+            plugin_host: true,
+            plugin_loader: true,
+            ..SessionReach::default()
+        };
+        let hosting = SessionReach {
+            plugin_host: true,
+            ..SessionReach::default()
+        };
+        let key = "plugins_loading/enabled";
+        let built = cfg!(feature = "plugin-dynamic-loading");
+        assert_eq!(config_key_in_build(key), built);
+        for reach in [loading, hosting, SessionReach::default()] {
+            if built {
+                assert!(
+                    session_key_state::<Everything>(key, reach).is_some(),
+                    "CONTROL"
+                );
+            } else {
+                assert_eq!(session_key_state::<Everything>(key, reach), None);
+                assert_eq!(
+                    key_state::<Everything>(key, reach),
+                    Some(KeyState::Unmapped)
+                );
+                assert_eq!(
+                    config_key_disposition_of::<Everything>(key, reach),
+                    D::NotInBuild
+                );
+                assert!(!honoured_config_keys_of::<Everything>(reach).any(|k| k == key));
+            }
+        }
+        let dirs = "plugins_loading/search_dirs";
+        assert!(config_key_in_build(dirs), "CONTROL");
+        assert_eq!(
+            session_key_state::<Everything>(dirs, loading),
+            Some(KeyState::Mapped),
+            "CONTROL"
+        );
+        assert_eq!(
+            config_key_disposition_of::<Everything>(dirs, hosting),
+            D::DeclaredUnhonoured,
+            "CONTROL"
+        );
     }
 
     /// Every member of a plugin's document other than the storage manager's is acted on by a

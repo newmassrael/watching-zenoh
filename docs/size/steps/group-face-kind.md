@@ -383,7 +383,7 @@ choreography is built once (section 8).
 | GK4 | one owed answer: a member's Interest whose answer the socket refused is owed in the row's cells (`RowCells::owed`, an `OwedAnswer` as a link's, kept and gone on with where it lies, reached by the group's notes with the read slot held) and goes on from the refused reply, as a link's does, not written again from its first row; the row's look arms the row's tick while one is owed. Not in the face's records nor in the read slot's pump: `FaceRecords::owed_answer` stays a field of a build that answers a linked peer (`interest-answer`), and a key buffer in the pump would grow every face's read column | `OwedAsk`, `MemberAsk::owed`, `RowCells`' owed flag and its moves (`owe_answer`, `RowCells::owes_answer`, `take_owed`) | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final` (red on the old body, which wrote the answer again whole), `owed::an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk`, `replay::tests::a_member_answer_stops_at_a_refusal_and_goes_on_where_it_stopped`, `replay::tests::a_link_and_a_member_answer_go_on_alike_past_rows_that_came_and_went` | 400 to 800 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value: the join held in its row by the body that makes it, which carries the open by `GroupOpening::after`, and built by its row's turn alone, the seat out of line (`build_answered_join`), which inlined into the look grows the pdef image; the open's first turns stay after every group is joined, so a group whose first step fails is judged with the groups after it held | the open's own seat of a join, `GroupRow::place`'s by-value parts, `hold_group_room`, `GroupFace::carry_opening`, `GroupFace::owe_liveliness_ask`, `GroupFace::room` | `a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row`, `a_groups_place_names_the_row_it_was_placed_for`, `a_lost_group_is_joined_again_at_its_rows_due`, `a_join_again_goes_on_with_the_open_where_the_join_before_left_it`, `a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens` | 800 to 1,500 |
 | GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire, and one door for the group's replies: a query's replies written with the row's send place held before the session's lock, the order of the turn (`s1-link-life-owner.md` 8.11), so none is tried and dropped while another holder has the place | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group`, `RowReplies`, `GroupReplies` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,300 to 3,600 |
-| GK5 | the group's upkeep as its row's life, as a face's link's is: the end's reading, a join again and the build of an answered join driven by the row's one look as a face's look drives its link (`Session::look`, `DirectFace::places_first`), not by the group's own look, step and look again; registered by the coordinator (2026-12-12) to follow GK3, its figure measured at its own tip | `group_look`'s, `step_group`'s and `group_step`'s choreography, `group_look_placed`, the group arm of `Groups::upkeep_group` | `tests::group_congested`'s two lock-order pins (GK2c), `tests::group`, `tests::host_group` (lane) | not estimated |
+| GK5 | the group's upkeep as its row's life, as a face's link's is: the join, the build of an answered join, the end's reading and a join again driven by the row's one look as a face's look drives its link (`Session::look`, `DirectFace::next_input`, the `FaceIo` duties), not by the group's own look, step and look again; the life's role `LinkRole::Group` and one event, `link.dropped` (below); registered by the coordinator (2026-12-12) to follow GK3, its figure measured at its own tip | `Session::group_row_turn`, `Session::group_look`, `Session::step_group`, `Session::group_step`, `LinkRx::leave_group`, `group_look_placed`, `Groups::upkeep_group`, `Groups::group_join_judged`, `Groups::group_link_judged`, `Groups::group_refused`, `GroupOpening`, `GroupFace::changes_send_half` | `tests::group_congested`'s two lock-order pins (GK2c), `link_life`'s tests of the group role (a lost group backs off to the redial; a refusal before Up keeps the open's pace), the two deadline tests (below), `tests::group`, `tests::host_group` (lane) | 1,500 to 3,000 |
 
 A member's owed answer goes on from where it stopped as a link's does, so the two share the
 rule of section 4.1 and the one scan (`replay::answer_interest`), and differ only in what a row is
@@ -476,6 +476,55 @@ which count a look's takes of the lock (`Takes::group_look_locks`) against its l
 plans, send-lock and one-thread forms on the body that let the lock go and took it again, green
 in the one-lock form, which never did.
 
+GK5, a group's upkeep as its row's life. The group row holds a link life already
+(`Groups::join_group_face` makes its place with `LinkRole::Taken`), which nothing drives.
+GK5 gives it a role of its own, `LinkRole::Group`, and the row's one look drives it as a face's
+look drives its link (`Session::look`, `DirectFace::next_input`, the `FaceIo` duties). The
+group's own look, step and judgment of its open go: there is one machine and one I/O for a row
+of either kind.
+
+The open, read against zenoh-pico by line. zenoh-pico's open of a group waits for no answer from
+a member: `_z_new_transport_peer` lets the link go where the open fails and builds the
+transport otherwise (`transport/manager.c` @
+`ret = _z_multicast_open_peer(&tp_param, zl, local_zid);`), and the open sends one JOIN and
+returns what that send came to (`transport/multicast/transport.c` @
+`ret = _z_link_send_t_msg(zl, &jsm, NULL);`). Its one refusal is the socket's, given in the
+call (`link/transport/udp/udp_multicast_posix.c` @ `_z_listen_udp_multicast`). Members are
+learnt later, from the JOIN sent again each interval (`transport/multicast/lease.c` @
+`return _z_fut_fn_result_wake_up_after(Z_JOIN_INTERVAL);`). wz's open is the same in kind: the
+stack's answer to the join, then the session's first step (its JOIN), past which the group is
+joined (`GroupFace::seated`, `GroupFace::went_on`). So the life's one rule covers it:
+
+| the life | the group row |
+|---|---|
+| `link.open`, Dialing, `dial_endpoint` | `GroupFaces::join_group`; the stack's answer is `DialMade` (joined), `DialRefused`, or `DialPending` while it is under way (`GroupOpen::UnderWay`), read by `next_input` from the row's column |
+| `dial.made`, `begin_handshake` | the session built on the answered join (`build_answered_join`), placed in the row's send place |
+| Handshaking, `handshake.done`, Up, `bring_up` | the session went past its first step: the group joined, its liveliness subscribers' tokens asked again (`ask_group`) in the replay turn |
+| a refusal before Up (`dial.next`, `dial.exhausted`, `handshake.*`) | tried again at the open's retry pace (`LinkTimes::open_retry`, counted from the first refusal); past it, `dial.gone` rests the row (the group passed over) or `dial.ended` ends the session, as `rest_or_end` judges today |
+| Up, `link.dropped`, Backoff, `lose_link` | a joined group lost: its members went, its row retired and counted; Backoff is armed at the redial, and `backoff.over` joins it again through Dialing |
+| `link.close`, Closed, `let_go` | the close's one let-go (`SessionState::close_face`, `LetGoIo::let_go`): the row leaves its group |
+
+The deadline. A join the stack answers after the call returned is wz's own (a program's stack);
+today it waits with no deadline (`GroupFace::join_under_way`). Under GK5 it is given up at the
+dial's deadline, `open_timeout_ms`, and judged as a refusal, so it goes to the retry pace. A
+preset that waits without end states an `open_timeout_ms` without end: a setting, not a branch.
+zenoh-pico's stack answers in the call, so its preset sees no change. Two new tests hold it: a
+join under way past the deadline is tried again at the open's pace, and one under an open timeout
+without end is still waited for.
+
+The machine. One event is added to `sources/session/unicast_link.scxml`: `link.dropped`, Up to
+Backoff with `lose_link`, under a new feature of `wz-session-core`, `group-role`, which
+requires `link-dial-walk` and which `wz-capi-coop`'s `group` turns on. The life raises it for
+`LinkRole::Group` where it raises `link.lost` for the dial role (`UnicastLink::lost`). The
+name is no prefix of `link.lost`, whose transitions would otherwise match it. No feature of the
+generator is new, and `Departing` is not borrowed. The generator writes each transition and
+event under its own requirement (`out/wz-session-core/unicast_link_sm.rs`), so a build without
+`group-role` compiles the table it compiles today; every build of the cooperative engine holds
+`link-dial-walk` already (`wz-session-mcu` and `wz-runtime-coop`'s `session-unicast` turn
+it on without `group`), and `mcu-multicast-e2e` holds no cooperative engine. The client
+image (`nostd`) holds no `group`: it stays at +0 by construction. `out/**` is derived by the
+landing queue from the SCXML commit; the coordinator measures that tip.
+
 A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
 behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).
 
@@ -483,7 +532,7 @@ behaviour it guards, the counter kept where the behaviour is the row's (`face_tu
 
 | lane | its bodies | boundary |
 |---|---|---|
-| S1, one driver of a face's life (`s1life-1212`, `s1-link-life-owner.md` 8) | the link's life value (`Link`, `DialRow`, `TablePlace`), `DirectFace::{next_input, take_dial_answer, departure_of, read_node, dial_endpoint}`, the engine's `Face::opened`, `LinkIo`, `StateLook` | agreed with that lane 2026-12-12: the face row's shape (`DirectFace`'s fields) is S1's; the group's read column, its send part and `TransportState::place_group` are this lane's; neither writes the other's bodies; where both write `Session::look`, `Session::row_turn` or a field of `DirectFace`, the lane that lands second merges onto the first. `place_group` makes no `Link` value. The row's one turn (S1R-4) is S1's; GK2 is its `Group` arm, after it |
+| S1, one driver of a face's life (`s1life-1212`, `s1-link-life-owner.md` 8) | the link's life value (`Link`, `DialRow`, `TablePlace`), `DirectFace::{next_input, take_dial_answer, departure_of, read_node, dial_endpoint}`, the engine's `Face::opened`, `LinkIo`, `StateLook` | agreed with that lane 2026-12-12: the face row's shape (`DirectFace`'s fields) is S1's; the group's read column, its send part and `TransportState::place_group` are this lane's; neither writes the other's bodies; where both write `Session::look`, `Session::row_turn` or a field of `DirectFace`, the lane that lands second merges onto the first. `place_group` makes no `Link` value. The row's one turn (S1R-4) is S1's; GK2 is its `Group` arm, after it. Agreed for GK5 (2026-12-12): S1R-8b (`s1close2-1212`) keeps `next_input`, `LookOf` and the `FaceIo` signatures, and closes a row by `Session::close_row`, whose `SessionState::close_face` calls `LetGoIo::let_go` in one place; GK5 lands after it and adds one early arm to `next_input` before `read_face`, one `group` arm to each duty, the let-go's leaving the group, and keeps one of that arm and `drop_groups`' `GroupTable::let_go_next` |
 | D2, multicast the session's one transport (`sized-d2-1210`, `d2-multicast-one-transport.md` 8.3) | MP11: a member's declarations as the session's rows (`MemberDeclarations`, `MemberKeyexprs`, `MulticastDispatcher::departed`) | this branch deletes none of MP11's bodies and reads the member table through its interface; whichever lands second merges |
 
 ## 9. What this note does not claim

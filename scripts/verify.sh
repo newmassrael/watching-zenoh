@@ -433,7 +433,9 @@ interpret() {
     toolchain miri rust-src
     select_args "$@"
     read_units miri none "${named[@]}"
-    local -x MIRIFLAGS="-Zmiri-ignore-leaks"
+    # Strict provenance: a pointer made from an integer has none, and a read through it is refused,
+    # so a place is reached only from a pointer that carries the provenance of what it points into.
+    local -x MIRIFLAGS="-Zmiri-ignore-leaks -Zmiri-strict-provenance"
     # The interpreter's standard library, built once into a directory of this lane's own and handed
     # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and
     # a build of it by another run on the machine refuses this one ("a concurrent sysroot build

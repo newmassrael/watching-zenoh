@@ -713,14 +713,9 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--history"]:
             print(history(EXPECTED_SYMBOLS))
             sys.exit(0)
-        if sys.argv[1:] == ["--coop-features"]:
-            # The features the lane builds the cooperative artifacts with, beside `os-host`.
-            print(",".join(coop_only_features()))
-            sys.exit(0)
         if not args:
             print(
-                "usage: capi_c_abi_pin.py [--coop] <libwz_capi_c.so>... | --selftest | --history"
-                " | --coop-features\n"
+                "usage: capi_c_abi_pin.py [--coop] <libwz_capi_c.so>... | --selftest | --history\n"
                 "  one path per cargo profile; "
                 f"{', '.join(sorted(REQUIRED_PROFILES))} are required; --coop judges the "
                 "build of os-host with the coop-only features",

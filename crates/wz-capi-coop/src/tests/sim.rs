@@ -54,11 +54,27 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenTurn};
 use wz_capi_port::{SessionDrive, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
     SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
@@ -371,6 +387,9 @@ struct NetState {
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
+    /// The stream ends whose input the network holds in flight (`Sim::hold_input_at`): their
+    /// reader finds neither bytes nor the end of the stream.
+    in_flight: BTreeSet<usize>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -384,6 +403,27 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
+    /// gives its faces to a pool's owners over: set for a session the world reads as a team
+    /// (`Sim::hand_team`).
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    makes_sets: bool,
+    /// The readiness sets of the stack by their handles: what each holds, and whether its wake
+    /// was made since a wait took it.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    sets: BTreeMap<usize, SetHeld>,
     /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
     #[cfg(all(
         any(
@@ -435,7 +475,8 @@ impl NetState {
                     .get(&id)
                     .and_then(|at| self.queues.get(at))
                     .is_some_and(|queue| !queue.is_empty())
-                    || self.streams.get(&id).is_some_and(StreamEnd::readable)
+                    || (self.streams.get(&id).is_some_and(StreamEnd::readable)
+                        && !self.in_flight.contains(&id))
                     || self
                         .listeners
                         .get(&id)
@@ -444,6 +485,25 @@ impl NetState {
             WaitOn::Wake(id) => self.wakes.get(&id).is_some_and(|&woken| woken),
             _ => false,
         }
+    }
+
+    /// Whether a wait on the readiness set `id` would end now: a link it holds is ready for what
+    /// it is held for, or its wake was made.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    fn set_ready(&self, id: usize) -> bool {
+        self.sets.get(&id).is_some_and(|set| {
+            set.woken
+                || set
+                    .held
+                    .iter()
+                    .any(|&(on, _, room)| self.finds_ready(&held_wait(on, room)))
+        })
     }
 
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
@@ -478,8 +538,8 @@ impl NetState {
         self.queues.get(&at).is_some_and(|queue| !queue.is_empty())
             || self
                 .streams
-                .values()
-                .any(|end| end.local == at && end.unread())
+                .iter()
+                .any(|(id, end)| end.local == at && end.unread() && !self.in_flight.contains(id))
             || self
                 .listeners
                 .values()
@@ -651,6 +711,9 @@ impl NetState {
     /// `Some(n)` for `n` of them, `Some(0)` once the stream has ended and none are left,
     /// `None` while none wait.
     fn read(&mut self, id: usize, buf: &mut [u8]) -> Option<usize> {
+        if self.in_flight.contains(&id) {
+            return None;
+        }
         let end = self.streams.get_mut(&id)?;
         if end.inbox.is_empty() {
             end.end_read |= end.ended;
@@ -894,8 +957,10 @@ impl Net {
             .sum();
         let streams = state
             .streams
-            .values()
-            .filter(|end| end.local.ip() == host && end.unread())
+            .iter()
+            .filter(|(id, end)| {
+                end.local.ip() == host && end.unread() && !state.in_flight.contains(id)
+            })
             .count();
         let connections: usize = state
             .listeners
@@ -1308,6 +1373,160 @@ impl LinkWaits for SimWaits {
                 })),
             })
         })
+    }
+
+    // A set of the network's, made where the world reads a session as a team; the world's
+    // allocation, as a wake's is.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+        uncounted(|| {
+            let mut state = self.net.state();
+            if !state.makes_sets {
+                return None;
+            }
+            let id = state.handle();
+            state.sets.insert(id, SetHeld::default());
+            drop(state);
+            Some(Box::new(SimSet {
+                net: self.net.clone(),
+                id,
+            }) as Box<dyn ReadySet>)
+        })
+    }
+
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    fn makes_ready_sets(&self) -> bool {
+        self.net.state().makes_sets
+    }
+}
+
+/// What a readiness set of the world's stack holds ([`SimSet`]): each link with its key and
+/// whether it is waited on for room as well, and whether its wake was made since a wait took it.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+#[derive(Default)]
+struct SetHeld {
+    held: Vec<(WaitOn, usize, bool)>,
+    woken: bool,
+}
+
+/// What a wait on a link a readiness set holds is for: its input, and its room where `room`.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+fn held_wait(on: WaitOn, room: bool) -> LinkWait {
+    LinkWait {
+        on,
+        input: true,
+        room,
+    }
+}
+
+/// A readiness set of the world's stack (`LinkWaits::ready_set`), held in the network's record
+/// by its handle, which the owner's turn names to its driver: the world reads there whether the
+/// owner's wait would end ([`NetState::set_ready`]) and turns the owner only then
+/// (`Sim::hand_team`). A wait looks and returns, as a wait bounded at nothing does.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+struct SimSet {
+    net: Net,
+    id: usize,
+}
+
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+impl ReadySet for SimSet {
+    fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool {
+        uncounted(|| {
+            let mut state = self.net.state();
+            let Some(set) = state.sets.get_mut(&self.id) else {
+                return false;
+            };
+            match set.held.iter_mut().find(|(held, _, _)| *held == on) {
+                Some(held) => held.2 = room,
+                None => set.held.push((on, key, room)),
+            }
+            true
+        })
+    }
+
+    fn let_go(&self, on: WaitOn) {
+        if let Some(set) = self.net.state().sets.get_mut(&self.id) {
+            set.held.retain(|(held, _, _)| *held != on);
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(set) = self.net.state().sets.get_mut(&self.id) {
+            set.woken = true;
+        }
+    }
+
+    fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
+        let mut state = self.net.state();
+        let mut found = 0;
+        if let Some(set) = state.sets.get(&self.id) {
+            for &(on, key, room) in &set.held {
+                if state.finds_ready(&held_wait(on, room)) {
+                    if let Some(slot) = keys.get_mut(found) {
+                        *slot = key;
+                        found += 1;
+                    }
+                }
+            }
+        }
+        if let Some(set) = state.sets.get_mut(&self.id) {
+            set.woken = false;
+        }
+        found
+    }
+
+    fn handle(&self) -> Option<usize> {
+        Some(self.id)
+    }
+}
+
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+impl Drop for SimSet {
+    fn drop(&mut self) {
+        self.net.state().sets.remove(&self.id);
     }
 }
 
@@ -1912,6 +2131,29 @@ struct World {
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
+    /// The owners a pool the world drives made and handed to it (`Sim::hand_team`), not yet
+    /// taken by the turn of the session whose faces they own.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    owners_made: RefCell<Vec<Box<dyn DrivenOwner>>>,
+}
+
+/// Hand an owner a pool made to this thread's world, which turns it from the next turn of the
+/// session whose read it serves (`Sim::hand_team`): the driver of the pools of the world's teams.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+fn owner_made(owner: Box<dyn DrivenOwner>) {
+    WORLD.with(|world| world.owners_made.borrow_mut().push(owner));
 }
 
 /// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
@@ -2198,6 +2440,14 @@ impl Sim {
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
         drop(handed);
+        #[cfg(all(
+            wz_owners,
+            wz_face_joins,
+            feature = "driven-reader",
+            feature = "connectivity",
+            not(feature = "close-scope-link")
+        ))]
+        drop(WORLD.with(|world| world.owners_made.take()));
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
@@ -2465,6 +2715,16 @@ impl Sim {
                 );
             }
         });
+        self.beside_stepping(engine, step)
+    }
+
+    /// Hand `engine` to the world as [`Self::beside`] does, each turn of the world calling `step`
+    /// for it in place of a step of the session.
+    fn beside_stepping<L: CoopLinks + 'static>(
+        &self,
+        engine: &EngineHold<Session<L, SetClock>>,
+        step: Rc<dyn Fn()>,
+    ) -> Beside {
         let (read, net, host) = (engine.clone(), self.net.clone(), host_of(engine));
         let rests: Rc<dyn Fn() -> bool> = Rc::new(move || engine_rests(&read, &net, host));
         WORLD.with(|world| {
@@ -2475,10 +2735,81 @@ impl Sim {
         })
     }
 
+    /// Hand `engine`, which runs no read task, to the world for as long as the session lasts as a
+    /// session read by a driven team (`Session::arm_driven_team`) whose faces go to the owners of
+    /// a pool `width` owners wide the world drives ([`TeamSession`]): the world's stack makes readiness
+    /// sets from here on, each turn of the world turns the session's driven read, the seat, and
+    /// then each owner in the order the pool made them, an owner only where its wait would end now
+    /// (its set ready, or its bound past on the clock), as a driver that waits on each owner's set
+    /// turns it. The owners' turns are the test's thread's, in an order no thread changes.
+    #[cfg(all(
+        wz_owners,
+        wz_face_joins,
+        feature = "driven-reader",
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
+    pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
+        self.net.state().makes_sets = true;
+        let pool: &'static crate::engine::owners::OwnerPool =
+            Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(width));
+        assert!(
+            pool.drive_owners(Box::new(owner_made)),
+            "a pool made here has no driver yet"
+        );
+        engine.use_pool(pool);
+        let run = engine
+            .arm_driven_team()
+            .expect("a session with no read task arms a driven read");
+        let owners: Rc<RefCell<Vec<TurnedOwner>>> = Rc::default();
+        let (held, turned, clock, net) = (
+            engine.clone(),
+            Rc::clone(&owners),
+            self.clock(),
+            self.net.clone(),
+        );
+        let step: Rc<dyn Fn()> = Rc::new(move || {
+            let mut waits = Vec::new();
+            let _ = held.driven_turn(run, 0, &mut waits);
+            let made = WORLD.with(|world| world.owners_made.take());
+            let mut owners = turned.borrow_mut();
+            owners.extend(made.into_iter().map(|owner| TurnedOwner {
+                owner,
+                set: None,
+                due_us: 0,
+                ended: false,
+            }));
+            let now_us = clock.now_us();
+            for at in owners.iter_mut().filter(|at| !at.ended) {
+                let ends = at.set.is_none_or(|set| net.state().set_ready(set));
+                if !ends && now_us < at.due_us {
+                    continue;
+                }
+                match at.owner.turn(&mut waits) {
+                    DrivenTurn::Wait { ms } => {
+                        at.set = waits.iter().find_map(|wait| match *wait {
+                            DriveHandle::Set { handle } => Some(handle),
+                            _ => None,
+                        });
+                        at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
+                    }
+                    DrivenTurn::Stopped => at.ended = true,
+                }
+            }
+        });
+        TeamSession {
+            turned: Some(self.beside_stepping(&engine, step)),
+            engine,
+            run,
+            owners,
+        }
+    }
+
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
     pub(super) fn hand(&self, engine: EngineHold<IpEngine>) -> HandedSession {
         HandedSession {
-            _turned: self.beside(&engine),
+            turned: Some(self.beside(&engine)),
             engine,
         }
     }
@@ -2765,6 +3096,23 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = dialling {
             net.end_stream(id);
+        }
+    }
+
+    /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
+    /// network whose path to that end is slower than the others: its reader finds neither bytes
+    /// nor the end of the stream for the rest of the test, so what the peer sends over its other
+    /// links reaches the session first. Writes from the end are carried as before.
+    #[cfg(all(wz_face_joins, feature = "connectivity"))]
+    pub(super) fn hold_input_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let held = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if let Some(id) = held {
+            net.in_flight.insert(id);
         }
     }
 
@@ -3172,6 +3520,15 @@ impl Sim {
 
 impl Drop for Sim {
     fn drop(&mut self) {
+        // An owner let go of gives its faces back to its session, which reaches the network.
+        #[cfg(all(
+            wz_owners,
+            wz_face_joins,
+            feature = "driven-reader",
+            feature = "connectivity",
+            not(feature = "close-scope-link")
+        ))]
+        drop(WORLD.with(|world| world.owners_made.take()));
         let handed = WORLD.with(|world| {
             world.live.set(false);
             world.net.borrow_mut().take();
@@ -3188,7 +3545,8 @@ impl Drop for Sim {
 /// ([`Sim::turns_until`]).
 pub(super) struct HandedSession {
     engine: EngineHold<IpEngine>,
-    _turned: Beside,
+    /// The world's hold, let go of before the close, `None` from then on.
+    turned: Option<Beside>,
 }
 
 impl HandedSession {
@@ -3217,8 +3575,96 @@ impl core::ops::Deref for HandedSession {
     }
 }
 
+// The world lets go of the session before it closes, as a program stops its read task before
+// its close: a close that waits turns the world, which would step the session from inside the close
+// that holds it.
 impl Drop for HandedSession {
     fn drop(&mut self) {
+        drop(self.turned.take());
+        SessionDrive::close(&*self.engine);
+    }
+}
+
+/// A session handed to the world with its read driven as a team (`Sim::hand_team`): each turn
+/// turns its driven read and the owners its pool made. Let go of, the world stops turning it,
+/// each owner gives its faces back to the session's seat as an owner whose executor went does, the
+/// run ends, and the session closes.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+pub(super) struct TeamSession {
+    engine: EngineHold<IpEngine>,
+    run: DrivenRun,
+    owners: Rc<RefCell<Vec<TurnedOwner>>>,
+    /// The world's hold, let go of before the close, `None` from then on.
+    turned: Option<Beside>,
+}
+
+/// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
+/// clock's reading its wait is bounded at, and whether it ended.
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+struct TurnedOwner {
+    owner: Box<dyn DrivenOwner>,
+    /// `None` before its first turn, which is made at once.
+    set: Option<usize>,
+    due_us: u64,
+    ended: bool,
+}
+
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+impl TeamSession {
+    /// How many owners its pool made.
+    pub(super) fn owners_made(&self) -> usize {
+        self.owners.borrow().len()
+    }
+}
+
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+impl core::ops::Deref for TeamSession {
+    type Target = IpEngine;
+
+    fn deref(&self) -> &IpEngine {
+        &self.engine
+    }
+}
+
+#[cfg(all(
+    wz_owners,
+    wz_face_joins,
+    feature = "driven-reader",
+    feature = "connectivity",
+    not(feature = "close-scope-link")
+))]
+impl Drop for TeamSession {
+    fn drop(&mut self) {
+        drop(self.turned.take());
+        // No driver turns an owner from here, so none is left holding a face the close would
+        // wait to take back.
+        drop(core::mem::take(&mut *self.owners.borrow_mut()));
+        drop(WORLD.with(|world| world.owners_made.take()));
+        self.engine.end_driven_reader(self.run);
         SessionDrive::close(&*self.engine);
     }
 }

@@ -18,6 +18,27 @@ use crate::engine::BetweenLetGoes;
 /// The seed every test here runs on: the session's and the stand-in's entropy.
 const SEED: u64 = 0x5eed_1e70;
 
+/// Each part of what a let-go reads, moved alone in the memo the last writing let-go left, has the
+/// next let-go write: every part the build reads is compared. Turned red by a part left out of
+/// `Declarations::verdicts_unmoved` or `Timing::due_unmoved`.
+#[test]
+fn a_let_go_writes_again_where_any_one_part_moved() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let parts = BetweenLetGoes::parts();
+    assert!(parts >= 5, "the verdicts' five parts at least: {parts}");
+    for part in 0..parts {
+        assert_eq!(
+            engine.let_goes_written(BetweenLetGoes::PartMoved(part)),
+            1,
+            "part {part} moved alone"
+        );
+    }
+    // CONTROL: the same two let-goes with nothing moved write nothing.
+    assert_eq!(engine.let_goes_written(BetweenLetGoes::Nothing), 0);
+}
+
 /// A let-go right after another, with nothing moved between them, writes nothing. Turned red by a
 /// let-go that publishes and writes the due whatever it reads (`LetGoInputs` compared no more).
 #[test]

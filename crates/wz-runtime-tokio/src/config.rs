@@ -942,7 +942,7 @@ pub struct WzConfig {
     /// byte-identical to a pre-QoS session. `active <=> cfg-toggle`: the field only
     /// exists under `transport-qos`, and even then a session negotiates QoS only
     /// when BOTH this offer AND the peer's `ext_qos` offer are set (the symmetric
-    /// `&=` AND at [`crate::session_open`] / `SessionLinkActions::set_qos_offer`).
+    /// `&=` AND at `crate::session_open` / `SessionLinkActions::set_qos_offer`).
     ///
     /// This is a faithful mirror of zenoh's config surface, not a divergence.
     /// zenoh reads `unicast.is_qos` per-manager (uniform across a manager's

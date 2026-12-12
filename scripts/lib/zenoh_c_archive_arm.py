@@ -369,6 +369,11 @@ CAPABILITY_FEATURES = frozenset({
     # on in the default as zenoh-c's session holds one: a behaviour of the session's accept and
     # dial, no door and no type, so no footprint moves.
     "link-admission",
+    # A handshake message longer than a stream link's buffer read through, the extensions the
+    # session does not run passed over as their bytes arrive, on in the default as zenoh-c's links
+    # read it: a behaviour of the session's handshake read, no door and no type, so no footprint
+    # moves.
+    "handshake-sieve",
     # The session's faces read by several threads at once, on in the default as zenoh-c reads each
     # link on a task of its own: a behaviour of the session's read, no door and no type, so no
     # footprint moves.
