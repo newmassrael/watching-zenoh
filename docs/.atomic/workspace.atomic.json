@@ -13497,6 +13497,29 @@
       "carry_forward_bullets": [
         "GK5a, GK5b and GK5c land as three items."
       ]
+    },
+    "Round 5480": {
+      "decision_summary": "Park a delivery while the read task hands out, and ask the send path its question inline.",
+      "changes_bullets": [
+        "refactor(capi-coop): Stand the read task's hand-outs between reads.",
+        "test(capi-coop): Read a wait that returned at once, not wait for it.",
+        "refactor(capi-coop): One body for a delivery and a read's hand-out.",
+        "refactor(capi-coop): Hold the owner's place for a standing hand-out.",
+        "refactor(capi-coop): Ask whether a thread delivers in one body.",
+        "docs(formal): Record the states of the standing deliveries' runs.",
+        "refactor(capi-coop): Ask the send path's question inline, others out.",
+        "refactor(capi-coop): Read the thread's word once per put's question.",
+        "fix(capi-coop): Keep the seat's own question where a form asks it."
+      ],
+      "verification_bullets": [
+        "pc5 Ir: receive 3,808.1 (main 3,849), put 2,843.9 (main 2,848.9); size nostd +0, api -291, pdef -70; TLC StandingDeliveries 2 holding runs 29,765 states, 7 violating runs as declared; deliveries and seat tests 21/21; six mutations red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "receive lane R1: widen the repeated-push path to the forms that lack it."
+      ]
     }
   },
   "inventory_entries": {
