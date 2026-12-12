@@ -2756,6 +2756,11 @@ pub(crate) mod seams {
     }
 }
 
+/// What a test runs in the close's window between its drain and its rows' closes, handed the
+/// session ([`Takes::close_window`]).
+#[cfg(all(test, feature = "std"))]
+pub(crate) type CloseWindow = Box<dyn FnOnce(&dyn core::any::Any) + Send>;
+
 /// How often the session's lock ([`Session::live`], and a droppable publish's try of it) and its
 /// queue of handed legs were taken: what a test of the cost of one message counts.
 #[cfg(test)]
@@ -2823,7 +2828,7 @@ pub(crate) struct Takes {
     /// let go of the session's lock and before it closes the rows (`Session::close`), as another
     /// thread's read may in that window.
     #[cfg(feature = "std")]
-    pub(crate) close_window: std::sync::Mutex<Option<Box<dyn FnOnce(&dyn core::any::Any) + Send>>>,
+    pub(crate) close_window: std::sync::Mutex<Option<CloseWindow>>,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
