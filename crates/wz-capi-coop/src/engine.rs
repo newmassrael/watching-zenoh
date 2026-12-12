@@ -21333,6 +21333,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .as_ref()
             .and_then(RowOrder::table)
             .is_some_and(|table| self.counted_locally(table));
+        // What a refused declaration hands back, the program's callback among it, and the row of
+        // one that failed whole once made: let go of after the lock.
+        let mut refused = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -21386,11 +21389,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        // What a refused declaration hands back, the program's callback among it, and the row of
-        // one that failed whole once made, and what the tables leave of the order: held by this
-        // block, so each is let go of as it ends, after the lock, the order first.
+        // What the tables leave of the order is held by this block, so it is let go of as the block
+        // ends, after the lock, in every form.
         let declared = {
-            let mut refused = None;
             let mut unmade = unmade;
             self.planned_whole(
                 |core, legs| -> Result<Declared<EntityRow>, DeclareRefusal> {
@@ -21677,6 +21678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
             )
         };
+        drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
