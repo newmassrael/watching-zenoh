@@ -4946,16 +4946,17 @@ fn join_group_row<
     slot: &mut RowRead<L, C, Abi>,
 ) -> LinkInput {
     let at = face.at();
+    // A place no group stands at is refused, as a join the stack refused.
     let answer = |state: &EngineState<L, C, Abi>| {
-        group_at(&state.faces, &state.engine.groups, at).and_then(GroupFace::join_answer)
+        group_at(&state.faces, &state.engine.groups, at)
+            .map_or(Some(LinkInput::DialRefused), GroupFace::join_answer)
     };
     if let Some(answer) = answer(state) {
         return answer;
     }
-    if !state.join_group_again(at, &mut slot.rx_mut().group_column(face)) {
-        return LinkInput::DialRefused;
+    if state.join_group_again(at, &mut slot.rx_mut().group_column(face)) {
+        note_group_waiting(state, at, slot);
     }
-    note_group_waiting(state, at, slot);
     answer(state).unwrap_or(LinkInput::DialRefused)
 }
 

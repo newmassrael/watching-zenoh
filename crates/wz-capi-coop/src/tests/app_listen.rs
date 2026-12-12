@@ -1103,6 +1103,48 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A group lost once joined, where the session joins nothing again (no redial), rests and is
+    /// passed over: it is never joined again, and no longer counts as joined, so the session holds
+    /// no transport on it. The CONTROL is the group before its loss, which the session holds as a
+    /// transport. Turned red by a rest passed over only for a group never joined
+    /// (`Groups::group_rested` reading `GroupFace::was_joined`), which counts the group as
+    /// joined for good.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_lost_where_the_session_joins_nothing_again_is_passed_over() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Up]);
+        let config = CoopConfig {
+            redial_ms: None,
+            ..crate::tests::group_stack::member_config(1, group_at)
+        };
+        let engine = match open_with(&sim, &transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("the group's join refused the open: {refused:?}"),
+        };
+        assert!(
+            engine.has_transport(),
+            "CONTROL: the group joined is a transport"
+        );
+        transport
+            .event(asked.port(group_at), ProgramEvent::Closed)
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert!(
+            !engine.has_transport(),
+            "a group lost for good is no transport"
+        );
+        sim.advance_ms(60_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group the stack joins whose link goes before the session's first step on it, none of its
     /// joins joined yet, is judged as a join the stack refused, the open's join and each join of
     /// it again alike: joined again at the pace of the open's persistence, counted from its first

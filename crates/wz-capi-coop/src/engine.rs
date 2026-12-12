@@ -11138,7 +11138,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// Whether the session holds something to go on with besides what `without` names: a port
     /// (one that listens, is under way or waits to be listened on again), the endpoints to dial
     /// while the dial role's face still stands (up, dialling, or waiting to dial again), or a
-    /// group that stands (`GroupFace::stands`, its row's life read). Read alone: what the face does once its walk
+    /// group that stands (`GroupFace::stands`). Read alone: what the face does once its walk
     /// ends is `Self::rest_dial`'s.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn holds_else(&self, without: Without) -> bool;
@@ -11386,16 +11386,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Without::Listen(at) => at,
                 Without::Dial => None,
             };
-            self.engine.groups.placed().any(|(at, group)| {
-                // A group waits to be joined again while its row's life waits to join it.
-                let waits = self.faces.get(group.at()).is_some_and(|place| {
-                    matches!(
-                        place.row.life.phase(),
-                        wz_session_core::link_life::LinkPhase::Backoff { .. }
-                    )
-                });
-                Some(at) != besides && group.stands(waits)
-            })
+            self.engine
+                .groups
+                .placed()
+                .any(|(at, group)| Some(at) != besides && group.stands())
         };
         #[cfg(not(feature = "group"))]
         let a_group_stands = || false;
@@ -11581,8 +11575,9 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Pass over the group whose row lies at place `at` where a look left the row's life at rest
-    /// before any join of it was joined (`GroupFace::pass_over`): it is joined again no more, and
-    /// the dial role's face is judged again on what is left (`Self::rest_dial`).
+    /// (`GroupFace::pass_over`), its join refused past the retry or its loss worth no join again:
+    /// it is joined again no more, and the dial role's face is judged again on what is left
+    /// (`Self::rest_dial`).
     #[cfg(feature = "group")]
     fn group_rested(&mut self, at: usize)
     where
@@ -11989,7 +11984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) else {
             return;
         };
-        if !group.was_joined() && group.pass_over() {
+        if group.pass_over() {
             self.rest_dial();
         }
     }

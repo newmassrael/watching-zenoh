@@ -2189,9 +2189,9 @@ impl<
         self.passed_over
     }
 
-    /// Pass the group over: its join, refused before any was joined, is not made again, the row's
-    /// life at rest, and the group holds no transport. A session seated on the refused join all
-    /// the same ends at its open. Whether it was not passed over before.
+    /// Pass the group over: the row's life at rest, it is joined again no more and holds no
+    /// transport. A session seated on a refused join all the same ends at its open. Whether it
+    /// was not passed over before.
     pub(super) fn pass_over(&mut self) -> bool {
         !core::mem::replace(&mut self.passed_over, true)
     }
@@ -2215,11 +2215,11 @@ impl<
         !self.passed_over
     }
 
-    /// Whether the group still stands for the session: joined or under way, or, as `waits` says
-    /// of the row's life, to be joined again; not once its session ended for good or the session
-    /// passed it over.
-    pub(super) fn stands(&self, waits: bool) -> bool {
-        !self.passed_over && (!self.has_ended() || waits)
+    /// Whether the group still stands for the session: joined, under way, or to be joined again,
+    /// as long as the session did not pass it over, which it does once the row's life rests
+    /// (`Groups::group_rested`).
+    pub(super) fn stands(&self) -> bool {
+        !self.passed_over
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
