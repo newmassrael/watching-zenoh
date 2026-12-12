@@ -50,6 +50,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
+use wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_to_slice, z_closure_sample, z_config_default,
     z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t, z_owned_config_t, z_owned_session_t,
@@ -82,6 +83,10 @@ const PAST: usize = CEILING + 1;
 
 /// The put after the dropped one, which shows the session survived the drop.
 const AFTER: usize = 300;
+
+/// The puts of a chain past the link's bound, each made after the world turned, by which the
+/// link has taken it whole: each places a bound's worth of it at the least.
+const PUTS_PAST_THE_LINKS_BOUND: usize = 16;
 
 /// The fixture's sizes are what it claims of them, for the numbers this build
 /// states: [`UNDER`] fragments.
@@ -331,21 +336,33 @@ fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver
             z_view_keyexpr_from_str(&mut ke, c"frag/toobig".as_ptr()),
             Z_OK
         );
-        let mut bytes = std::mem::zeroed();
-        assert_eq!(
-            wz_capi_pico::z_bytes_from_static_str(&mut bytes, lent_letters(TOO_BIG).as_ptr()),
-            Z_OK
-        );
+        let letters = lent_letters(TOO_BIG);
         // The sender is zenoh-pico's on either engine: it fragments the chain and answers Z_OK;
-        // the drop is the receiver's ceiling, held by the test above.
-        assert_eq!(
-            z_put(
+        // the drop is the receiver's ceiling, held by the test above. A chain past what one put
+        // places on the link (its bound, `APP_LINK_QUEUE_BYTES`, and its slot) is the link's to
+        // refuse, with Z_ERR_TRANSPORT_TX_FAILED, and goes on from where it was cut when the put
+        // is made again after the world has turned: twice a host profile's ceiling of 300,000
+        // bytes is past the bound of 262,144. No put is refused for its size.
+        let mut answer = Z_ERR_TRANSPORT_TX_FAILED;
+        for _ in 0..PUTS_PAST_THE_LINKS_BOUND {
+            let mut bytes = std::mem::zeroed();
+            assert_eq!(
+                wz_capi_pico::z_bytes_from_static_str(&mut bytes, letters.as_ptr()),
+                Z_OK
+            );
+            answer = z_put(
                 z_session_loan(&*dialer),
                 z_view_keyexpr_loan(&ke),
                 wz_capi_pico::z_bytes_move(&mut bytes),
                 std::ptr::null(),
-            ),
-            Z_OK,
+            );
+            if answer != Z_ERR_TRANSPORT_TX_FAILED {
+                break;
+            }
+            world.for_ms(DECLARED_MS);
+        }
+        assert_eq!(
+            answer, Z_OK,
             "a put past every ceiling is sent as zenoh-pico sends it, and z_put answers Z_OK"
         );
 

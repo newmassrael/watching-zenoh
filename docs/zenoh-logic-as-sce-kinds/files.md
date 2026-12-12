@@ -1369,6 +1369,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
 | `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
+| `crates/wz-session-core/src/outbound_key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/parse_error.rs` | S3 | |
 | `crates/wz-session-core/src/passive.rs` | S3 | |
 | `crates/wz-session-core/src/passive/sn_holes.rs` | S3 | |

@@ -12913,6 +12913,237 @@
       "carry_forward_bullets": [
         "pc5 Ir of the told-rows and owed-faces walks after landing."
       ]
+    },
+    "Round 5450": {
+      "decision_summary": "The transport models spawn their generator through the codegen door, and the action declares the cargo configuration its build reads.",
+      "changes_bullets": [
+        "fix(formal): Spawn the transport models' generator through its door.",
+        "fix(bx): Declare the cargo configuration the models' build reads."
+      ],
+      "verification_bullets": [
+        "bash -n regen-transport-models.sh rc0; bx --action formal-transport-models rc0, 0 files changed, applied; bx.toml and one script only, no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C0 sce_codegen_spawn lint lands green with the hostreds lint rule change."
+      ]
+    },
+    "Round 5451": {
+      "decision_summary": "Repay the build red: the outbound key gate lives in a module every build has, so session-core builds without storage-profile.",
+      "changes_bullets": [
+        "fix(session-core): Keep the outbound key gate where every build has it.",
+        "docs(census): Place the outbound key gate's file in its slice."
+      ],
+      "verification_bullets": [
+        "size-verdict vs f353a33bc5: nostd +0, pdef -13, api +0; check wz-runtime-coop all-targets default and listen rc0; clippy wz-session-core no-default and default rc0; outbound_key_gate tests 2/2 in both forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hidden-red: the one lane leg that builds this form (C1l reassembly) runs after landing."
+      ]
+    },
+    "Round 5452": {
+      "decision_summary": "Write GK5 into the group face kind design: the group row takes the link life, pico open read from source, the join deadline rule and the S1R-8b agreement.",
+      "changes_bullets": [
+        "docs(size): Design GK5, a group's upkeep as its row's life."
+      ],
+      "verification_bullets": [
+        "docs and size register only; size_register_gate and 16 other static gates rc0; mgroup clippy wz-capi-pico object-pool all-targets rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GK5 code starts on S1R-8b."
+      ]
+    },
+    "Round 5453": {
+      "decision_summary": "Call one out-of-line body of spell, chain_verdict and the two-piece RunRef::len, each larger inline than its call.",
+      "changes_bullets": [
+        "refactor(session-core): Call one body of a spelling, a verdict, a run."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd -1014, pdef -1264, api -1339; clippy wz-session-core default and advanced-cache rc0; static gates 14 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc5 Ir with the next main measurement; generic families need a non-generic core, designed next."
+      ]
+    },
+    "Round 5454": {
+      "decision_summary": "Compare a let-go memo part by part in place and read it whole only when a part moved.",
+      "changes_bullets": [
+        "refactor(capi-coop): Compare a let-go's memo part by part in place."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd -96, pdef -131, api -245; let_go tests 6/6; clippy wz-capi-coop rc0; gates 16/16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 prime next on the receive lane."
+      ]
+    },
+    "Round 5455": {
+      "decision_summary": "Repay Fz, B, C1bp, C1nh family and Layer 0 fmt reds on their own seams.",
+      "changes_bullets": [
+        "test(fuzz): Refuse an encoding's parts only short of the struct's base.",
+        "test(fuzz): Take a closed session's refusal of a publisher's settings.",
+        "test(integration): Read the link emit's include at the SCE pin's path.",
+        "fix(ap-demo): Hand a file's plugins section to the coop storage host.",
+        "test(capi-pico): Count the heap of publisher metadata and endpoints.",
+        "fix(capi-pico): Name the endpoint binding's file for the ext crate."
+      ],
+      "verification_bullets": [
+        "named tests and clippy per crate rc0; fmt --check wz-capi-pico-ext rc0; images unchanged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh fill of the two new rows by the coordinator after landing; E6f e2e reproduction."
+      ]
+    },
+    "Round 5456": {
+      "decision_summary": "Lock the two new C1nh family rows at 0 with no debt, as measured at the at-open form.",
+      "changes_bullets": [
+        "test(fuzz): Refuse an encoding's parts only short of the struct's base.",
+        "test(fuzz): Take a closed session's refusal of a publisher's settings.",
+        "test(integration): Read the link emit's include at the SCE pin's path.",
+        "fix(ap-demo): Hand a file's plugins section to the coop storage host.",
+        "test(capi-pico): Count the heap of publisher metadata and endpoints.",
+        "fix(capi-pico): Name the endpoint binding's file for the ext crate.",
+        "test(capi-pico): Lock the two new no-heap families at no allocation."
+      ],
+      "verification_bullets": [
+        "C1nh two rows measured at the at-open form, Doors stage: 0 no-heap sites over 5x100 rounds; gate fill decides after landing"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh check and fill by the coordinator after landing."
+      ]
+    },
+    "Round 5457": {
+      "decision_summary": "Hold a declaration cache under its owner lock, turn the lease between two reads in the sim world and open the C library before a leg clock starts.",
+      "changes_bullets": [
+        "fix(session-core): Keep a reopen's declarations under their own lock.",
+        "test(integration): Open the C library before a leg's clock starts.",
+        "test(coop): Turn the keep-alives between two reads in the sim world."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd +0, pdef +0, api +0; lease turn test in the sim world 1 passed; clippy wz-capi-coop and wz-integration-tests all-targets rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh AcceptPast close stall: table of waits with deadline and waker."
+      ]
+    },
+    "Round 5458": {
+      "decision_summary": "Repay interop zenohd, capi-pico batch-width test premises and the stack contract library pin on their own seams.",
+      "changes_bullets": [
+        "fix(ci): Name the carried zenohd to the Qa, Qza and Qzp lanes.",
+        "test(capi-pico): Tell the link rows apart below the widest batch.",
+        "test(capi-pico): Size the cut chain past what one put places.",
+        "test(capi-pico): Hold a dial beside a link up to its crossing-links.",
+        "test(capi-pico): Put a chain past the link's bound again after turns.",
+        "test(capi-pico): Fill a batch of the pair's size with the burst.",
+        "fix(stack): Claim the canonizer's calls to the writer it is handed.",
+        "fix(stack): Pin the library rules to rust 1.100.0's library."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd +0, pdef +0, api +0; named tests x86_64 and i686 pass; clippy wz-capi-pico and wz-capi-coop rc0; stack_bound_gate --contract OK 161 rules"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q, Qa, Qzb, Qzk lane logs to the platform agent after landing."
+      ]
+    },
+    "Round 5459": {
+      "decision_summary": "Repay the Windows tee, the two Z8 SHM rows the upstream cannot run on Linux and the Z8 view_size arguments.",
+      "changes_bullets": [
+        "fix(test-legs): Stream a guarded leg onto fd 2, not /dev/stderr.",
+        "fix(z8): Keep upstream's two small SHM providers out of the Linux lane.",
+        "fix(z8): Keep the standing group member alive while the other joins."
+      ],
+      "verification_bullets": [
+        "static gates 14 rc0; z8 table parses 31 rows; ci and test files only, no product code"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Zpu advanced pubsub retransmission: a one-program selector, then a three-commit bisect."
+      ]
+    },
+    "Round 5460": {
+      "decision_summary": "End a joined face whole when its peer closes the session on either link, as upstream deletes the whole transport.",
+      "changes_bullets": [
+        "fix(capi-coop): End a joined face whole on its peer's session Close."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd +0, pdef +0, api +0; multilink and sim tests 43 and 25 passed; clippy wz-capi-coop three forms rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owner-thread wake test and lock re-entry fail-fast next on the same branch."
+      ]
+    },
+    "Round 5461": {
+      "decision_summary": "Turn the discard list into checked rules and counted sites, regenerate stale package fixtures and name the failing test in a mutation verdict.",
+      "changes_bullets": [
+        "test(session-core): Name the bundle tests' two lock modules apart.",
+        "fix(pico-compare): Keep the opcount record under the artifact root.",
+        "fix(pico-upstream): Name the host target directory by its tree path.",
+        "fix(size-register): Skip a cache directory by the copy's own path.",
+        "docs(session-core): Say a refused room without the words for now.",
+        "fix(fuzz): Give the Windows fuzz job the runner's CPUs first.",
+        "test(zenoh): Look a missing plugin up in an empty directory of its own.",
+        "test(capture): Take the transfer tests' admissions and records whole.",
+        "fix(wz-verify): Read cargo building the generator as no spawn of it.",
+        "fix(codegen-build): Spawn codec-gen through the generator's door.",
+        "fix(capture): Read what a walk pops off its open list.",
+        "fix(capture): Use the values a chunk eviction and a line trim take."
+      ],
+      "verification_bullets": [
+        "wz_package --check rc0; verdict_leg_mutation --selftest rc0; named tests and clippy per crate rc0; changes in capture, verify and tooling crates only, not in the C library images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C0 shards and the untracked self-report next."
+      ]
+    },
+    "Round 5462": {
+      "decision_summary": "Read a lent table first row with no test: the base is kept offset so zero bytes still read as an empty table; Miri runs under strict provenance.",
+      "changes_bullets": [
+        "refactor(session-core): Read a lent table's first row with no test.",
+        "build(verify): Run the interpreter's units under strict provenance."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 07528b356f: nostd -13, pdef +0, api -420; pc5 Ir receive 3849.2 and put 2848.8, both equal to main; bounded tests 50 passed and under Miri; clippy wz-session-core rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Generic families B after this; resolve_parts by reference."
+      ]
     }
   },
   "inventory_entries": {

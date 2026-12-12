@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -119,6 +120,7 @@ import kit_compare  # noqa: E402
 import opcount_agree  # noqa: E402
 import perf_matrix as pm  # noqa: E402
 import red_life  # noqa: E402
+from git_tree import FIXTURE_COMMIT_ENV  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
@@ -1482,6 +1484,23 @@ def check(root: Path) -> list[str]:
 # -- selftest ------------------------------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def fixture_commits() -> Iterator[None]:
+    """Inside it every commit, a fixture's and the one `red_life.land_change` makes for it, carries
+    FIXTURE_COMMIT_ENV's identity and date: a commit id hashes both, and the selftest prints the ids it
+    reads, so they are a function of this script only where no clock or host names them."""
+    kept = {key: os.environ.get(key) for key in FIXTURE_COMMIT_ENV}
+    os.environ.update(FIXTURE_COMMIT_ENV)
+    try:
+        yield
+    finally:
+        for key, value in kept.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def selftest() -> int:
     failures: list[str] = []
     arms = 0
@@ -1606,7 +1625,7 @@ def selftest() -> int:
     expect("an item of many rows keeps to a commit's lines",
            all(len(line.encode()) <= 72 for line in many.splitlines()) and "and 5 more" in many, many)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, fixture_commits():
         base = Path(tmp)
 
         # pico-ir: the run of the commit, among the runs bx brought back.
@@ -1956,6 +1975,9 @@ def selftest() -> int:
 
         landing("1000", "feat: the image")
         grew = landing("1100", "feat: more")
+        expect("a fixture's commit is dated and signed by FIXTURE_COMMIT_ENV, so its id is the same every run",
+               g("log", "-1", "--format=%at %ct %an %cn", grew) == "0 0 fixture fixture",
+               g("log", "-1", "--format=%at %ct %an %cn", grew))
         expect("a run that lands nothing reads the newest landing against main before it, and keeps nothing",
                run() == EXIT_OK and rows() == [] and not submitted and not journal.exists()
                and asked == [grew, g("rev-parse", grew + "^")], asked)

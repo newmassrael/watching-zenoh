@@ -363,9 +363,11 @@ fn cover<'w>(wants: &'w BTreeMap<String, Vec<(usize, &'static str)>>) -> Vec<&'w
         let Some((sentence, _)) = best else {
             break;
         };
-        for w in &wants[sentence] {
-            open.remove(w);
-        }
+        let struck = wants[sentence].iter().filter(|w| open.remove(*w)).count();
+        debug_assert!(
+            struck > 0,
+            "a picked sentence strikes a pair still open, so the cover moves"
+        );
         picked.push(sentence);
     }
     picked
