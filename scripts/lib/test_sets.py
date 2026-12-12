@@ -71,10 +71,7 @@ passes by silence when a rename or a cfg leaves its filter nothing. `--check` re
 test` a shell script or a workflow runs and refuses one that is not the command of a
 `_runci_guarded_test` on its line, which holds the run to the names its listing gives and to at
 least one. A build of the tests (`--no-run`) and a listing (`-- --list`) run no test and are not
-read; nor is a `cargo test` a quoted message or a step's name only mentions. The runs written
-before this check are rows of `scripts/lib/unjudged_test_runs.txt` (`<path> :: <command>`, the
-command's words from `cargo` to its end), each a debt: a run no row names is refused, and so is
-a row no run is any more, so the list only shrinks.
+read; nor is a `cargo test` a quoted message or a step's name only mentions.
 
 ## A hosted run's tests (`--harvest`)
 
@@ -926,8 +923,6 @@ def label_findings(path: str, text: str) -> list[str]:
     return out
 
 
-#: The runs of `cargo test` no judge reads that were written before `--check` read them, one a row.
-UNJUDGED_LIST = "scripts/lib/unjudged_test_runs.txt"
 #: The texts whose shell runs are read for a `cargo test` no judge reads.
 SHELL_FILES = ("scripts/*.sh", "scripts/lib/*.sh", ".github/workflows/*.yml", ".githooks/*")
 #: `cargo test`, also through a function whose name ends in `cargo` and that runs cargo with its
@@ -1015,28 +1010,12 @@ def unjudged_runs(text: str) -> list[tuple[int, str]]:
 
 
 def unjudged_findings(files: dict[str, str]) -> list[str]:
-    """The runs no judge reads that the list does not name, and the rows of the list no such run
-    is any more (`unjudged_runs`)."""
+    """Every run of a shell script or a workflow that no judge reads (`unjudged_runs`)."""
     shells = tuple(_glob(p) for p in SHELL_FILES)
-    found: dict[str, list[tuple[str, int]]] = {}
-    for rel in sorted(files):
-        if any(rx.match(rel) for rx in shells):
-            for n, command in unjudged_runs(files[rel]):
-                found.setdefault(f"{rel}{SEP}{command}", []).append((rel, n))
-    listed: dict[str, int] = {}
-    for line in files.get(UNJUDGED_LIST, "").splitlines():
-        if line.strip() and not line.startswith("#"):
-            listed[line.strip()] = listed.get(line.strip(), 0) + 1
-    out = []
-    for key, sites in sorted(found.items()):
-        for rel, n in sites[listed.get(key, 0):]:
-            out.append(f"{rel}:{n}: a `cargo test` whose exit is its verdict passes when it selects no "
-                       f"test; run it through _runci_guarded_test ({key.split(SEP, 1)[1]})")
-    for key, count in sorted(listed.items()):
-        if count > len(found.get(key, [])):
-            out.append(f"{UNJUDGED_LIST}: the row {key!r} names a run no script makes any more; "
-                       "take it out")
-    return out
+    return [f"{rel}:{n}: a `cargo test` whose exit is its verdict passes when it selects no test; "
+            f"run it through _runci_guarded_test ({command})"
+            for rel in sorted(files) if any(rx.match(rel) for rx in shells)
+            for n, command in unjudged_runs(files[rel])]
 
 
 def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
@@ -1069,8 +1048,7 @@ def _times_findings(rel: str, text: str) -> list[str]:
 
 RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
                 "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/times/*.txt",
-                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml",
-                "scripts/lib/unjudged_test_runs.txt")
+                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -1089,7 +1067,6 @@ def worktree_texts(root: pathlib.Path) -> dict[str, str]:
                       records / "pending" / "times"):
         paths += directory.glob("*.txt")
     paths.append(records / "removed.toml")
-    paths.append(root / UNJUDGED_LIST)
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
             for p in paths if p.is_file()}
 
@@ -1600,19 +1577,13 @@ def selftest() -> int:
                                     (9, "_x_cargo test -p g --features z"), (11, "cargo test -p a --lib")],
            unjudged_runs(shell))
     wf = ".github/workflows/x.yml"
-    listed = "".join(f"{wf}{SEP}{c}\n" for c in ("cargo test -p a --lib", "cargo test -p f --lib y",
-                                                 "_x_cargo test -p g --features z"))
-    found = unjudged_findings({wf: shell, UNJUDGED_LIST: listed})
-    expect("a run the list names once is a debt once: its second site is refused",
-           len(found) == 1 and found[0].startswith(f"{wf}:11: "), found)
-    found = unjudged_findings({wf: shell, UNJUDGED_LIST: listed + f"{wf}{SEP}cargo test -p a --lib\n"
-                                                           + f"{wf}{SEP}cargo test -p gone\n"})
-    expect("a row no run is any more is refused, so the list only shrinks",
-           len(found) == 1 and "cargo test -p gone" in found[0] and "take it out" in found[0], found)
+    found = unjudged_findings({wf: shell, "deploy/test-sets/C1x.txt": shell})
+    expect("each site of a workflow is refused by its line, and a file no shell reads is not read",
+           [f.split(": ", 1)[0] for f in found] == [f"{wf}:{n}" for n in (3, 8, 9, 11)], found)
     expect("a quoted `#` starts no comment, so a label that holds one judges the command after it",
            unjudged_runs('_runci_guarded_test "M a #join= b" \\\n    cargo test -p q x\n') == []
            and _code("a 'b # c' # d") == "a 'b # c' ", _code("a 'b # c' # d"))
-    expect("a script no list names is read the same",
+    expect("a script is read as a workflow is",
            [f.split(": ", 1)[0] for f in unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"})]
            == ["scripts/x.sh:1"], unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"}))
 
@@ -1705,8 +1676,8 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         if findings:
             return 1
-        print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads "
-              "but the listed, and the records are in their form")
+        print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads, "
+              "and the records are in their form")
         return 0
     return 2
 
