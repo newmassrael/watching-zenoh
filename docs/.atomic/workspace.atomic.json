@@ -13520,6 +13520,21 @@
       "carry_forward_bullets": [
         "receive lane R1: widen the repeated-push path to the forms that lack it."
       ]
+    },
+    "Round 5481": {
+      "decision_summary": "Register the put lane step document in the size register.",
+      "changes_bullets": [
+        "docs(size): Register the put lane's design among the size documents."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
