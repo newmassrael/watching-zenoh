@@ -8594,7 +8594,9 @@ fn group_key_at<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 /// The group whose face lies at place `at` of `faces`, read in `groups` by the row its place names
 /// (`group_key_at`): borrowed as `groups` is, so the face table is free again once it is found
 /// (`group`).
+// Out of line: one body for each of the reads that find a group by its face's place.
 #[cfg(feature = "group")]
+#[inline(never)]
 fn group_at<'g, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &FaceTable<FaceRec<C, L, Abi>>,
     groups: &'g group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>,
@@ -8605,6 +8607,7 @@ fn group_at<'g, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 
 /// [`group_at`], to change the group (`group`).
 #[cfg(feature = "group")]
+#[inline(never)]
 fn group_at_mut<'g, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &FaceTable<FaceRec<C, L, Abi>>,
     groups: &'g mut group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>,
