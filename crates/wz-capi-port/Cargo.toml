@@ -95,6 +95,11 @@ liveliness = []
 # whole (`StatementNotHonoured::TargetNodes`, `NodesUnreached`). A build without it names
 # neither, and its session core holds no set.
 publish-targets = ["wz-session-core/publish-targets"]
+# A standing subscriber's or queryable's settings read and changed while it stands
+# (`SessionApi::entity_settings`, `SessionApi::change_entity`): the cooperative engine's
+# `entity-change` carries them out on its rows, and an engine without them answers that it changes
+# none. A build without it holds neither in the session's table of operations.
+entity-change = []
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and

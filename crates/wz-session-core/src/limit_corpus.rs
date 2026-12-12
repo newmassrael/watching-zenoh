@@ -223,6 +223,13 @@ pub fn cases() -> Vec<LimitCase> {
             refused(Reason::LimitBuildOnly { limit: "MAX_TASKS" }),
         ),
         alike(
+            "a constant of the build",
+            String::from("{ LINK_CLOSE_LINGER_US: 1 }"),
+            refused(Reason::LimitBuildConstant {
+                limit: "LINK_CLOSE_LINGER_US",
+            }),
+        ),
+        alike(
             "a value that is no whole number",
             format!("{{ {SUBS}: true }}"),
             refused(Reason::NotALimitValue { limit: SUBS }),

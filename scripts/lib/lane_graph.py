@@ -1810,12 +1810,16 @@ def _scan_of(tree, path: str) -> RustScan:
     entry = tree.entries.get(path)
     cached = entry is not None and getattr(tree, "commit", None) is not None
     if cached and entry.oid in _SCANS:
+        # A scan of the blob is a read of the path, made here or not (`git_tree.ask`).
+        git_tree.ask(tree, "read", path)
         return _SCANS[entry.oid]
     scan = _stored_scan(entry.oid) if cached else None
     if scan is None:
         scan = rust_scan(tree.text(path) or "")
         if cached:
             _store_scan(entry.oid, scan)
+    else:
+        git_tree.ask(tree, "read", path)
     if cached:
         _SCANS[entry.oid] = scan
     return scan

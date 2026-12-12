@@ -310,6 +310,14 @@
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 os-host" = ""
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 router-node" = ""
 
+# A router with nothing to open, on the cooperative engine without `listen-in-background`, ends
+# its open as zenoh-pico's does: the form that holds the router node and no such policy.
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c" = "wz-capi-c|hook|files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background|"
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c -default" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c local-subscriber" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c os-host" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c router-node" = ""
+
 # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
 # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
 # goes on (`coop_engine`'s offloaded test), and the offloaded subscriber of a session that
@@ -1509,6 +1517,13 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
+
+# A standing subscriber's or queryable's origin and completeness changed in place
+# (`entity-change`): what the router is told of each change, under the entity's id, and the
+# refusals.
+"wz-capi-coop:tests::entity_change:::637b7127" = "wz-capi-coop|hook|tests::entity_change::|"
+"wz-capi-coop:tests::entity_change:::637b7127 entity-change" = ""
+"wz-capi-coop:tests::entity_change:::637b7127 queryable" = ""
 
 # The session's tables in a build that takes faces beside the dial role's (`listen`, `group`) and
 # writes plans, gets and queryables built, with an application's own link: a client's declaration
@@ -3577,6 +3592,11 @@
 "wz-capi-pico:endpoint::tests:::9a7b8d8f multi-thread" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f os-host" = ""
 "wz-capi-pico:endpoint::tests:::9a7b8d8f transport-link-quic" = ""
+
+# A standing subscriber's and queryable's settings read and changed through their doors
+# (`entity-settings`), in the module only that feature compiles.
+"wz-capi-pico:entity_settings:::d8f8dde6" = "wz-capi-pico|hook|entity_settings::|"
+"wz-capi-pico:entity_settings:::d8f8dde6 entity-settings" = ""
 
 # An entropy source the program supplies (`entropy-source`): the doors' unit tests, two
 # sessions opened over the loopback from sources seeded alike, and sessions stepped in the
@@ -6655,6 +6675,13 @@
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 
+# A group's row's link life (`group-role`): a group lost once joined waits out the redial, one
+# whose end warrants no join again rests, a refused join keeps the open's pace and one the stack
+# does not answer is given up at the open's timeout (`link_life::tests::a_group_`).
+"wz-session-core:link_life::tests::a_group_:fc086958" = "wz-session-core|hook|link_life::tests::a_group_|"
+"wz-session-core:link_life::tests::a_group_:fc086958 group-role" = ""
+"wz-session-core:link_life::tests::a_group_:fc086958 session-unicast" = ""
+
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
 # reply), which only that feature compiles.
@@ -7537,6 +7564,11 @@
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 tx-lend-only" = ""
+
+# A row's fact that a change of a standing entity writes while a reader of the row reads it
+# (`entity-change`): an atomic byte, read as written.
+"wz-session-core:session_tables::row_fact:::bf2ca060" = "wz-session-core|hook|session_tables::row_fact::|"
+"wz-session-core:session_tables::row_fact:::bf2ca060 entity-change" = ""
 "wz-session-core:session_tables::tests:::08f80a50" = "wz-session-core|hook|session_tables::tests::|"
 "wz-session-core:session_tables::tests:::08f80a50 -default" = ""
 "wz-session-core:session_tables::tests:::08f80a50 alloc" = ""
@@ -7607,6 +7639,14 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-response-final" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a model" = ""
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
+
+# A standing entity's origin and completeness changed in place (`entity-change`): what each
+# face is owed of the change, under the id it was told by; the aggregation's fact compiled too.
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab" = "wz-session-core|hook|session_tables::told::tests::entity_change::|"
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declaration-aggregation" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declare-queryable" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declare-subscriber" = ""
+"wz-session-core:session_tables::told::tests::entity_change:::be6e7bab entity-change" = ""
 
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a

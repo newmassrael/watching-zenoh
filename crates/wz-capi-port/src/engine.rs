@@ -61,6 +61,46 @@ pub enum RedeclareRefusal {
     Undeclared,
 }
 
+/// What a program reads of a subscriber or a queryable it declared, and changes while it stands
+/// ([`SessionApi::entity_settings`], [`SessionApi::change_entity`]).
+#[cfg(feature = "entity-change")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntitySettings {
+    /// The origins of what a subscriber hears, or of the queries a queryable answers.
+    pub origin: wz_session_core::locality::Locality,
+    /// Whether a queryable answers for the whole of its key; `false` for a subscriber.
+    pub complete: bool,
+}
+
+/// A change of a standing entity's settings ([`SessionApi::change_entity`]): each member `None`
+/// keeps the entity's own.
+#[cfg(feature = "entity-change")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingsChange {
+    /// The origins of what it hears, or of the queries it answers, from here on.
+    pub origin: Option<wz_session_core::locality::Locality>,
+    /// Whether a queryable answers for the whole of its key from here on; a subscriber has none.
+    pub complete: Option<bool>,
+}
+
+/// Why [`SessionApi::change_entity`] changed nothing, or [`SessionApi::entity_settings`] read
+/// nothing.
+#[cfg(feature = "entity-change")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeRefusal {
+    /// The engine reads and changes no standing entity in this build.
+    Unsupported,
+    /// The session is closed.
+    Closed,
+    /// No subscriber or queryable of the session stands at the row.
+    Undeclared,
+    /// A setting the entity's kind does not have: a completeness of a subscriber, or any setting
+    /// of an entity that is neither a subscriber nor a queryable.
+    NotOfKind,
+    /// The session had no room for what the change declares to the peers on the entity's behalf.
+    NoRoom,
+}
+
 /// What an undeclaration found of the entity it was asked to retract
 /// ([`SessionApi::undeclare_entity`]), which an ABI answers its caller with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,6 +584,29 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer.
     fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
         Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// The settings of the subscriber or queryable `row` names, as samples and queries are
+    /// matched by them now. [`ChangeRefusal::Undeclared`] for an entity that no longer stands,
+    /// [`ChangeRefusal::NotOfKind`] for one of another kind; an engine that reads no standing
+    /// entity's settings answers [`ChangeRefusal::Unsupported`], the provided answer.
+    #[cfg(feature = "entity-change")]
+    fn entity_settings(&self, _row: EntityRow) -> Result<EntitySettings, ChangeRefusal> {
+        Err(ChangeRefusal::Unsupported)
+    }
+
+    /// Change the settings `change` states of the subscriber or queryable `row` names while it
+    /// stands: its id, its key, its links and its callback stay, and a sample or a query matched
+    /// once this returns is matched by the new settings. A peer told the entity is told what a
+    /// declaration of the new settings would have told it: its declaration again under its id where
+    /// a completeness moved or an origin admits a peer's traffic again, and its retraction where an
+    /// origin no longer admits it, the entity standing to hear its session alone. A matching
+    /// listener that counts the session's own entities is told a verdict the change moved.
+    /// Refused, nothing changed, by [`ChangeRefusal`]; an engine that changes no standing entity
+    /// answers [`ChangeRefusal::Unsupported`], the provided answer.
+    #[cfg(feature = "entity-change")]
+    fn change_entity(&self, _row: EntityRow, _change: SettingsChange) -> Result<(), ChangeRefusal> {
+        Err(ChangeRefusal::Unsupported)
     }
 
     /// Retract the entity `row` names, of whichever kind, which the engine reads off its own

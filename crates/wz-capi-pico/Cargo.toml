@@ -1323,6 +1323,12 @@ link-peer = ["wz-capi-coop?/link-peer", "wz-session-core/link-peer"]
 # query already carries as the id its replies go back under; zenoh-pico lets no program read it, so
 # off by default. It reads what the engine hands a queryable, so it selects nothing of the engine.
 query-request-id = ["unstable-api"]
+# `entity-settings`: `zext_subscriber_get_settings`, `zext_subscriber_set_settings`,
+# `zext_queryable_get_settings` and `zext_queryable_set_settings`, a standing subscriber's origin and
+# a queryable's completeness and origin read back and changed in place, the entity keeping its id
+# (`wz-capi-coop`'s `entity-change`); zenoh-pico reads them once, as it declares the entity, so
+# off by default.
+entity-settings = ["unstable-api", "wz-capi-port/entity-change", "wz-capi-coop?/entity-change"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
@@ -1539,6 +1545,7 @@ pinning-lock = [
     "peer",
     "peer-slots",
     "query-request-id",
+    "entity-settings",
     "multicast-transport",
     "multicast-declarations",
     "raweth-transport",

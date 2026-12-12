@@ -2046,27 +2046,6 @@ fn open(router: &Router) -> EngineHold<Engine> {
     open_with(config(router))
 }
 
-/// An open's input of `config` and the links' statements `statements`.
-#[cfg(feature = "link-tasks")]
-struct Stated {
-    config: CoopConfig,
-    statements: wz_session_core::link_settings::LinkStatements,
-}
-
-#[cfg(feature = "link-tasks")]
-impl crate::open_source::OpenSource for Stated {
-    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
-        let Self { config, statements } = self;
-        crate::open_source::OpenSource::open_with(
-            || config,
-            |mut input: crate::open_source::OpenInput<'_>| {
-                input.link_settings = statements;
-                open(input)
-            },
-        )
-    }
-}
-
 fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     open_with_policy(config, policy)
@@ -6679,6 +6658,9 @@ mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;
+// A standing entity's origin and completeness changed in place, as the router is told them.
+#[cfg(feature = "entity-change")]
+mod entity_change;
 // What a session of one face and one thread tells its peer, which keeps nothing of it.
 #[cfg(wz_told_at_once)]
 mod told_at_once;
