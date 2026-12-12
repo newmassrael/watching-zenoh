@@ -28,9 +28,12 @@ use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
+// Refused for what a build leaves out: the program's transport, a dispatch task, or the tasks.
+#[cfg(any(not(feature = "app-transport"), not(feature = "link-dispatch")))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -401,9 +404,9 @@ unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, the reserved
 /// bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
-/// dispatch task, which no engine of this library runs yet, and a receive or a lease task in a
-/// build without `link-tasks`. A path that asks one is refused rather than read by the session's
-/// read as though it had asked none.
+/// dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
+/// without `link-tasks`. A path that asks one is refused rather than read by the session's read
+/// as though it had asked none.
 fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
     let flag = |byte: u8| match byte {
         0 => Ok(false),
@@ -421,6 +424,7 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
             .try_into()
             .ok(),
     };
+    #[cfg(not(feature = "link-dispatch"))]
     if tasks.dispatch_bytes.is_some() {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
@@ -437,7 +441,8 @@ fn path_refusal_code(refused: PathRefused) -> ZResult {
         PathRefused::Name
         | PathRefused::NoMembers
         | PathRefused::Member
-        | PathRefused::MemberOfAnother => Z_EINVAL,
+        | PathRefused::MemberOfAnother
+        | PathRefused::UnreadDispatch => Z_EINVAL,
         PathRefused::Settings(refused) => refusal_code(refused),
         PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
@@ -1155,6 +1160,11 @@ mod tests {
         assert_eq!(path.tasks(), PathTasks::default());
 
         let before = cfg.link_settings.clone();
+        // A dispatch task holds back its path's own read: alone it asks a read the path does not.
+        #[cfg(feature = "link-dispatch")]
+        const DISPATCH_ALONE: ZResult = Z_EINVAL;
+        #[cfg(not(feature = "link-dispatch"))]
+        const DISPATCH_ALONE: ZResult = ZEXT_ERR_UNSUPPORTED;
         let tasks = |receive, lease_apart, dispatch_bytes| zext_path_tasks_t {
             struct_size: size_of::<zext_path_tasks_t>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
@@ -1193,7 +1203,7 @@ mod tests {
                 &[DIAL][..],
                 null,
                 &tasks(0, 0, 4096),
-                ZEXT_ERR_UNSUPPORTED,
+                DISPATCH_ALONE,
             ),
             (
                 c"other",
@@ -1278,6 +1288,24 @@ mod tests {
                     }
                 );
             }
+        }
+
+        // A dispatch task beside the path's receive task is a task the build runs or refuses whole.
+        let asked = stated(&mut cfg, c"other", &[DIAL], null, &tasks(1, 0, 4096));
+        #[cfg(not(feature = "link-dispatch"))]
+        assert_eq!(asked, ZEXT_ERR_UNSUPPORTED);
+        #[cfg(feature = "link-dispatch")]
+        {
+            assert_eq!(asked, Z_OK);
+            let path = cfg.link_settings.path("other").expect("the path");
+            assert_eq!(
+                path.tasks(),
+                PathTasks {
+                    receive: true,
+                    dispatch_bytes: core::num::NonZeroUsize::new(4096),
+                    ..PathTasks::default()
+                }
+            );
         }
 
         // A path that bundles an endpoint the config names nowhere is a statement no link reads.

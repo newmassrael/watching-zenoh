@@ -1136,6 +1136,13 @@ link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings
 # `read-team`; a build whose host or roles make no owners refuses such a path at open
 # (`PathTaskRefused::Unsupported`), as a build without the feature does.
 link-tasks = ["link-settings", "read-team"]
+# `link-dispatch`: a path's dispatch task (`src/engine/path_tasks/dispatch.rs`,
+# `docs/design/link-paths.md` section 4): the samples a path's links deliver are copied into a lane
+# of the bytes its statement names and its subscribers' callbacks run on a thread of the path's
+# own, in order, the path's read waiting once the bytes waiting reach the bound. It holds back the
+# path's receive task, so it asks for `link-tasks`; a build without it refuses such a path at open
+# (`PathTaskRefused::Unsupported`).
+link-dispatch = ["link-tasks"]
 # A key-wire form other than `declared`, for the session or one endpoint (`OpenKeyIds::new`):
 # each link names a key as its form says. Without it a session opened with a form other than
 # `declared` is refused.

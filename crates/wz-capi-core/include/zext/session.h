@@ -234,8 +234,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * the session, keeps each lease, dials a lost link again and runs what is
  * due, and, where link-tasks is built, after it the receive task of each
  * path that asks one (zext_config_set_path), named as its path is, then the
- * lease task of each path that asks one, named <path>/lease, which the read
- * task's start and stop start and stop too; a session the
+ * lease task of each path that asks one, named <path>/lease, and, where
+ * link-dispatch is built, the dispatch task of each path that asks one, named
+ * <path>/dispatch, which the read task's start and stop start and stop too;
+ * a session the
  * application drives runs none. A program
  * that places its threads itself arms the task before it makes the thread,
  * and on that thread runs it until it is told to stop (zp_stop_read_task,

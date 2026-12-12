@@ -57,14 +57,20 @@ impl PathTasks {
             .position(|task| task.path == path)
     }
 
-    /// Whether the calling thread runs a receive task of the session's paths.
+    /// Whether the calling thread runs a task of the session's paths that calls the program: a
+    /// receive task, or a dispatch task.
     pub(in super::super) fn runs_here(&self) -> bool {
         let here = os::current_word();
-        self.tasks
-            .get(..self.reads)
-            .unwrap_or_default()
-            .iter()
-            .any(|task| task.on.load(Ordering::Acquire) == here)
+        let on_here = |tasks: &[PathTask]| {
+            tasks
+                .iter()
+                .any(|task| task.on.load(Ordering::Acquire) == here)
+        };
+        #[cfg(feature = "link-dispatch")]
+        if on_here(self.tasks.get(self.leases_end()..).unwrap_or_default()) {
+            return true;
+        }
+        on_here(self.tasks.get(..self.reads).unwrap_or_default())
     }
 }
 
@@ -197,6 +203,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 mine.faces.append(given);
             }
             let came = keys.get(..found).unwrap_or_default();
+            // What the path's links delivered past its dispatch task's bound is taken in first.
+            #[cfg(feature = "link-dispatch")]
+            self.wait_dispatched(path.path, run);
             let pass = self.own_pass(member, run, 0, &mut mine, came, &*set);
             if !pass.gone.none() {
                 self.leave_path(path, &*set, member, run, |at| pass.gone.holds(at));

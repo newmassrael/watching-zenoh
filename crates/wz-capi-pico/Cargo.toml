@@ -508,6 +508,14 @@ link-tasks = [
     # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
     "wz-runtime-posix?/owner-ports",
 ]
+# `link-dispatch`: a path's dispatch task, asked by `zext_path_tasks_t`'s `dispatch_bytes` beside
+# its `receive` at `zext_config_set_path` (`docs/design/link-paths.md` section 4): the samples
+# the path's links deliver are copied into a lane of that many bytes and the subscribers' callbacks
+# run, in order, on a thread named `<path>/dispatch`, which the session task doors count, name,
+# arm and run after the path's other tasks; once the bytes waiting reach the bound the path's read
+# waits for it. zenoh runs a link's callbacks inside its receive task's read, so off as the
+# reference build is.
+link-dispatch = ["link-tasks", "wz-capi-coop?/link-dispatch"]
 # `switch-doors`: an entity, a get or a put limited to a set of the session's links, the door
 # `zext_link_set_from_slots` and the `links` member of the declaring doors' options, of `zext_get`'s
 # and of `zext_put`'s (policy `entity-link-restriction`, which refuses a set while it is off).
@@ -1659,6 +1667,7 @@ pinning-lock = [
     "token-state",
     "link-settings",
     "link-tasks",
+    "link-dispatch",
     "gossip",
     "multi-thread",
     "single-thread",

@@ -123,7 +123,9 @@ neither empty nor `read`, the session's own read task. A path gives its links:
     read would end a link whose peer spoke. It reads no link, so it runs on a session of one
     reader and on a host whose threads own no faces; a group's beacons stay its read's;
   - `dispatch_bytes` (`link-dispatch`): what the path's links deliver is copied into a bounded
-    lane and the callbacks run on a task `<path>/dispatch`, in order; once the bytes waiting
+    lane and the callbacks run on a task `<path>/dispatch`, in order (`engine/path_tasks/dispatch.rs`);
+    it asks `receive` too, whose read it holds back and whose conditions the open judges it by,
+    and a sample larger than the lane is handed alone once the lane is empty; once the bytes waiting
     reach the bound the path's links are not read until the task caught up, so a slow callback
     holds back its path's peers by flow control and loses nothing sent reliably.
 

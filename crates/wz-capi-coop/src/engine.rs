@@ -1875,8 +1875,9 @@ fn outer_layer_of<E>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathTaskRefused {
     /// A task the build runs for no path: a receive or a lease task where it runs no path's task
-    /// (no `link-tasks`), a receive task where it reads every face by the session's read (no
-    /// host whose threads own faces), and a dispatch task, which no build runs yet.
+    /// (no `link-tasks`), a dispatch task where it runs none (no `link-dispatch`), and a receive
+    /// task, with the dispatch task beside it, where it reads every face by the session's read
+    /// (no host whose threads own faces).
     Unsupported,
     /// A receive task on a session whose `concurrent-reads` policy is off: it has one reader,
     /// which a task of a path's own reading beside it would make two.
@@ -1891,19 +1892,16 @@ fn admit_path_tasks(
     statements: &wz_session_core::link_settings::LinkStatements,
     policy: &SessionPolicy,
 ) -> Result<(), PathTaskRefused> {
+    #[cfg(not(feature = "link-dispatch"))]
     if statements
         .paths()
         .any(|path| path.tasks().dispatch_bytes.is_some())
     {
         return Err(PathTaskRefused::Unsupported);
     }
-    let asking = statements
-        .paths()
-        .filter(|path| {
-            let tasks = path.tasks();
-            tasks.receive || tasks.lease_apart
-        })
-        .count();
+    // A path that asks a dispatch task asks its receive task too (`LinkStatements::state_path`),
+    // whose conditions are the dispatch task's.
+    let asking = statements.paths().filter(|path| path.tasks().any()).count();
     if asking == 0 {
         return Ok(());
     }
@@ -1969,22 +1967,68 @@ mod path_task_admission {
         dispatch_bytes: None,
     };
 
-    /// Paths that ask no task are admitted whatever the build and the policy; a dispatch task,
-    /// which no build runs, is refused. Turned red by `admit_path_tasks` reading a dispatch task
-    /// as none.
+    /// The tasks of a path whose callbacks a task of its own runs, beside its receive task.
+    const DISPATCH: PathTasks = PathTasks {
+        dispatch_bytes: NonZeroUsize::new(4_096),
+        ..RECEIVE
+    };
+
+    /// Paths that ask no task are admitted whatever the build and the policy. Turned red by
+    /// `admit_path_tasks` refusing a path that asks nothing.
     #[test]
-    fn a_path_of_no_task_is_admitted_and_a_dispatch_task_refused() {
-        let policy = SessionPolicy::defaults();
+    fn a_path_of_no_task_is_admitted() {
         assert_eq!(
-            admit_path_tasks(&paths(3, PathTasks::default()), &policy),
+            admit_path_tasks(&paths(3, PathTasks::default()), &SessionPolicy::defaults()),
             Ok(())
         );
-        let dispatch = PathTasks {
-            dispatch_bytes: NonZeroUsize::new(4_096),
-            ..PathTasks::default()
-        };
+    }
+
+    /// A build that runs no dispatch task refuses one, whatever the policy and the receive task
+    /// beside it. Turned red by `admit_path_tasks` reading a dispatch task as none.
+    #[cfg(not(feature = "link-dispatch"))]
+    #[test]
+    fn a_dispatch_task_is_refused_where_the_build_runs_none() {
         assert_eq!(
-            admit_path_tasks(&paths(1, dispatch), &policy),
+            admit_path_tasks(&paths(1, DISPATCH), &SessionPolicy::defaults()),
+            Err(PathTaskRefused::Unsupported)
+        );
+    }
+
+    /// A dispatch task holds back its path's receive task, so it runs where that runs: beside
+    /// concurrent reads, for at most `MOST_PATH_TASKS` paths, on a host whose threads own faces,
+    /// and is refused as the receive task is elsewhere. Turned red by the dispatch task refused
+    /// in a build that runs it, or admitted past the receive task's conditions.
+    #[cfg(feature = "link-dispatch")]
+    #[test]
+    fn a_dispatch_task_runs_where_its_receive_task_does() {
+        use super::path_tasks::MOST_PATH_TASKS;
+        use wz_session_core::policy::ConcurrentReads;
+
+        let mut on = SessionPolicy::defaults();
+        on.select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build with link-tasks admits concurrent-reads on");
+        #[cfg(wz_owners)]
+        {
+            let mut off = SessionPolicy::defaults();
+            off.select_concurrent_reads(ConcurrentReads::Off)
+                .expect("every build admits concurrent-reads off");
+            assert_eq!(
+                admit_path_tasks(&paths(1, DISPATCH), &off),
+                Err(PathTaskRefused::OneReader)
+            );
+            assert_eq!(admit_path_tasks(&paths(1, DISPATCH), &on), Ok(()));
+            assert_eq!(
+                admit_path_tasks(&paths(MOST_PATH_TASKS, DISPATCH), &on),
+                Ok(())
+            );
+            assert_eq!(
+                admit_path_tasks(&paths(MOST_PATH_TASKS + 1, DISPATCH), &on),
+                Err(PathTaskRefused::TooMany)
+            );
+        }
+        #[cfg(not(wz_owners))]
+        assert_eq!(
+            admit_path_tasks(&paths(1, DISPATCH), &on),
             Err(PathTaskRefused::Unsupported)
         );
     }
@@ -2211,7 +2255,8 @@ pub enum OpenError {
     /// which is open (`RowClaim::hold_to`). Nothing was reserved, bound, joined or dialled. A build
     /// without the table never answers it.
     NoEngineRow,
-    /// The heap had no room for a link's shared handle. Nothing of the link stays.
+    /// The heap had no room for a link's shared handle, or, at the open, for the lane of a path's
+    /// dispatch task. Nothing of the link, or of the session, stays.
     HeapRefused,
     /// The session's node clock could not be built: the bound its configuration or the
     /// environment states is one it does not honour (`CoopConfig::node_clock`). Nothing was
@@ -3376,6 +3421,10 @@ pub(crate) struct Takes {
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
+    /// The waits of a path's receive task for its dispatch task to take in what waited outside
+    /// the task's lane (`path_tasks::dispatch`).
+    #[cfg(feature = "link-dispatch")]
+    pub(crate) dispatch_waits: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look
     /// lets go of the session's lock (`direct`).
@@ -14471,6 +14520,9 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     ingress_rules: ingress::IngressRules,
     #[cfg(feature = "sample-verdict")]
     sample_judge: Option<SessionSampleJudge>,
+    /// The lanes of the paths that ask a dispatch task, which the open made.
+    #[cfg(feature = "link-dispatch")]
+    dispatch_lanes: path_tasks::DispatchLanes,
     /// The engine's types, which a build that keeps none of the parts names nowhere else.
     of: core::marker::PhantomData<EngineTypesOf<L, C, Abi>>,
 }
@@ -14950,6 +15002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
         #[cfg(feature = "link-settings")]
         admit_path_tasks(&link_settings, &policy).map_err(OpenError::PathTasks)?;
+        // A lane's area is as long as its path's statement names, which no build bounds: made
+        // here, where the open may still refuse the heap's answer.
+        #[cfg(feature = "link-dispatch")]
+        let dispatch_lanes = path_tasks::DispatchLanes::of(&link_settings, resolve_limits(&config))
+            .ok_or(OpenError::HeapRefused)?;
         #[cfg(feature = "routing-namespace")]
         if config.namespace.is_some() && !config.groups.is_empty() {
             return Err(OpenError::GroupNamespace);
@@ -15740,6 +15797,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ingress_rules,
                 #[cfg(feature = "sample-verdict")]
                 sample_judge,
+                #[cfg(feature = "link-dispatch")]
+                dispatch_lanes,
                 of: core::marker::PhantomData,
             },
         ))
@@ -15778,6 +15837,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ingress_rules,
             #[cfg(feature = "sample-verdict")]
             sample_judge,
+            #[cfg(feature = "link-dispatch")]
+            dispatch_lanes,
             of: _,
         } = parts;
         let this = claim.value();
@@ -15809,7 +15870,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
         #[cfg(feature = "link-tasks")]
-        let paths = path_tasks::PathTasks::of(&core.engine.transport.link_settings);
+        let paths = path_tasks::PathTasks::of(
+            &core.engine.transport.link_settings,
+            #[cfg(feature = "link-dispatch")]
+            dispatch_lanes,
+        );
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         #[cfg(feature = "queryable")]
         let owed_wait_us = blocking_wait_us(

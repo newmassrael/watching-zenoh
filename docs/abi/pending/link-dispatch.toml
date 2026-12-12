@@ -1,0 +1,9 @@
+summary = '''
+A path's dispatch task (link-dispatch): the samples the links of a path that asks one at
+zext_config_set_path (dispatch_bytes, beside receive) deliver are copied into a lane of that many
+bytes and the subscribers' callbacks run, in order, on a thread named <path>/dispatch, which the
+session task doors count, name, arm, run and withdraw after the path's other tasks; once the bytes
+waiting reach the bound the path's read waits for it, and nothing is lost.
+'''
+change = "addition"
+adds = ["link-dispatch"]

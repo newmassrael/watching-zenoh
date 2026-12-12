@@ -6,7 +6,7 @@
 //! library makes at the read task's start, or armed for a thread the program makes and run there
 //! ([`Session::arm_path_task`], [`Session::run_path_task`]), ended by the read task's stop and
 //! by the close. The session's task doors list them after the read task: the receive tasks, then
-//! the lease tasks.
+//! the lease tasks, then the dispatch tasks (`dispatch`).
 //!
 //! A path's receive task (`reads`) reads every link standing at an endpoint the path bundles,
 //! while no other reader of the session reads them: a link that floods, or a callback that blocks
@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use wz_platform::os::{self, JoinHandle};
-use wz_session_core::link_settings::LinkStatements;
+use wz_session_core::link_settings::{LinkPath, LinkStatements};
 
 use super::keep_alive_judge::OnLease;
 use super::{
@@ -49,6 +49,14 @@ mod reads;
 #[cfg(wz_owners)]
 use reads::ReadHeld;
 
+// A path's dispatch task holds back its receive task's read, so it runs where that runs.
+#[cfg(feature = "link-dispatch")]
+mod dispatch;
+#[cfg(feature = "link-dispatch")]
+pub(super) use dispatch::{Came, DispatchLanes};
+#[cfg(feature = "link-dispatch")]
+use dispatch::{DispatchHeld, DISPATCH_TASK};
+
 /// The most paths of one session that ask tasks of their own: a row names its path in a byte, and
 /// each path's receive task owns rows under a mark of its own past the pool's places (`owners`),
 /// which a row's mark holds in a byte.
@@ -60,13 +68,25 @@ const NO_PATH: u8 = u8::MAX;
 /// The name of a path's lease task below the path's own.
 const LEASE_TASK: &str = "lease";
 
+/// The paths of `statements` that ask tasks of their own, of which a session runs the first
+/// [`MOST_PATH_TASKS`], in the order the statements bundle them.
+fn asking(statements: &LinkStatements) -> impl Iterator<Item = &LinkPath> {
+    statements
+        .paths()
+        .filter(|path| path.tasks().any())
+        .take(MOST_PATH_TASKS)
+}
+
 /// The tasks of a session's paths and the path each row's link stands at.
 pub(super) struct PathTasks {
     /// The receive tasks, in the order the statements bundle their paths, then the lease tasks in
-    /// the same order.
+    /// the same order, then the dispatch tasks.
     tasks: Vec<PathTask>,
     /// How many of [`Self::tasks`] are receive tasks: none in a build whose threads own no faces.
     reads: usize,
+    /// How many of [`Self::tasks`] are dispatch tasks, the last ones.
+    #[cfg(feature = "link-dispatch")]
+    dispatches: usize,
     /// The endpoints each path that asks a task bundles, as the config writes them, in the order
     /// the statements bundle the paths: what a link's path is found by.
     members: Vec<Vec<String>>,
@@ -76,8 +96,8 @@ pub(super) struct PathTasks {
     of_row: [AtomicU8; MAX_FACE_SETS],
 }
 
-/// One task of a path.
-struct PathTask {
+/// One task of a path: named by the hand of a Push for a dispatch task's lane (`dispatch`).
+pub(super) struct PathTask {
     /// The task's name: its path's for a receive task, `<path>/lease` for a lease task.
     name: CString,
     /// The path the task is of: its place in [`PathTasks::members`].
@@ -89,8 +109,13 @@ struct PathTask {
     /// Notified, under `held`, when a run of the task on the program's thread returns or its arm
     /// is withdrawn: what a stop waits on, as it joins the library's thread.
     ended: os::Condvar,
-    /// Notified, under `held`, when a lease task is rung ([`PathHeld::rung`]).
+    /// Notified, under `held`, when a lease task is rung ([`PathHeld::rung`]), and when a sample
+    /// comes into a dispatch task's lane.
     woken: os::Condvar,
+    /// Notified, under `held`, when a dispatch task took a sample out of its lane, or ended: what
+    /// the path's receive task waits on while samples wait outside the lane.
+    #[cfg(feature = "link-dispatch")]
+    drained: os::Condvar,
 }
 
 impl PathTask {
@@ -109,6 +134,8 @@ impl PathTask {
             held: os::Mutex::new(PathHeld::default()),
             ended: os::Condvar::new(),
             woken: os::Condvar::new(),
+            #[cfg(feature = "link-dispatch")]
+            drained: os::Condvar::new(),
         }
     }
 }
@@ -123,6 +150,9 @@ struct PathHeld {
     /// What a receive task holds of the faces it reads.
     #[cfg(wz_owners)]
     read: ReadHeld,
+    /// A dispatch task's lane.
+    #[cfg(feature = "link-dispatch")]
+    dispatch: Option<DispatchHeld>,
 }
 
 /// Who runs a path's task, in which run of read tasks.
@@ -148,17 +178,19 @@ impl PathRun {
 impl PathTasks {
     /// The tasks the paths of `statements` ask, of at most [`MOST_PATH_TASKS`] paths, which the
     /// open judged (`admit_path_tasks`): a receive task for each that asks its links read apart
-    /// (`receive`) where the build's threads own faces, and a lease task for each that asks its
-    /// keep-alives sent apart (`lease_apart`).
-    pub(super) fn of(statements: &LinkStatements) -> Self {
+    /// (`receive`) where the build's threads own faces, a lease task for each that asks its
+    /// keep-alives sent apart (`lease_apart`), and a dispatch task over its lane of `lanes` for
+    /// each that asks its callbacks run apart (`dispatch_bytes`).
+    pub(super) fn of(
+        statements: &LinkStatements,
+        #[cfg(feature = "link-dispatch")] lanes: DispatchLanes,
+    ) -> Self {
         let mut reads = Vec::new();
         let mut leases = Vec::new();
+        #[cfg(feature = "link-dispatch")]
+        let (mut dispatches, mut lanes) = (Vec::new(), lanes.into_lanes());
         let mut members = Vec::new();
-        let asking = statements.paths().filter(|path| {
-            let tasks = path.tasks();
-            tasks.receive || tasks.lease_apart
-        });
-        for path in asking.take(MOST_PATH_TASKS) {
+        for path in asking(statements) {
             let Ok(at) = u8::try_from(members.len()) else {
                 break;
             };
@@ -169,13 +201,26 @@ impl PathTasks {
             if tasks.lease_apart {
                 leases.push(PathTask::new(path.name(), Some(LEASE_TASK), at));
             }
+            // The open made a lane for each path that asks the task, in this order.
+            #[cfg(feature = "link-dispatch")]
+            if let Some(lane) = tasks.dispatch_bytes.and_then(|_| lanes.next()) {
+                let task = PathTask::new(path.name(), Some(DISPATCH_TASK), at);
+                lock(&task.held).dispatch = Some(DispatchHeld::new(lane));
+                dispatches.push(task);
+            }
             members.push(path.members().map(String::from).collect());
         }
         let read_count = reads.len();
         reads.append(&mut leases);
+        #[cfg(feature = "link-dispatch")]
+        let dispatch_count = dispatches.len();
+        #[cfg(feature = "link-dispatch")]
+        reads.append(&mut dispatches);
         Self {
             tasks: reads,
             reads: read_count,
+            #[cfg(feature = "link-dispatch")]
+            dispatches: dispatch_count,
             members,
             of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
         }
@@ -206,6 +251,15 @@ impl PathTasks {
         let path = self.of_row.get(at)?.load(Ordering::Acquire);
         (path != NO_PATH).then_some(path)
     }
+
+    /// Where in [`Self::tasks`] the lease tasks end, and the dispatch tasks begin.
+    fn leases_end(&self) -> usize {
+        #[cfg(feature = "link-dispatch")]
+        let dispatches = self.dispatches;
+        #[cfg(not(feature = "link-dispatch"))]
+        let dispatches = 0;
+        self.tasks.len().saturating_sub(dispatches)
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -223,20 +277,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The place in the session's tasks of the path task its task doors count as `door`: the
-    /// receive tasks it runs, then the lease tasks.
+    /// receive tasks it runs, then the lease tasks, then the dispatch tasks it runs.
     fn task_at(&self, door: usize) -> Option<usize> {
-        let index = match door.checked_sub(self.reads_run()) {
+        let (reads, leases_end) = (self.reads_run(), self.paths.leases_end());
+        let index = match door.checked_sub(reads) {
             None => door,
-            Some(lease) => lease.checked_add(self.paths.reads)?,
+            Some(past) => past.checked_add(self.paths.reads)?,
         };
-        (index < self.paths.tasks.len()).then_some(index)
+        let runs = leases_end.saturating_add(self.dispatches_counted());
+        (index < runs.min(self.paths.tasks.len())).then_some(index)
     }
 
-    /// How many tasks of its paths the session runs: the receive tasks it runs and every lease
-    /// task.
+    /// How many dispatch tasks of its paths the session runs, none in a build without them.
+    fn dispatches_counted(&self) -> usize {
+        #[cfg(feature = "link-dispatch")]
+        {
+            self.dispatches_run()
+        }
+        #[cfg(not(feature = "link-dispatch"))]
+        {
+            0
+        }
+    }
+
+    /// How many tasks of its paths the session runs: the receive tasks it runs, every lease
+    /// task, and the dispatch tasks it runs.
     pub(crate) fn path_task_count(&self) -> usize {
-        let leases = self.paths.tasks.len().saturating_sub(self.paths.reads);
-        self.reads_run().saturating_add(leases)
+        let leases = self.paths.leases_end().saturating_sub(self.paths.reads);
+        self.reads_run()
+            .saturating_add(leases)
+            .saturating_add(self.dispatches_counted())
     }
 
     /// The name of the session's path task `door`.
@@ -262,6 +332,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         held.rung = true;
         task.woken.notify_all();
+        #[cfg(feature = "link-dispatch")]
+        task.drained.notify_all();
     }
 
     /// End the waits of every path task of the session.
@@ -277,7 +349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(path) = self.paths.of_row(at) else {
             return;
         };
-        for index in self.paths.reads..self.paths.tasks.len() {
+        for index in self.paths.reads..self.paths.leases_end() {
             if self
                 .paths
                 .tasks
@@ -338,9 +410,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if task.on.load(Ordering::Acquire) == here {
                 // A lease task calls nothing of the program's, so the caller is in a receive
-                // task's turn.
+                // task's turn or a dispatch task's, which holds no face and ends as its callback
+                // returns, reading the session ended.
                 #[cfg(wz_owners)]
-                self.let_go_here(index, task);
+                if index < self.paths.reads {
+                    self.let_go_here(index, task);
+                }
                 continue;
             }
             let mut held = lock(&task.held);
@@ -463,6 +538,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owners)]
         if index < self.paths.reads {
             self.run_path(index, run);
+            return;
+        }
+        #[cfg(feature = "link-dispatch")]
+        if index >= self.paths.leases_end() {
+            self.run_dispatch(index, run);
             return;
         }
         self.run_lease(index, run);

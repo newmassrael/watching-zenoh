@@ -1054,6 +1054,11 @@
 "wz-capi-coop:engine::path_task_admission:::714e0762" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::714e0762 link-tasks" = ""
 
+# A path's dispatch task (`link-dispatch` alone, whose threads own no faces): its open refuses
+# it as it refuses the receive task beside it.
+"wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
+
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
@@ -2005,6 +2010,16 @@
 "wz-capi-coop:tests::listen_host::path_task_:269711be query" = ""
 "wz-capi-coop:tests::listen_host::path_task_:269711be queryable" = ""
 "wz-capi-coop:tests::listen_host::path_task_:269711be wz-session-core/limits-zenoh" = ""
+
+# A path's dispatch task (`link-dispatch`): its callbacks run on a thread of its own, in order,
+# and the path's read waits while samples wait outside its lane, over loopback, in the receive
+# task's form with the dispatch task on.
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb" = "wz-capi-coop|hook|tests::listen_host::path_task_dispatch|"
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-dispatch" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb listen" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb query" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb wz-session-core/limits-zenoh" = ""
 
 # The locators a listening session's ports are reached at through the engine (`host-locators`,
 # `SessionApi::listen_locators`), whose module only that feature compiles
@@ -4180,6 +4195,13 @@
 "wz-capi-pico:link_sets:::e56bee03 session-step" = ""
 "wz-capi-pico:link_sets:::e56bee03 switch-doors" = ""
 "wz-capi-pico:link_sets:::e56bee03 time-base" = ""
+
+# The path door where the build runs a path's dispatch task (`link-dispatch`): the door holds it
+# beside the receive task and refuses it alone.
+"wz-capi-pico:link_settings:::48f66ad6" = "wz-capi-pico|hook|link_settings::|"
+"wz-capi-pico:link_settings:::48f66ad6 app-transport" = ""
+"wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
+"wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): the door's unit
 # tests and the integration file that reads it on the wire (`files::link_settings::`), each

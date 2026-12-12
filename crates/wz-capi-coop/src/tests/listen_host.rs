@@ -5394,3 +5394,156 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
         drop(listener);
     }
 }
+
+/// A path that asks a dispatch task beside its receive task runs its subscribers' callbacks on a
+/// thread of its own, named `<path>/dispatch`, in the order the client put the samples; while a
+/// callback blocks, the bytes waiting reach the lane's bound and the path's read waits for the task
+/// to catch up, and once the callback returns every sample the client put is heard, in order.
+/// CONTROL: the same listener whose path asks no dispatch task runs the callbacks on the receive
+/// task's thread, and its read never waits for one. Turned red by a Push of the path handed where
+/// it is read (`Session::dispatch_sample`), a read that does not wait for the lane
+/// (`Session::wait_dispatched`), or a lane that loses or reorders what waited beside it
+/// (`Session::run_dispatch`).
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[test]
+fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
+    use std::sync::{Condvar, Mutex};
+
+    /// The puts the CONTROL makes while its callback blocks.
+    const CONTROL_PUTS: u32 = 8;
+    /// The most puts the dispatched run makes before its read waits.
+    const MOST_PUTS: u32 = 2_000;
+    for dispatch in [false, true] {
+        let tasks = wz_session_core::link_settings::PathTasks {
+            dispatch_bytes: core::num::NonZeroUsize::new(96).filter(|_| dispatch),
+            ..RECEIVE
+        };
+        let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
+        assert_eq!(listener.path_task_count(), 1 + usize::from(dispatch));
+        assert_eq!(
+            listener.path_task_name(1),
+            dispatch.then_some(c"own/dispatch")
+        );
+        // Entered, and released: the first callback waits for the release, up to STALL.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let heard: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
+        let (held, into) = (gate.clone(), heard.clone());
+        listener
+            .declare_entity_on_wire(
+                BLOCKING,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let n = <[u8; 4]>::try_from(sample.payload)
+                            .map_or(u32::MAX, u32::from_le_bytes);
+                        into.lock()
+                            .unwrap()
+                            .push((wz_platform::os::current_word(), n));
+                        let (state, told) = &*held;
+                        let mut state = state.lock().unwrap();
+                        if !state.0 {
+                            state.0 = true;
+                            told.notify_all();
+                            let _ = told
+                                .wait_timeout_while(state, STALL, |state| !state.1)
+                                .unwrap();
+                        }
+                    }),
+                ),
+            )
+            .expect("the listener declares the blocking subscriber");
+        let (quiet, _) = hearing_on_threads(&listener, QUIET);
+        let peer = Stepped::new(open_with_policy(
+            CoopConfig {
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(0xc2),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+            reading_concurrently(),
+        ));
+        until_known(&peer);
+        until_reporting(
+            "the path's face owned by its task",
+            &[("listener", &listener)],
+            || {
+                put_heard(&peer, &quiet);
+                listener.rows_of_path_task(0) == 1
+            },
+        );
+        until_known_on(&peer, BLOCKING);
+        let opts = remote().with_congestion_control(CongestionControl::Block);
+        let put_n = |n: u32| {
+            peer.publish_on_wire_all(BLOCKING, &WireKey::literal(), &n.to_le_bytes(), &opts)
+                .expect("a put the link carries");
+        };
+        put_n(0);
+        {
+            let (state, told) = &*gate;
+            let state = state.lock().unwrap();
+            let (state, _) = told
+                .wait_timeout_while(state, STALL, |state| !state.0)
+                .unwrap();
+            assert!(state.0, "CONTROL: the blocking callback began");
+        }
+        let waits = || listener.takes.dispatch_waits.load(Ordering::SeqCst);
+        // The dispatched run puts until its read waits; the CONTROL, a few while its read blocks.
+        let more = |puts: u32| {
+            if dispatch {
+                waits() == 0
+            } else {
+                puts < CONTROL_PUTS
+            }
+        };
+        let mut puts = 1;
+        while more(puts) {
+            assert!(
+                puts < MOST_PUTS,
+                "the path's read went on past its dispatch task's bound"
+            );
+            put_n(puts);
+            puts += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !dispatch {
+            assert_eq!(
+                waits(),
+                0,
+                "CONTROL: a path with no dispatch task waits for none"
+            );
+        }
+        {
+            let (state, told) = &*gate;
+            let mut state = state.lock().unwrap();
+            assert!(!state.1, "CONTROL: the blocking callback has not returned");
+            state.1 = true;
+            told.notify_all();
+        }
+        until_reporting("every put heard", &[("listener", &listener)], || {
+            heard.lock().unwrap().len() >= puts as usize
+        });
+        let heard = heard.lock().unwrap();
+        let order: Vec<u32> = heard.iter().map(|(_, n)| *n).collect();
+        assert_eq!(
+            order,
+            (0..puts).collect::<Vec<_>>(),
+            "heard once each, in order"
+        );
+        let thread = listener.path_task_thread(usize::from(dispatch));
+        assert_ne!(thread, 0, "the task that hands the samples runs");
+        assert!(
+            heard.iter().all(|(on, _)| *on == thread),
+            "every callback ran on {}",
+            if dispatch {
+                "the dispatch task"
+            } else {
+                "CONTROL: the receive task"
+            }
+        );
+        drop(heard);
+        drop(peer);
+        drop(listener);
+    }
+}

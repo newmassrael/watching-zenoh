@@ -256,6 +256,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/parked.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/path_tasks/reads.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
