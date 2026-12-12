@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Turn on the peer slots, publication targets, query request id and link report doors in the extended release profiles that ship them.
+'''
+changes = '''
+- build(capi-pico): Carry peer slots, targets, request id, report too.
+'''
+verification = '''
+- pico_windows_package --selftest and --check (198 cases), release_proof_ledger_gate --check, wz_config --check rc0; no implied capability newly turned on
+'''
+carry = '''
+- none
+'''
