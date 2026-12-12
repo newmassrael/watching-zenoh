@@ -371,12 +371,6 @@ impl<P: Storage> PeerTables<P> {
     pub fn plan_as_face(&mut self, at: usize) {
         self.subscribers.plan_as_face(at);
     }
-
-    /// Plan again through `plans` every key this face's peer declared, for the class and link the
-    /// face is of now (`crate::pubsub::SubscriberPeer::restate_plans`).
-    pub fn restate_plans(&self, plans: &mut impl crate::session_tables::PlanDoor) {
-        self.subscribers.restate_plans(&self.keys, plans);
-    }
 }
 
 impl<P: Storage> PeerTables<P> {
@@ -1332,7 +1326,7 @@ mod tests {
         let first = tables.subscribers.alias_plan(&tables.keys, 1);
         assert_eq!(first.is_some(), kept, "the alias names its key's plan");
         if let Some(plan) = first {
-            assert_eq!(session.plan_key(plan), Some("k/1"));
+            assert!(session.plan_holds(plan));
         }
 
         // Past the alias quota: refused by the alias table, which takes no plan's row.
@@ -1345,11 +1339,16 @@ mod tests {
             "a refused alias is no unplanned key"
         );
 
-        // The same id again names another key: its plan is of the new key.
+        // The same id again names another key: the plan of the key before went, and the alias
+        // names a plan of its own.
         declare(&mut tables, &mut session, kexpr(1, "k/one"));
         assert_eq!(session.plan_count(), planned(2));
-        if let Some(plan) = tables.subscribers.alias_plan(&tables.keys, 1) {
-            assert_eq!(session.plan_key(plan), Some("k/one"));
+        if let (Some(before), Some(now)) = (first, tables.subscribers.alias_plan(&tables.keys, 1)) {
+            assert!(
+                !session.plan_holds(before),
+                "the plan of the key before went"
+            );
+            assert!(session.plan_holds(now));
         }
 
         // Undeclared, its plan goes with it.
@@ -1361,7 +1360,7 @@ mod tests {
         assert_eq!(session.plan_count(), planned(1));
         assert_eq!(tables.subscribers.alias_plan(&tables.keys, 2), None);
         if let Some(gone) = first {
-            assert_eq!(session.plan_key(gone), None, "the first key's plan went");
+            assert!(!session.plan_holds(gone), "the first key's plan went");
         }
     }
 

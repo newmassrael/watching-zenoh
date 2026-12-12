@@ -2841,8 +2841,8 @@ pub(crate) fn fire_into_planned<R: SubscriberRows, const W: usize>(
 ) -> usize {
     let mut fired = 0usize;
     for place in places.places() {
-        // A plan names only rows that stand: a row's place is cleared from every plan before the
-        // row goes.
+        // A plan names only rows that stand: it is compiled again at the first read after any row
+        // was written or went.
         if let Some((id, sink)) = rows.sink_at(place) {
             deliver(id, sink);
             fired = fired.saturating_add(1);
@@ -3940,8 +3940,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// `PeerAllowance::class_of` of the zid, or `None`
     /// for a peer the image does not declare. A closed image that declares its peers allows a message
     /// from a peer with no class nothing; an image that declares none ignores the class. Forgotten with
-    /// the peer (`forget_peer`). A key planned under another class walks the rows until its plan
-    /// is compiled for this one (`Self::restate_plans`).
+    /// the peer (`forget_peer`). A key planned under another class is planned again for this one
+    /// by its next message.
     pub fn set_class(&mut self, class: Option<ClassId>) {
         self.class = class;
     }
@@ -3952,8 +3952,8 @@ impl<P: Storage> SubscriberPeer<P> {
     }
 
     /// Say which link this side's face came in on, which the rows of an application half that
-    /// several faces share admit its messages by. A key planned under another link walks the rows
-    /// until its plan is compiled for this one (`Self::restate_plans`).
+    /// several faces share admit its messages by. A key planned under another link is planned again
+    /// for this one by its next message.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
@@ -4517,7 +4517,6 @@ impl<P: Storage> SubscriberPeer<P> {
     /// is unbound, bound again, or refused. The one door the alias table takes a key through.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn change_alias(&mut self, keys: &P::Keys, change: AliasChange<P>, plans: &mut impl PlanDoor) {
-        let face = self.plan_face();
         match change {
             AliasChange::Kept => {}
             AliasChange::Bind(id, text) => {
@@ -4535,8 +4534,7 @@ impl<P: Storage> SubscriberPeer<P> {
                     plans.unbind_plan(plan);
                 }
                 if let Some(row) = aliases.find_mut(id) {
-                    let plan = plans.bind_plan(row.key(), face);
-                    row.plan_by(plan);
+                    row.plan_by(plans.bind_plan(self.plan_owner));
                 }
             }
             AliasChange::Unbind(id) => {
@@ -4555,31 +4553,6 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "storage-profile")]
     pub fn plan_as_face(&mut self, at: usize) {
         self.plan_owner = u32::try_from(at).unwrap_or(u32::MAX);
-    }
-
-    /// Plan again through `plans` every key the peer declared, for this side's class and link as
-    /// they stand: a plan is of the class and the link it was compiled for, and answers a message
-    /// from any other with nothing (`SessionTables::plan`), so a key planned before either moved
-    /// would walk the rows.
-    #[cfg(feature = "storage-profile")]
-    pub fn restate_plans(&self, keys: &P::Keys, plans: &mut impl PlanDoor) {
-        let face = self.plan_face();
-        for (_, row) in self.naming.aliases_ref(keys).into_entries() {
-            if let Some(plan) = row.plan() {
-                plans.restate_plan(plan, face);
-            }
-        }
-    }
-
-    /// The face the keys the peer declares are planned for: this side's place among the
-    /// session's faces, its class and its link as they stand.
-    #[cfg(feature = "storage-profile")]
-    fn plan_face(&self) -> crate::session_tables::PlanFace {
-        crate::session_tables::PlanFace {
-            owner: self.plan_owner,
-            class: self.class,
-            link: self.face,
-        }
     }
 }
 
@@ -5634,20 +5607,8 @@ pub struct PeerDelivery {
 
 // A table of subscriptions alone plans no key: its peers' messages walk it.
 impl<C, P: Storage, I: EntityIdSource> PlanDoor for SubscriberTable<C, P, I> {
-    fn bind_plan(
-        &mut self,
-        key: &str,
-        face: crate::session_tables::PlanFace,
-    ) -> Option<crate::session_tables::PlanHandle> {
-        crate::session_tables::NoPlans.bind_plan(key, face)
-    }
-
-    fn restate_plan(
-        &mut self,
-        plan: crate::session_tables::PlanHandle,
-        face: crate::session_tables::PlanFace,
-    ) {
-        crate::session_tables::NoPlans.restate_plan(plan, face);
+    fn bind_plan(&mut self, owner: u32) -> Option<crate::session_tables::PlanHandle> {
+        crate::session_tables::NoPlans.bind_plan(owner)
     }
 
     fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {

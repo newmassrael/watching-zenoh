@@ -2,16 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one door every move of the subscribers' rows and of the key gate passes through, and every
-//! plan of a key a peer declared ([`super::plans`]): the epoch a sample's match cache is read
-//! under, the readers told of the rows apart from the tables (`RowsPublished`) and the plans are
-//! moved by the same call, so a move that reaches one reaches all. Their fields are this module's
-//! alone: the tables cannot move a row without the plans compiled again, nor bind a plan but here.
+//! plan of a key a peer declared ([`super::plans`]): the epoch a sample's match cache and every
+//! plan is read under and the readers told of the rows apart from the tables (`RowsPublished`)
+//! are moved by the same call, so a move that reaches one reaches all. Their fields are this
+//! module's alone: the tables cannot move a row without the epoch the plans are read at, nor bind
+//! a plan but here.
 
 use core::ptr::NonNull;
 
-use super::plans::{PlanFace, PlanRow, Planned};
+use super::plans::{PlanRow, Planned};
 use super::{Presence, RowsPublished};
-use crate::bounded::{Described, KeyMaker, SeqPlace, Storage};
+use crate::bounded::{Described, SeqPlace, Storage};
 use crate::caps;
 use crate::key_gate::{ClassId, KeyGate};
 use crate::link_restriction::FaceLink;
@@ -23,24 +24,25 @@ use crate::slot_map::{SlotMap, SlotsLend};
 pub const PLAN_ROWS: usize = caps::SESSION_MAX_PEER_KEYEXPR_ALIASES;
 
 /// The plans' table.
-type Plans<P> = SlotMap<super::kind::Plan, PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
+type Plans<P> = SlotMap<super::kind::Plan, PlanRow, PLAN_ROWS, P>;
 
 /// The plans' table where the policy keeps one ([`Storage::PlanPresence`]).
 type PlansKept<P> = <<P as Storage>::PlanPresence as Presence>::Table<Plans<P>>;
 
 /// What the tables' set lends the plans' table.
-pub(super) type PlansLend<P> = SlotsLend<PlanRow<<P as Storage>::Key>, PLAN_ROWS, P>;
+pub(super) type PlansLend<P> = SlotsLend<PlanRow, PLAN_ROWS, P>;
 
 /// The epoch of the subscribers' rows, where their moves are told, and the plans they move.
 pub(super) struct RowsDoor<Pub, P: Storage> {
     /// Moves with every row a peer's message may reach written or going, and with every key gate
-    /// that replaces another ([`crate::pubsub::LocalSubscribers::epoch`]).
+    /// that replaces another ([`crate::pubsub::LocalSubscribers::epoch`]): a plan compiled at
+    /// another epoch is compiled again where it is read.
     epoch: u64,
     /// Where the rows are told: no one until the session names where
     /// ([`super::SessionTables::publish_rows_to`]).
     published: Pub,
-    /// The plan of each key a peer declared, compiled at every move: none on a policy that keeps
-    /// no plan, whose peers' messages walk the rows.
+    /// The plan of each key a peer declared: none on a policy that keeps no plan, whose peers'
+    /// messages walk the rows.
     plans: PlansKept<P>,
     /// The keys a peer declared that were left with no plan for want of a row, over the door's
     /// life: a message on each walks the rows.
@@ -66,68 +68,39 @@ impl<Pub, P: Storage> RowsDoor<Pub, P> {
         self.epoch
     }
 
-    /// The subscriber's row at `place` of the one table of entities was written at `row`, which
-    /// the matcher reads as `reach`: each plan whose key it meets reaches it from here on.
-    pub(super) fn written<Row>(
-        &mut self,
-        lend: PlansLend<P>,
-        place: usize,
-        row: NonNull<Row>,
-        reach: &RowRef<'_>,
-    ) where
+    /// The subscriber's row at `place` of the one table of entities was written at `row`: every
+    /// plan is read at a new epoch from here on, and the readers apart from the tables are told.
+    pub(super) fn written<Row>(&mut self, place: usize, row: NonNull<Row>)
+    where
         Pub: RowsPublished<Row>,
     {
         self.epoch = self.epoch.wrapping_add(1);
-        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            for (_, plan) in plans.lend(lend).iter_mut() {
-                plan.row_written(place, reach);
-            }
-        }
         if Pub::TOLD {
             self.published.written(place, row);
         }
     }
 
-    /// The row at `place` of the one table of entities goes: no plan reaches it, and it is told
-    /// before its slot is touched, where it is a row the readers apart from the tables read
-    /// (`read_apart`, a subscriber's).
-    pub(super) fn going<Row>(&mut self, lend: PlansLend<P>, place: usize, read_apart: bool)
+    /// The row at `place` of the one table of entities goes: every plan is read at a new epoch
+    /// from here on, and the row is told before its slot is touched, where it is a row the readers
+    /// apart from the tables read (`read_apart`, a subscriber's).
+    pub(super) fn going<Row>(&mut self, place: usize, read_apart: bool)
     where
         Pub: RowsPublished<Row>,
     {
         self.epoch = self.epoch.wrapping_add(1);
-        if !read_apart {
-            return;
-        }
-        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            for (_, plan) in plans.lend(lend).iter_mut() {
-                plan.row_going(place);
-            }
-        }
-        if Pub::TOLD {
+        if read_apart && Pub::TOLD {
             self.published.withdrawn(place);
         }
     }
 
-    /// `gate`, a key gate that admits a peer's message without asking anything of it or one that
-    /// asks, replaces the one before it: every plan is compiled again against it and the
-    /// subscribers' rows `rows` walks.
-    pub(super) fn gated<'r, Row, I>(
-        &mut self,
-        lend: PlansLend<P>,
-        gate: KeyGate<'_>,
-        rows: impl Fn() -> I,
-    ) where
+    /// A key gate that admits a peer's message without asking anything of it (`open`), or one
+    /// that asks, replaces the one before it: every plan is read at a new epoch from here on.
+    pub(super) fn gated<Row>(&mut self, open: bool)
+    where
         Pub: RowsPublished<Row>,
-        I: Iterator<Item = (usize, RowRef<'r>)>,
     {
         self.epoch = self.epoch.wrapping_add(1);
-        if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
-            for (_, plan) in plans.lend(lend).iter_mut() {
-                plan.compile(gate, rows());
-            }
-        }
-        self.published.gated(!gate.is_closed());
+        self.published.gated(open);
     }
 
     /// Tell `to` from here on, and no one told before.
@@ -135,47 +108,21 @@ impl<Pub, P: Storage> RowsDoor<Pub, P> {
         self.published = to;
     }
 
-    /// Plan `key`, a key the peer of `face` declared, for its messages from that face, kept in
-    /// `keys`, the tables' key space: compiled against `gate` and the subscribers' `rows`.
-    /// `None`, and nothing planned, on a policy that keeps no plan, and where the table has no row
-    /// or the key space no room for it, which is counted.
-    pub(super) fn bind<'r>(
-        &mut self,
-        lend: PlansLend<P>,
-        keys: &P::Keys,
-        key: &str,
-        face: PlanFace,
-        gate: KeyGate<'_>,
-        rows: impl Iterator<Item = (usize, RowRef<'r>)>,
-    ) -> Option<super::PlanHandle> {
+    /// Plan the keys the peer of the face at `owner` declares, one at a time: the plan's handle,
+    /// compiled by the first message read through it. `None`, and nothing planned, on a policy
+    /// that keeps no plan, and where the table has no row for it, which is counted.
+    pub(super) fn bind(&mut self, lend: PlansLend<P>, owner: u32) -> Option<super::PlanHandle> {
         let plans = <P::PlanPresence as Presence>::get_mut(&mut self.plans)?;
         let planned = plans
             .vacant_in(lend)
-            .and_then(|vacant| Some((vacant, keys.key(key).ok()?)))
-            .map(|(vacant, key)| vacant.insert(PlanRow::compiled(key, face, gate, rows)).0);
+            .map(|vacant| vacant.insert(PlanRow::bound(owner, self.epoch)).0);
         if planned.is_none() {
             self.unplanned = self.unplanned.saturating_add(1);
         }
         planned
     }
 
-    /// Compile the plan `handle` names again for its face, now `face`.
-    pub(super) fn restate<'r>(
-        &mut self,
-        lend: PlansLend<P>,
-        handle: super::PlanHandle,
-        face: PlanFace,
-        gate: KeyGate<'_>,
-        rows: impl Iterator<Item = (usize, RowRef<'r>)>,
-    ) {
-        if let Some(plan) = <P::PlanPresence as Presence>::get_mut(&mut self.plans)
-            .and_then(|plans| plans.get_mut_in(lend, handle))
-        {
-            plan.restate(face, gate, rows);
-        }
-    }
-
-    /// Let the plan `handle` names go, its key with it.
+    /// Let the plan `handle` names go.
     pub(super) fn unbind(&mut self, lend: PlansLend<P>, handle: super::PlanHandle) {
         if let Some(plans) = <P::PlanPresence as Presence>::get_mut(&mut self.plans) {
             let _ = plans.lend(lend).discard(handle);
@@ -199,27 +146,33 @@ impl<Pub, P: Storage> RowsDoor<Pub, P> {
         }
     }
 
-    /// What the plan `handle` names answers a message from a face of `class` through `face`
-    /// ([`PlanRow::planned_for`]), `None` for a plan let go.
+    /// What the plan `handle` names answers a message on `key` from a face of `class` through
+    /// `link` ([`PlanRow::answer`]), compiled first against `gate` and the rows `rows` gives
+    /// where it stands at another epoch, class or link; `None` for a plan let go.
     #[inline]
-    pub(super) fn plan(
-        &self,
+    pub(super) fn answer<'r, I>(
+        &mut self,
         lend: PlansLend<P>,
         handle: super::PlanHandle,
-        class: Option<ClassId>,
-        face: FaceLink,
-    ) -> Option<Planned<'_>> {
-        <P::PlanPresence as Presence>::get(&self.plans)?
-            .get_in(lend, handle)
-            .map(|plan| plan.planned_for(class, face))
+        key: &str,
+        face: (Option<ClassId>, FaceLink),
+        gate: KeyGate<'_>,
+        rows: impl FnOnce() -> I,
+    ) -> Option<Planned<'_>>
+    where
+        I: Iterator<Item = (usize, RowRef<'r>)>,
+    {
+        let epoch = self.epoch;
+        <P::PlanPresence as Presence>::get_mut(&mut self.plans)?
+            .get_mut_in(lend, handle)
+            .map(|plan| plan.answer(key, face, epoch, gate, rows))
     }
 
-    /// The key of the plan `handle` names.
+    /// Whether the plan `handle` names stands.
     #[cfg(test)]
-    pub(super) fn plan_key(&self, lend: PlansLend<P>, handle: super::PlanHandle) -> Option<&str> {
-        <P::PlanPresence as Presence>::get(&self.plans)?
-            .get_in(lend, handle)
-            .map(PlanRow::key)
+    pub(super) fn holds(&self, lend: PlansLend<P>, handle: super::PlanHandle) -> bool {
+        <P::PlanPresence as Presence>::get(&self.plans)
+            .is_some_and(|plans| plans.get_in(lend, handle).is_some())
     }
 
     /// How many plans the door holds.

@@ -41,10 +41,12 @@ whole leaves it to the general path.
 
 ## Receive
 
-A Push's delivery is decided where what decides it changes, not where the Push arrives: the
-receive is split into a control plane, which writes the session's routing state and compiles from
-it a delivery plan for each key a peer declared, and a data plane, which finds the Push's plan by
-the id the Push names and carries it out. The data plane decides nothing and matches nothing.
+A Push's delivery is decided once for every change of what decides it, not at every Push: the
+receive is split into a control plane, which writes the session's routing state and moves its
+epoch, and a data plane, which finds the Push's delivery plan by the id the Push names and carries
+it out. A plan is kept for each key a peer declared and compiled by the first Push read through it
+at an epoch other than the one it was compiled at; every Push after it, until the next change,
+matches nothing.
 
 ### The plan
 
@@ -52,8 +54,9 @@ The session's tables keep one plan for each key a peer declared (the sender's sp
 of their own (`session_tables/plans.rs`) of `SESSION_MAX_PEER_KEYEXPR_ALIASES` rows, the most
 keys the faces' peers may hold declared at once, taken when the tables are made, so the plans take
 no memory of their own to grow. The row of the peer's naming table that holds the id (`id_map`,
-`AliasRow`) names the plan, so the scan that finds the id's key finds its plan. A plan keeps its
-key in the tables' own key space, so the doors below compile it again from what the tables hold:
+`AliasRow`) names the plan, so the scan that finds the id's key finds its plan. A plan is read
+only for a Push that names its key by the id alone, so the Push's key is the plan's and the plan
+keeps none:
 
 | part of the plan | what it answers | compiled from |
 |---|---|---|
@@ -75,45 +78,49 @@ so a plan there would hold a second buffer for each key: it keeps none, and its 
 walk the rows as before. A key declared while the plans' table is full gets no plan and walks;
 the session counts each (`Session::unplanned_keys`).
 
-### The control plane compiles, through one door
+### The control plane moves one epoch, through one door
 
-Every write that can change a plan goes through a door that recompiles what it changed, so no
-writer can change the routing state and leave a plan standing on the old one:
+Every write that can change a plan goes through one door that moves the epoch of the subscribers'
+rows and of the key gate (`RowsDoor`), so no writer can change the routing state and leave a plan
+read as it stood:
 
-| write | door | what it recompiles |
+| write | door | what it moves |
 |---|---|---|
-| a subscriber's row written | `RowsDoor::written` | the bit of that row in each plan whose key the row's key meets |
-| a subscriber's row going | `RowsDoor::going` | the bit of that row, cleared in every plan, before the row's slot is touched |
-| the key gate replaced | `RowsDoor::gated` | the gate of every plan |
+| a subscriber's row written | `RowsDoor::written` | the epoch |
+| a subscriber's row going | `RowsDoor::going` | the epoch, before the row's slot is touched |
+| the key gate replaced | `RowsDoor::gated` | the epoch |
 | the peer declares or undeclares an id | the side's one door to its naming table (`SubscriberPeer::change_alias`, through `PlanDoor`) | that id's plan, bound once the alias stands, let go with it |
-| the face's link is named | the face's events (`restate_plans`) | the face's plans, for the link it is now |
 | the face goes | `SessionTables::forget_face_plans` | the face's plans, let go |
 
-Each change costs the control plane a bounded walk (the plans of the face, or the rows of the
-session), with the session's lock held, as a declaration costs now. The data plane's cost per
-message is bounded the same for every key and every traffic shape: one scan of the naming table's
-rows, one walk of the bits.
+A plan keeps the epoch, the class and the link it was compiled for, and a Push that reads it at
+another (`PlanRow::answer`) compiles it again: one walk of the rows, the walk a Push on an
+undeclared key makes, and the plan stands for every Push after it. A change walks no plan, so a
+burst of declarations costs the control plane nothing per plan, and the data plane pays one walk
+for each key a Push names after it. The data plane's cost per message between changes is bounded
+the same for every key and every traffic shape: one scan of the naming table's rows, one walk of
+the bits.
 
 ### Readers apart from the control plane
 
 Where a read task beside the program's calls reads with nothing of the session held, the plans
 are read the way the published rows are read now (`engine/published.rs`): left-right, two copies,
 the control plane writing the copy no reader holds, turning the readers to it and waiting until no
-reader holds the other before writing that one the same. A row is cleared from every plan before it
-goes, and the clearing returns once no reader holds a copy that names it, so a row a plan names
-stands while a reader holds the plan. The turn of the readers from one copy to the other is the
+reader holds the other before writing that one the same. A reader holds nothing it may write, so
+the plans it reads are compiled by the control plane into the copy no reader holds, and a row goes
+only once no reader holds a copy that names it, so a row a plan names stands while a reader holds
+the plan. The turn of the readers from one copy to the other is the
 one generation the plans have: a reader never compares a count of its own. Where the session's
 lock is held across a link's step, or where one thread runs the session, the plans are read in
 place, one copy, as the tables are.
 
 ### What the plans cost in memory
 
-A plan is its key (the policy's key: a handle of the session's key arena on the lent and region
-policies), its face (the face's place, its class and its link), the key's facts, and its answer:
+A plan is its face (the face's place, and the class and the link it was compiled for), the epoch
+it was compiled at, and its answer:
 a bit for each place of the one table of entities (`PlannedRows`, `SUBSCRIBER_ROWS` rounded up
 to a word of 64), or the counter of the gate's refusal. The tables keep `SESSION_MAX_PEER_KEYEXPR_ALIASES`
 of them, laid out with the tables' other rows (`RowCount::Plans`); a build that states fewer
-subscribers keeps fewer words a plan. The test `a_plan_row_is_its_key_face_facts_and_answer` holds
+subscribers keeps fewer words a plan. The test `a_plan_row_is_its_face_epoch_and_answer` holds
 a plan to the sum of its parts; what the images carry is read off the size verdict.
 
 ### Why compiled, and not a cache of what was seen
@@ -128,7 +135,9 @@ a plan to the sum of its parts; what the images carry is read off the size verdi
   RIB decides and the FIB it compiles forwards.
 - Upstream zenoh's router keeps a route per declared resource (`zenoh/src/net/routing/dispatcher/resource.rs`
   @ `pub(crate) fn get_or_set_route<T: Clone>(`, versioned by the tables' `routes_version`), computed
-  at the first message after a change; wz compiles it at the change, so no message computes one.
+  at the first message after a change; wz keeps that shape, a plan per declared key versioned by
+  the epoch of the rows and the gate, so a change walks no plan and a key no Push names is never
+  compiled.
 - The readers' copies are left-right (Ramalhete and Correia, "Left-Right: A Concurrency Control
   Technique with Wait-Free Population Oblivious Reads", 2015), the read-copy-update family
   (McKenney and Slingwine, "Read-Copy Update", 1998): readers take no lock and the writer, which

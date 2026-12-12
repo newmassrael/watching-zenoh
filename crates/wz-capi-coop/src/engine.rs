@@ -14060,8 +14060,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 peer.as_deref(),
             );
             link_sets::set_face_link(&mut place.row, named);
-            // The keys the peer declared over the link before are planned for the link it is now.
-            place.row.peer.restate_plans(tables_mut(&mut self.app));
         }
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
