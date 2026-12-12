@@ -618,6 +618,34 @@ SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbr
                  "wz_session_core::on_use::", "wz_session_core::slot_map::", "<wz_session_core::slot_map::RawSlots>")
 #: The frames of a site's name past its plumbing.
 SITE_DEPTH = 3
+#: What a build whose blocks are named by site is compiled with besides its own flags: every frame keeps its
+#: caller's frame pointer and return address, the chain the heap shim names a block's callers by (heap_peak.c).
+FRAME_POINTER_CFLAGS = ("-fno-omit-frame-pointer",)
+#: The test of the shim's sites: a block obtained where a call that returned left its words on the stack.
+HEAP_SHIM_TEST = HERE / "heap_peak_test.c"
+
+
+def heap_shim_test(work: pathlib.Path) -> tuple[int, str]:
+    """heap_peak_test.c over the heap shim (heap_peak.c), the shim, the test's library and its program built in
+    `work` with frame pointers (FRAME_POINTER_CFLAGS), as a run with sites builds the arms, and run under the shim
+    writing the sites of its blocks: the test's exit (0 when the block's frames are the calls under way, the
+    allocating call innermost; 1 when one is a call that had returned or the innermost is not the allocating
+    call; 2 when the shim wrote no site of it) and what it printed. A build that failed is (2, what the
+    compiler printed)."""
+    shim, library, program = work / "heap_peak.so", work / "libheap_site_test.so", work / "heap_peak_test"
+    words = ["cc", "-O2", *FRAME_POINTER_CFLAGS]
+    for build in ([*words, "-shared", "-fPIC", "-o", str(shim), str(HERE / "heap_peak.c")],
+                  [*words, "-shared", "-fPIC", "-DHEAP_SITE_TEST_LIBRARY", "-o", str(library), str(HEAP_SHIM_TEST)],
+                  [*words, "-o", str(program), str(HEAP_SHIM_TEST), f"-L{work}", "-lheap_site_test",
+                   f"-Wl,-rpath,{work}"]):
+        built = subprocess.run(build, capture_output=True, text=True)
+        if built.returncode != 0:
+            return 2, built.stdout + built.stderr
+    sites = work / "sites"
+    env = {**os.environ, "LD_PRELOAD": str(shim), "HEAP_SITES_FILE": str(sites),
+           "HEAP_SITES_OBJECTS": "libheap_site_test", "HEAP_SITES_MIN": "1"}
+    ran = subprocess.run([str(program), str(sites)], capture_output=True, text=True, env=env)
+    return ran.returncode, ran.stdout + ran.stderr
 
 
 def held_sites(text: str) -> list[tuple[int, list[int]]] | None:
@@ -4625,6 +4653,10 @@ def cmd_selftest() -> int:
            and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.sites")["transport"] == "tcp"
            and SITES_NAME.fullmatch("r2-P-multicast-b-thr-64-paced100.sub.sites")["arm"] == "P"
            and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.heap") is None)
+    with tempfile.TemporaryDirectory(prefix="perf-matrix-heap-shim-") as shim_work:
+        shim_exit, shim_said = heap_shim_test(pathlib.Path(shim_work))
+    expect("the heap shim names a block by the calls under way, the allocating call innermost, and never by a "
+           "call that returned before it (heap_peak_test.c)", shim_exit == 0, shim_said)
     sites_text = ("a 1000 4096 40,210,300\n"
                   "a 2000 2048 40,300\n"
                   "a 3000 1024 \n"
