@@ -2826,7 +2826,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         // The next is due a lease after this one's due and not after the turn that judged it, so
         // a late turn keeps the judgments where they fell. The machine held here exclusively is
         // the link's one judge, so the judgment is moved on with a store.
-        actions.link.pass_lease_check(deadlines.expiry);
+        actions.link.pass_lease_check(deadlines.next);
         return LeaseCheckOutcome::WithinLease;
     }
     step_session(engine, E::LeaseExpired);
@@ -3291,6 +3291,8 @@ pub(crate) struct LeaseDeadlines {
     /// Whether that judgment passes, the peer heard since the one before
     /// (`LeaseExpiry::passes`): the judge then moves the link's judgments on and loses nothing.
     passes: bool,
+    /// The judgment after it, which a judgment passed makes the link's next.
+    next: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
     #[cfg(feature = "declaration-sync-watch")]
@@ -3339,10 +3341,19 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // first turns as the session opens: it is spawned with the session's tasks and is ready at
     // once (`vendor/zenoh-pico/src/net/session.c` @
     // `tasks[_Z_TRANSPORT_TASK_LEASE] = _zp_unicast_lease_task_fn;`).
-    let checked = max_stamp(stamps.established_at, stamps.lease_check_at).unwrap_or(heard);
+    // The link keeps the next judgment's due once one has passed, so the wake reads it as it is.
+    let lease = actions.adopted_lease_ms();
+    let (checked, expiry) = match stamps.lease_check_at {
+        Some(due) => (due.saturating_sub(lease.max(1)), due),
+        None => {
+            let checked = stamps.established_at.unwrap_or(heard);
+            (checked, rule.judged_at(heard, checked, lease))
+        }
+    };
     Some(LeaseDeadlines {
-        expiry: rule.judged_at(heard, checked, actions.adopted_lease_ms()),
+        expiry,
         passes: rule.passes(heard, checked),
+        next: rule.judged_at(heard, expiry, lease),
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(stamps.established_at),
     })
