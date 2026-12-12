@@ -131,11 +131,13 @@ newest first, and the one picked holds the fewest reds and units not judged, cou
 that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
 commit that holds none moves to the newest candidate that holds none. A commit that cannot be
 derived has no verdict: as the pinned commit, any candidate a receipt judges holds fewer; as a
-candidate, it is passed and the reading goes on (`pick` says what is never picked). A unit whose
-newest receipt is a pass of an older receipt schema (`gate_ledger.tests_unread`) is in `"rejudge"`,
-counted neither as judged nor as a red, and `--judge` runs it again as it runs a unit not judged:
-while the pinned commit holds one the answer is `"pick": null`, `"held": true` and why, since its
-count and a candidate's would be of two readers; a candidate that holds one is passed.
+candidate, it is passed and the reading goes on (`pick` says what is never picked). Every commit
+is counted by this reader's judgement of its receipts (`gate_ledger.judged`), the pinned commit's
+and the candidates' alike. A unit whose newest receipt is a pass this reader cannot read the tests
+of (its run kept no log, or a log that does not show them) is in `"rejudge"`, counted neither as
+judged nor as a red, and `--judge` runs it again as it runs a unit not judged: while the pinned
+commit holds one the answer is `"pick": null`, `"held": true` and why, since its count would hold
+a red the code never measured; a candidate that holds one is passed.
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
@@ -213,9 +215,10 @@ RECEIPTS_DIR, JUDGE_LOCK = "wz-receipts", "dll-judge.lock"
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
-#: Why a unit is judged again: its newest receipt is a pass of a receipt schema before the
-#: reader's (`gate_ledger.tests_unread`), so it is counted neither as judged nor as a red.
-REJUDGE = "judged under an older receipt schema; to be judged again"
+#: Why a unit is judged again: its newest receipt is a pass whose tests this reader cannot read
+#: from what its run kept (`gate_ledger.judged`, `unread`), so it is counted neither as judged
+#: nor as a red.
+REJUDGE = "passed, but its tests cannot be read from what its run kept; to be judged again"
 #: A unit bx ran and did not measure this often at one digest is not run again for this long: what
 #: does not measure it (no machine that can) is seldom gone by the next judging.
 UNMEASURED_RUNS, UNMEASURED_WAIT_S = 2, 6 * 3600
@@ -740,11 +743,11 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     base = line_of(pinned)
     tell(pinned, "pinned")
     if base.get("rejudge"):
-        # The two counts would be of two readers: a pass the older one wrote counts as a red here, so
-        # the pinned commit would lose to any candidate for the reader's change alone.
+        # A pass whose tests cannot be read would count as a red here, so the pinned commit would
+        # lose to any candidate for a red nothing measured.
         return {**base, "pinned": pinned, "pick": None, "held": True,
                 "because": f"decision held, the pinned commit is being judged again: {len(base['rejudge'])} "
-                           "unit(s) of it were judged under an older receipt schema",
+                           "unit(s) of it passed with tests that cannot be read",
                 "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
                 "lines": [{"sha": base["sha"], "reds": len(base["reds"]), "unjudged": unjudged_count(base),
                            "rejudge": len(base["rejudge"])}]}
@@ -880,10 +883,9 @@ def standing_of(recs: list[dict], ledger) -> dict:
     measured with the time of the last (`unmeasured`, `last_ns`)."""
     stands = ledger.standing(ledger.verdicts_of(recs))
     judged = [r for r in recs if r.get("verdict") in ("pass", "fail")]
-    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE
-            and r.get("stale_schema") is None]
+    ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE]
     why = ""
-    if stands is None and recs and recs[-1].get("stale_schema") is not None:
+    if stands is None and recs and recs[-1].get("unread"):
         why = REJUDGE
     elif stands is None:
         why = f"not measured: {recs[-1].get('unmeasured_why') or 'no reason kept'}" if recs else NOT_RUN
@@ -1653,15 +1655,22 @@ def selftest() -> int:
     expect("a candidate that holds none ends the reading",
            answer["pick"] == "f" * 40 and taken == ["d", "e", "f"]
            and heard == [("d", "pinned"), ("e", "qualifies"), ("f", "qualifies")], (answer, taken, heard))
-    # Red if a pass of an older receipt schema counts as a red or as judged, or if a pinned commit
-    # that holds one is compared with a candidate judged under the current schema.
+    # Red if a pass whose tests the reader cannot read counts as a red or as judged, or is told
+    # from a run bx did not measure by anything but the reading; or if a pinned commit that holds
+    # one is compared with a candidate.
     import gate_ledger  # noqa: PLC0415
 
-    stale = {"verdict": "unmeasured", "stale_schema": 1, "mode": JUDGE_MODE, "recorded_ns": 5, "commit": other}
-    expect("a unit whose newest receipt is an older schema's pass is to be judged again, no unmeasured run",
-           standing_of([stale], gate_ledger) == {"stands": None, "judged_at": "", "why": REJUDGE,
-                                                "unmeasured": 0, "last_ns": 0},
-           standing_of([stale], gate_ledger))
+    unread = {"verdict": "unmeasured", "unread": "its output holds no closing line", "mode": "changed",
+              "recorded_ns": 5, "commit": other}
+    skipped = {"verdict": "unmeasured", "unmeasured_why": "bx says skipped", "mode": JUDGE_MODE,
+               "recorded_ns": 6, "commit": other}
+    expect("a unit whose newest receipt is a pass with unread tests is to be judged again",
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])]
+           == [{"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 0, "last_ns": 0},
+               {"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 1, "last_ns": 5},
+               {"stands": None, "judged_at": "", "why": "not measured: bx says skipped", "unmeasured": 1,
+                "last_ns": 6}],
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])])
 
     def schema_line(name: str, stands: str) -> dict:
         words = {"p": ("pass", ""), "f": ("fail", ""), "s": (None, REJUDGE)}
@@ -1669,12 +1678,12 @@ def selftest() -> int:
                             [unit(lane, *words[w]) for lane, w in zip(lanes4, stands)])
     old_pin = schema_line("d", "fsss")
     held_answer = pick([old_pin, schema_line("e", "fppp")], "d" * 40, ["e" * 40])
-    expect("a pinned commit judged under an older schema holds the decision until it is judged again",
+    expect("a pinned commit with a pass of unread tests holds the decision until it is judged again",
            (held_answer["pick"], held_answer.get("held"), unjudged_count(old_pin), debt(old_pin),
             len(old_pin["rejudge"])) == (None, True, 0, 1, 3)
            and held_answer["because"].startswith("decision held, the pinned commit is being judged again: 3 unit(s)")
            and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
-    expect("a candidate judged in part under an older schema is passed",
+    expect("a candidate with a pass of unread tests is passed",
            picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",

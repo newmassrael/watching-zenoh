@@ -541,8 +541,10 @@ dependent (its build is refused).
 
 `pico_windows_package.py` composes its builds with `cargo_command`, and `wz_package.py` builds the
 library of a GNU/Linux platform in the form `form_items` gives, the one the size gate's release cases
-and `--release-form` read, less the packed relocations (`wz_package.PACKAGE_FORM_WITHOUT`): they need
-glibc 2.36, and the aarch64 board wz packages for runs 2.35. So the form a product ships, the form
+and `--release-form` read, less the packed relocations where the platform cannot have them
+(`wz_package.packed_relocs_refusal`): they need glibc 2.36, so the platform's row states the oldest
+glibc its devices run (`libc_floor`; the aarch64 board wz packages for runs 2.35, and a row that states
+none is not assumed to have it), and a probe link shows the platform's linker writes them. So the form
 wz's package ships and the form the gate measures are one list; on any other target the form is
 empty and the package's build is its profile's alone. It needs Python 3 and the pinned Kconfig
 interpreter, as `wz_config.py` does now.

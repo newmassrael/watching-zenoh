@@ -431,6 +431,7 @@ alloc = [
     "wz-codecs/alloc",
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
+    "dep:foldhash",
     "zeroize/alloc",
     "dep:wz-heap",
     "wz-keyexpr-match/alloc",
@@ -2044,6 +2045,9 @@ wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false }
 # `alloc`) holds its tables in `bounded::BoundedVec` / `id_map::IdMap`'s fixed arm and
 # must not name this crate at all.
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"], optional = true }
+# The hasher of a session's tables whose keys a remote chooses (`table_hasher`), seeded from the
+# session's entropy source; the one `hashbrown`'s default hasher is, pulled by `alloc` with it.
+foldhash = { version = "0.1", default-features = false, optional = true }
 # The log facade the diagnostics are handed to (`diag`), only where the `log` feature is on: the
 # statechart runtime names it only under its own `log` feature, which that feature asks for.
 log = { version = "0.4", optional = true }

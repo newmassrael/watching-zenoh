@@ -104,6 +104,29 @@ pub fn reflect(value: u64, width: u8) -> u64 {
     value.reverse_bits() >> (64 - u32::from(width))
 }
 
+/// Whether `params` can drive the engine: a width it implements, and no parameter with a bit set
+/// above it.
+fn check(params: &CrcParams) -> Result<(), CrcParamsError> {
+    if !SUPPORTED_WIDTHS.contains(&params.width) {
+        return Err(CrcParamsError::UnsupportedWidth(params.width));
+    }
+    let mask = width_mask(params.width);
+    for (what, value) in [
+        ("poly", params.poly),
+        ("init", params.init),
+        ("xorout", params.xorout),
+    ] {
+        if value & !mask != 0 {
+            return Err(CrcParamsError::DoesNotFit {
+                what,
+                value,
+                width: params.width,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// A CRC engine: the parameters and the 256-entry table derived from them.
 ///
 /// Built once, by whoever holds the parameters: a profile builds the engine of
@@ -118,28 +141,36 @@ pub struct Crc {
 impl Crc {
     /// An engine for `params`, or the reason they cannot be one.
     pub fn new(params: CrcParams) -> Result<Self, CrcParamsError> {
-        if !SUPPORTED_WIDTHS.contains(&params.width) {
-            return Err(CrcParamsError::UnsupportedWidth(params.width));
-        }
-        let mask = width_mask(params.width);
-        for (what, value) in [
-            ("poly", params.poly),
-            ("init", params.init),
-            ("xorout", params.xorout),
-        ] {
-            if value & !mask != 0 {
-                return Err(CrcParamsError::DoesNotFit {
-                    what,
-                    value,
-                    width: params.width,
-                });
-            }
-        }
+        check(&params)?;
+        let mut crc = Self {
+            params,
+            table: [0; 256],
+        };
+        crc.derive_table();
+        Ok(crc)
+    }
 
-        let mut table = [0u64; 256];
+    /// An engine for `params` in a block of the heap, or the reason they cannot be one. The
+    /// table is derived in the block, where it stays: a reader that keeps the engine in what it
+    /// returns moves a pointer up its callers, not the table.
+    #[cfg(feature = "alloc")]
+    pub fn boxed(params: CrcParams) -> Result<alloc::boxed::Box<Self>, CrcParamsError> {
+        check(&params)?;
+        let mut crc = alloc::boxed::Box::new(Self {
+            params,
+            table: [0; 256],
+        });
+        crc.derive_table();
+        Ok(crc)
+    }
+
+    /// Derives the table from the parameters, which [`check`] admitted.
+    fn derive_table(&mut self) {
+        let params = self.params;
+        let mask = width_mask(params.width);
         if params.refin {
             let poly = reflect(params.poly, params.width);
-            for (index, slot) in table.iter_mut().enumerate() {
+            for (index, slot) in self.table.iter_mut().enumerate() {
                 let mut r = index as u64;
                 for _ in 0..8 {
                     r = if r & 1 != 0 { (r >> 1) ^ poly } else { r >> 1 };
@@ -148,7 +179,7 @@ impl Crc {
             }
         } else {
             let top = 1u64 << (params.width - 1);
-            for (index, slot) in table.iter_mut().enumerate() {
+            for (index, slot) in self.table.iter_mut().enumerate() {
                 let mut r = (index as u64) << (params.width - 8);
                 for _ in 0..8 {
                     r = if r & top != 0 {
@@ -160,7 +191,6 @@ impl Crc {
                 *slot = r & mask;
             }
         }
-        Ok(Self { params, table })
     }
 
     /// The parameters this engine was built from.
@@ -174,5 +204,59 @@ impl Crc {
     #[inline]
     pub fn table(&self) -> &[u64; 256] {
         &self.table
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+
+    /// A reflected and a normal set, each of a width the engine implements.
+    const SETS: [CrcParams; 2] = [
+        CrcParams {
+            width: 32,
+            poly: 0xf4ac_fb13,
+            init: 0xffff_ffff,
+            refin: true,
+            refout: true,
+            xorout: 0xffff_ffff,
+        },
+        CrcParams {
+            width: 16,
+            poly: 0x1021,
+            init: 0xffff,
+            refin: false,
+            refout: false,
+            xorout: 0,
+        },
+    ];
+
+    /// The engine made in a block of the heap is the engine `new` makes, its table derived there.
+    #[test]
+    fn a_boxed_engine_is_the_engine_new_makes() {
+        for params in SETS {
+            let (boxed, made) = (Crc::boxed(params).unwrap(), Crc::new(params).unwrap());
+            assert_eq!(boxed.params(), made.params());
+            assert_eq!(boxed.table(), made.table());
+            assert_ne!(boxed.table()[1], 0, "the table is derived, not left zero");
+        }
+    }
+
+    /// Parameters `new` refuses are refused in a block of the heap for the same reason.
+    #[test]
+    fn a_boxed_engine_is_refused_as_new_refuses_it() {
+        let wide = CrcParams {
+            width: 12,
+            ..SETS[1]
+        };
+        assert_eq!(
+            Crc::boxed(wide).unwrap_err(),
+            CrcParamsError::UnsupportedWidth(12)
+        );
+        let over = CrcParams {
+            poly: 0x1_1021,
+            ..SETS[1]
+        };
+        assert_eq!(Crc::boxed(over).unwrap_err(), Crc::new(over).unwrap_err());
     }
 }

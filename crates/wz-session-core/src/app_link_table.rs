@@ -636,12 +636,21 @@ impl RxRing {
 /// Copy `first` and then `second` into the front of `out`, as far as it reaches: how many bytes
 /// were copied.
 fn copy_runs(out: &mut [u8], first: &[u8], second: &[u8]) -> usize {
-    let mut copied = 0usize;
-    for (to, from) in out.iter_mut().zip(first.iter().chain(second)) {
-        *to = *from;
-        copied = copied.saturating_add(1);
-    }
-    copied
+    // Each run is one block copy: a copy byte by byte through the chained runs cost every byte of
+    // a received message its own bounds and run checks.
+    let from_first = first.len().min(out.len());
+    let (to_first, rest) = out.split_at_mut(from_first);
+    let from_second = second.len().min(rest.len());
+    let (Some(first), Some(second), Some(to_second)) = (
+        first.get(..from_first),
+        second.get(..from_second),
+        rest.get_mut(..from_second),
+    ) else {
+        return 0;
+    };
+    to_first.copy_from_slice(first);
+    to_second.copy_from_slice(second);
+    from_first.saturating_add(from_second)
 }
 
 /// Copy `bytes` into `buf` from `at`, where the caller found room for them.
@@ -3466,6 +3475,62 @@ mod tests {
         );
         assert_eq!(rest[..10_000], first[30_000..]);
         assert_eq!(rest[10_000..], second[..]);
+        assert_eq!(table.queued_bytes(handle), 0);
+    }
+
+    #[test]
+    fn two_runs_are_copied_in_order_as_far_as_the_buffer_reaches() {
+        let (first, second) = (b"abcd".as_slice(), b"efg".as_slice());
+        // Past both runs, at their seam, inside the first, and an empty buffer.
+        for (room, copied) in [(9, 7), (7, 7), (4, 4), (6, 6), (2, 2), (0, 0)] {
+            let mut out = alloc::vec![0u8; room];
+            assert_eq!(copy_runs(&mut out, first, second), copied, "room {room}");
+            assert_eq!(out[..copied], b"abcdefg"[..copied], "room {room}");
+            assert!(out[copied..].iter().all(|byte| *byte == 0), "room {room}");
+        }
+        // One run empty: the other is the whole of it.
+        let mut out = [0u8; 5];
+        assert_eq!(copy_runs(&mut out, b"", second), 3);
+        assert_eq!(out, *b"efg\0\0");
+        assert_eq!(copy_runs(&mut out, first, b""), 4);
+        assert_eq!(out, *b"abcd\0");
+    }
+
+    #[test]
+    fn a_stream_read_short_of_the_wrap_leaves_the_rest_in_order() {
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(16));
+        let older = pattern(12, 0);
+        let _ = table.received(handle, &older, None).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            table.read_stream(handle, &mut buf, None),
+            StreamRead::Bytes(8)
+        );
+        // Four held at the storage's end; the next ten lie four after them and six from its
+        // front.
+        let newer = pattern(10, 40);
+        let _ = table.received(handle, &newer, None).unwrap();
+        let whole: Vec<u8> = older[8..].iter().chain(&newer).copied().collect();
+        let mut part = [0u8; 3];
+        assert_eq!(
+            table.read_stream(handle, &mut part, None),
+            StreamRead::Bytes(3)
+        );
+        assert_eq!(part[..], whole[..3]);
+        // Five before the end and two from the front, the buffer full before the second run is.
+        let mut across = [0u8; 7];
+        assert_eq!(
+            table.read_stream(handle, &mut across, None),
+            StreamRead::Bytes(7)
+        );
+        assert_eq!(across[..], whole[3..10]);
+        let mut rest = [0u8; 8];
+        assert_eq!(
+            table.read_stream(handle, &mut rest, None),
+            StreamRead::Bytes(4)
+        );
+        assert_eq!(rest[..4], whole[10..]);
         assert_eq!(table.queued_bytes(handle), 0);
     }
 

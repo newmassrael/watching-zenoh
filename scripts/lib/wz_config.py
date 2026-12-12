@@ -1299,7 +1299,7 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "help",
+    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1325,6 +1325,11 @@ SUPPORTS = ("untried", "built", "blocked", "verified")
 # (`docs/target-build-contract.md` T11): `none` until a lane exists and has passed.
 LANES = ("none", "build", "run", "interop")
 LIBCS = ("glibc", "bionic", "nto", "msvc")
+# The oldest C library a device of the platform runs, in the words its C library is released in: a
+# glibc release (`2.35`), and for bionic the API level of the oldest Android. A row that leaves it out
+# does not know it, and nothing that needs a newer loader is built for it (`wz_package.py`,
+# `packed_relocs_refusal`). A C library that is not listed here states no floor.
+LIBC_FLOOR_RE = {"glibc": re.compile(r"^[0-9]+\.[0-9]+$"), "bionic": re.compile(r"^[0-9]+$")}
 STD_KINDS = ("prebuilt", "build-std")
 NETWORK_STACKS = ("io-sock", "io-pkt")
 PLATFORM_ID_RE = re.compile(r"^[a-z0-9]+([-_][a-z0-9]+)*$")
@@ -1399,6 +1404,14 @@ def validate_platforms(data: dict) -> list[str]:
             out.append(f"{who}: lane is `{p.get('lane')}`, not one of {', '.join(LANES)}")
         if "sdk_kind" in p and p["sdk_kind"] not in SDK_KINDS:
             out.append(f"{who}: sdk_kind is `{p['sdk_kind']}`, not one of {', '.join(SDK_KINDS)}")
+        if "libc_floor" in p:
+            floor_re = LIBC_FLOOR_RE.get(p.get("libc"))
+            if floor_re is None:
+                out.append(f"{who}: libc_floor is stated, and a {p.get('libc')} C library states no floor "
+                           f"({', '.join(LIBC_FLOOR_RE)} do)")
+            elif not isinstance(p["libc_floor"], str) or not floor_re.match(p["libc_floor"]):
+                out.append(f"{who}: libc_floor `{p['libc_floor']}` is not a {p['libc']} release "
+                           f"({'a release such as 2.35' if p['libc'] == 'glibc' else 'an API level such as 30'})")
         if p.get("support") not in SUPPORTS:
             out.append(f"{who}: support is `{p.get('support')}`, not one of {', '.join(SUPPORTS)}")
         elif (p.get("support") == "verified") != (p.get("lane") not in ("none", None)):
@@ -12784,6 +12797,15 @@ Close early.
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "android-ndk"'))) == [])
     expect("the host's multilib compiler validates as an sdk kind",
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "gcc-multilib"'))) == [])
+    expect("a glibc floor stated as a release validates",
+           validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nlibc_floor = "2.35"'))) == [])
+    expect("a glibc floor that is not a release is refused",
+           caps_refused('support = "built"', 'support = "built"\nlibc_floor = "2.35.1"', "is not a glibc release")
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = 2', "is not a glibc release"))
+    expect("a floor on a C library that states none is refused",
+           any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
+               'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
     yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(

@@ -95,6 +95,8 @@ import elf_facts  # noqa: E402  (what a linked library holds)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
+from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
+from artifact_root import artifact_dir  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -787,8 +789,7 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
     workspace, whose `LOCK_FEATURE` names the ABI crate's `LOCK_AGGREGATE`, which reaches every
     feature of the ABI crate."""
     workspace = manifest.parent
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                               "--filter-platform", target, "--manifest-path", str(manifest)], workspace))
+    metadata = json.loads(run(build_normalization.metadata_command(manifest, target), workspace))
     pkg = member(metadata, crate)
     name = library_name(pkg)
     if library is not None and name != library:
@@ -810,12 +811,29 @@ def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str 
     return LibraryCrate(manifest, crate, name, key, metadata)
 
 
+def tree_command(manifest: pathlib.Path, crate: str, target: str, feature_args: list[str]) -> list[str]:
+    """The `cargo tree` that reads the graph of `crate` as its build with `feature_args` asks it, held
+    to the workspace's lock as the build is (`cargo_command`): a stale lock fails the reading and is
+    not written."""
+    return ["cargo", "tree", "--manifest-path", str(manifest), "-p", crate, *feature_args, "--target", target,
+            "--locked", "-e", "normal,build", "--prefix", "none", "--format", "{p}"]
+
+
+def placed_target_dir(metadata: Mapping, env: Mapping[str, str]) -> tuple[pathlib.Path, pathlib.Path | None]:
+    """The target directory the library's build writes in, and the one its command names: the
+    workspace's at its product location (`artifact_root`), named (`--target-dir`) only where that
+    moved it, from this checkout to its place under `WZ_ARTIFACT_ROOT`, so the build and the files
+    rendered for it are written under the root and nothing into the checkout. A pinning repository's
+    own target directory is not this checkout's, and stays as cargo places it."""
+    own = pathlib.Path(metadata["target_directory"])
+    placed = artifact_dir(own, dict(env), ROOT)
+    return placed, None if placed == artifact_dir(own, {}, ROOT) else placed
+
+
 def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> None:
     """Refuse the build of `lib` with `feature_args` when its graph, as that build asks it, is not
     wz's: a registry package at a version wz's lock does not hold, or a package wz patches."""
-    graph = tree_packages(run(["cargo", "tree", "--manifest-path", str(lib.manifest), "-p", lib.crate,
-                               *feature_args, "--target", target, "-e", "normal,build", "--prefix", "none",
-                               "--format", "{p}"], lib.manifest.parent))
+    graph = tree_packages(run(tree_command(lib.manifest, lib.crate, target, feature_args), lib.manifest.parent))
     findings = lock_findings(graph, lock_packages((CRATES / "Cargo.lock").read_text("utf-8")))
     patched = patched_names((CRATES / "Cargo.toml").read_text("utf-8"))
     findings += [f"{name} is a package wz patches ([patch.crates-io]), which reaches no dependent"
@@ -857,15 +875,17 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
         raise Refusal(f"the presets do not resolve: {err}") from err
     feature_args = respelled(args, lib.key)
     graph_refusal(lib, target, feature_args)
-    out_dir = pathlib.Path(lib.metadata["target_directory"]) / RENDERED_DIR
+    target_dir, named = placed_target_dir(lib.metadata, env)
+    out_dir = target_dir / RENDERED_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
     form = form_items(target, without) if release_form else ()
     beside = [*extra_configs([name for name in extra if name not in form], out_dir), ship_config]
+    options = {} if named is None else {"target_dir": named}
     if release_form:
         return release_command(manifest, crate, target, feature_args, out_dir, without=without,
-                               run_text_list=run_text_list, configs=beside), env_lines
-    return cargo_command(manifest, crate, target, [NOSTD_CONFIG, *beside], feature_args), env_lines
+                               run_text_list=run_text_list, configs=beside, **options), env_lines
+    return cargo_command(manifest, crate, target, [NOSTD_CONFIG, *beside], feature_args, **options), env_lines
 
 
 def selftest() -> int:
@@ -1183,6 +1203,23 @@ def selftest() -> int:
     expect("this checkout's builds take the levels IMAGES gives", level_findings(*tree_files(ROOT, None)) == [])
     expect("the tree is read from the checkout, the index or a commit, and nowhere else",
            refused(lambda: tree_files(ROOT, "HEAD"), "neither the index"))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "out"
+        own = {"target_directory": str(CRATES / "target")}
+        expect("under an artifact root wz's own library builds, and its files are rendered, at the target "
+               "directory's place under the root, which its command names",
+               placed_target_dir(own, {ARTIFACT_ROOT_ENV: str(root)})
+               == (root / "crates" / "target", root / "crates" / "target"))
+        expect("without an artifact root the build is in the workspace's own target directory, unnamed",
+               placed_target_dir(own, {}) == (CRATES / "target", None))
+        theirs = {"target_directory": str(pathlib.Path(tmp) / "pinning" / "target")}
+        expect("a pinning repository's target directory is not this checkout's, root or none",
+               placed_target_dir(theirs, {ARTIFACT_ROOT_ENV: str(root)})
+               == (pathlib.Path(tmp) / "pinning" / "target", None))
+    expect("the library's graph is read held to the lock its build is held to",
+           "--locked" in tree_command(pathlib.Path("/w/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu", [])
+           and "--locked" in cargo_command(pathlib.Path("/w/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
+                                           [], []))
     print(f"  capi-library-build selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

@@ -767,9 +767,9 @@ where
     Fut: std::future::Future<Output = io::Result<D>>,
 {
     use wz::runtime_tokio::multicast_glue::{
-        drive_multicast_session_with_shutdown, group_face_dispatcher, open_multicast_session,
-        rejoin_group_session, GroupRejoin, MulticastDriveConfig, MulticastLink, MulticastOutcome,
-        MulticastTxProducer,
+        drive_multicast_session_with_shutdown, group_face_dispatcher, member_keys,
+        open_multicast_session, rejoin_group_session, GroupRejoin, MulticastDriveConfig,
+        MulticastLink, MulticastOutcome, MulticastTxProducer,
     };
     use wz::runtime_tokio::session::TokioMulticastSession;
     use wz::runtime_tokio::session_glue::IterationEvent;
@@ -792,12 +792,20 @@ where
         hold_to_policy(&session, policy, &mut say);
     }
     let mut rejoin = GroupRejoin::new();
+    // The keys the group's index of its members hashes under, drawn once for every join.
+    let member_keys = match member_keys() {
+        Ok(keys) => keys,
+        Err(e) => {
+            say(&format!("failed: cannot join {endpoint}: {e}"));
+            return SessionEnd::Failed;
+        }
+    };
     // A dispatcher is built anew on every re-join, and the gate lives on the dispatcher, so
     // each one is given it here rather than the first alone. Its table is the runtime's group
     // face's, so the two hold their members to one decision.
     let new_dispatcher = || {
         #[cfg_attr(not(feature = "access-acl-multicast"), allow(unused_mut))]
-        let mut dispatcher = group_face_dispatcher(params, false);
+        let mut dispatcher = group_face_dispatcher(params, false, member_keys.clone());
         #[cfg(feature = "access-acl-multicast")]
         session.install_ingress_gate(&mut dispatcher);
         dispatcher
