@@ -13482,6 +13482,21 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 5479": {
+      "decision_summary": "Describe the group link life on the landed one-look close.",
+      "changes_bullets": [
+        "docs(size): Close a group row by the life's Close look in GK5."
+      ],
+      "verification_bullets": [
+        "docs only: sections 7 and 8 read against the landed close_row, look(Close) and LetGoIo::let_go"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GK5a, GK5b and GK5c land as three items."
+      ]
     }
   },
   "inventory_entries": {
