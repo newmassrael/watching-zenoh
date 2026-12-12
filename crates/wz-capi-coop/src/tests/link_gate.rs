@@ -391,8 +391,8 @@ mod two_links {
             let (first, second, engine) = on_two_faces(&sim, NEVER_MS);
             let queryable = history(&engine, HISTORY);
             let filter = publisher(&engine);
+            assert_eq!(engine.gate_write_filter(filter, queryable), Ok(()));
             subscribed(&sim, &engine, filter, &[&first, &second]);
-            sim.rest(&engine);
             let [first_sent, second_sent] =
                 pushes_after_a_barrier(&sim, &engine, [&first, &second]);
             put(&engine, filter);
