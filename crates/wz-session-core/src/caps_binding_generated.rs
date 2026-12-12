@@ -1215,7 +1215,7 @@ pub const LINK_CLOSE_LINGER_US: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
     range: Some((0, 4294967295)),
-    storage: Storage::Capacity,
+    storage: Storage::BuildConstant,
     scope: &[Scope::Link],
     binding_heap: Some(Binding::Build),
     binding_fixed: Some(Binding::Build),

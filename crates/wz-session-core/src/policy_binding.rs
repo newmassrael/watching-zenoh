@@ -146,6 +146,10 @@ pub enum Storage {
     Quota,
     /// The capacity of the fixed storage profile and a quota of the heap storage profile.
     Both,
+    /// A number the code runs with that sizes no storage and only the build decides, so no
+    /// storage profile decides it at the open or while running, and nothing it reserves is counted
+    /// by it.
+    BuildConstant,
 }
 
 impl Storage {
@@ -155,6 +159,7 @@ impl Storage {
             Self::Capacity => "capacity",
             Self::Quota => "quota",
             Self::Both => "both",
+            Self::BuildConstant => "build-constant",
         }
     }
 }
@@ -1219,6 +1224,7 @@ mod tests {
         assert_eq!(Mutability::Quiescent.id(), "quiescent");
         assert_eq!(Wire::Negotiated.id(), "negotiated");
         assert_eq!(Storage::Both.id(), "both");
+        assert_eq!(Storage::BuildConstant.id(), "build-constant");
         assert_eq!(LimitKind::Parameter.id(), "parameter");
         assert_eq!(Driven::Remote.id(), "remote");
         assert_eq!(Pinned::BOUNDARY, Some("the next time the link opens"));

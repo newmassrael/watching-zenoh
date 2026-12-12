@@ -4605,7 +4605,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 54] = [
+pub static CAPACITY_LIMITS: [&str; 53] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4651,7 +4651,6 @@ pub static CAPACITY_LIMITS: [&str; 54] = [
     "LINK_COMMON_NAME_BYTES",
     "MAX_FACE_LINKS",
     "MAX_PEER_NODES",
-    "LINK_CLOSE_LINGER_US",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
     "LOG_RECORDS_HELD",
@@ -4661,6 +4660,11 @@ pub static CAPACITY_LIMITS: [&str; 54] = [
     "QUIC_SEND_RING_BYTES",
     "QUIC_RECEIVE_RING_BYTES",
 ];
+
+/// Every limit that is a constant of the build, by its id: a number the code runs with that
+/// sizes no storage and only the build decides, so neither snapshot holds it, a document that
+/// states it is refused by name, and no reading of what the build reserves counts it.
+pub static BUILD_CONSTANT_LIMITS: [&str; 1] = ["LINK_CLOSE_LINGER_US"];
 
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
