@@ -2731,9 +2731,9 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// whether one was there. The dial role's is never dropped.
     fn free(&mut self, at: usize) -> bool;
 
-    /// Let every place but the dial role's go, the face it holds with it: what the end of the
-    /// session's links leaves of its faces.
-    fn keep_dial_only(&mut self);
+    /// Let place `at` go, the face it holds with it, as the close of that face's life ends it:
+    /// what the end of the session's links leaves of each place but the dial role's, which stays.
+    fn let_go_place(&mut self, at: usize);
 
     /// The faces the table holds beside one of its places ([`Self::split_face`]).
     type Beside<'a>: Iterator<Item = &'a F> + Clone
@@ -3031,10 +3031,11 @@ where
         FaceTable::get_mut(self, at).is_some_and(|place| place.record.clear())
     }
 
-    fn keep_dial_only(&mut self) {
-        // Each place goes whole, its face's value dropped where it lies by the one body the table
-        // lets a place go through, rather than its record first and the place after.
-        for at in 1..FaceTable::places(self) {
+    fn let_go_place(&mut self, at: usize) {
+        // The place goes whole, its face's value dropped where it lies by the one body the table
+        // lets a place go through, rather than its record first and the place after. A table of
+        // the dial role's face alone has no other place to let go of.
+        if Self::TAKES {
             FaceTable::let_go(self, at);
         }
     }
@@ -4456,9 +4457,10 @@ impl<
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
     /// them. A table of one face has no link beside its own to drain: its link's own end tells
     /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
-    /// close takes there, as the face is let go of ([`Self::let_go_face`]). Each face's life is
-    /// closed after, by its owner, which lets go of what the close asks; the dial role's face
-    /// stays, with no link and no redial, and the others go ([`FacePlaces::keep_dial_only`]).
+    /// close takes there. Every link is ended here, so whatever its face's close does after waits
+    /// for nothing and writes nothing. Each face's life is closed after, by its owner, which lets
+    /// go of what the close asks ([`Self::let_go_face`]); the dial role's face stays, with no
+    /// link and no redial, and the others go ([`FacePlaces::let_go_place`]).
     pub fn tell_end<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
@@ -4484,12 +4486,19 @@ impl<
         if P::closes_side_by_side() {
             Self::drain_closes(faces, drain);
         }
+        // A link the drain ended is told nothing again.
+        for face in faces.faces() {
+            if let Some(wire) = face.link().wire() {
+                wire.close();
+                wire.abort();
+            }
+        }
     }
 
     /// Let go of the dial under way or of the link of the face at `at` at the end of the
-    /// session's links ([`Self::tell_end`]), as the close of its life asks: a link the drain
-    /// ended is told nothing again, and its end waits for nothing. Nothing for a place past the
-    /// table.
+    /// session's links, as the close of its life asks: the link was ended by the end's tell
+    /// ([`Self::tell_end`]), so its record's drop writes and waits for nothing. Nothing for a
+    /// place past the table.
     pub fn let_go_face<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P, at: usize) {
         let Some(PlaceMut {
             face, dials: row, ..
@@ -4497,10 +4506,6 @@ impl<
         else {
             return;
         };
-        if let Some(wire) = face.link().wire() {
-            wire.close();
-            wire.abort();
-        }
         let link = core::mem::replace(face.link_mut(), Link::Idle);
         match link {
             Link::Placed(placed) => {
@@ -5047,7 +5052,7 @@ mod tests {
         }
 
         /// The end as an engine makes it: every peer told and the closes drained, then each
-        /// face's life closed and its link let go of, then every face but the dial role's gone.
+        /// face's life closed, its link let go of and its place with it but the dial role's.
         /// These tests place links without driving the faces' lives through them, so each face
         /// is let go of whatever its life answers the close.
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, each: impl FnMut(&mut F)) {
@@ -5061,8 +5066,8 @@ mod tests {
                     }
                 }
                 self.links.let_go_face(&mut self.table, at);
+                FacePlaces::<F>::let_go_place(&mut self.table, at);
             }
-            FacePlaces::<F>::keep_dial_only(&mut self.table);
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -12357,7 +12362,9 @@ mod tests {
         if let Some(place) = FacePlaces::place_mut(&mut table, 1) {
             *place.dials = Some(dialing(None));
         }
-        FacePlaces::keep_dial_only(&mut table);
+        for at in 0..FacePlaces::places(&table) {
+            FacePlaces::let_go_place(&mut table, at);
+        }
         assert!(FacePlaces::face(&table, 1).is_none(), "the others go");
         assert_eq!(
             FacePlaces::kind(&table, 1),

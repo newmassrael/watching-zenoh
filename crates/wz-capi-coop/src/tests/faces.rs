@@ -448,35 +448,11 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
 #[cfg(feature = "listen")]
 #[test]
 fn the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link() {
-    /// Where the second stand-in accepts, and the node it answers as.
-    const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
-        7447,
-    );
-    const SECOND_ZID: u8 = 0xc5;
-    /// What a stand-in was sent that the session's close could add to: every count it keeps.
-    fn sent(stand_in: &super::sim::StandIn) -> [usize; 6] {
-        stand_in.seen(|seen| {
-            [
-                seen.declares,
-                seen.interests,
-                seen.pushes,
-                seen.undeclared_subscribers.len(),
-                seen.undeclared_keyexprs.len(),
-                seen.subscriber_changes.len(),
-            ]
-        })
-    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let first = sim.stand_in(CatchAll::None);
         let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
-            dial_set: crate::DialSet::Every,
-            whatami: wz_session_core::WhatAmI::Peer,
-            ..sim.config()
-        });
+        let engine = open_to_both(&sim);
         assert_eq!(
             engine.faces_up(),
             2,
@@ -505,6 +481,107 @@ fn the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_lin
         wz_capi_port::SessionDrive::close(&*engine);
         sim.turns_to_rest();
         assert_eq!(*told.lock().unwrap(), Vec::new(), "seed {seed:#x}");
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}");
+    });
+}
+
+/// Where the second stand-in accepts, and the node it answers as.
+#[cfg(feature = "listen")]
+const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+    7447,
+);
+#[cfg(feature = "listen")]
+const SECOND_ZID: u8 = 0xc5;
+
+/// What a stand-in was sent that the session's close could add to: every count it keeps.
+#[cfg(feature = "listen")]
+fn sent(stand_in: &super::sim::StandIn) -> [usize; 6] {
+    stand_in.seen(|seen| {
+        [
+            seen.declares,
+            seen.interests,
+            seen.pushes,
+            seen.undeclared_subscribers.len(),
+            seen.undeclared_keyexprs.len(),
+            seen.subscriber_changes.len(),
+        ]
+    })
+}
+
+/// A peer's session of `sim` that dials both stand-ins, the first's and the second's
+/// (`SECOND_AT`), each to a face of its own.
+#[cfg(feature = "listen")]
+fn open_to_both(sim: &Sim) -> EngineHold<super::sim::SimEngine> {
+    sim.open(CoopConfig {
+        endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
+        dial_set: crate::DialSet::Every,
+        whatami: wz_session_core::WhatAmI::Peer,
+        ..sim.config()
+    })
+}
+
+/// A read made in the window the close leaves between its drain of the links and its close of
+/// the rows, the session's lock let go of, as another thread's read may be: it reads the session
+/// closed, each link ended by the drain, and closes the rows itself, as the close does. The session was closed before the close took its lock, and the drain was told under it
+/// (`EngineHalf::released`), so the read finds both: no loss is counted, nothing is written on
+/// any link, and the close's own pass after it ends no life again. CONTROL: the read ran in the
+/// window and found the session closed with both links held. Turned red by a close that tells its
+/// drain only after it lets the lock go (the read leaves the links held), by a loss counted where
+/// the close ended the link, by a read that writes on a link as it closes it, and by a pass of
+/// the close that loses a link the read lost already.
+#[cfg(feature = "listen")]
+#[test]
+fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no_loss() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = open_to_both(&sim);
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        sim.turns_to_rest();
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        // Whether the read failed for a closed session, and the links held before and after it.
+        let window: Arc<Mutex<Option<(bool, usize, usize)>>> = Arc::default();
+        let into = window.clone();
+        *engine.takes.close_window.lock().unwrap() =
+            Some(Box::new(move |session: &dyn std::any::Any| {
+                let session = session
+                    .downcast_ref::<super::sim::SimEngine>()
+                    .expect("the sim's session");
+                let held = session.links_held();
+                let read = wz_capi_port::SessionDrive::step_once(session, 0);
+                *into.lock().unwrap() = Some((read.is_err(), held, session.links_held()));
+            }));
+        let before = (sent(&first), sent(&second));
+        wz_capi_port::SessionDrive::close(&*engine);
+        sim.turns_to_rest();
+        assert_eq!(
+            *window.lock().unwrap(),
+            Some((true, 2, 0)),
+            "seed {seed:#x}: the read found the session closed and closed both rows"
+        );
+        assert_eq!(
+            engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+            2,
+            "seed {seed:#x}: each face's link ended once"
+        );
+        assert_eq!(
+            engine.takes.losses_noted.load(SeqCst),
+            noted,
+            "seed {seed:#x}: no loss counted"
+        );
         assert_eq!(
             (sent(&first), sent(&second)),
             before,

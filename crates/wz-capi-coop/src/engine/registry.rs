@@ -2036,21 +2036,19 @@ impl Departed {
         tables.forget_face_legs(face.at());
     }
 
-    /// Every group's face went with its group at the close, its tables with it: nothing they owed is
-    /// owed any more, and no get's column keeps the places `gone` names. A unicast face's went
-    /// with the loss of its link (`Self::lose_face`).
+    /// A group's face went with its group at the close, its tables with it: nothing they owed is
+    /// owed any more, and no get's column keeps its place `at`. A unicast face's went with the
+    /// loss of its link (`Self::lose_face`).
     #[cfg(feature = "group")]
-    pub(super) fn faces_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
+    pub(super) fn group_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
         #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
-        #[cfg(feature = "query")] gone: core::ops::Range<usize>,
+        #[cfg(feature = "query")] at: usize,
         matching: &MatchingRead,
     ) {
         matching.wrote();
         #[cfg(feature = "query")]
-        for at in gone {
-            tables.forget_face_legs(at);
-        }
+        tables.forget_face_legs(at);
     }
 }
 
