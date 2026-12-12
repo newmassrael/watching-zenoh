@@ -1,15 +1,17 @@
 ------------------------- MODULE StandingDeliveries -------------------------
 \* How a session's deliveries hold a let-go deferred behind every call in flight when the read
-\* task's thread stands: its hand-outs of a read's records count no delivery in or out, each
-\* marked in flight by one store and parked by another, after which the thread reads what is
-\* owed (crates/wz-capi-coop/src/engine/deliveries.rs, Deliveries::hand, unpark, park, defer and
-\* pay_owed; docs/design/receive-one-reader.md, section 8.10).
+\* task's thread stands: a hand-out of its takes the owner's place where it is free, uncounted,
+\* and parks by letting it go, after which the thread reads what is owed; where the place is held,
+\* the hand-out is counted in and out as any delivery is (crates/wz-capi-coop/src/engine/
+\* deliveries.rs, Deliveries::hand, unpark, park, defer and pay_owed; docs/design/
+\* receive-one-reader.md, section 8.10).
 \*
 \* Three threads: S, the standing thread, parked between hand-outs and handing while one runs; N,
-\* a thread whose delivery is counted in and out (Deliveries::within); D, a thread that defers
-\* let-goes one after another and after each waits until none is owed (Session::join_owed). A
-\* payer is S as it parks, N as it is counted out last, and D where it finds no delivery in
-\* flight: it takes the list under its lock, or the one let-go it defers, and runs what it took.
+\* a thread whose delivery is counted in and out and takes the owner's place where it is free
+\* (Deliveries::within); D, a thread that defers let-goes one after another and after each waits
+\* until none is owed (Session::join_owed). A payer is S as it parks, S or N as it is counted out
+\* last, and D where it finds no delivery in flight: it takes the list under its lock, or the one
+\* let-go it defers, and runs what it took.
 \*
 \* What it keeps:
 \*   Protected       no let-go runs while a call in flight when it was counted owed still runs;
@@ -23,12 +25,13 @@
 \* violation.
 \*
 \* Taken as given:
-\*   Every access of handing, active and owed is sequentially consistent (SeqCst in the code), so
-\*     an interleaving of whole accesses is every behaviour; the list and what a payer took are
-\*     reached under the lock alone.
-\*   A thread that stands is the only one that writes handing, and reads its own mark without
-\*     ordering; a hand-out inside its own (a put of a callback's to the session's subscribers)
-\*     marks and parks nothing, which the code's tests hold and this model does not take.
+\*   Every access of the owner's place, active and owed is sequentially consistent (SeqCst in the
+\*     code), so an interleaving of whole accesses is every behaviour; the list and what a payer
+\*     took are reached under the lock alone.
+\*   A counted delivery that finds the owner's place held takes a place beside it, or a link in
+\*     the list, as it takes none here; a counted S takes none. A hand-out inside S's own (a put
+\*     of a callback's to the session's subscribers) finds the place its own and is no delivery,
+\*     which the code's tests hold and this model does not take.
 \*   The rows a hand-out calls are pinned before it is marked, and held by their own count of
 \*     calls (CallLatch), which no let-go here reaches.
 \*   A let-go owed by a guard (Deliveries::owe) is paid as it drops, outside this protocol.
@@ -42,10 +45,10 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
     Calls,                \* the hand-outs S makes and the deliveries N makes (bounds the exploration)
     Lets,                 \* the let-goes D defers, one after another
-    ParkStoresFirst,      \* the park stores S parked before it reads what is owed
+    ParkStoresFirst,      \* the park lets the owner's place go before it reads what is owed
     ParkReadsOwed,        \* the park reads what is owed, and goes to pay where one is
     DeferCountsFirst,     \* a deferral counts its let-go owed before it reads what is in flight
-    InFlightReadsHanding, \* whether a delivery is in flight reads S's mark beside the count
+    InFlightReadsOwner,   \* whether a delivery is in flight reads the owner's place beside the count
     TakeWhole,            \* a payer takes the whole list out under the lock
     RunOutsideLock        \* a payer runs what it took with no lock held
 
@@ -58,7 +61,7 @@ Threads == {S, N, D}
 Lettings == 1..Lets
 
 VARIABLES
-    handing,  \* S while a hand-out of S's runs, None while S is parked
+    owner,    \* the thread in the owner's place, or None
     active,   \* the deliveries counted in
     owed,     \* the let-goes owed and not yet run
     list,     \* the let-goes linked
@@ -72,12 +75,12 @@ VARIABLES
     inCall,   \* the threads whose call runs now
     heldBy    \* of each let-go, the threads whose call ran when it was counted owed, and runs still
 
-vars == <<handing, active, owed, list, lock, pc, made, seen, taken, deferred, runs, inCall, heldBy>>
+vars == <<owner, active, owed, list, lock, pc, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 Home(t) == CASE t = S -> "parked" [] t = N -> "idle" [] OTHER -> "wait"
 
 Init ==
-    /\ handing = None
+    /\ owner = None
     /\ active = 0
     /\ owed = 0
     /\ list = {}
@@ -97,67 +100,95 @@ Ended(t) == [n \in Lettings |-> heldBy[n] \ {t}]
 Go(t, where) == pc' = [pc EXCEPT ![t] = where]
 
 -----------------------------------------------------------------------------
-\* S: its hand-out marked in flight before the first callback (Deliveries::unpark).
+\* S: a hand-out begins (Deliveries::unpark): the owner's place taken, uncounted, where it is
+\* free, and else a delivery counted in.
 Unpark ==
     /\ pc[S] = "parked"
     /\ made[S] < Calls
-    /\ handing' = S
     /\ inCall' = inCall \cup {S}
     /\ made' = [made EXCEPT ![S] = @ + 1]
-    /\ Go(S, "handing")
-    /\ UNCHANGED <<active, owed, list, lock, seen, taken, deferred, runs, heldBy>>
+    /\ IF owner = None
+         THEN /\ owner' = S
+              /\ Go(S, "handing")
+              /\ UNCHANGED active
+         ELSE /\ active' = active + 1
+              /\ Go(S, "counted")
+              /\ UNCHANGED owner
+    /\ UNCHANGED <<owed, list, lock, seen, taken, deferred, runs, heldBy>>
 
-\* Its last callback returned and the park begins (Deliveries::park): the mark taken down, then
-\* what is owed read; without the part, read first.
+\* A counted hand-out of S's ends, counted out (Deliveries::leave).
+LeaveCounted ==
+    /\ pc[S] = "counted"
+    /\ active' = active - 1
+    /\ inCall' = inCall \ {S}
+    /\ heldBy' = Ended(S)
+    /\ Go(S, "leaveRead")
+    /\ UNCHANGED <<owner, owed, list, lock, made, seen, taken, deferred, runs>>
+
+\* Its last callback returned and the park begins (Deliveries::park): the owner's place let go
+\* of, then what is owed read; without the part, read first.
 EndHandOut ==
     /\ pc[S] = "handing"
     /\ inCall' = inCall \ {S}
     /\ heldBy' = Ended(S)
     /\ IF ParkStoresFirst
-         THEN /\ handing' = None
+         THEN /\ owner' = None
               /\ Go(S, "parkRead")
               /\ UNCHANGED seen
          ELSE /\ seen' = [seen EXCEPT ![S] = owed > 0]
               /\ Go(S, "parkStore")
-              /\ UNCHANGED handing
+              /\ UNCHANGED owner
     /\ UNCHANGED <<active, owed, list, lock, made, taken, deferred, runs>>
 
 ParkRead ==
     /\ pc[S] = "parkRead"
     /\ Go(S, IF ParkReadsOwed /\ owed > 0 THEN "lock" ELSE "parked")
-    /\ UNCHANGED <<handing, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
+    /\ UNCHANGED <<owner, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
                    heldBy>>
 
 ParkStore ==
     /\ pc[S] = "parkStore"
-    /\ handing' = None
+    /\ owner' = None
     /\ Go(S, IF ParkReadsOwed /\ seen[S] THEN "lock" ELSE "parked")
     /\ UNCHANGED <<active, owed, list, lock, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 -----------------------------------------------------------------------------
-\* N: a delivery counted in (Deliveries::enter) and out (Deliveries::leave).
+\* N: a delivery counted in, then the owner's place taken where it is free (Deliveries::enter);
+\* the place let go of, then counted out (Deliveries::leave).
 Enter ==
     /\ pc[N] = "idle"
     /\ made[N] < Calls
     /\ active' = active + 1
     /\ inCall' = inCall \cup {N}
     /\ made' = [made EXCEPT ![N] = @ + 1]
+    /\ Go(N, "taking")
+    /\ UNCHANGED <<owner, owed, list, lock, seen, taken, deferred, runs, heldBy>>
+
+TakeOwner ==
+    /\ pc[N] = "taking"
+    /\ owner' = IF owner = None THEN N ELSE owner
     /\ Go(N, "within")
-    /\ UNCHANGED <<handing, owed, list, lock, seen, taken, deferred, runs, heldBy>>
+    /\ UNCHANGED <<active, owed, list, lock, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 Leave ==
     /\ pc[N] = "within"
-    /\ active' = active - 1
+    /\ owner' = IF owner = N THEN None ELSE owner
     /\ inCall' = inCall \ {N}
     /\ heldBy' = Ended(N)
+    /\ Go(N, "counting")
+    /\ UNCHANGED <<active, owed, list, lock, made, seen, taken, deferred, runs>>
+
+CountOut ==
+    /\ pc[N] = "counting"
+    /\ active' = active - 1
     /\ Go(N, "leaveRead")
-    /\ UNCHANGED <<handing, owed, list, lock, made, seen, taken, deferred, runs>>
+    /\ UNCHANGED <<owner, owed, list, lock, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 \* Read after the count went down, every count down taken as the last.
-LeaveRead ==
-    /\ pc[N] = "leaveRead"
-    /\ Go(N, IF owed > 0 THEN "lock" ELSE "idle")
-    /\ UNCHANGED <<handing, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
+LeaveRead(t) ==
+    /\ pc[t] = "leaveRead"
+    /\ Go(t, IF owed > 0 THEN "lock" ELSE Home(t))
+    /\ UNCHANGED <<owner, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
                    heldBy>>
 
 -----------------------------------------------------------------------------
@@ -169,10 +200,11 @@ Defer ==
     /\ heldBy' = [heldBy EXCEPT ![deferred + 1] = inCall]
     /\ owed' = IF DeferCountsFirst THEN owed + 1 ELSE owed
     /\ Go(D, "lock")
-    /\ UNCHANGED <<handing, active, list, lock, made, seen, taken, runs, inCall>>
+    /\ UNCHANGED <<owner, active, list, lock, made, seen, taken, runs, inCall>>
 
-\* Whether t read no delivery in flight: the count at none, and S parked (none_in_flight).
-NoneInFlight(t) == seen[t] /\ (~InFlightReadsHanding \/ handing = None)
+\* Whether t read no delivery in flight: the count at none, and the owner's place free
+\* (none_in_flight).
+NoneInFlight(t) == seen[t] /\ (~InFlightReadsOwner \/ owner = None)
 
 \* Under the lock: the let-go run at once where none is in flight, else linked.
 DeferDecide ==
@@ -180,21 +212,21 @@ DeferDecide ==
     /\ taken' = [taken EXCEPT ![D] = IF NoneInFlight(D) THEN {deferred} ELSE {}]
     /\ list' = IF NoneInFlight(D) THEN list ELSE list \cup {deferred}
     /\ Go(D, IF RunOutsideLock THEN "unlock" ELSE "run")
-    /\ UNCHANGED <<handing, active, owed, lock, made, seen, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, owed, lock, made, seen, deferred, runs, inCall, heldBy>>
 
 UnlockD ==
     /\ pc[D] = "unlock"
     /\ lock' = None
     /\ owed' = IF DeferCountsFirst THEN owed ELSE owed + 1
     /\ Go(D, IF RunOutsideLock THEN "run" ELSE "wait")
-    /\ UNCHANGED <<handing, active, list, made, seen, taken, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, list, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 \* A wait for what is owed returns once none is (Deliveries::wait_let_go).
 Wait ==
     /\ pc[D] = "wait"
     /\ owed = 0
     /\ Go(D, IF deferred < Lets THEN "idle" ELSE "done")
-    /\ UNCHANGED <<handing, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
+    /\ UNCHANGED <<owner, active, owed, list, lock, made, seen, taken, deferred, runs, inCall,
                    heldBy>>
 
 -----------------------------------------------------------------------------
@@ -204,13 +236,13 @@ Lock(t) ==
     /\ lock = None
     /\ lock' = t
     /\ Go(t, "readActive")
-    /\ UNCHANGED <<handing, active, owed, list, made, seen, taken, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, owed, list, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 ReadActive(t) ==
     /\ pc[t] = "readActive"
     /\ seen' = [seen EXCEPT ![t] = active = 0]
     /\ Go(t, "readHanding")
-    /\ UNCHANGED <<handing, active, owed, list, lock, made, taken, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, owed, list, lock, made, taken, deferred, runs, inCall, heldBy>>
 
 \* The list taken where none is in flight: out of it under the lock, or, without the part, only
 \* read there and taken out as it runs.
@@ -219,13 +251,13 @@ Take(t) ==
     /\ taken' = [taken EXCEPT ![t] = IF NoneInFlight(t) THEN list ELSE {}]
     /\ list' = IF NoneInFlight(t) /\ TakeWhole THEN {} ELSE list
     /\ Go(t, IF RunOutsideLock THEN "unlock" ELSE "run")
-    /\ UNCHANGED <<handing, active, owed, lock, made, seen, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, owed, lock, made, seen, deferred, runs, inCall, heldBy>>
 
 Unlock(t) ==
     /\ pc[t] = "unlock"
     /\ lock' = None
     /\ Go(t, IF RunOutsideLock THEN "run" ELSE Home(t))
-    /\ UNCHANGED <<handing, active, owed, list, made, seen, taken, deferred, runs, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, owed, list, made, seen, taken, deferred, runs, inCall, heldBy>>
 
 \* What t took runs, and is paid (Deliveries::paid).
 Run(t) ==
@@ -235,12 +267,12 @@ Run(t) ==
     /\ list' = list \ taken[t]
     /\ taken' = [taken EXCEPT ![t] = {}]
     /\ Go(t, IF RunOutsideLock THEN Home(t) ELSE "unlock")
-    /\ UNCHANGED <<handing, active, lock, made, seen, deferred, inCall, heldBy>>
+    /\ UNCHANGED <<owner, active, lock, made, seen, deferred, inCall, heldBy>>
 
 -----------------------------------------------------------------------------
-StepS == Unpark \/ EndHandOut \/ ParkRead \/ ParkStore
+StepS == Unpark \/ EndHandOut \/ ParkRead \/ ParkStore \/ LeaveCounted \/ LeaveRead(S)
          \/ Lock(S) \/ ReadActive(S) \/ Take(S) \/ Unlock(S) \/ Run(S)
-StepN == Enter \/ Leave \/ LeaveRead
+StepN == Enter \/ TakeOwner \/ Leave \/ CountOut \/ LeaveRead(N)
          \/ Lock(N) \/ ReadActive(N) \/ Take(N) \/ Unlock(N) \/ Run(N)
 StepD == Defer \/ Lock(D) \/ ReadActive(D) \/ DeferDecide \/ UnlockD \/ Run(D) \/ Wait
 
@@ -258,8 +290,8 @@ RunOnce == \A n \in Lettings : runs[n] <= 1
 NoPayUnderLock == \A t \in Threads : pc[t] = "run" /\ taken[t] # {} => lock # t
 
 \* Where a payer is on its way to the list.
-PayPath == {"parkRead", "parkStore", "leaveRead", "lock", "readActive", "readHanding", "unlock",
-            "run"}
+PayPath == {"parkRead", "parkStore", "counting", "leaveRead", "lock", "readActive", "readHanding",
+            "unlock", "run"}
 
 Bounded == list # {} => inCall # {} \/ \E t \in Payers : pc[t] \in PayPath
 

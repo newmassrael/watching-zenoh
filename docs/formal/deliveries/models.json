@@ -3,12 +3,12 @@
   "models": [
     {
       "module": "StandingDeliveries",
-      "decision": "the read task's hand-outs standing, crates/wz-capi-coop/src/engine/deliveries.rs (Deliveries::hand, park, defer, pay_owed), docs/design/receive-one-reader.md section 8.10",
+      "decision": "the read task's hand-outs standing, crates/wz-capi-coop/src/engine/deliveries.rs (Deliveries::hand, unpark, park, defer, pay_owed), docs/design/receive-one-reader.md section 8.10",
       "parts": {
         "ParkStoresFirst": "TRUE",
         "ParkReadsOwed": "TRUE",
         "DeferCountsFirst": "TRUE",
-        "InFlightReadsHanding": "TRUE",
+        "InFlightReadsOwner": "TRUE",
         "TakeWhole": "TRUE",
         "RunOutsideLock": "TRUE"
       },
@@ -49,10 +49,10 @@
           "without": "DeferCountsFirst"
         },
         {
-          "config": "StandingDeliveries_without_in_flight_reads_handing.cfg",
+          "config": "StandingDeliveries_without_in_flight_reads_owner.cfg",
           "expect": "violates",
           "invariant": "Protected",
-          "without": "InFlightReadsHanding"
+          "without": "InFlightReadsOwner"
         },
         {
           "config": "StandingDeliveries_without_take_whole.cfg",
