@@ -718,55 +718,79 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
     });
 }
 
-/// A face whose own link is ended at its end (a refused declaration excludes it) while a link
-/// joined it tells the joined link went before the face, as upstream's transport tells each link
-/// it removes before it tells the transport closed: a peer that dialled the listener twice finds
-/// no room toward it (`Sim::withhold_room`), a declaration it makes is refused on the face's own
-/// link, which the refusal ends, and its watcher is told the joined link's departure and then the
-/// face's, with its own link. Turned red by the face told first and the joined link after it.
-#[cfg(feature = "declaration-refusal-excludes")]
+/// A face that reads its peer's Close of the session on one of its links while a link joined it
+/// goes whole, whichever link reads it, and tells the joined link went before the face, with its
+/// own link: upstream's receiver deletes the whole transport on a Close of the session read on any
+/// of its links and removes the one link only on a Close of the link
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`). A peer writes a
+/// Close of the session once it holds one link to this end (`close_scope_is_session`), so the
+/// listener loses one of the two connections (`Sim::end_stream_at`), whose end reaches the
+/// dialler late (`Sim::hold_input_at`), and then closes its session over the other: the dialler
+/// still holds both links when the Close comes, read on its own link where the joined connection
+/// went, and on the joined link where its own went. Turned red by a face carried over its joined
+/// link once its own read the Close of the session, which tells its own link went and the face
+/// after it with the joined link, and by a face left standing over its own link once the joined
+/// link read it, which takes no input of its own while its connection's end is in flight.
+#[cfg(not(feature = "close-scope-link"))]
 #[test]
 fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let peer = CoopConfig {
-            whatami: WhatAmI::Peer,
-            ..holding(2)
-        };
-        let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
-        let first = newest_link(&sim, &endpoint);
-        sim.turns_to_rest();
-        let told = watch_links(&dialler, first);
-        dialler
-            .attach_face(&endpoint)
-            .expect("the second dial reaches the port");
-        sim.turns_until("the second link to join at both ends", || {
-            listener.joined_links() == 1 && dialler.joined_links() == 1
-        });
-        sim.turns_to_rest();
-        sim.withhold_room(
-            endpoint
-                .trim_start_matches("tcp/")
-                .parse()
-                .expect("a stream endpoint"),
-        );
-        let _first_heard = hear(&dialler, "lab/a/**");
-        let _second_heard = hear(&dialler, "lab/b/**");
-        sim.turns_until("the dialler to be told its face went", || {
-            told.lock()
-                .unwrap()
-                .iter()
-                .any(|(kind, _)| *kind == FaceEventKind::Down)
-        });
-        assert_eq!(
-            told.lock().unwrap()[..3],
-            [
-                (FaceEventKind::LinkUp, vec![false]),
-                (FaceEventKind::LinkDown, vec![false]),
-                (FaceEventKind::Down, vec![true])
-            ],
-            "the joined link went, then the face with its own"
-        );
+        for own_went in [false, true] {
+            let sim = Sim::new(seed);
+            let peer = CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..holding(2)
+            };
+            let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
+            let first = newest_link(&sim, &endpoint);
+            sim.turns_to_rest();
+            let told = watch_links(&dialler, first);
+            dialler
+                .attach_face(&endpoint)
+                .expect("the second dial reaches the port");
+            sim.turns_until("the second link to join at both ends", || {
+                listener.joined_links() == 1 && dialler.joined_links() == 1
+            });
+            sim.turns_to_rest();
+            let went = if own_went {
+                first
+            } else {
+                newest_link(&sim, &endpoint)
+            };
+            sim.hold_input_at(went);
+            sim.end_stream_at(went);
+            sim.turns_until("the listener to hold one link", || {
+                if own_went {
+                    listener.carried_faces() == 1
+                } else {
+                    listener.joined_links() == 0
+                }
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (dialler.joined_links(), dialler.carried_faces()),
+                (1, 0),
+                "CONTROL: the dialler holds both links, the end in flight"
+            );
+            drop(listener);
+            sim.turns_until("the dialler to be told its face went", || {
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(kind, _)| *kind == FaceEventKind::Down)
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                *told.lock().unwrap(),
+                [
+                    (FaceEventKind::LinkUp, vec![false]),
+                    (FaceEventKind::LinkDown, vec![false]),
+                    (FaceEventKind::Down, vec![true])
+                ],
+                "the joined link went, then the face with its own, the {} connection gone",
+                if own_went { "own" } else { "joined" }
+            );
+        }
     });
 }
 

@@ -4724,12 +4724,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if is_last {`). The
     /// face's actions stay where they lie, for its sends. Under the session's lock and the row's
     /// read slot, as every reach of a link's values is. Whether the face went on so now.
+    ///
+    /// A face whose peer closed the session (a Close of the session, read on any link of the
+    /// face: `SessionLinkActions::transport_deleted` of the kernel they share) goes whole and is
+    /// not carried, as upstream's receiver deletes the transport on such a Close and removes the
+    /// one link only on a Close of the link
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`).
     fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) -> bool {
         if !self.end.ended.load(Ordering::Acquire)
             || self.end.asked.load(Ordering::Acquire)
             || self.joined()
             || self.joined_links.load(Ordering::Acquire) == 0
         {
+            return false;
+        }
+        if records_of(slot).is_some_and(|records| records.actions.transport_deleted()) {
             return false;
         }
         if let Some(records) = records_of(slot) {
@@ -5949,9 +5958,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read off the link's actions before they go.
             #[cfg(feature = "connectivity")]
             let cause = end_cause_of(self.slot);
-            if let Some(records) = records_of(self.slot) {
+            let deleted = records_of(self.slot).is_some_and(|records| {
                 records.actions.del_link(&records.actions.link);
-            }
+                records.actions.transport_deleted()
+            });
             let face_row = self.face.kernel_row();
             state
                 .engine
@@ -5983,6 +5993,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ends_face {
                 face_row.end.ended.store(true, Ordering::Release);
                 self.engine.arm_life(face_row, state.engine.now_us());
+            } else if deleted {
+                // A Close of the session read on this link deleted the whole transport: the face's
+                // own link takes the deletion at its pump's next step (`take_transport_deleted`),
+                // made now rather than at its due, which no input of its own may bring, and the
+                // face goes with it (`DirectFace::carry_over`).
+                self.engine.arm_pump_earlier(face_row, 0);
+                #[cfg(wz_owners)]
+                self.engine.wake_owner(face_row.at());
             }
             return;
         }
