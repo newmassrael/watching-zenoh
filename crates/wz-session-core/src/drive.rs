@@ -2824,11 +2824,9 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     }
     if deadlines.passes {
         // The next is due a lease after this one's due and not after the turn that judged it, so
-        // a late turn keeps the judgments where they fell. A judge that finds it passed already
-        // has nothing to do.
-        let _ = actions
-            .link
-            .pass_lease_check(deadlines.checked, deadlines.expiry);
+        // a late turn keeps the judgments where they fell. The machine held here exclusively is
+        // the link's one judge, so the judgment is moved on with a store.
+        actions.link.pass_lease_check(deadlines.expiry);
         return LeaseCheckOutcome::WithinLease;
     }
     step_session(engine, E::LeaseExpired);
@@ -3293,9 +3291,6 @@ pub(crate) struct LeaseDeadlines {
     /// Whether that judgment passes, the peer heard since the one before
     /// (`LeaseExpiry::passes`): the judge then moves the link's judgments on and loses nothing.
     passes: bool,
-    /// The link's `lease_check_at` the judgment was read from, which the judge that passes it
-    /// finds unchanged: a second judge of the same judgment finds it passed.
-    checked: Option<u64>,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
     #[cfg(feature = "declaration-sync-watch")]
@@ -3348,7 +3343,6 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     Some(LeaseDeadlines {
         expiry: rule.judged_at(heard, checked, actions.adopted_lease_ms()),
         passes: rule.passes(heard, checked),
-        checked: stamps.lease_check_at,
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(stamps.established_at),
     })

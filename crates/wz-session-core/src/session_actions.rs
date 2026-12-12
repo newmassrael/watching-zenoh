@@ -2118,7 +2118,8 @@ pub enum EstablishPhase {
 /// Each stamp has one writer at a time: the receive for `last_inbound_at`, the machine's
 /// `Established` entry for `established_at`, the keepalive judge for `keepalive_tick_at` (one
 /// compare-and-swap, so two judges of one tick end it once), the lease judge for
-/// `lease_check_at` (likewise), and a reopen for all four. A reader
+/// `lease_check_at` (one store: its judge holds the link's session machine exclusively, so no
+/// two judge one judgment), and a reopen for all four. A reader
 /// that compares two of them reads them while the duty that compares them is armed
 /// (`LinkState::stamps_while`): a reopen lowers both duties before it clears the stamps, so a
 /// reader that saw a stamp cleared sees its duty lowered too and is answered with nothing.
@@ -2193,17 +2194,12 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
             .is_ok()
     }
 
-    /// Pass the lease's judgment read as following the one at `read`, the next due at `next_ms`:
-    /// `false`, and nothing written, when another judge passed it first.
-    fn pass_check(&self, read: Option<u64>, next_ms: u64) -> bool {
-        self.lease_check_at
-            .compare_exchange(
-                stamp_word(read),
-                stamp_word(Some(next_ms)),
-                core::sync::atomic::Ordering::AcqRel,
-                core::sync::atomic::Ordering::Acquire,
-            )
-            .is_ok()
+    /// Pass the lease's judgment, the next due at `next_ms`.
+    fn pass_check(&self, next_ms: u64) {
+        self.lease_check_at.store(
+            stamp_word(Some(next_ms)),
+            core::sync::atomic::Ordering::Release,
+        );
     }
 }
 
@@ -2262,11 +2258,11 @@ macro_rules! link_stamp_doors {
                 self.stamps.end_tick(read, now_ms)
             }
 
-            /// Pass the lease's judgment a judge read as following the one at `read`, the next
-            /// due at `next_ms`: `false` when another judge passed it first.
+            /// Pass the lease's judgment, the next due at `next_ms`: a store, since the one
+            /// judge is the link's session machine's (`crate::drive::judge_lease`).
             #[inline]
-            pub(crate) fn pass_lease_check(&self, read: Option<u64>, next_ms: u64) -> bool {
-                self.stamps.pass_check(read, next_ms)
+            pub(crate) fn pass_lease_check(&self, next_ms: u64) {
+                self.stamps.pass_check(next_ms)
             }
         }
     };
