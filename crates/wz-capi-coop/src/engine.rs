@@ -4482,10 +4482,13 @@ struct BehindWaiters {
 
 #[cfg(wz_behind_waiters)]
 impl BehindWaiters {
-    /// What a send that may be dropped when `droppable`, out of `wait_us` in all, meets.
-    const fn new(droppable: bool, wait_us: u64) -> Self {
+    /// What a send that may be dropped when `droppable`, out of `wait_us` in all, meets on the
+    /// faces of `rooms`: whether a send stands in any face's line read once, here, so a put that
+    /// finds none, as most do, judges no face and is judged whole by that same read.
+    #[inline(always)]
+    fn new<W: LinkWaits>(droppable: bool, wait_us: u64, rooms: &LinkRooms<W>) -> Self {
         Self {
-            droppable,
+            droppable: droppable && rooms.any_lined(),
             left_us: wait_us,
             dropped: false,
             told: false,
@@ -4520,9 +4523,10 @@ impl BehindWaiters {
 
     /// Whether the send is dropped on every face (`held-publish-drop = every-face`), judged once
     /// before any face is sent: where a send stands in the line of any face of the session for its
-    /// room (`LinkRooms::any_lined`), whatever faces this send reaches, the send is dropped on all
-    /// of them at once and its caller told, no face asked for room under either queue profile. So
-    /// judged, it is judged on no face again: the walk after it sends every face, or none.
+    /// room (`LinkRooms::any_lined`, read as the send was met, `Self::new`), whatever faces this
+    /// send reaches, the send is dropped on all of them at once and its caller told, no face asked
+    /// for room under either queue profile. So judged, it is judged on no face again: the walk
+    /// after it sends every face, or none.
     ///
     /// This is zenoh-pico's droppable send, whose peers share one transmit lock: a droppable
     /// message tries that lock and is dropped for every peer where another send holds it
@@ -4539,8 +4543,8 @@ impl BehindWaiters {
     /// and keeps every drop pico makes for a full link: the preset's contract of what congestion
     /// drops holds, with fewer messages lost.
     #[cfg(wz_drops_whole)]
-    fn judges_whole<W: LinkWaits>(&mut self, rooms: &LinkRooms<W>) -> bool {
-        let dropped = self.droppable && rooms.any_lined();
+    fn judges_whole(&mut self) -> bool {
+        let dropped = self.droppable;
         self.droppable = false;
         if dropped {
             self.dropped = true;
@@ -4752,9 +4756,10 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// Whether a send stands in the line of any face (`Self::lined`), read without the table's
-    /// lock: what a droppable send judged on every face is dropped by
-    /// (`BehindWaiters::judges_whole`).
-    #[cfg(wz_drops_whole)]
+    /// lock: where none does, no droppable send is dropped behind one on any face
+    /// (`BehindWaiters::new`), and where one does, a droppable send judged on every face is
+    /// dropped (`BehindWaiters::judges_whole`).
+    #[cfg(wz_behind_waiters)]
     #[inline]
     pub(crate) fn any_lined(&self) -> bool {
         self.lined.load(Ordering::Acquire)
@@ -19682,9 +19687,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// any face of the session drops it, counted once.
     #[cfg(all(feature = "publish-targets", wz_promises, wz_drops_whole))]
     fn nodes_dropped_whole(&self, droppable: bool) -> bool {
-        let dropped = droppable
-            && self.drops_whole()
-            && BehindWaiters::new(true, self.wait_before_drop_us).judges_whole(&self.rooms);
+        let dropped = self.drops_whole()
+            && BehindWaiters::new(droppable, self.wait_before_drop_us, &self.rooms).judges_whole();
         if dropped {
             self.count_unsent_drop();
         }
@@ -20452,7 +20456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         last: Option<usize>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us, &self.rooms);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
         let asks_room = fan.no_room.is_some();
         let faces = |last: Option<usize>| {
@@ -20461,7 +20465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Under `every-face` a put that may be dropped is judged once before any face is sent,
         // and one that a send waiting for room anywhere drops goes to none
         // (`BehindWaiters::judges_whole`).
-        let last = if fan.droppable && self.drops_whole() && behind.judges_whole(&self.rooms) {
+        let last = if self.drops_whole() && behind.judges_whole() {
             None
         } else {
             last
@@ -20863,14 +20867,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // by a droppable put, as each face's leg is where the places are held apart: the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_one_lock)]
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us, &self.rooms);
         #[cfg(not(wz_one_lock))]
         let _ = fan.droppable;
         // Under `every-face` a put that may be dropped is judged once before any face is sent,
         // and one that a send waiting for room anywhere drops goes to none
         // (`BehindWaiters::judges_whole`).
         #[cfg(wz_drops_whole)]
-        let dropped_whole = fan.droppable && self.drops_whole() && behind.judges_whole(&self.rooms);
+        let dropped_whole = self.drops_whole() && behind.judges_whole();
         #[cfg(not(wz_drops_whole))]
         let dropped_whole = false;
         // A put goes to the faces its reach takes it to alone (`Reach::face`).
