@@ -5314,6 +5314,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5539": {
+      "decision_summary": "Fill the router swap cells pc5 can hold: core scaling on one core, fan-out to one, router 8 B, multi-hop and heap peak, all won.",
+      "changes_bullets": [
+        "test(swap): Fill the router swap cells pc5 can hold."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; ap-router-engines on pc5 (measure), engine_swap_perf_gate fill"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
