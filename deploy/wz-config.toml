@@ -1142,6 +1142,23 @@ abis = ["core", "pico"]
 implies = []
 help = "The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources."
 
+# Each new link of an advanced subscriber gated on its history: a link that comes up after the
+# declaration has the history of the node at its far end asked of that node alone, and the live
+# samples it carries are dropped until that get ends. Off in a build that names nothing, as in the
+# zenoh-pico preset: zenoh-pico's subscriber gates no link, and zenoh's holds a new source's live
+# samples while its history is out rather than drop them. It watches the session's faces and reads
+# the node each sample came over, so it implies the connectivity plane and `link-peer`, and
+# `advanced`, whose subscriber it gates.
+[[capability]]
+id = "link-history-gate"
+kconfig = "WZ_CAP_LINK_HISTORY_GATE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["advanced", "connectivity", "link-peer"]
+help = "Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends."
+
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
 # `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
 # zenoh-pico's publisher stamps each sample with `z_timestamp_new`, the system clock, and has no

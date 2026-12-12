@@ -1738,9 +1738,10 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
         2 if history.subscriber.is_none() => {
             let (lent, storage, samples, refused, cut) =
                 lend(a, zext_advanced_subscriber_storage_size);
+            // The default's size is this build's struct.
             let mut ext = zext_advanced_subscriber_options_t {
-                struct_size: core::mem::size_of::<zext_advanced_subscriber_options_t>(),
                 storage,
+                ..zext_advanced_subscriber_options_t::DEFAULT
             };
             if cut {
                 ext.struct_size -= 1;

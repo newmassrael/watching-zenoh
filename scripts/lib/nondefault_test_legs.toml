@@ -3342,6 +3342,11 @@
 "wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac e2e-supervision" = ""
 "wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac message-catalog" = ""
 
+# An advanced subscriber whose options gate each new link on its history (`link-history-gate`),
+# declared with the history and refused without it.
+"wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2" = "wz-capi-pico|hook|advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it|"
+"wz-capi-pico:advanced::tests::a_link_gate_is_declared_with_the_history_and_refused_without_it:140143c2 link-history-gate" = ""
+
 # An advanced publisher and its parts on a session of the simulated world whose table names link
 # sets (`entity-link-table`, `link-set-reads`).
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key:e3d9f989" = "wz-capi-pico|hook|advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key|"
@@ -4140,6 +4145,11 @@
 "wz-capi-pico:handlers::tests:::015a9756 peer" = ""
 "wz-capi-pico:handlers::tests:::015a9756 query" = ""
 
+# The `link_history` member of an advanced subscriber's options (`link-history-gate`): the door's
+# reading of it, the gate and its refusals.
+"wz-capi-pico:history_storage::tests:::140143c2" = "wz-capi-pico|hook|history_storage::tests::|"
+"wz-capi-pico:history_storage::tests:::140143c2 link-history-gate" = ""
+
 # The module's unit tests (`instance_key::tests::`), each door refusing a struct a byte short
 # of its own: the judging one behind `e2e-receiver` and the protecting one behind `e2e-sender`,
 # so over the build of the row above, whose sender slots select the receiver.
@@ -4830,6 +4840,11 @@
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 pubsub-encoding" = ""
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 pubsub-qos" = ""
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 transport-shm" = ""
+
+# An advanced subscriber's gate of each new link on its history (`link-history-gate`): the
+# link's own get, the drop of its live samples until that get ends, and the refusals.
+"wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::host::tests::link_gates::|"
+"wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 link-history-gate" = ""
 
 # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
 # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
@@ -6730,6 +6745,10 @@
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 transport-multilink" = ""
+
+# The table of a gate for each link an entity owes a history (`link-history-gate`).
+"wz-session-core:link_gate:::140143c2" = "wz-session-core|hook|link_gate::|"
+"wz-session-core:link_gate:::140143c2 link-history-gate" = ""
 
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
 # ceiling, and a session that dials again waiting longer each round until a link is up.

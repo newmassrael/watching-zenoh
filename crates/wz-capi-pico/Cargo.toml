@@ -1063,6 +1063,18 @@ advanced-source-retention = [
     "wz-ext-pubsub?/advanced-retention",
     "wz-session-core/carries-advanced-source-retention",
 ]
+# `link-history-gate`: the `link_history` member of `zext_advanced_subscriber_options_t`, each link
+# that comes up after an advanced subscriber's declaration gated on the history of the node at its
+# far end, whose live samples are dropped until that get ends. Off by default, as zenoh-pico's
+# subscriber gates no link. The gate watches the session's faces and reads the node each sample
+# came over, so it selects the connectivity plane and `link-peer`, and `advanced`, whose
+# subscriber it gates.
+link-history-gate = [
+    "advanced",
+    "connectivity",
+    "link-peer",
+    "wz-ext-pubsub/link-history-gate",
+]
 # `advanced-node-clock`: the node clock an advanced publisher stamps from, a hybrid logical clock
 # under the `clock-quality-stamping` policy, which zenoh-pico's publisher does not hold (it stamps
 # each sample with `z_timestamp_new`). On in a build that names nothing, which has had it with
@@ -1547,6 +1559,7 @@ transport-link-serial = ["wz-capi-coop?/serial-host"]
 # a list that misses one. It reaches both systems, so it is `refused` above.
 pinning-lock = [
     "serialize-quota",
+    "link-history-gate",
     "os-zephyr",
     "os-host",
     "peer",
