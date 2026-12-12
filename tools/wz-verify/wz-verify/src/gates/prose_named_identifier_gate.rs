@@ -119,20 +119,12 @@ type AbsentRow = (
     &'static [&'static str],
 );
 
-const ABSENT: [AbsentRow; 2] = [
-    (
-        "SCE__WORKSPACE_ROOT",
-        "foreign",
-        Some("sce-codegen"),
-        &["scripts/verify-codegen.sh"],
-    ),
-    (
-        "ALGORITHM__MAP_BACKENDS",
-        "foreign",
-        Some("vendor/sce"),
-        &["scripts/verify-codegen.sh"],
-    ),
-];
+const ABSENT: [AbsentRow; 1] = [(
+    "ALGORITHM__MAP_BACKENDS",
+    "foreign",
+    Some("vendor/sce"),
+    &["scripts/verify-codegen.sh"],
+)];
 
 const UPSTREAM_PREFIXES: [&str; 3] = ["Z_", "ZC_", "ZENOH_"];
 
