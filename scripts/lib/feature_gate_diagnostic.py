@@ -315,11 +315,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
-            # `room-promises` lends a frame whose room its sender holds a promise of through the
-            # link's lend of promised room: a provided method of a trait in every build
-            # (`BoxedLinkDriver::tx_lend_promised`) and a field of a struct in every build
-            # (`BatchFor::promised`), none an item with a path of its own.
-            "room-promises",
+            # `room-promises` LEFT this list for `DEFERRED` when the word a link's promises are
+            # counted in became a public module of its own (`promise_word`).
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
             # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
             "limits-zenoh",
@@ -977,6 +974,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # at the transport profile under a bare `#[cfg(feature = ..)]`, so
                 # both features now gate public items a probe reads.
                 "codec-scout",
+                # MOVED HERE from `NO_PUBLIC_PATH`: the word a link's promises of room are
+                # counted in, owned by the row that holds the link, is `pub mod promise_word`
+                # (`lib.rs`), and the link is lent it by `BoxedLinkDriver::lend_promises`
+                # (`link.rs`), both behind an `all(..)` with `target_has_atomic`.
+                "room-promises",
                 # R2973 — MOVED HERE from `NO_PUBLIC_PATH`. Its claim was that
                 # it gates no public item, and R2386's note in that table
                 # already recorded one such claim failing (`declare-final`); this
