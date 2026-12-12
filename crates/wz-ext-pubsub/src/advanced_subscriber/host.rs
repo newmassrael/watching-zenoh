@@ -62,7 +62,9 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use wz_capi_port::column::{Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, Side, SnRange};
+use wz_capi_port::column::{
+    Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side, SnRange,
+};
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
     Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
@@ -766,13 +768,13 @@ fn in_turn<E: SubscriberHost>(engine: &E, row: EntityRow, turn: impl FnOnce(&Sha
     let mut turn = Some(turn);
     engine.walk_column(
         row,
-        Entry::Turn(&mut |at| {
+        Entry::Turn(OwnerTurn::new(&mut |at| {
             if let Some(turn) = turn.take() {
                 // SAFETY: the column of a subscription's row is its part, which the engine holds
                 // while it walks the column.
                 turn(unsafe { held::<E>(at) });
             }
-        }),
+        })),
     );
 }
 
@@ -2063,7 +2065,7 @@ impl Afters {
 unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // An owner's call reaches no part a walk holds, so it runs at once, inside a walk too.
     let entry = match entry {
-        Entry::Turn(turn) => return turn(at),
+        Entry::Turn(mut turn) => return turn.call(at),
         entry => entry,
     };
     // SAFETY: the caller's.
@@ -2161,7 +2163,7 @@ fn walk_entry<E: SubscriberHost>(
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Turn(turn) => turn(shared.place()),
+        Entry::Turn(mut turn) => turn.call(shared.place()),
     }
 }
 
@@ -2210,7 +2212,7 @@ unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>
             unsafe { keep_for_turn(shared, Reentered::Tick(job)) };
             return;
         }
-        Entry::Turn(turn) => return turn(shared.place()),
+        Entry::Turn(mut turn) => return turn.call(shared.place()),
     };
     // SAFETY: the caller's.
     unsafe { keep_lent(shared, &WalkedSample::of(view), of) };
