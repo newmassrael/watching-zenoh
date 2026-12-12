@@ -3589,7 +3589,7 @@ mod tests {
     /// name, whatever creator resolves it.
     #[test]
     fn a_capacity_alone_is_in_neither_snapshot_and_is_refused_by_name() {
-        assert!(CAPACITY_LIMITS.contains(&"MAX_TASKS"));
+        assert!(CAPACITY_LIMITS.contains("MAX_TASKS"));
         for capacity in CAPACITY_LIMITS.iter() {
             assert!(
                 SESSION_LIMITS.iter().all(|entry| entry.id() != capacity),
