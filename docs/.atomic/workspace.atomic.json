@@ -5298,6 +5298,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5538": {
+      "decision_summary": "State the Windows DLL's owed growth once in the ceiling table, and give the package a view of the table to read.",
+      "changes_bullets": [
+        "refactor(pico-ceiling): State owed growth once, rows name it by id.",
+        "feat(pico-ceiling): Register owed growth and give the table a view."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -8/-16/0; pico_host_ceiling selftest with four mutations red; pico_windows_package selftest and check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
