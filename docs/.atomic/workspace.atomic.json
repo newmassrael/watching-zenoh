@@ -13610,6 +13610,22 @@
       "carry_forward_bullets": [
         "hash table seed from the session entropy next."
       ]
+    },
+    "Round 5486": {
+      "decision_summary": "Judge a job that runs no lane by what its steps read, and read an uncalled wrapper as running nothing.",
+      "changes_bullets": [
+        "feat(verify): judge a job that runs no lane by what its steps read.",
+        "fix(lanes): read a wrapper no text of a part calls as running nothing."
+      ],
+      "verification_bullets": [
+        "lane_digest --check OK; python_selftest_layer_gate --selftest and --check rc0; verdict_ledger --check 0 findings over 1364 rows; lane_digest --selftest 488 pass; C1ay opaque parts 0 of 51"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "2(f): build every member default form with its test targets."
+      ]
     }
   },
   "inventory_entries": {
