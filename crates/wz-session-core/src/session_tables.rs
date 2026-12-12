@@ -4460,16 +4460,6 @@ fn wire_form_under<'k, P: Storage>(
         mapping: 0,
         suffix: whole,
     };
-    // A key the build's table lists whole is named by its id there where no told declaration
-    // names it, as `NamedKey::under_or_whole` names it, so a retraction names what was announced.
-    #[cfg(feature = "static-key-ids")]
-    let literal = match crate::static_key_ids::BUILT.id_of(whole) {
-        Some(mapping) => WireForm {
-            mapping,
-            suffix: "",
-        },
-        None => literal,
-    };
     let Some(row) = prefix
         .and_then(|prefix| keyexprs.get(prefix))
         .filter(|row| row.told())
@@ -7185,9 +7175,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
-        // A key named by no declaration is named by its id in the build's table where that lists
-        // it (`NamedKey::under_or_whole`): the head is written for that id here, once, so a put
-        // planned by it reads the table no more.
+        // A key named by no declaration is named by its id in the build's key table on a link
+        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
+        // written for that id here, once, so a put planned for links that all name it so reads the
+        // table no more. The key whole has no head, so a link that names it whole is sent the
+        // plain Put, as without the table.
         #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
         let plain = plain.map(|(params, key)| match key.id {
             0 => (

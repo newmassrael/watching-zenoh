@@ -504,6 +504,11 @@ struct PeerNaming<P: Storage = Profile> {
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
     shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    /// Whether an id neither declared space holds is read in the build's key table: where the
+    /// link this side reads announced the same table in its handshake (`crate::extkeytable`).
+    /// Stamped by the engine that drives the link; `false`, the table unread, until it is.
+    #[cfg(feature = "static-key-ids")]
+    reads_key_table: bool,
     /// R231 — this session's own zid prefix (1..=16 bytes),
     /// negotiated during the session-FSM open handshake. When set,
     /// [`dispatch_push`](SubscriberTable::dispatch_push) suppresses wire-arrived
@@ -3202,6 +3207,8 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                reads_key_table: false,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3250,6 +3257,8 @@ impl SubscriberPeer<crate::bounded::Static> {
                 own_mapping_space: crate::bounded::ZeroOption::NONE,
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
+                #[cfg(feature = "static-key-ids")]
+                reads_key_table: false,
                 own_zid: OwnZid::NONE,
                 #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
                 names: 0,
@@ -3760,6 +3769,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.clear_shared_key_ids()
     }
 
+    /// [`SubscriberPeer::set_reads_key_table`] for this registry's peer.
+    #[cfg(feature = "static-key-ids")]
+    pub fn set_reads_key_table(&mut self, agreed: bool) {
+        self.parts().0.set_reads_key_table(agreed)
+    }
+
     /// Hold the peer's alias table to admit at least the most `quota` states: its quota raised to
     /// `quota` where it admits fewer, and a table whose rows are counted when it is made counted
     /// up to it where it is counted fewer and holds no alias ([`PeerIds::recount`]). A quota that
@@ -4091,6 +4106,15 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.naming.shared_key_ids.set(None);
+    }
+
+    /// Read an id neither declared space holds in the build's key table, or not: `agreed` where
+    /// the link this side reads announced the same table (`crate::extkeytable`), on every plane
+    /// that resolves through `mapping_spaces`. Stamped by the engine that drives the link, after
+    /// each handshake message and before the records that follow it.
+    #[cfg(feature = "static-key-ids")]
+    pub fn set_reads_key_table(&mut self, agreed: bool) {
+        self.naming.reads_key_table = agreed;
     }
 
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
@@ -4656,6 +4680,8 @@ impl<P: Storage> PeerNaming<P> {
         #[cfg(not(feature = "alloc"))]
         let own = tables;
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
+        #[cfg(feature = "static-key-ids")]
+        let spaces = spaces.with_key_table(self.reads_key_table);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.shared_key_ids.as_ref() {
             return spaces.with_shared(ids);
@@ -5847,6 +5873,12 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     #[cfg(feature = "shared-key-ids")]
     pub fn clear_shared_key_ids(&mut self) {
         self.peer.clear_shared_key_ids();
+    }
+
+    /// [`SubscriberPeer::set_reads_key_table`] for this registry's peer.
+    #[cfg(feature = "static-key-ids")]
+    pub fn set_reads_key_table(&mut self, agreed: bool) {
+        self.peer.set_reads_key_table(agreed);
     }
 
     /// `SubscriberPeer::mapping_spaces` for this registry's peer.

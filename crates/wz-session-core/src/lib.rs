@@ -2063,6 +2063,12 @@ pub mod extqos_offer;
 // zenoh is its only reference: zenoh-pico has no region identity at all.
 pub mod extregion;
 
+// The `0xF` KEY-TABLE establishment ext, wz's own: the digest of the key ids the build was made
+// with, announced on Init and read off the peer's, which decides per link whether a key of the
+// table is named by its id there (`static-key-ids`).
+#[cfg(feature = "static-key-ids")]
+pub mod extkeytable;
+
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by
 // the pin with its gateway plane; zenoh is its only reference.

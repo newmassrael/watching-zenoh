@@ -371,6 +371,11 @@ struct PeerHalf<'a, P: Storage> {
     /// hold.
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    /// Whether the build's key table is read beside the spaces ([`MappingSpaces::with_key_table`]):
+    /// on a link whose peer announced the same table, for an id the space its `M` bit names does
+    /// not hold. Not read otherwise, so an id a peer never declared reads as nothing.
+    #[cfg(feature = "static-key-ids")]
+    key_table: bool,
 }
 
 impl<P: Storage> Clone for PeerHalf<'_, P> {
@@ -388,6 +393,8 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
             peer,
             #[cfg(feature = "shared-key-ids")]
             shared: None,
+            #[cfg(feature = "static-key-ids")]
+            key_table: false,
         }
     }
 
@@ -398,20 +405,28 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
     }
 
     /// The key the ids every node of the deployment holds name `id`: the dictionary the half
-    /// holds, which reads the build's table first ([`crate::shared_key_ids::KeyIds::key_of`]), or
-    /// the build's table alone when it holds none.
+    /// holds, then the build's key table where the half reads it. The two agree where both name
+    /// an id (`crate::shared_key_ids::KeyIds::new` refuses an entry that contradicts the table).
     #[cfg(all(feature = "shared-key-ids", feature = "static-key-ids"))]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        match self.shared {
-            Some(ids) => ids.key_of(id),
-            None => crate::static_key_ids::BUILT.key_of(id),
-        }
+        self.shared
+            .and_then(|ids| ids.key_of(id))
+            .or_else(|| self.table_literal(id))
     }
 
-    /// The key the build's table names `id`: a build without the shared key ids holds no other
-    /// dictionary, and needs no allocator to read this one.
+    /// The key the build's key table names `id`, where the half reads it: a build without the
+    /// shared key ids holds no other dictionary, and needs no allocator to read this one.
     #[cfg(all(not(feature = "shared-key-ids"), feature = "static-key-ids"))]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.table_literal(id)
+    }
+
+    /// The key the build's key table names `id`, `None` where the half does not read the table.
+    #[cfg(feature = "static-key-ids")]
+    fn table_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        if !self.key_table {
+            return None;
+        }
         crate::static_key_ids::BUILT.key_of(id)
     }
 
@@ -758,6 +773,20 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         Self(PairRows {
             half: PeerHalf {
                 shared: Some(ids),
+                ..self.0.half
+            },
+            ..self.0
+        })
+    }
+
+    /// This pair with the build's key table read beside it where `reads`: for a link whose peer
+    /// announced the same table (`crate::extkeytable`), an id neither declared space holds is read
+    /// in the table. Without, the table is not read, whatever the build holds.
+    #[cfg(feature = "static-key-ids")]
+    pub fn with_key_table(self, reads: bool) -> Self {
+        Self(PairRows {
+            half: PeerHalf {
+                key_table: reads,
                 ..self.0.half
             },
             ..self.0
@@ -1971,11 +2000,13 @@ mod bounded_space_tests {
         );
     }
 
-    /// An id of the build's table that neither space holds is read in the table, named in the
-    /// sender's space or in ours, with its suffix composed after it, and with no allocator: these
-    /// spaces are the fixed policy's. A declaration of the id in the space its `M` bit names is
-    /// read before the table. Turned red by a resolver that reads the table before the declared
-    /// space, or reads it not at all.
+    /// An id of the build's table that neither space holds is read in the table where the pair
+    /// reads it (a link whose peer announced the same table), named in the sender's space or in
+    /// ours, with its suffix composed after it, and with no allocator: these spaces are the fixed
+    /// policy's. A pair that does not read it, the pair of a link whose peer announced another
+    /// table or none, reads the id as nothing. A declaration of the id in the space its `M` bit
+    /// names is read before the table. Turned red by a resolver that reads the table for a link
+    /// that did not agree it, before the declared space, or not at all.
     #[cfg(feature = "static-key-ids")]
     #[test]
     fn an_id_of_the_builds_table_is_read_there_when_no_space_holds_it() {
@@ -1986,8 +2017,21 @@ mod bounded_space_tests {
         let (peer, ours): (PeerAliases<Static>, PeerAliases<Static>) =
             (Static::ids(), Static::ids());
         let own = MappingSpaces::from(&ours).peer();
-        let spaces = MappingSpaces::from(&peer).with_own_space(&own);
+        let unagreed = MappingSpaces::from(&peer).with_own_space(&own);
         let mut out = KeyexprBuf::new();
+        for spaces in [unagreed, unagreed.with_key_table(false)] {
+            assert_eq!(
+                resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+                Ok(None),
+                "a link that did not agree the table"
+            );
+            assert_eq!(
+                resolve_wireexpr_into(&receiver_mapped(id, None), spaces, &mut out),
+                Ok(None),
+                "a link that did not agree the table"
+            );
+        }
+        let spaces = unagreed.with_key_table(true);
         assert_eq!(
             resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
             Ok(Some(key))
@@ -2006,7 +2050,7 @@ mod bounded_space_tests {
         declared
             .bind(crate::wire_id::peer_key(id), text)
             .expect("the table has room");
-        let spaces = MappingSpaces::from(&declared);
+        let spaces = MappingSpaces::from(&declared).with_key_table(true);
         assert_eq!(
             resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
             Ok(Some("peers/own")),

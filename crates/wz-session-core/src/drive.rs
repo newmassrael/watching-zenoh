@@ -397,6 +397,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::InitRegionRejected;
         }
+        // Whether the peer holds the build's key table, off every admitted Init as the patch level
+        // is: a later Init of the handshake is the one that stands. Apart from the hold above, as
+        // a reader between the two finds the table not agreed, which names keys as a link without
+        // one does.
+        #[cfg(feature = "static-key-ids")]
+        actions.admit_peer_key_table(chain.key_table_digest());
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the

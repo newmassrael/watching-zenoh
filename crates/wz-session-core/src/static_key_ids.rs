@@ -127,6 +127,46 @@ impl StaticKeyTable {
     pub fn iter(&self) -> impl Iterator<Item = (ExprId, &'static str)> + '_ {
         self.entries.iter().copied()
     }
+
+    /// What a node announces of the table in its handshake (`crate::extkeytable`), `None` for
+    /// the table of no entry, which a node does not announce. Each entry is hashed apart, its id
+    /// with its key, and the words are summed: a hash of the set of entries and not of the places
+    /// the generator gave them, so two tables of one list agree whatever seed placed them. The
+    /// count is mixed in last. It tells apart tables built from different lists; it is no defence
+    /// against a list made to collide with another, which the deployment's own lists are not.
+    pub const fn digest(&self) -> Option<u64> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let mut sum: u64 = 0;
+        let mut at = 0;
+        while at < self.entries.len() {
+            let (id, key) = self.entries[at];
+            sum = sum.wrapping_add(entry_word(id, key));
+            at += 1;
+        }
+        Some(mix(sum ^ self.entries.len() as u64))
+    }
+}
+
+/// The word one entry adds to [`StaticKeyTable::digest`]: 64-bit FNV-1a of its id, little-endian,
+/// then of its key's bytes, finished by [`mix`]. The id is two bytes always, so no two entries
+/// hash the same bytes.
+const fn entry_word(id: ExprId, key: &str) -> u64 {
+    let id = id.to_le_bytes();
+    let mut fnv = fnv_byte(fnv_byte(FNV_OFFSET, id[0]), id[1]);
+    let bytes = key.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        fnv = fnv_byte(fnv, bytes[at]);
+        at += 1;
+    }
+    mix(fnv)
+}
+
+/// One step of 64-bit FNV-1a.
+const fn fnv_byte(fnv: u64, byte: u8) -> u64 {
+    (fnv ^ byte as u64).wrapping_mul(FNV_PRIME)
 }
 
 /// The place `bytes` hash to in a table of `len` places whose buckets are displaced by
@@ -165,7 +205,7 @@ pub(crate) fn hash(seed: u64, bytes: &[u8]) -> (u32, u32, u32) {
 }
 
 /// MurmurHash3's 64-bit finaliser (`fmix64`).
-fn mix(mut word: u64) -> u64 {
+const fn mix(mut word: u64) -> u64 {
     word ^= word.wrapping_shr(33);
     word = word.wrapping_mul(0xff51_afd7_ed55_8ccd);
     word ^= word.wrapping_shr(33);
@@ -193,6 +233,10 @@ pub static BUILT: StaticKeyTable = built::TABLE;
 
 /// How many keys the build's table holds: its places are `0..LEN`.
 pub const LEN: usize = built::TABLE.len();
+
+/// The build's table as its handshake announces it ([`StaticKeyTable::digest`]), worked out when
+/// the image is built.
+pub const DIGEST: Option<u64> = built::TABLE.digest();
 
 #[cfg(test)]
 std::thread_local! {
@@ -278,6 +322,54 @@ mod tests {
             seen.last().map(|slot| slot.index()),
             FIXTURE.len().checked_sub(1)
         );
+    }
+
+    /// A table of the given entries, unplaced: what the digest reads of a table is its entries.
+    fn entries_only(entries: &'static [(ExprId, &'static str)]) -> StaticKeyTable {
+        StaticKeyTable {
+            seed: 0,
+            key_buckets: &[],
+            entries,
+            id_buckets: &[],
+            by_id: &[],
+        }
+    }
+
+    /// The digest is the entries' and not their places': the fixture's list in the order it was
+    /// written digests as the placed table does, and two lists that differ by a key, an id or an
+    /// entry digest apart. The table of no key announces none, and the build's digest is worked out
+    /// when the image is built. Turned red by a digest of the places, or one that leaves the id,
+    /// the key or the count out.
+    #[test]
+    fn a_tables_digest_is_its_entries_whatever_their_places() {
+        let written: Vec<(ExprId, &'static str)> = listed()
+            .into_iter()
+            .map(|(id, key)| (id, &*key.leak()))
+            .collect();
+        let written = entries_only(written.leak());
+        assert!(FIXTURE.digest().is_some());
+        assert_eq!(written.digest(), FIXTURE.digest(), "the list as written");
+        assert_eq!(
+            DIGEST,
+            FIXTURE.digest(),
+            "the build's, as the image holds it"
+        );
+        assert_eq!(none::TABLE.digest(), None, "no key, no digest");
+
+        let two = entries_only(&[(1, "lab/a"), (2, "lab/b")]);
+        assert_eq!(
+            entries_only(&[(2, "lab/b"), (1, "lab/a")]).digest(),
+            two.digest(),
+            "the order of the entries is not read"
+        );
+        for other in [
+            entries_only(&[(1, "lab/a"), (2, "lab/c")]),
+            entries_only(&[(1, "lab/a"), (3, "lab/b")]),
+            entries_only(&[(1, "lab/a")]),
+            entries_only(&[(2, "lab/a"), (1, "lab/b")]),
+        ] {
+            assert_ne!(other.digest(), two.digest(), "{:?}", other.entries);
+        }
     }
 
     /// A key or an id outside the list is not found, by one comparison or none: a near key (a

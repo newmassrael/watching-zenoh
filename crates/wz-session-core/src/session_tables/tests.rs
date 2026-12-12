@@ -8711,10 +8711,11 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
 }
 
 /// A plain way on a key the build's table lists, named by no declaration, carries the head of
-/// the key's id there, written when the way is kept, and is planned by the key as the tables name
-/// it, by that id, so its put is read back with no read of the table. A key the table does not
-/// list still has no head. Turned red by a way on a key of the table that keeps no head, or by a
-/// head that the key as the tables name it does not match.
+/// the key's id there, written when the way is kept, and is planned by the key as a link whose
+/// peer holds the table names it, by that id, so its put is read back with no read of the table;
+/// the key as the session names it, whole, plans nothing. A key the table does not list still has
+/// no head. Turned red by a way on a key of the table that keeps no head, or by a head that the
+/// key as such a link names it does not match.
 #[cfg(all(feature = "static-key-ids", feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
@@ -8745,48 +8746,20 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     let head = |filter| row(filter).plain().expect("a way kept").head;
     assert_eq!(head(listed), PutHead::new(60_996, QosLevel::DEFAULT));
     assert_eq!(head(other), None, "a key the table does not list has none");
-    let named = tables
+    let whole = tables
         .named_at("built/rig", KeyexprRef::by_id(0))
         .expect("a key");
+    assert_eq!(
+        Some(whole),
+        crate::named_key::NamedKey::literal("built/rig")
+    );
+    assert!(!row(listed).keep_plan(whole), "the key whole plans nothing");
+    let named = crate::named_key::NamedKey::by_key_table("built/rig").expect("listed");
     assert_eq!(named.wire(), WireKey::Id(MappedId::new(60_996).unwrap()));
     assert!(row(listed).keep_plan(named));
     let planned = row(listed).planned_put("built/rig").expect("planned");
     assert_eq!(planned.key().wire(), named.wire());
     assert_eq!(Some(planned.head()), head(listed));
-}
-
-/// An entity on a key the build's table lists, named by no declaration, is announced by the
-/// key's id there and its key is carried by that id where a retraction reads it, so what is
-/// retracted is what was announced. Turned red by an announcement and a retraction that name the
-/// key apart.
-#[cfg(feature = "static-key-ids")]
-#[test]
-fn an_entity_on_a_key_of_the_builds_table_is_named_by_its_id() {
-    use crate::wire_key::{MappedId, WireKey};
-    let mut tables = of_build::<Calls>();
-    let form = KeyForm {
-        prefix: None,
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let token = tables.declare_token("built/rig", form).unwrap();
-    let key = tables.tokens().get(token.handle).unwrap().key();
-    assert_eq!(
-        tables.named(key).map(|named| named.wire()),
-        Some(WireKey::Id(MappedId::new(60_996).unwrap()))
-    );
-    assert_eq!(
-        tables.wire_of(key),
-        WireForm {
-            mapping: 60_996,
-            suffix: ""
-        }
-    );
-    assert_eq!(
-        tables.named_by("built/rig/x", 0),
-        crate::named_key::NamedKey::literal("built/rig/x"),
-        "a key the table lists only a prefix of goes whole"
-    );
 }
 
 /// A plain way is planned only for its key named by its head's declaration alone, and its put is

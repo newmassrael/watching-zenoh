@@ -1248,6 +1248,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extbound.rs` | S1 | |
 | `crates/wz-session-core/src/extcompression.rs` | S1 | |
 | `crates/wz-session-core/src/extfragment.rs` | S1 | |
+| `crates/wz-session-core/src/extkeytable.rs` | S12 | |
 | `crates/wz-session-core/src/extlowlatency.rs` | S1 | |
 | `crates/wz-session-core/src/extmultilink.rs` | S1 | |
 | `crates/wz-session-core/src/extpatch.rs` | S1 | |

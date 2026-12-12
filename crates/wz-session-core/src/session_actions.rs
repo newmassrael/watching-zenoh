@@ -1113,6 +1113,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// clear.
     #[cfg(wz_egress_gate)]
     egress_gate_set: core::sync::atomic::AtomicBool,
+    /// Whether the peer's Init announced the key table the build was made with
+    /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
+    /// declared, and does the link's peer have an id of it read there. Written by the admission
+    /// of each Init the session's step takes, and read by each put with no hold of the facts.
+    #[cfg(feature = "static-key-ids")]
+    key_table_agreed: core::sync::atomic::AtomicBool,
     /// A4 (session-reconnect) — declaration cache. Mirrors zenoh-pico's
     /// `_z_session_t._declaration_cache` slot
     /// (`include/zenoh-pico/net/session.h` under
@@ -4343,6 +4349,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
                 #[cfg(wz_egress_gate)]
                 egress_gate_set: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(feature = "static-key-ids")]
+                key_table_agreed: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::own_lock(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
@@ -4383,7 +4391,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// One handshake ext chain, written into `at`: empty, or holding the patch entry
-    /// ([`default_init_patch_ext_entry`]) the Init roles start with.
+    /// ([`default_init_patch_ext_entry`]) the Init roles start with, and, in a build made with key
+    /// ids of its own, the digest of their table after it (`crate::extkeytable`), which both Init
+    /// roles announce whatever the peer's.
     ///
     /// Never inlined, for the stack: a chain is 200 bytes on `session-slot`, and four of them
     /// made in `init_core` were four slots of its frame.
@@ -4401,10 +4411,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // as it is three words on the stack.
         #[cfg(not(feature = "session-fixed-storage"))]
         {
+            #[cfg(not(all(feature = "static-key-ids", feature = "codec-init-body")))]
             let chain = if patch {
                 alloc::vec![default_init_patch_ext_entry()]
             } else {
                 ExtChainBuf::new()
+            };
+            #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+            let chain = match (patch, crate::extkeytable::OWN_DIGEST) {
+                (true, Some(digest)) => alloc::vec![
+                    default_init_patch_ext_entry(),
+                    crate::extkeytable::encode_key_table_ext(digest)
+                ],
+                (true, None) => alloc::vec![default_init_patch_ext_entry()],
+                (false, _) => ExtChainBuf::new(),
             };
             // SAFETY: the caller's contract.
             unsafe { at.write(R::new_mutex(chain)) };
@@ -4420,6 +4440,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         chain,
                         crate::ext_chain::StagedExt::Patch,
                         Some(default_init_patch_ext_entry()),
+                    );
+                    #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+                    crate::ext_chain::stage(
+                        chain,
+                        crate::ext_chain::StagedExt::KeyTable,
+                        crate::extkeytable::OWN_DIGEST
+                            .map(crate::extkeytable::encode_key_table_ext),
                     );
                 });
             }
@@ -15351,6 +15378,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         f(key.ok_or(SendDeclareError::MissingKeyexpr)?)
     }
 
+    /// Take the peer's announcement of the key table off an Init the session's step admitted:
+    /// `digest`, `None` for an Init that announced none. The table is agreed where it is the
+    /// build's own, and not agreed otherwise, whatever an earlier Init agreed.
+    #[cfg(all(feature = "static-key-ids", feature = "codec-init-body"))]
+    pub fn admit_peer_key_table(&self, digest: Option<u64>) {
+        self.key_table_agreed.store(
+            crate::extkeytable::agrees(digest),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Whether the peer announced the key table the build was made with
+    /// ([`Self::admit_peer_key_table`]): `false` until an Init that did is admitted.
+    #[cfg(feature = "static-key-ids")]
+    pub fn key_table_agreed(&self) -> bool {
+        self.key_table_agreed
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// `key`, as the session names it, as a put names it on this link: by its id in the build's
+    /// key table where the session names it whole, the table lists it and the peer announced the
+    /// same table ([`Self::key_table_agreed`]); as the session names it otherwise, so a link to a
+    /// peer that holds another table, or none, is sent the key whole or by what was declared to
+    /// it. A key the session names by a declaration keeps it: the peer was told it.
+    #[cfg(feature = "static-key-ids")]
+    pub fn named_by_key_table<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> crate::named_key::NamedKey<'k> {
+        if key.wire().id() != 0 || !self.key_table_agreed() {
+            return key;
+        }
+        crate::named_key::NamedKey::by_key_table(key.text()).unwrap_or(key)
+    }
+
     /// `key` as this link names it, by the link's key-wire form (`key-wire-forms`): the declared
     /// form keeps it as the session names it, the literal form names it whole, the shared form
     /// by the dictionary's id whose entry begins it and the rest after the entry, and `on-use` as
@@ -15428,11 +15490,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         if id == 0 || told {
-            return Some(key);
-        }
-        // An id of the build's table is one every node holds declared: nothing is told first.
-        #[cfg(feature = "static-key-ids")]
-        if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
             return Some(key);
         }
         let text = key.text();
@@ -17343,6 +17400,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     Some(ids) => spaces.with_shared(ids),
                     None => spaces,
                 };
+                #[cfg(feature = "static-key-ids")]
+                let spaces = spaces.with_key_table(self.key_table_agreed());
                 key.resolve_in(spaces)
             }),
         };
@@ -18253,6 +18312,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
+            // The next peer has announced no key table yet.
+            #[cfg(feature = "static-key-ids")]
+            self.key_table_agreed
+                .store(false, core::sync::atomic::Ordering::Release);
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {

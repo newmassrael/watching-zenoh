@@ -171,6 +171,15 @@ impl<P: Storage, R> FaceRow<P, R> {
         self.peer.subscribers.set_shared_key_ids(ids);
     }
 
+    /// Read in the face's tables an id of the build's key table no declaration names, or not:
+    /// `agreed` where the face's link announced the same table in its handshake
+    /// (`crate::extkeytable`). Each link the face is opened over begins not agreed and is stamped
+    /// by its own handshake, as the face's peer may differ from one link to the next.
+    #[cfg(feature = "static-key-ids")]
+    pub fn read_key_table(&mut self, agreed: bool) {
+        self.peer.subscribers.set_reads_key_table(agreed);
+    }
+
     /// Hold the face's aliases to no fewer than `aliases`: a group's face, whose members each
     /// declare their own keyexprs. A face whose quota admits them already keeps it, as does a build
     /// whose limits keep the build's value alone; a table counted when it was made is counted up

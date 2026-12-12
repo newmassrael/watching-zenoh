@@ -3572,12 +3572,19 @@ mod lent_handshake {
             batch_size: actions.own_batch_advertisement(),
             ..InitCaps::of(&params)
         };
-        let patch = [crate::extpatch::encode_patch_ext()];
-        let init_syn = encode_init_with_caps(&params, caps, false, patch.as_slice().into(), None)
+        // The patch level, and the digest of the build's key table where it has one.
+        #[cfg(feature = "static-key-ids")]
+        let table = crate::extkeytable::OWN_DIGEST.map(crate::extkeytable::encode_key_table_ext);
+        #[cfg(not(feature = "static-key-ids"))]
+        let table = None;
+        let seeded: Vec<_> = core::iter::once(crate::extpatch::encode_patch_ext())
+            .chain(table)
+            .collect();
+        let init_syn = encode_init_with_caps(&params, caps, false, seeded.as_slice().into(), None)
             .expect("the InitSyn the heap encoder writes");
         assert_eq!(
             sent[0], init_syn,
-            "the InitSyn carries the patch level alone"
+            "the InitSyn carries the patch level and the build's key table alone"
         );
         // A build that stages no handshake extension and has no `handshake-regions` writes no
         // bound, so its OpenSyn has no chain.
@@ -12377,6 +12384,126 @@ mod stray_init {
         );
         for (capability, held) in still_negotiated(&actions) {
             assert!(held, "the session keeps the {capability} it negotiated");
+        }
+    }
+}
+
+/// The build's key table negotiated on a dialled session's handshake (`crate::extkeytable`): its
+/// InitSyn announces the build's digest, and the InitAck its step awaits decides whether a put
+/// names a key of the table by its id on the link.
+#[cfg(all(
+    feature = "static-key-ids",
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    not(feature = "tx-lend-only")
+))]
+mod key_table_negotiation {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{params, BoxedLinkDriver, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::IterationEvent;
+    use crate::extkeytable::{encode_key_table_ext, OWN_DIGEST};
+    use crate::inbound::ExtChainRead;
+    use crate::named_key::NamedKey;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// A dialled session that sent its InitSyn and awaits the InitAck, and its link.
+    fn awaiting_init_ack() -> (Arc<Actions>, Machine, Arc<CountingLink>) {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        step_session(&mut engine, E::OutboundStart);
+        step_session(&mut engine, E::LinkOpened);
+        assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        (actions, engine, link)
+    }
+
+    /// The InitAck of a peer that announces `digest`, or no table at all (a stock peer, or a wz
+    /// node built without one), answering `actions`' InitSyn with the sizes it advertised.
+    fn init_ack(actions: &Actions, digest: Option<u64>) -> Vec<u8> {
+        use crate::handshake_encode::{encode_init_with_caps, InitCaps};
+        let mut peer = params();
+        peer.zid = crate::session_zid::SessionZid::from_array([0x0C; 4]);
+        let caps = InitCaps {
+            batch_size: actions.own_batch_advertisement(),
+            ..InitCaps::of(&peer)
+        };
+        let chain: Vec<_> = digest.map(encode_key_table_ext).into_iter().collect();
+        encode_init_with_caps(&peer, caps, true, chain.as_slice().into(), Some(&[1, 2, 3]))
+            .expect("the InitAck encodes")
+    }
+
+    /// The datagram `wire` delivered to the session.
+    fn deliver(actions: &Actions, engine: &mut Machine, wire: &[u8]) {
+        let mut reader = DatagramReader::default();
+        dispatch_datagram(
+            wire,
+            actions,
+            engine,
+            &mut reader,
+            0,
+            &mut |_: IterationEvent<'_, '_>| {},
+        );
+    }
+
+    /// The InitSyn announces the build's digest; an InitAck announcing the same table agrees it,
+    /// and a put's key the session names whole is then named by its id in the table on the link.
+    /// An InitAck announcing another table, and one announcing none, agree nothing, and the key is
+    /// sent whole as without the table; a key the session names by a declaration keeps it on
+    /// every link. The CONTROL is the InitAck's admission, read off the patch level it caps.
+    /// Turned red by an agreement read off the announcement's presence, by a table id named on a
+    /// link whose peer did not announce the table, or by an InitSyn that announces none.
+    #[test]
+    fn a_put_names_the_tables_id_only_on_a_link_whose_peer_announced_the_same_table() {
+        let own = OWN_DIGEST.expect("the crate's tests are built with the fixture's keys");
+        let whole = NamedKey::literal("built/rig").expect("a key");
+        let by_id = NamedKey::by_key_table("built/rig").expect("the fixture lists it");
+        assert_ne!(whole.wire(), by_id.wire(), "CONTROL: two names of the key");
+        let declared = crate::wire_key::MappedId::new(7)
+            .and_then(|id| NamedKey::under("built/rig", crate::named_key::Prefix::of(id, "built/")))
+            .expect("a declared key");
+        for (announced, agreed, case) in [
+            (Some(own), true, "the same table"),
+            (Some(own.wrapping_add(1)), false, "another table"),
+            (None, false, "no table"),
+        ] {
+            let (actions, mut engine, link) = awaiting_init_ack();
+            let init_syn = link.frames.lock().expect("no write panicked")[0].clone();
+            let (sent, _) = crate::inbound::parse_inbound_consuming(&init_syn).expect("decodes");
+            assert_eq!(
+                sent.control_chain().key_table_digest(),
+                Some(own),
+                "{case}: the InitSyn announces the build's table"
+            );
+            assert!(!actions.key_table_agreed(), "{case}: nothing agreed yet");
+            assert_eq!(actions.named_by_key_table(whole), whole, "{case}");
+            deliver(&actions, &mut engine, &init_ack(&actions, announced));
+            assert_eq!(
+                actions.fact_negotiated_patch(|slot| *slot),
+                Some(crate::extpatch::NO_PATCH),
+                "{case}: CONTROL: the InitAck its step awaits was admitted"
+            );
+            assert_eq!(actions.key_table_agreed(), agreed, "{case}");
+            assert_eq!(
+                actions.named_by_key_table(whole),
+                if agreed { by_id } else { whole },
+                "{case}"
+            );
+            assert_eq!(actions.named_by_key_table(declared), declared, "{case}");
+            assert_eq!(
+                actions.named_by_key_table(NamedKey::literal("demo/x").expect("a key")),
+                NamedKey::literal("demo/x").expect("a key"),
+                "{case}: a key the table does not list goes whole"
+            );
         }
     }
 }
