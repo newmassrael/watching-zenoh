@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Decide a put fresh where its inputs move, and hand the take back from the decision it made.
+'''
+changes = '''
+- docs(size): Lay out the put lane that keeps a put's decision.
+- feat(core): Keep one word every write of a lane's tables moves.
+- feat(coop): Move a prepared put's word as the tables tell their rows.
+- test(core): Read a put's word apart while its tables are held.
+- test(core): Name the telling a test of the word walks.
+- refactor(core): Tell a count of the tellings nothing it reads no row of.
+- refactor(coop): Leave a hold's let-go to the count it read before.
+- refactor(core): Move a word no reader reads under way once.
+- feat(core): Move the lane word at the faces' and their peers' counts.
+- test(coop): Declare the peer's subscriber on a key the session asked.
+- refactor(coop): Stand a write filter's plans on the one lane word.
+- refactor(core): Count a table's write out of line.
+'''
+verification = '''
+- size-verdict of d72e9a55c2 (this tip adds a test move only): nostd +0, pdef -116, api -56; pc5 put Ir 2,848.9 equal to main; the moved test 1 passed in its sim lane form; clippy coop two forms rc0
+'''
+carry = '''
+- Group 3: stale-plan proofs for group and router writes.
+'''
