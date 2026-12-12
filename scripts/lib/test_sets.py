@@ -603,20 +603,28 @@ def pend_kept(root: pathlib.Path, rev: str, records: pathlib.Path, pending: path
 
     try:
         sha = gate_ledger.resolve(root, rev)
-        if not gate_ledger.is_ancestor(root, sha, gate_ledger.resolve(root, "HEAD")):
-            print(f"test-sets: {rev} is not HEAD or an ancestor of it; its rows are not this line's",
-                  file=sys.stderr)
-            return 2
-        logs = gate_ledger.kept_logs(root, sha)
+        on_line = gate_ledger.is_ancestor(root, sha, gate_ledger.resolve(root, "HEAD"))
+        logs = gate_ledger.kept_logs(root, sha) if on_line else []
     except gate_ledger.LedgerError as err:
         print(f"test-sets: {err}", file=sys.stderr)
         return 2
-    if not logs:
+    return pend_kept_texts(rev, sha, on_line, [log.read_text(encoding="utf-8", errors="replace") for log in logs],
+                           records, pending)
+
+
+def pend_kept_texts(rev: str, sha: str, on_line: bool, texts: list[str], records: pathlib.Path,
+                    pending: pathlib.Path) -> int:
+    """`pend_kept`'s judgement of what the store gave it: the commit `rev` names (`sha`), whether
+    it is HEAD or an ancestor (`on_line`), and the texts of the logs its receipts keep."""
+    if not on_line:
+        print(f"test-sets: {rev} is not HEAD or an ancestor of it; its rows are not this line's",
+              file=sys.stderr)
+        return 2
+    if not texts:
         print(f"test-sets: no receipt of a run at {sha[:12]} keeps a log", file=sys.stderr)
         return 1
-    findings, written = pend_logs([log.read_text(encoding="utf-8", errors="replace") for log in logs],
-                                  records, pending)
-    print(f"test-sets: {len(logs)} kept log(s) of runs at {sha[:12]} read")
+    findings, written = pend_logs(texts, records, pending)
+    print(f"test-sets: {len(texts)} kept log(s) of runs at {sha[:12]} read")
     for path in written:
         print(f"test-sets: pending {path}")
     for line in findings:
@@ -1616,39 +1624,17 @@ def selftest() -> int:
     expect("a block another layer closed is not this layer's",
            list(unread_tests(unit("pass", "C1x", y_block), ["C1x"], {"C1x"})) == ["C1x"])
     # Red when the logs the receipts of a commit keep are not pended, a commit off HEAD's line is
-    # pended, or a commit no receipt keeps a log of reads as pended.
-    import gate_ledger  # noqa: PLC0415
-
+    # pended, or a commit no receipt keeps a log of reads as pended. What the store gives for a
+    # commit is gate_ledger's (`kept_logs`, held by its own selftest); this is the judgement of it.
     with tempfile.TemporaryDirectory() as scratch:
-        clone = pathlib.Path(scratch) / "clone"
-        clone.mkdir()
-
-        def run_git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t",
-                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-                                  check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
-
-        run_git("init", "-q", "-b", "main")
-        run_git("commit", "-q", "--allow-empty", "-m", "a")
-        first = run_git("rev-parse", "HEAD")
-        run_git("commit", "-q", "--allow-empty", "-m", "b")
-        tip = run_git("rev-parse", "HEAD")
-        run_git("checkout", "-q", "-b", "side", first)
-        run_git("commit", "-q", "--allow-empty", "-m", "c")
-        side = run_git("rev-parse", "HEAD")
-        run_git("checkout", "-q", "main")
-        report = clone.parent / "report.log"
-        report.write_text(unit("pass", "C1x", block), encoding="utf-8")
-        kept = gate_ledger.keep_log(clone, report)
-        for lane_id, commit in (("C1x", tip), ("C1y", side)):
-            gate_ledger.write_receipt(clone, {"lane": lane_id, "lane_id": lane_id, "digest": "d" * 64,
-                                             "commit": commit, "verdict": "pass", "log_ref": kept["ref"]})
-        records, pending = clone.parent / "records", clone.parent / "pending"
+        records, pending = pathlib.Path(scratch) / "records", pathlib.Path(scratch) / "pending"
         records.mkdir()
+        kept_text = unit("pass", "C1x", block)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            rcs = (pend_kept(clone, tip, records, pending), pend_kept(clone, side, records, pending),
-                   pend_kept(clone, first, records, pending))
+            rcs = (pend_kept_texts("tip", "a" * 40, True, [kept_text], records, pending),
+                   pend_kept_texts("side", "b" * 40, False, [kept_text], records, pending),
+                   pend_kept_texts("first", "c" * 40, True, [], records, pending))
         pended = {row for path in pending.glob("C1x.*.txt") for row in record_rows(path.read_text(encoding="utf-8"))}
         expect("a commit's kept logs are pended, one off HEAD's line is refused, and one with none says so",
                rcs == (0, 2, 1) and pended == rows(legs) and "not HEAD or an ancestor" in out.getvalue()

@@ -1576,6 +1576,12 @@ def selftest() -> int:
         rec = latest_verdict(root, "A", lanes.digest(held, "A")) or {}
         expect("a receipt names the log its run kept",
                (rec.get("log_sha256"), rec.get("log_ref")) == (log_sha, f"{LOGS_DIR}/{log_sha}.log"), str(rec))
+        # Red when the logs a commit's receipts keep are not found from the commit, or a commit no
+        # receipt names is given another's.
+        held_logs = kept_logs(root, resolve(root, held))
+        expect("a commit's receipts give the logs their runs kept, and a commit none names gives none",
+               store_root(root) / LOGS_DIR / f"{log_sha}.log" in held_logs and kept_logs(root, "0" * 40) == [],
+               str(held_logs))
 
         # Red when a pass whose log kept part of the tests it ran stands as a pass: nothing compared
         # those tests with the record, and a pass would not run again to be compared.
