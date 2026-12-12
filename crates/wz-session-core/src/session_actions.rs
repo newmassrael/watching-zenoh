@@ -1850,9 +1850,9 @@ pub struct LinkStamps {
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
-    /// When the link's lease is next judged under the session's `lease-expiry` of
-    /// `once-a-lease`: `None` until the first judgment passes, the first being a lease after the
-    /// establishment. The lease judge moves it a lease on as it passes each
+    /// When the link's lease was last judged and passed under the session's `lease-expiry` of
+    /// `once-a-lease`: `None` until the first judgment passes, the establishment standing for the
+    /// judgment before it. The lease judge moves it a lease on as it passes each
     /// (`crate::drive::judge_lease`). Storage form and clock epoch match `last_inbound_at`.
     pub lease_check_at: Option<u64>,
 }
