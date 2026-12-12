@@ -38,6 +38,7 @@
 "out_source_hash_gate.py" = "5038"
 "perf_landings.py" = "5338"
 "pico_windows_fuzz.py" = "5323"
+"pinning_layout.py" = "5489"
 "push-verdict.sh" = "5200"
 "push_verdict_gate.py" = "5200"
 "python_tool.py" = "5340"
