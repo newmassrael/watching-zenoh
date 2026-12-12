@@ -420,7 +420,8 @@ impl Deliveries {
         feature = "advanced",
         feature = "local-queryable",
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        feature = "connectivity"
     ))]
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
         self.deliver(false, f)

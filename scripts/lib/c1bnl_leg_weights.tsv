@@ -163,6 +163,7 @@ wz-capi-coop:tests::key_set:::86cab9f8 0  # wz-capi-coop --features <1> tests::k
 wz-capi-coop:tests::lease_turn:::9baef017 0  # wz-capi-coop --features <2> tests::lease_turn::
 wz-capi-coop:tests::link_accessors:fe7ffef6 0  # wz-capi-coop --features <2> tests::link_accessors
 wz-capi-coop:tests::link_facts:::dd3f2373 0  # wz-capi-coop --features <2> tests::link_facts::
+wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 0  # wz-capi-coop --features <3> tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read
 wz-capi-coop:tests::link_facts_host:::dd3f2373 0  # wz-capi-coop --features <2> tests::link_facts_host::
 wz-capi-coop:tests::link_peer:::0a35d6ac 0  # wz-capi-coop --features <5> tests::link_peer::
 wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e 0  # wz-capi-coop --features <3> tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy
@@ -196,6 +197,7 @@ wz-capi-coop:tests::router_role:::240be29a 7  # wz-capi-coop --features <11> tes
 wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 0  # wz-capi-coop --features <2> tests::router_role::a_node_opens_under_every_key_wire_form
 wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 1  # wz-capi-coop --features <2> tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other
 wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 0  # wz-capi-coop --features <3> tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links
+wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc 0  # wz-capi-coop --features <2> tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router
 wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f 1  # wz-capi-coop --features <2> tests::router_role::node_autoconnect::
 wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 1  # wz-capi-coop --features <5> tests::router_role::node_shared_key_ids::
 wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e 0  # wz-capi-coop --features <2> tests::router_role::node_traffic_policy::

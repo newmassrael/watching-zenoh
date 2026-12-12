@@ -128,7 +128,7 @@ use crate::sn;
 #[cfg(feature = "alloc")]
 pub use crate::table_growth::GrowingTable;
 use crate::table_growth::RowIndex;
-pub use crate::table_growth::{FixedTable, TableGrowth};
+pub use crate::table_growth::{FixedTable, NoKeys, TableGrowth};
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
@@ -1040,10 +1040,13 @@ pub struct TablePlace<
     W: WordCell = core::cell::Cell<u64>,
 > {
     built: core::cell::Cell<bool>,
+    /// What the table's index of its members hashes under, the session's, kept for the table's
+    /// first build: nothing for a table that keeps no index.
+    index_keys: Grow::IndexKeys,
     table: core::cell::UnsafeCell<MaybeUninit<MulticastDispatcher<MAX_PEERS, Grow, W>>>,
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Default
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell> Default
     for TablePlace<MAX_PEERS, Grow, W>
 {
     fn default() -> Self {
@@ -1051,24 +1054,38 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Default
     }
 }
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEERS, Grow, W> {
+/// The places of tables whose members' index needs no keys: the tables that keep none.
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
+    TablePlace<MAX_PEERS, Grow, W>
+{
     /// A place that holds no table yet, made in `slot`, where it stays: its table's room is left
     /// as it is, so a place of kilobytes is made with no copy of them in a frame.
     pub fn init_in(slot: &mut MaybeUninit<Self>) -> &mut Self {
-        let at = slot.as_mut_ptr();
-        // SAFETY: `at` is storage for one place; its flag is written here, and its table is a
-        // `MaybeUninit`, whole whatever its bytes hold, so the place is whole once the flag is.
-        unsafe {
-            addr_of_mut!((*at).built).write(core::cell::Cell::new(false));
-            &mut *at
-        }
+        Self::init_in_keyed(slot, NoKeys)
     }
 
     /// A place that holds no table yet.
     pub const fn new() -> Self {
         Self {
             built: core::cell::Cell::new(false),
+            index_keys: NoKeys,
             table: core::cell::UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEERS, Grow, W> {
+    /// [`Self::init_in`] for a table of any growth, whose index of its members hashes under
+    /// `index_keys`, the session's ([`TableGrowth::draw_index_keys`]), from its first build on.
+    pub fn init_in_keyed(slot: &mut MaybeUninit<Self>, index_keys: Grow::IndexKeys) -> &mut Self {
+        let at = slot.as_mut_ptr();
+        // SAFETY: `at` is storage for one place; its flag and keys are written here, and its
+        // table is a `MaybeUninit`, whole whatever its bytes hold, so the place is whole once the
+        // flag and the keys are.
+        unsafe {
+            addr_of_mut!((*at).built).write(core::cell::Cell::new(false));
+            addr_of_mut!((*at).index_keys).write(index_keys);
+            &mut *at
         }
     }
 
@@ -1088,7 +1105,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> TablePlace<MAX_PEER
             // SAFETY: the table was built (`built`), and is whole.
             unsafe { slot.assume_init_mut() }.renew(config);
         } else {
-            MulticastDispatcher::new_in_place(slot, config);
+            MulticastDispatcher::new_in_place_keyed(slot, config, self.index_keys.clone());
         }
         // SAFETY: the table is built in the place, which the handle borrows; the rest is the
         // caller's contract.
@@ -1213,7 +1230,7 @@ fn absorb_declare_view_into(
             let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                 &d.keyexpr.body,
                 MappingSpaces::peer_only(&aliases),
-                None::<OwnSpace<'_, crate::bounded::Heap>>,
+                None::<&OwnSpace<'_, crate::bounded::Heap>>,
                 &mut composed,
             ) {
                 Ok(Some(literal)) => alloc::string::String::from(literal),
@@ -1422,16 +1439,14 @@ const _: () = {
     );
 };
 
-impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
+/// The tables whose members' index needs no keys: the tables that keep none.
+impl<const MAX_PEERS: usize, Grow: TableGrowth<IndexKeys = NoKeys>, W: WordCell>
     MulticastDispatcher<MAX_PEERS, Grow, W>
 {
     /// Build a Router with an Idle session and `MAX_PEERS` free slots over
     /// `config`.
     pub fn new(config: MulticastConfig) -> Self {
-        let mut slot = MaybeUninit::uninit();
-        Self::new_in_place(&mut slot, config);
-        // SAFETY: `new_in_place` wrote every field of the dispatcher.
-        unsafe { slot.assume_init() }
+        Self::new_keyed(config, NoKeys)
     }
 
     /// [`Self::new`] built inside `slot`: the same dispatcher, written where it will live, so a
@@ -1439,6 +1454,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// session's machine and `MAX_PEERS` slots, a kilobyte each and more) on its own stack. The
     /// slot may be uninitialised; whatever it held is not dropped.
     pub fn new_in_place(slot: &mut MaybeUninit<Self>, config: MulticastConfig) -> &mut Self {
+        Self::new_in_place_keyed(slot, config, NoKeys)
+    }
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
+    MulticastDispatcher<MAX_PEERS, Grow, W>
+{
+    /// [`Self::new`] for a table of any growth, its members' index hashing under `index_keys`,
+    /// the session's ([`TableGrowth::draw_index_keys`]).
+    pub fn new_keyed(config: MulticastConfig, index_keys: Grow::IndexKeys) -> Self {
+        let mut slot = MaybeUninit::uninit();
+        Self::new_in_place_keyed(&mut slot, config, index_keys);
+        // SAFETY: `new_in_place_keyed` wrote every field of the dispatcher.
+        unsafe { slot.assume_init() }
+    }
+
+    /// [`Self::new_keyed`] built inside `slot`, as [`Self::new_in_place`] builds.
+    pub fn new_in_place_keyed(
+        slot: &mut MaybeUninit<Self>,
+        config: MulticastConfig,
+        index_keys: Grow::IndexKeys,
+    ) -> &mut Self {
         let at = slot.as_mut_ptr();
         // Names every field of the dispatcher, for the reason [`PeerSlot::init_in`] names its
         // slot's.
@@ -1481,8 +1518,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             PeerRows::init_in(peers, |cell| {
                 PeerSlot::init_in(cell);
             });
-            addr_of_mut!((*at).by_src)
-                .write(<Grow::Index<SocketAddr> as RowIndex<SocketAddr>>::empty());
+            addr_of_mut!((*at).by_src).write(
+                <Grow::Index<SocketAddr> as RowIndex<SocketAddr>>::empty(index_keys),
+            );
             addr_of_mut!((*at).last_row).write(W::new(0));
             addr_of_mut!((*at).members).write(0);
             addr_of_mut!((*at).config).write(config);
@@ -3027,7 +3065,7 @@ mod tests {
     }
 
     fn running_with<const N: usize>(config: MulticastConfig) -> MulticastDispatcher<N> {
-        running_table::<N, FixedTable>(config)
+        running_table::<N, FixedTable>(config, NoKeys)
     }
 
     /// A running dispatcher of `N` fixed rows that grows past them to the cap `config` states.
@@ -3035,17 +3073,51 @@ mod tests {
     fn running_growing<const N: usize>(
         config: MulticastConfig,
     ) -> MulticastDispatcher<N, GrowingTable> {
-        running_table::<N, GrowingTable>(config)
+        running_table::<N, GrowingTable>(config, crate::table_hasher::TableHasher::from_seeds(1, 2))
     }
 
     fn running_table<const N: usize, Grow: TableGrowth>(
         config: MulticastConfig,
+        index_keys: Grow::IndexKeys,
     ) -> MulticastDispatcher<N, Grow> {
-        let mut d = MulticastDispatcher::<N, Grow>::new(config);
+        let mut d = MulticastDispatcher::<N, Grow>::new_keyed(config, index_keys);
         assert_eq!(d.create(), OPEN_LINK);
         assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
         assert_eq!(d.session_state(), SessionFsmMulticastState::Running);
         d
+    }
+
+    /// A group's index of its members hashes the addresses they send from under the keys the
+    /// session drew for it, a dispatcher's own and one built in its place alike, and under no seed
+    /// of the process's: two sessions given one pair of keys hash a member alike. Turned red by an
+    /// index made with a hasher of its own (`RowIndex::empty` ignoring its keys), or a place that
+    /// builds its table with keys other than those it was made with.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_member_index_hashes_under_the_keys_the_session_drew() {
+        use core::hash::BuildHasher;
+        let keys = crate::table_hasher::TableHasher::from_seeds(0x5eed_0001, 0x5eed_0002);
+        let member = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)), 7447);
+        let one = running_table::<2, GrowingTable>(MulticastConfig::new(5_000), keys.clone());
+        let other = running_table::<2, GrowingTable>(MulticastConfig::new(5_000), keys.clone());
+        assert_eq!(one.by_src.hasher().hash_one(member), keys.hash_one(member));
+        assert_eq!(
+            one.by_src.hasher().hash_one(member),
+            other.by_src.hasher().hash_one(member)
+        );
+
+        let mut slot = MaybeUninit::<TablePlace<2, GrowingTable>>::uninit();
+        let place = TablePlace::init_in_keyed(&mut slot, keys.clone());
+        // SAFETY: nothing else reaches the place, and the handle is the only one while it is used.
+        let mut table = unsafe { place.prepare(MulticastConfig::new(5_000)) };
+        // SAFETY: nothing is handed out while the reference is used.
+        let built = unsafe { table.exclusive() };
+        assert_eq!(
+            built.by_src.hasher().hash_one(member),
+            keys.hash_one(member)
+        );
+        // SAFETY: the place was made in `slot` above and is dropped once.
+        unsafe { slot.assume_init_drop() };
     }
 
     /// A fresh announcer's JOIN baseline (`next_sn` 0 on both channels at
@@ -3691,8 +3763,10 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_join_whose_row_the_heap_refuses_is_turned_away() {
-        let mut d =
-            running_table::<2, crate::table_growth::OnUseTable>(MulticastConfig::new(5_000));
+        let mut d = running_table::<2, crate::table_growth::OnUseTable>(
+            MulticastConfig::new(5_000),
+            NoKeys,
+        );
         let refused = crate::test_heap::refused(|| d.ingest_join(ZID_A, SRC_A, sn0(), 0));
         assert_eq!(refused, JoinOutcome::Refused(JoinRefuse::PeerTableFull));
         assert_eq!((d.active_peers(), d.join_refusals()), (0, 1));

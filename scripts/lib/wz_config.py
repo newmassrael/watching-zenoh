@@ -1299,7 +1299,7 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "help",
+    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1325,6 +1325,11 @@ SUPPORTS = ("untried", "built", "blocked", "verified")
 # (`docs/target-build-contract.md` T11): `none` until a lane exists and has passed.
 LANES = ("none", "build", "run", "interop")
 LIBCS = ("glibc", "bionic", "nto", "msvc")
+# The oldest C library a device of the platform runs, in the words its C library is released in: a
+# glibc release (`2.35`), and for bionic the API level of the oldest Android. A row that leaves it out
+# does not know it, and nothing that needs a newer loader is built for it (`wz_package.py`,
+# `packed_relocs_refusal`). A C library that is not listed here states no floor.
+LIBC_FLOOR_RE = {"glibc": re.compile(r"^[0-9]+\.[0-9]+$"), "bionic": re.compile(r"^[0-9]+$")}
 STD_KINDS = ("prebuilt", "build-std")
 NETWORK_STACKS = ("io-sock", "io-pkt")
 PLATFORM_ID_RE = re.compile(r"^[a-z0-9]+([-_][a-z0-9]+)*$")
@@ -1399,6 +1404,14 @@ def validate_platforms(data: dict) -> list[str]:
             out.append(f"{who}: lane is `{p.get('lane')}`, not one of {', '.join(LANES)}")
         if "sdk_kind" in p and p["sdk_kind"] not in SDK_KINDS:
             out.append(f"{who}: sdk_kind is `{p['sdk_kind']}`, not one of {', '.join(SDK_KINDS)}")
+        if "libc_floor" in p:
+            floor_re = LIBC_FLOOR_RE.get(p.get("libc"))
+            if floor_re is None:
+                out.append(f"{who}: libc_floor is stated, and a {p.get('libc')} C library states no floor "
+                           f"({', '.join(LIBC_FLOOR_RE)} do)")
+            elif not isinstance(p["libc_floor"], str) or not floor_re.match(p["libc_floor"]):
+                out.append(f"{who}: libc_floor `{p['libc_floor']}` is not a {p['libc']} release "
+                           f"({'a release such as 2.35' if p['libc'] == 'glibc' else 'an API level such as 30'})")
         if p.get("support") not in SUPPORTS:
             out.append(f"{who}: support is `{p.get('support')}`, not one of {', '.join(SUPPORTS)}")
         elif (p.get("support") == "verified") != (p.get("lane") not in ("none", None)):
@@ -5916,6 +5929,8 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "//! domain must hold: a constant after each type evaluates its domain, so a build that states a",
         "//! value outside it does not compile. A field holds no byte for a limit whose domain is one value.",
         "",
+        "use wz_codecs::packed_names::{packed_len, PackedNames};",
+        "",
         "use crate::caps;",
         "use crate::limit_binding::{",
         "    limit_defaults_only, word_after, LimitDomain, LimitEntry, LimitField, LimitSpec, Limited,",
@@ -5983,12 +5998,24 @@ def capacity_limits_rust(decl: dict) -> list[str]:
         "/// snapshot holds it and a document that states it is refused by name. The build's value is",
         "/// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the",
         "/// most the process reserves.",
-    ] + rust_static_array(f"pub static CAPACITY_LIMITS: [&str; {len(ids)}] =", ids) + [
+    ] + packed_names_rust("CAPACITY_LIMITS", "CAPACITY_LIMIT_IDS", ids) + [
         "",
         "/// The capacities of the process pools whose count the config of the process's first open",
         "/// states, each up to the build's value, after which the pools are fixed: the build's value is",
         "/// the most the process reserves, and the first open's config the count it does reserve.",
     ] + rust_static_array(f"pub static PROCESS_OPEN_COUNTS: [&str; {len(counted)}] =", counted)
+
+
+def packed_names_rust(name: str, list_name: str, items: list[str]) -> list[str]:
+    """The `static` `name`, the Rust words `items` packed (`wz_codecs::packed_names`), after its
+    doc comment, and the list `list_name` it is made of: a table a shared library reads in place,
+    which a table of the words' addresses is not, its loader relocating that in every process."""
+    head = f"pub static {name}: PackedNames<{len(items)}, {{ packed_len(&{list_name}) }}> ="
+    tail = f"PackedNames::new({list_name});"
+    one = f"{head} {tail}"
+    static = [one] if len(one) <= RUST_MAX_WIDTH else [head, f"    {tail}"]
+    return static + ["", f"/// The words [`{name}`] packs, in its order."] + rust_static_array(
+        f"const {list_name}: [&str; {len(items)}] =", items)
 
 
 def first_sentence(text: str) -> str:
@@ -6838,8 +6865,8 @@ def emit_rust_policies(decl: dict) -> str:
     # import as written.
     if pols:
         out += ["use crate::policy_binding::{",
-                "    default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,",
-                "    PolicyField, PolicyValue, Scope, Wire,",
+                "    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,",
+                "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
     else:
         out.append("use crate::policy_binding::PolicyEntry;")
@@ -7124,11 +7151,67 @@ def policy_field_rust(pol: dict) -> list[str]:
     `PolicyField` impl of its value type, through the field's `select_*` and its `Bound`;
     preceded by a blank line."""
     name, field = camel(pol["id"]), snake(pol["id"])
-    return ["", f"impl PolicyField for {name} {{",
+    return ["", *carried_cfg(pol), f"impl PolicyField for {name} {{",
+            f"    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::{name});", "",
             "    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {",
             f"        policy.select_{field}(value)", "    }", "",
             "    fn held_in(policy: &SessionPolicy) -> Self {",
             f"        policy.{field}.get()", "    }", "}"]
+
+
+def match_arm_rust(indent: str, pattern: str, body: str) -> list[str]:
+    """The arm `<pattern> => <body>,` at the depth `indent` gives, as rustfmt lays it out: on one
+    line when it fits, else its body in a block of its own."""
+    one = f"{indent}{pattern} => {body},"
+    if len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return [f"{indent}{pattern} => {{", f"{indent}    {body}", f"{indent}}}"]
+
+
+def snapshot_field_rust(pols: list[dict]) -> list[str]:
+    """`SnapshotField`, the field of the snapshot each policy of the build selects into, in the
+    order of `POLICIES`, and the readers a row reaches its field and its names through: a row
+    names its field rather than holding the addresses of its readers, so the table holds no
+    address a shared library's loader relocates. A policy the build does not carry has no field
+    (`carried_cfg`). Followed by a blank line."""
+    out = ["/// The field of [`SessionPolicy`] each policy of the build selects into, in the order of",
+           "/// [`POLICIES`]: what a row of the table reaches the field and the policy's names through."]
+    if not pols:
+        return out + ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {}", "",
+                      "impl SnapshotField {",
+                      "    pub(crate) const fn names(self) -> &'static str {", "        match self {}",
+                      "    }", "",
+                      "    pub(crate) fn select(self, _policy: &mut SessionPolicy, _index: usize) -> bool {",
+                      "        match self {}", "    }", "",
+                      "    pub(crate) fn held(self, _policy: &SessionPolicy) -> usize {",
+                      "        match self {}", "    }", "}", ""]
+    out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum SnapshotField {"]
+    for pol in pols:
+        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
+    out += ["}", "", "impl SnapshotField {",
+            "    /// The policy's id, then each value's after a NUL.",
+            "    pub(crate) const fn names(self) -> &'static str {", "        match self {"]
+
+    def arms(body) -> list[str]:
+        lines: list[str] = []
+        for pol in pols:
+            name = camel(pol["id"])
+            lines += [f"            {line}" for line in carried_cfg(pol)]
+            lines += match_arm_rust("            ", f"Self::{name}", body(name))
+        return lines
+
+    out += arms(lambda name: f"{name}::NAMES")
+    out += ["        }", "    }", "",
+            "    /// Selects the value at `index` of the policy's values in `policy`; false where the",
+            "    /// build's domain refuses it or `index` is past the last value.",
+            "    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {",
+            "        match self {"]
+    out += arms(lambda name: f"select_at::<{name}>(policy, index)")
+    out += ["        }", "    }", "",
+            "    /// The place among the policy's values of the one `policy` holds.",
+            "    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {", "        match self {"]
+    out += arms(lambda name: f"held_at::<{name}>(policy)")
+    return out + ["        }", "    }", "}", ""]
 
 
 def carried_cfg(pol: dict) -> list[str]:
@@ -7168,6 +7251,7 @@ def policy_table_rust(pols: list[dict]) -> list[str]:
                 "}",
                 ""]
     count = (f"{len(pols) - len(carried)} + count_set(&CARRIED)" if carried else f"{len(pols)}")
+    out += snapshot_field_rust(pols)
     out += ["/// How many policies the build has: those the declaration states, but one whose capability the",
             "/// build does not carry. The length of [`POLICIES`] and of every table kept per policy.",
             f"pub const POLICY_COUNT: usize = {count};", "",
@@ -11657,6 +11741,7 @@ Close early.
            and "pub static PROFILES: [Profile; 0] = [];\n" in nothing)
     expect("each policy is reached by its id through its field and has a row of the table",
            "impl PolicyField for WireMode {\n"
+           "    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::WireMode);\n\n"
            "    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {\n"
            "        policy.select_wire_mode(value)\n    }\n\n"
            "    fn held_in(policy: &SessionPolicy) -> Self {\n        policy.wire_mode.get()\n    }\n}\n"
@@ -11666,6 +11751,23 @@ Close early.
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [\n"
                "    PolicyEntry::of::<WireMode>(),\n    PolicyEntry::of::<EagerFlush>(),\n];\n"
                in rpolicies)
+    expect("each row names its field, which reads its names and its value by the policy's type",
+           "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
+           and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
+           and "            Self::WireMode => select_at::<WireMode>(policy, index),\n" in rpolicies
+           and "            Self::EagerFlush => held_at::<EagerFlush>(policy),\n" in rpolicies
+           and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
+           and "select_at" not in nothing)
+    expect("a policy the build does not carry has no field, no arm and no field reader",
+           '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
+           and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
+               in crust
+           and '#[cfg(feature = "carries-a")]\nimpl PolicyField for EagerFlush {\n' in crust
+           and "#[cfg" not in policy_field_rust({"id": "wire-mode"})[1])
+    expect("an arm past the line's width puts its body in a block, as the formatter does",
+           match_arm_rust("    ", "Self::A", "b") == ["    Self::A => b,"]
+           and match_arm_rust("    ", "Self::A", "c" * 100)
+           == ["    Self::A => {", "        " + "c" * 100, "    }"])
     expect("a table of one policy fits a line, as the formatter leaves it",
            "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [PolicyEntry::of::<EagerFlush>()];\n"
            in emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]}))
@@ -12432,15 +12534,17 @@ Close early.
            and "pub struct MaxA;" not in emit_rust_limit_snapshots(cdecl))
     bsnap = emit_rust_limit_snapshots(bdecl)
     expect("a capacity alone is named in CAPACITY_LIMITS, and a limit a later stage decides is not",
-           'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
-           and "pub static CAPACITY_LIMITS: [&str; 0] = [];" in bsnap)
+           'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in emit_rust_limit_snapshots(cdecl)
+           and "pub static CAPACITY_LIMITS: PackedNames<1, { packed_len(&CAPACITY_LIMIT_IDS) }>"
+           in emit_rust_limit_snapshots(cdecl)
+           and "const CAPACITY_LIMIT_IDS: [&str; 0] = [];" in bsnap)
     podecl = decl_of(read_decl_toml(
         limit_text(storage='"capacity"', scope='"runtime"')
         .replace('kind = "bound"\n', 'kind = "bound"\nprocess_open_count = true\n', 1)))
     posnap = emit_rust_limit_snapshots(podecl)
     expect("a capacity the first open counts is named in PROCESS_OPEN_COUNTS and stays a capacity",
            'pub static PROCESS_OPEN_COUNTS: [&str; 1] = ["MAX_A"];' in posnap
-           and 'pub static CAPACITY_LIMITS: [&str; 1] = ["MAX_A"];' in posnap
+           and 'const CAPACITY_LIMIT_IDS: [&str; 1] = ["MAX_A"];' in posnap
            and "pub static PROCESS_OPEN_COUNTS: [&str; 0] = [];"
            in emit_rust_limit_snapshots(cdecl))
     expect("a limit read from the snapshot says so in its LimitSpec, and one read from the build",
@@ -12785,6 +12889,15 @@ Close early.
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "android-ndk"'))) == [])
     expect("the host's multilib compiler validates as an sdk kind",
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "gcc-multilib"'))) == [])
+    expect("a glibc floor stated as a release validates",
+           validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nlibc_floor = "2.35"'))) == [])
+    expect("a glibc floor that is not a release is refused",
+           caps_refused('support = "built"', 'support = "built"\nlibc_floor = "2.35.1"', "is not a glibc release")
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = 2', "is not a glibc release"))
+    expect("a floor on a C library that states none is refused",
+           any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
+               'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
     yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(

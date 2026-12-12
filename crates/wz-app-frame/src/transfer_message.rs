@@ -187,7 +187,7 @@ impl Cut {
         }
         let index = message.role(Role::Index);
         let size = match (self.piece_size, index) {
-            (Some(PieceSize::Bytes(size)), _) => Some(size),
+            (Some(PieceSize::Bytes(size)), _) => Some(size.get()),
             (Some(PieceSize::First), Some(0)) => Some(self.first.unwrap_or(length)),
             (Some(PieceSize::First), _) => self.first,
             (None, _) => None,

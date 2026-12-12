@@ -288,6 +288,7 @@ impl Turns {
     }
 
     /// Open a session of `config` over `links`, stepped by each turn from here.
+    #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
     pub(super) fn open_links(
         &self,
         links: AppLinks,
@@ -356,6 +357,7 @@ impl Turns {
     }
 
     /// Turn for `ms` of the clock.
+    #[cfg(any(feature = "interceptors", feature = "multicast-beside-unicast"))]
     pub(super) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {
             self.turn();

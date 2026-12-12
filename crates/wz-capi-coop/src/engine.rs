@@ -4151,7 +4151,10 @@ impl RoomTable {
     /// Each place a face holds now. The walk is over the table's own places, as many as its
     /// storage holds, so it is one body whatever the build's bound of faces, where a walk of the
     /// bound's places was compiled to the bound.
-    #[cfg(all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)))]
+    #[cfg(any(
+        all(not(wz_one_link), any(feature = "tx-held-wait", wz_behind_waiters)),
+        all(wz_one_lock, any(feature = "listen", feature = "group"))
+    ))]
     fn held_rows(&mut self) -> impl Iterator<Item = (usize, &mut RoomPlace)> + '_ {
         #[cfg(not(wz_on_use))]
         let places = self.places.iter_mut().map(Option::as_mut);
@@ -4894,6 +4897,17 @@ impl<W: LinkWaits> LinkRooms<W> {
             .place(at)
             .flatten()
             .is_some_and(|place| !set.owes(at, place.since))
+    }
+
+    /// Whether a publish dropped on `set` is owed to any face that holds a place now: one that
+    /// held it when the set was read and is not of the set ([`DroppedOn::owes`]). A set that
+    /// names every face, or one that names each face holding a place, is owed to none, so a
+    /// publish kept for the others would reach nobody.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    pub(crate) fn owes_any(&self, set: &DroppedOn) -> bool {
+        lock(&self.rooms)
+            .held_rows()
+            .any(|(at, place)| set.owes(at, place.since))
     }
 
     /// What a droppable publish that found the session held is told, by the queue profile's
@@ -14864,6 +14878,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rooms_at = held.vacant::<LinkRooms<L::Waits>>()?;
             Ok((wire, entropy, rooms_at))
         })?;
+        // The keys every group's index of its members hashes under, drawn once of the session's
+        // one source, after its zid, where the groups' tables keep an index; a build whose tables
+        // keep none draws nothing for them and opens as it did before they had keys.
+        #[cfg(all(feature = "group", feature = "grow-with-peers"))]
+        let (member_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys =
+                <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                    &mut entropy,
+                )
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
+        #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
+        let member_keys = wz_session_core::table_growth::NoKeys;
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
@@ -14894,7 +14923,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // each made where it lies and kept there for the session's life: the arena's, or, where the
         // tables take their memory on use, the allocator's, taken now.
         #[cfg(feature = "group")]
-        let group_rows = held.group_table(crate::arena::group_rows(config.groups.len()))?;
+        let group_rows =
+            held.group_table(crate::arena::group_rows(config.groups.len()), member_keys)?;
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
@@ -18333,9 +18363,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = !opts.atomic_tx;
             #[cfg(not(wz_atomic_tx))]
             let handed = true;
-            // A put dropped on every face is kept for none of them.
-            let every = faces.is_every();
-            handed && self.hand_off(Self::handed_key(put), put.payload, opts, faces) && !every
+            // A put is kept only for a face that holds a place it is owed on: one dropped on every
+            // face, or on each face that holds a place, is kept for none, and its caller is told
+            // as of a put the held session dropped.
+            let owed = self.rooms.owes_any(&faces);
+            handed && self.hand_off(Self::handed_key(put), put.payload, opts, faces) && owed
         };
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let kept = false;
@@ -26563,8 +26595,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        self.live()
-            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
+        let (row, texts, facts, side) = self
+            .live()
+            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))?;
+        // The peer's side of the sync of a face the router holds is the router's to read, with
+        // the session let go of.
+        #[cfg(feature = "router")]
+        let facts = match side {
+            Some((place, ours, peer_hat)) => self.synced_where_routed(facts, place, ours, peer_hat),
+            None => facts,
+        };
+        #[cfg(not(feature = "router"))]
+        let () = side;
+        Some((row, texts, facts))
     }
 
     /// The session's [`SessionApi::session_link_counts`]: what the engine keeps of its links as a

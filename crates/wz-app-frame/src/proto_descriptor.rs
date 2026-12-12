@@ -421,7 +421,17 @@ struct Reader<'d> {
 
 impl<'d> Reader<'d> {
     fn refuse(&self, file: usize, reason: String) -> ProtoDiagnostic {
-        ProtoDiagnostic::in_file(self.files[file].name, reason)
+        ProtoDiagnostic::in_file(self.name_of(file), reason)
+    }
+
+    /// The name of the file at `file`, a place the walk over the set took from the set.
+    fn name_of(&self, file: usize) -> &'d str {
+        self.files.get(file).map_or("", |f| f.name)
+    }
+
+    /// The syntax of the file at `file`, as [`Self::name_of`] reads its name.
+    fn syntax_of(&self, file: usize) -> Syntax {
+        self.files.get(file).map_or(Syntax::Proto2, |f| f.syntax)
     }
 
     /// Take one `FileDescriptorProto`, refusing what this reader does not read.
@@ -472,11 +482,11 @@ impl<'d> Reader<'d> {
 
     /// Every import names a file of the set.
     fn check_imports(&self) -> Result<(), ProtoDiagnostic> {
-        for (at, file) in self.files.iter().enumerate() {
+        for file in &self.files {
             for import in &file.imports {
                 if !self.files.iter().any(|f| f.name == *import) {
-                    return Err(self.refuse(
-                        at,
+                    return Err(ProtoDiagnostic::in_file(
+                        file.name,
                         sentence![
                             "it imports \"",
                             import,
@@ -496,7 +506,7 @@ impl<'d> Reader<'d> {
         full: String,
         named: Named<'d>,
     ) -> Result<(), ProtoDiagnostic> {
-        let file_name = self.files[file].name;
+        let file_name = self.name_of(file);
         match self.names.entry(full) {
             Entry::Occupied(taken) => Err(ProtoDiagnostic::in_file(
                 file_name,
@@ -518,11 +528,10 @@ impl<'d> Reader<'d> {
     /// message itself, its nested messages, then its enums.
     fn register(&mut self) -> Result<(), ProtoDiagnostic> {
         for file in 0..self.files.len() {
-            let package = self.files[file].package;
-            let (messages, enums) = (
-                self.files[file].messages.clone(),
-                self.files[file].enums.clone(),
-            );
+            let Some(f) = self.files.get(file) else {
+                break;
+            };
+            let (package, messages, enums) = (f.package, f.messages.clone(), f.enums.clone());
             for desc in messages {
                 self.register_message(file, package, None, desc)?;
             }
@@ -591,7 +600,7 @@ impl<'d> Reader<'d> {
         let idx = self.enums.len();
         self.enums.push(EnumInfo {
             full_name: full.clone(),
-            syntax: self.files[file].syntax,
+            syntax: self.syntax_of(file),
             values,
         });
         self.declare(file, full, Named::Enum(idx))
@@ -730,7 +739,7 @@ impl<'d> Reader<'d> {
 
     fn link_message(&self, m: &MessageIn<'d>) -> Result<Msg, ProtoDiagnostic> {
         let file = m.file;
-        let syntax = self.files[file].syntax;
+        let syntax = self.syntax_of(file);
         let declared: Vec<&str> = messages(m.desc, 8)
             .map(|o| text(o, 1).unwrap_or(""))
             .collect();
@@ -750,9 +759,9 @@ impl<'d> Reader<'d> {
         }
         let mut kept = alloc::vec![None; declared.len()];
         let mut oneofs = Vec::new();
-        for (at, name) in declared.iter().enumerate() {
-            if !made[at] {
-                kept[at] = Some(oneofs.len());
+        for ((slot, made), name) in kept.iter_mut().zip(&made).zip(&declared) {
+            if !made {
+                *slot = Some(oneofs.len());
                 oneofs.push(String::from(*name));
             }
         }

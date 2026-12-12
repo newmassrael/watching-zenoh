@@ -1898,6 +1898,13 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
 
+# A routing listener reads its link synced by the end of the peer's declarations its router read
+# (`router`), which the session handed it with the face.
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74" = "wz-capi-coop|hook|tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read|"
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 link-facts" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 listen" = ""
+"wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 router" = ""
+
 # The same two ends over loopback, each stepped by its read task on a thread of its own
 # (`tests::link_facts_host::`, which a default's `threads` compiles). Same build as above.
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
@@ -2258,6 +2265,12 @@
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
+
+# A peer's Interest kept under the session's `interest-answer` policy is answered by the router
+# made after it (`interest-answer` with `router`).
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc" = "wz-capi-coop|hook|tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router|"
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc interest-answer" = ""
+"wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
@@ -3527,6 +3540,13 @@
 "wz-capi-pico:entropy::tests:::7e19f3c7 session-step" = ""
 "wz-capi-pico:entropy::tests:::7e19f3c7 time-base" = ""
 
+# The extension interface the doors of the additional features read the core by
+# (`ext_interface::`), in the form with a transfer endpoint and the time base: the 64-bit reading
+# of a time base (`zext_interface_time_base_now_ms64`) is built only there.
+"wz-capi-pico:ext_interface:::0fab7516" = "wz-capi-pico|hook|ext_interface::|"
+"wz-capi-pico:ext_interface:::0fab7516 time-base" = ""
+"wz-capi-pico:ext_interface:::0fab7516 transfer-endpoint" = ""
+
 # The extension interface's hold of the time base (`e2e-sender` with `time-base`).
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
@@ -4494,6 +4514,22 @@
 # endpoints over the doors on a loopback the test carries, and every door's refusals.
 "wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
 "wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
+
+# A transfer endpoint bound to a session (`transfer_endpoint::binding::`): two endpoints moving a
+# message over sessions of the simulated world reached by its C surface, a transport closed at
+# either end, and every refusal of the binding; the binding is built only with the publication
+# options, the link peer and the link events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding::|"
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 publication-options" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 transfer-endpoint" = ""
 
 # Bound transfer endpoints over sessions of the simulated world (`transfer-endpoint` with the
 # publication options, the link's peer and connectivity its binding needs).

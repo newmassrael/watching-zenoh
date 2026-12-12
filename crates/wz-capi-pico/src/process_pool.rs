@@ -3289,7 +3289,7 @@ mod tests {
         } in HELD_ROWS
         {
             assert!(
-                wz_session_core::limits::CAPACITY_LIMITS.contains(&id),
+                wz_session_core::limits::CAPACITY_LIMITS.contains(id),
                 "{id}"
             );
             let mut held = Held::BUILD;

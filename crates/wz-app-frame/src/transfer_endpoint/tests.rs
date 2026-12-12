@@ -2730,3 +2730,19 @@ fn a_time_to_judge_a_message_of_none_is_refused() {
     assert_eq!(made(true, 1), None);
     assert_eq!(made(false, 0), None);
 }
+
+/// A row is read by its place, and a place given back or past the table reads as empty. Turned red
+/// by `Slots::held` or `held_mut` reading a place other than the one asked.
+#[test]
+fn a_place_past_the_table_reads_as_an_empty_one() {
+    let mut table = [Some(7u8), None, Some(9)];
+    assert_eq!(table.held(0), Some(&7));
+    assert_eq!(table.held(1), None);
+    assert_eq!(table.held(2), Some(&9));
+    assert_eq!(table.held(3), None);
+    if let Some(row) = table.held_mut(2) {
+        *row = 10;
+    }
+    assert_eq!(table, [Some(7), None, Some(10)]);
+    assert_eq!(table.held_mut(usize::MAX), None);
+}

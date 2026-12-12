@@ -302,6 +302,15 @@ pub fn put_all(out: &mut dyn PieceOut, parts: &[&dyn Pieces]) {
     }
 }
 
+/// `value` as it is: a literal piece of a [`sentence!`] or a [`put_pieces!`], handed by value
+/// from a call, which a constant is not made of, so the literal's address is computed by the code
+/// that says it.
+#[doc(hidden)]
+#[inline(always)]
+pub fn piece<T>(value: T) -> T {
+    value
+}
+
 /// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
 #[cfg(feature = "alloc")]
 #[inline(never)]
@@ -340,8 +349,8 @@ impl PieceOut for Shown<'_, '_> {
 #[cfg(feature = "alloc")]
 #[macro_export]
 macro_rules! sentence {
-    ($($piece:expr),+ $(,)?) => {
-        $crate::text_out::text_of(&[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    ($($pieces:tt)+) => {
+        $crate::pieces_call!($crate::text_out::text_of, (), [] $($pieces)+)
     };
 }
 
@@ -349,8 +358,33 @@ macro_rules! sentence {
 /// text: `put_pieces!(out, "at byte ", offset)`.
 #[macro_export]
 macro_rules! put_pieces {
-    ($out:expr, $($piece:expr),+ $(,)?) => {
-        $crate::text_out::put_all($out, &[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    ($out:expr, $($pieces:tt)+) => {
+        $crate::pieces_call!($crate::text_out::put_all, ($out), [] $($pieces)+)
+    };
+}
+
+/// `$call` of the arguments in parentheses and the list of the pieces that follow, each a
+/// [`crate::text_out::Pieces`]: the body of [`sentence!`] and [`put_pieces!`].
+///
+/// A literal piece is handed through [`crate::text_out::piece`], so its text is addressed from the
+/// code that says the sentence: `&"..."` would make a constant that holds the text's address, which
+/// a shared library's loader relocates, writing its page in every process.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! pieces_call {
+    ($call:path, ($($head:expr),*), [$($done:expr,)*]) => {
+        $call($($head,)* &[$($done as &dyn $crate::text_out::Pieces),*])
+    };
+    ($call:path, ($($head:expr),*), [$($done:expr,)*] $text:literal $(, $($rest:tt)*)?) => {
+        $crate::pieces_call!(
+            $call,
+            ($($head),*),
+            [$($done,)* &$crate::text_out::piece($text),]
+            $($($rest)*)?
+        )
+    };
+    ($call:path, ($($head:expr),*), [$($done:expr,)*] $piece:expr $(, $($rest:tt)*)?) => {
+        $crate::pieces_call!($call, ($($head),*), [$($done,)* &$piece,] $($($rest)*)?)
     };
 }
 
@@ -1321,6 +1355,31 @@ mod tests {
             crate::sentence!["values: ", named, " (", name, ", ", &name, ")"],
             std::format!("values: {named} ({name}, {name})")
         );
+    }
+
+    /// A literal is a piece of its own, and one that a method or an operator continues is the
+    /// expression it begins; a trailing comma and a sentence of literals alone say the same text.
+    /// Turned red by a literal piece dropped or put out of order by the macro's walk.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_sentences_literals_are_its_pieces_in_order() {
+        assert_eq!(crate::sentence!["a", "b", 3, "c",], "ab3c");
+        assert_eq!(crate::sentence!["only"], "only");
+        assert_eq!(crate::sentence!["four".len(), "=", 2 + 2], "4=4");
+        assert_eq!(crate::sentence![-1, "/", 'x'.len_utf8()], "-1/1");
+    }
+
+    /// A sink is put a literal as a piece of its own, in order, whether the list holds other
+    /// pieces or literals alone, after a trailing comma too. Turned red by a literal piece dropped
+    /// or put out of order by `put_pieces!`'s walk, or a sink handed another argument.
+    #[test]
+    fn put_pieces_puts_its_literals_in_order() {
+        let mut mixed: FixedText<32> = FixedText::new();
+        crate::put_pieces!(&mut mixed, "a", 7u32, "b".len(), "c",);
+        assert_eq!(mixed.finish(), Ok("a71c"));
+        let mut literals: FixedText<32> = FixedText::new();
+        crate::put_pieces!(&mut literals, "only", " these");
+        assert_eq!(literals.finish(), Ok("only these"));
     }
 
     /// A formatter that refuses a piece ends the `Display` with its refusal, and nothing is put
