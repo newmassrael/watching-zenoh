@@ -4445,23 +4445,21 @@ impl<
         at: usize,
         loss: HandshakeLoss,
     ) -> HandshakeEnd {
-        // Read as data before the link is let go, so the let-go is one tail whichever way the
-        // link stood: the one body every put of a link goes through (`Self::put_link`), not a
-        // copy of it in the look that ends the handshake.
+        // Read before the link is let go. Its task is ended and its link let go of through the
+        // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
+        // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link().wire()) {
-            Some(wire) => {
-                let closed = wire.close_reason();
-                wire.abort();
-                (closed, loss)
-            }
+            Some(wire) => (wire.close_reason(), loss),
             None => (None, HandshakeLoss::LinkLost),
         };
+        self.abort_link(faces, at);
         self.put_link(faces, at, Link::Idle);
         closed.map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed)
     }
 
     /// End the task of the link of the face at `at`, if it holds one.
-    /// Out of line: a face's poll and the bring-up of a link end a link in three places.
+    /// Out of line: a face's poll, the bring-up of a link and the end of a handshake end a link in
+    /// several places.
     #[inline(never)]
     pub fn abort_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) {
         if let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) {
