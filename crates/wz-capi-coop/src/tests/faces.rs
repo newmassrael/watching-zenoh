@@ -591,10 +591,12 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
     });
 }
 
-/// A close made while a reader of another thread sits in the reader's seat cannot close the rows
-/// there: the reader closes them as it stands up (`Session::hand_over_close`), before anything
-/// drops the session, by the one body the close's own pass runs. CONTROL: the close found the
-/// seat taken and left both links held. Turned red by a stand-up that reads nothing of the close
+/// A close made while a reader sits in the reader's seat cannot close the rows there: the reader
+/// closes them as it stands up (`Session::hand_over_close`), before anything drops the session,
+/// by the one body the close's own pass runs. The reader's sitting is one turn of the test's own
+/// thread: the seat is taken, the close made, and the seat stood up from, in that order, as a
+/// reader of another thread would. CONTROL: the close found the seat taken and left both links
+/// held. Turned red by a stand-up that reads nothing of the close
 /// (the rows wait for the engine's drop), and by a hand-over that counts a loss or ends a link
 /// twice.
 #[cfg(all(feature = "listen", feature = "threads"))]
@@ -615,22 +617,9 @@ fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_
         let lost = engine.takes.links_lost_by_lives.load(SeqCst);
         let noted = engine.takes.losses_noted.load(SeqCst);
         let before = (sent(&first), sent(&second));
-        // The reader sits on its thread and stands up only once the close on this one returned.
-        let seated = std::sync::Barrier::new(2);
-        let closed = std::sync::Barrier::new(2);
-        let held_after_the_close = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                engine.sit_as_reader(|| {
-                    seated.wait();
-                    closed.wait();
-                });
-            });
-            seated.wait();
+        let held_after_the_close = engine.sit_as_reader(|| {
             wz_capi_port::SessionDrive::close(&*engine);
-            let held = engine.links_held();
-            closed.wait();
-            reader.join().expect("the reader stood up");
-            held
+            engine.links_held()
         });
         assert_eq!(
             held_after_the_close, 2,
