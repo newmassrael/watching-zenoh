@@ -396,6 +396,22 @@ os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethern
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
+# The 32-bit width of the same Linux: the pico C library and the crates it links are built and
+# tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
+# the C library are the host row's, so it provides what that row does; `system_assumed` is the
+# host row's set with the i386 dynamic loader in place of the x86_64 one.
+[[platform]]
+id = "linux-x86-glibc"
+triple = "i686-unknown-linux-gnu"
+os = "linux"
+libc = "glibc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
+help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
+
 # The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
 # tests the package; the entry does not package for it, so its lane is none and it is `built`).
 # `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
@@ -3465,7 +3481,7 @@ switch = "Z_FEATURE_LINK_WS"
 class = "maps"
 anchor = "wz-capi-pico/transport-link-ws"
 note = "the ws/ link, dial and accept; upstream allows it only on emscripten, wz on its host runtime"
-upstream_absent_on = ["linux-aarch64-glibc", "android-arm64", "qnx710-iosock-aarch64", "qnx710-iopkt-aarch64", "linux-x86_64-glibc", "windows-x86_64-msvc", "windows-x86-msvc"]
+upstream_absent_on = ["linux-aarch64-glibc", "android-arm64", "qnx710-iosock-aarch64", "qnx710-iopkt-aarch64", "linux-x86_64-glibc", "linux-x86-glibc", "windows-x86_64-msvc", "windows-x86-msvc"]
 absent_reason = "zenoh-pico's WebSocket socket layer is emscripten's alone (`vendor/zenoh-pico/src/link/transport/upper/ws_emscripten.c` @ `#if defined(ZENOH_EMSCRIPTEN) && Z_FEATURE_LINK_WS == 1`), and its CMake refuses the switch on any other system"
 
 [[upstream_switch]]
