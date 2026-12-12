@@ -581,24 +581,9 @@ unsafe fn reply_cached(query: *const z_loaned_query_t, sample: &CachedSample) {
 }
 
 /// Whether the session `session` stamps what it publishes, which a publication cache needs: it
-/// answers a query's `_time` range by the stamps its samples carry. `Err` with the code the call
-/// answers where there is no session to ask: `Z_ENULL` for a handle that is not there, and on the
-/// tokio engine `Z_EUNAVAILABLE` for a session that is a node.
-///
-/// # Safety
-/// `session` must be null or a live loaned session.
-#[cfg(feature = "engine-tokio")]
-unsafe fn session_stamps(session: *const z_loaned_session_t) -> Result<bool, ZResult> {
-    // SAFETY: the caller's contract.
-    match unsafe { crate::session::session_state(session) } {
-        Some(state) => Ok(state.shared.local_session().node_hlc().is_stamping()),
-        // SAFETY: the caller's contract.
-        None => Err(unsafe { crate::session::not_a_registry(session) }),
-    }
-}
-
-/// Whether the session `session` stamps what it publishes: the node clock the engine's place
-/// holds, which stamps the session's own publications, as the advanced publisher reads it.
+/// answers a query's `_time` range by the stamps its samples carry. It is the node clock the
+/// engine's place holds, which stamps the session's own publications, as the advanced publisher
+/// reads it; `Err(Z_ENULL)` for a handle that is not there.
 ///
 /// # Safety
 /// `session` must be null or a live loaned session.

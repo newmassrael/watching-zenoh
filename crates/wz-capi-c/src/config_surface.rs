@@ -79,9 +79,8 @@
 /// report. For such a key
 /// [`wz_capi_c_config_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`]. It is less as
 /// well the keys the engine this library's sessions run on drops and the keys those sessions do not
-/// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): a link's close at its peer's
-/// expiry on the tokio engine, an interest's wait on the cooperative one and the plugins its
-/// sessions do not host there, each of which the disposition door answers as not honoured.
+/// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): an interest's wait and the
+/// plugins its sessions do not host, each of which the disposition door answers as not honoured.
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
@@ -260,14 +259,8 @@ mod config_disposition_tests {
     #[test]
     fn the_door_answers_for_a_plugins_leaf_no_index_of_the_enumeration_reaches() {
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        // Acted on where the library's sessions host plugins; on the cooperative engine they host
-        // none.
-        let hosted = if cfg!(feature = "engine-tokio") {
-            WZ_CAPI_C_CONFIG_HONOURED
-        } else {
-            WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
-        };
-        assert_eq!(ask(leaf), (Z_OK, hosted));
+        // The library's sessions host no plugins, so their leaves are declared and not acted on.
+        assert_eq!(ask(leaf), (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED));
 
         // Red-first, kept: the enumeration door cannot produce this string at
         // any index, which is why the predicate door exists.
@@ -502,15 +495,14 @@ mod config_disposition_tests {
     }
 
     /// A key the reader honours that the engine of this library's sessions drops is answered
-    /// declared unhonoured and left out of the enumeration: the tokio engine closes no link when
-    /// its peer's chain expires, and the cooperative one hosts no plugin, holds a current interest
-    /// to the timeout a document states where the library asks one, for a liveliness get or for a
-    /// node's clients, and weighs its links by the document's weights where the library holds a
-    /// node. The cooperative engine closes a
-    /// `tls/` or `quic/` link at its peer's expiry, so there the key of it is honoured and
-    /// enumerated. A key both act on whenever it is read is honoured and enumerated by either
-    /// (the CONTROL). Turned red by the door answering the reader's word whatever the engine, or
-    /// by the enumeration listing a key the engine drops.
+    /// declared unhonoured and left out of the enumeration: the engine hosts no plugin, holds a
+    /// current interest to the timeout a document states where the library asks one, for a
+    /// liveliness get or for a node's clients, and weighs its links by the document's weights where
+    /// the library holds a node. It closes a `tls/` or `quic/` link at its peer's expiry, so the
+    /// key of it is honoured and enumerated where the build carries one of them. A key it acts on
+    /// whenever it is read is honoured and enumerated (the CONTROL). Turned red by the door
+    /// answering the reader's word whatever the engine, or by the enumeration listing a key the
+    /// engine drops.
     #[test]
     fn a_key_this_librarys_engine_drops_is_not_answered_honoured() {
         use wz_open_plan::zenoh_config::{config_key_disposition, ConfigKeyDisposition};
@@ -521,7 +513,6 @@ mod config_disposition_tests {
         let lease = "transport/link/tx/lease";
         assert_eq!(ask(lease), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "CONTROL");
         assert!(listed.contains(&lease), "CONTROL");
-        let tokio = cfg!(feature = "engine-tokio");
         let dropped_where = |drops: bool| {
             if drops {
                 WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
@@ -529,23 +520,26 @@ mod config_disposition_tests {
                 WZ_CAPI_C_CONFIG_HONOURED
             }
         };
-        let weighs = tokio || cfg!(feature = "router-node");
-        let bounds = weighs || cfg!(feature = "liveliness-get");
+        let node = cfg!(feature = "router-node");
         for (key, drops) in [
-            ("routing/interests/timeout", !bounds),
-            ("routing/router/linkstate/transport_weights", !weighs),
-            ("plugins", !tokio),
+            (
+                "routing/interests/timeout",
+                !(node || cfg!(feature = "liveliness-get")),
+            ),
+            ("routing/router/linkstate/transport_weights", !node),
+            ("plugins", true),
         ] {
             assert_eq!(ask(key), (Z_OK, dropped_where(drops)), "{key}");
             assert_eq!(listed.contains(&key), !drops, "{key}");
         }
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        assert_eq!(ask(leaf), (Z_OK, dropped_where(!tokio)), "{leaf}");
+        assert_eq!(
+            ask(leaf),
+            (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED),
+            "{leaf}"
+        );
         let expiry = "transport/link/tls/close_link_on_expiration";
-        let closes = cfg!(all(
-            not(feature = "engine-tokio"),
-            any(feature = "transport_tls", feature = "transport_quic")
-        ));
+        let closes = cfg!(any(feature = "transport_tls", feature = "transport_quic"));
         if config_key_disposition(expiry) == ConfigKeyDisposition::Honoured {
             assert_eq!(ask(expiry), (Z_OK, dropped_where(!closes)));
             assert_eq!(listed.contains(&expiry), closes);
@@ -553,11 +547,11 @@ mod config_disposition_tests {
     }
 
     /// The partition a node places its remotes by (`gateway/south`) is answered by the library's
-    /// `router-node` on either engine: honoured by a library that holds a node, and `NOT_IN_BUILD`
-    /// by one that does not. Turned red by an engine whose build leaves the partition's reader out
-    /// of a library that holds a node, which then refuses the key it carries.
+    /// `router-node`: honoured by a library that holds a node, and `NOT_IN_BUILD` by one that does
+    /// not. Turned red by a build that leaves the partition's reader out of a library that holds a
+    /// node, which then refuses the key it carries.
     #[test]
-    fn the_south_of_a_node_is_answered_by_router_node_on_either_engine() {
+    fn the_south_of_a_node_is_answered_by_router_node() {
         let want = if cfg!(feature = "router-node") {
             WZ_CAPI_C_CONFIG_HONOURED
         } else {

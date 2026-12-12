@@ -83,67 +83,18 @@ fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolic
 }
 
 /// The scout of the engine the build runs its sessions on, by the same rule `z_open` picks the
-/// engine with. Each runs zenoh's scout of `plan` for the roles `what` names for `budget_ms`,
-/// under `policy`, lending every Hello to `each` as it arrives, and returns once the budget has
-/// passed; `false` for a scout that could not be run.
-#[cfg(feature = "engine-tokio")]
-mod tokio_window {
-    use wz_capi_core::runtime::runtime_impl::TokioTime;
-    use wz_capi_core::scouting_node::scout_for;
-    use wz_open_plan::scouting_plan::ScoutingPlan;
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::scouting_host::ScoutedHello;
-
-    use crate::config::ConfigState;
-
-    /// The clock a scout's window is timed by: the time base the scout's config names
-    /// (`wz_capi_c_config_time_base`), which the window then runs on as a session opened from
-    /// that config does, or the system's clock. A window is a deadline of its own, and a program
-    /// that runs its sessions on its time runs their discovery on it too. The time base is read
-    /// while `cfg`, which holds it, lives: the caller keeps it for the window.
-    #[cfg(feature = "time-base")]
-    fn clock_of(cfg: &ConfigState) -> TokioTime {
-        match &cfg.time_base {
-            Some(time_base) => TokioTime::on_time_base(time_base.time()),
-            None => TokioTime::new(),
-        }
-    }
-
-    /// See the twin of the build with a time base.
-    #[cfg(not(feature = "time-base"))]
-    fn clock_of(_cfg: &ConfigState) -> TokioTime {
-        TokioTime::new()
-    }
-
-    pub(super) fn scout(
-        cfg: &ConfigState,
-        plan: &ScoutingPlan,
-        policy: &SessionPolicy,
-        what: u8,
-        budget_ms: u64,
-        mut each: impl FnMut(&ScoutedHello),
-    ) -> bool {
-        scout_for(plan, policy, what, clock_of(cfg), budget_ms, |hello| {
-            each(&hello)
-        })
-        .is_ok()
-    }
-}
-
-/// The scout window of the cooperative engine, as `tokio_window` is the tokio engine's: its
-/// scout on the host's sockets and clock, whose config names no time base.
+/// engine with: zenoh's scout of `plan` for the roles `what` names for `budget_ms`, under
+/// `policy`, on the host's sockets and clock, lending every Hello to `each` as it arrives, and
+/// returning once the budget has passed; `false` for a scout that could not be run.
 #[cfg(feature = "os-host")]
-mod coop_window {
+mod window {
     use wz_capi_coop::scout::sockets_of;
     use wz_capi_port::ScoutAsk;
     use wz_open_plan::scouting_plan::ScoutingPlan;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
-    use crate::config::ConfigState;
-
     pub(super) fn scout(
-        _cfg: &ConfigState,
         plan: &ScoutingPlan,
         policy: &SessionPolicy,
         what: u8,
@@ -159,13 +110,6 @@ mod coop_window {
         true
     }
 }
-
-// The scout window of the engine this build runs its sessions on: one name for the two engines'
-// modules, which the lint of module names holds apart although the two engines exclude each other.
-#[cfg(feature = "os-host")]
-use coop_window as window;
-#[cfg(feature = "engine-tokio")]
-use tokio_window as window;
 
 /// `Z_WHATAMI_ROUTER` = 1.
 pub const Z_WHATAMI_ROUTER: c_int = 1;
@@ -628,8 +572,7 @@ pub unsafe extern "C" fn z_scout(
             return Z_EINVAL;
         };
 
-        // The config is kept for the window, which may run on a time base it holds.
-        let scouted = window::scout(&cfg, &plan, &policy, what, budget_ms, |hello| {
+        let scouted = window::scout(&plan, &policy, what, budget_ms, |hello| {
             let Some(call) = user_call else {
                 return;
             };

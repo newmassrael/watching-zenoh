@@ -92,8 +92,6 @@ use crate::session::{session_handle, EngineHold};
 use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-#[cfg(feature = "engine-tokio")]
-use wz_capi_core::faces::SharedSession;
 use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 use wz_session_core::listener_set::ListenerSet;
@@ -521,7 +519,7 @@ impl ze_owned_advanced_publisher_t {
 /// library does, so an implicit `z_drop` and an explicit
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
-    host: AdvPubHost,
+    publisher: crate::advanced_plane::SessionPublisher,
     /// The identity of the session the publisher is declared on, which its samples and its token
     /// name.
     zid: [u8; 16],
@@ -530,50 +528,15 @@ struct AdvPubState {
     keyexpr: crate::keyexpr::DeclaredKeyexpr,
 }
 
-/// The session an advanced publisher is declared on, with the publisher declared on it: the
-/// registry's session, or, in a build with `router-node`, a node.
-enum AdvPubHost {
-    Session(crate::advanced_plane::SessionPublisher),
-    #[cfg(wz_tokio_node)]
-    Node(NodeAdvanced),
-}
-
-/// An advanced publisher on a node.
-#[cfg(wz_tokio_node)]
-struct NodeAdvanced {
-    node: Arc<wz_capi_core::drive::RouterState>,
-    publisher: crate::advanced_plane::NodePublisher,
-    /// The interest the publisher declared on the node's data plane, which tells a node below a
-    /// router the subscribers beyond it: what its matching reads.
-    interest: u64,
-}
-
-#[cfg(wz_tokio_node)]
-impl Drop for NodeAdvanced {
-    fn drop(&mut self) {
-        self.node
-            .forwarder()
-            .undeclare_local_interest(self.interest, false);
-    }
-}
-
 impl AdvPubState {
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
-        match &self.host {
-            AdvPubHost::Session(publisher) => publisher.eid(),
-            #[cfg(wz_tokio_node)]
-            AdvPubHost::Node(node) => node.publisher.eid(),
-        }
+        self.publisher.eid()
     }
 
     /// Publish `bytes`; what the publisher answered.
     fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
-        match &self.host {
-            AdvPubHost::Session(publisher) => publisher.put(bytes),
-            #[cfg(wz_tokio_node)]
-            AdvPubHost::Node(node) => node.publisher.put(bytes),
-        }
+        self.publisher.put(bytes)
     }
 
     /// Publish a chunk of shared memory; what the publisher answered.
@@ -586,20 +549,12 @@ impl AdvPubState {
         chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
     ) -> Result<usize, PublishError> {
         let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
-        match &self.host {
-            AdvPubHost::Session(publisher) => publisher.put_shm_with(chunk, options),
-            #[cfg(wz_tokio_node)]
-            AdvPubHost::Node(node) => node.publisher.put_shm_with(chunk, options),
-        }
+        self.publisher.put_shm_with(chunk, options)
     }
 
     /// Publish a delete; whether the plane took it.
     fn delete(&self) -> bool {
-        match &self.host {
-            AdvPubHost::Session(publisher) => publisher.delete().is_ok(),
-            #[cfg(wz_tokio_node)]
-            AdvPubHost::Node(node) => node.publisher.delete().is_ok(),
-        }
+        self.publisher.delete().is_ok()
     }
 }
 
@@ -637,39 +592,31 @@ pub(crate) unsafe fn adv_pub_match_host(
 ) -> Option<AdvMatchHost> {
     // SAFETY: the caller's contract, delegated.
     let state = unsafe { adv_pub_state(this_) }?;
-    Some(match &state.host {
-        AdvPubHost::Session(publisher) => publisher.match_host(),
-        #[cfg(wz_tokio_node)]
-        AdvPubHost::Node(node) => AdvMatchHost::Node {
-            node: node.node.clone(),
-            keyexpr: state.keyexpr.literal().to_owned(),
-        },
-    })
+    Some(state.publisher.match_host())
 }
 
-/// What an advanced publisher's matching reads: the registry's sessions, the cooperative engine's
-/// write filter, or a node's tables.
-pub(crate) enum AdvMatchHost {
-    /// The registry, asked of the publisher's declared key.
-    #[cfg(feature = "engine-tokio")]
-    Registry {
-        shared: Arc<SharedSession>,
-        keyexpr: String,
-    },
-    /// The session's engine and the write filter of the plain publisher the advanced one sends
-    /// through, which counts its subscribers; `None` for a publisher that asks nobody.
-    #[cfg(feature = "os-host")]
-    Session {
-        engine: EngineHold,
-        keyexpr: String,
-        filter: Option<wz_capi_port::FilterId>,
-    },
-    /// A node's tables, asked of the publisher's declared key.
-    #[cfg(wz_tokio_node)]
-    Node {
-        node: Arc<wz_capi_core::drive::RouterState>,
-        keyexpr: String,
-    },
+/// What an advanced publisher's matching reads: the session's engine and the write filter of the
+/// plain publisher the advanced one sends through, which counts its subscribers.
+pub(crate) struct AdvMatchHost {
+    pub(crate) engine: EngineHold,
+    pub(crate) keyexpr: String,
+    /// `None` for a publisher that asks nobody.
+    pub(crate) filter: Option<wz_capi_port::FilterId>,
+}
+
+impl AdvMatchHost {
+    /// What the advanced publisher's matching is asked of: the subscribers of its key, wherever
+    /// they are, as the plain publisher it sends through counts them.
+    pub(crate) fn subject(&self) -> crate::matching::MatchSubject<'_> {
+        crate::matching::MatchSubject {
+            engine: self.engine.clone(),
+            plane: wz_capi_port::FilterPlane::Subscribers,
+            key: &self.keyexpr,
+            locality: wz_session_core::locality::Locality::Any,
+            #[cfg(feature = "os-host")]
+            filter: self.filter,
+        }
+    }
 }
 
 /// The wz options one C `ze_advanced_publisher_options_t` maps to.
@@ -756,27 +703,6 @@ unsafe fn advanced_publisher_options(
     out
 }
 
-/// What a declaration answers for a session or a key that is not there: the registry's answer
-/// on the tokio engine, which tells a node apart ([`crate::session::not_a_registry`]).
-///
-/// # Safety
-/// `session` must be null or a valid loaned session.
-#[cfg(feature = "engine-tokio")]
-unsafe fn not_there(session: *const z_loaned_session_t) -> ZResult {
-    // SAFETY: the caller's contract, delegated.
-    unsafe { crate::session::not_a_registry(session) }
-}
-
-/// What a declaration answers for a session or a key that is not there: `Z_ENULL`, as every
-/// door of the cooperative engine's session answers it.
-///
-/// # Safety
-/// None: `session` is not read.
-#[cfg(feature = "os-host")]
-unsafe fn not_there(_session: *const z_loaned_session_t) -> ZResult {
-    Z_ENULL
-}
-
 /// Declare an advanced publisher (zenoh-c `ze_declare_advanced_publisher`,
 /// `zenoh_commons.h:6011-6014`).
 ///
@@ -803,7 +729,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
             keyexpr_str(key_expr)
         }) else {
-            return unsafe { not_there(session) };
+            return Z_ENULL;
         };
         let ke = ke.to_owned();
         // The same outbound canon gate every declare in this crate hoists: the
@@ -829,65 +755,17 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // SAFETY: the caller's contract.
         let opts = unsafe { advanced_publisher_options(options) };
         let declared = ke.clone();
-        // A build without `router-node` holds the session alone, and the match has the one arm.
-        #[cfg(feature = "engine-tokio")]
-        #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
-        let host = match held {
-            crate::session::SessionHandle::Registry(state) => {
-                // The publisher's source identity is the session's own zid, the one its peers
-                // see in the handshake.
-                let zid = state.shared.local_session().actions().params.zid;
-                // R3064 -- a declaration the session refuses is REFUSED, with upstream's code:
-                // its `ze_declare_advanced_publisher` answers any construction error
-                // `Z_EGENERIC` (MEASURED: `-128` for a cache with no miss detection on a node
-                // that holds no clock, on the real library). The gravestone written above is
-                // what the caller is left holding.
-                let plane = crate::advanced_plane::CPlane::new(&state.shared);
-                let Ok(declared) =
-                    crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
-                else {
-                    return Z_EGENERIC;
-                };
-                AdvPubHost::Session(declared)
-            }
-            // A node hosts the publisher on its data plane, with its own clock: where its role
-            // does not stamp, a cache with no miss detection is refused, as upstream's node
-            // that holds no clock refuses it.
-            #[cfg(wz_tokio_node)]
-            crate::session::SessionHandle::Node(node) => {
-                let key = ke.clone();
-                let Ok(declared) =
-                    crate::advanced_plane::NodePublisher::declare(node, ke, opts, *node.zid())
-                else {
-                    return Z_EGENERIC;
-                };
-                // The interest a publisher of upstream sends, so that a node below a router
-                // learns of the subscribers beyond it.
-                let interest = crate::matching::next_interest_id();
-                node.forwarder()
-                    .declare_local_interest(interest, &key, false);
-                AdvPubHost::Node(NodeAdvanced {
-                    node: Arc::clone(node),
-                    publisher: declared,
-                    interest,
-                })
-            }
-        };
-        // The cooperative engine's session: the publisher's source identity is the zid its
-        // handshake carries, and a refusal is upstream's `Z_EGENERIC`, as above.
-        #[cfg(feature = "os-host")]
-        let host = {
-            let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
-            let plane = crate::advanced_plane::CPlane::new(held.engine());
-            let Ok(declared) =
-                crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
-            else {
-                return Z_EGENERIC;
-            };
-            AdvPubHost::Session(declared)
+        // The publisher's source identity is the zid its session's handshake carries. A
+        // declaration the session refuses is refused with upstream's code: its
+        // `ze_declare_advanced_publisher` answers any construction error `Z_EGENERIC`.
+        let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
+        let plane = crate::advanced_plane::CPlane::new(held.engine());
+        let Ok(publisher) = crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
+        else {
+            return Z_EGENERIC;
         };
         let mut boxed = Box::new(AdvPubState {
-            host,
+            publisher,
             zid: held.zid(),
             keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
         });
@@ -1576,7 +1454,7 @@ unsafe fn declare_subscriber_state(
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
         keyexpr_str(key_expr)
     }) else {
-        return Err(unsafe { not_there(session) });
+        return Err(Z_ENULL);
     };
     let ke = ke.to_owned();
     if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
