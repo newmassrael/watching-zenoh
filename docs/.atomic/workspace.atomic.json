@@ -4900,6 +4900,139 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5516": {
+      "decision_summary": "Declare the upstream perf pair not carried on Linux, its end hung on one droppable datagram, each cited line held to the vendored source.",
+      "changes_bullets": [
+        "fix(pico-upstream): Declare the perf pair not carried on Linux."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 263/263, reason_citation_gate --check rc0; the control finished 1 of 4 Linux runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5517": {
+      "decision_summary": "Run the TLAPS proofs with the pinned prover and its own z3 only, so a machine's PATH no longer decides a proof's verdict.",
+      "changes_bullets": [
+        "build(formal): Run the TLAPS proofs with the pinned prover only."
+      ],
+      "verification_bullets": [
+        "formal_tools and tlaps_proofs --selftest rc0; bx --require tool:tlaps runs tlaps_proofs on AppTransportRefStepConnected: PASS 48 obligations with tlaps 1.6.0-pre+8759f9cb99d3"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5518": {
+      "decision_summary": "Lend our own space by reference in the resolver's and the peer tables' tests, as their callers now do.",
+      "changes_bullets": [
+        "test(session-core): Lend our own space to the resolver in its tests."
+      ],
+      "verification_bullets": [
+        "main red: the codec-push and declare test builds did not compile (E0308); now clippy session-core codec-push and codec-declare,declare-subscriber,declare-queryable,liveliness-token rc0, the named tests ran=1 and ran=2 pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5519": {
+      "decision_summary": "Read what the kernel drops at each UDP socket of a play, so a play that never ends says how many datagrams its sockets lost.",
+      "changes_bullets": [
+        "feat(pico-upstream): Read what the kernel drops at a play's sockets."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 267/267 incl. a real kernel drop count read by socket inode; reason_citation, python_floor, gate_provenance, soft_job rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5520": {
+      "decision_summary": "Turn on the peer slots, publication targets, query request id and link report doors in the extended release profiles that ship them.",
+      "changes_bullets": [
+        "build(capi-pico): Carry peer slots, targets, request id, report too."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest and --check (198 cases), release_proof_ledger_gate --check, wz_config --check rc0; no implied capability newly turned on"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5521": {
+      "decision_summary": "Judge an image's size by its sections and name the machine that built each side, so a verdict across two machines says so.",
+      "changes_bullets": [
+        "fix(size-verdict): Compare only images built by one set of tools.",
+        "fix(size-verdict): Judge an image by its sections, not its symbols."
+      ],
+      "verification_bullets": [
+        "size_verdict --selftest rc0; size-verdict on this tip read sections: nostd +0, pdef +0, api -24 (text -16, rodata -8)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5522": {
+      "decision_summary": "Give a group's row a link life of its own role and turn it by the row's one turn and look, the group found by its place through one body.",
+      "changes_bullets": [
+        "build(out): Derive the link life with the group role's event.",
+        "test(capi-coop): State a group test's redial as a non-zero wait.",
+        "refactor(capi-coop): Find a group by its place through one body.",
+        "refactor(capi-coop): Take a group's look arms into the one look.",
+        "refactor(capi-coop): Arm a group's life wake as a face's is.",
+        "test(capi-coop): Read a joined group's row life as up after the open.",
+        "refactor(capi-coop): Turn a group's row by the row's one turn and look.",
+        "refactor(capi-coop): Pass over every group whose row's life rests.",
+        "feat(capi-coop): Drive a group's upkeep by its row's link life.",
+        "feat(session-core): Give a group's row a link life of its own role.",
+        "build(session-core): Add the group role's event to the link life."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-249/-299; clippy wz-capi-coop group and send-lock forms and session-core group-role rc0; group life_input tests 174/174, 147/147, 163/163"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5523": {
+      "decision_summary": "Build the drop-in pairs once into a relocatable directory and replay them from it, refusing a directory built from other inputs.",
+      "changes_bullets": [
+        "feat(pico-upstream): Build the programs once and play them in parts.",
+        "feat(pico-upstream): Say the seconds each scenario's plays took.",
+        "feat(pico-upstream): Name each library relative to its program."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 280/280 incl. a real build moved to another path and run; only scripts/lib/pico_upstream_programs.py changes, so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
