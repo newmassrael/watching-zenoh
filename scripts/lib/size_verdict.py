@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- the size verdict of one image (`scripts/size-verdict.sh`): its
+flash and its static RAM, read off the sections of the shipped library at a base and at a head,
+with the defined symbols that moved as the attribution of the move.
+
+## Why sections and not symbols
+
+A symbol's bytes are what the library names. Bytes no symbol names are counted by no sum of
+symbols: a literal the compiler merged into `.rodata` or left as a local `.L` constant. When such
+a literal is moved into a table the code names, its bytes appear under the table's symbol while
+the image is the same size, and a sum of symbols reads that as growth (and the opposite move as a
+shrink). Measured on the merge `65d49bbf7b`: the sum of the symbols of each of the three images
+grew by 1,109, `ENCODING_NAMES` alone by 860, strings that had no name before; the sections moved
+by `.text` +240, `.rodata` +104 and `.data.rel.ro` -848, -504 in all. The sections are the
+image; the symbols only say where its bytes are.
+
+## What is judged
+
+Each allocated section of the library is one part, by its flags, type and name (`part`):
+
+- `text`: what executes (SHF_EXECINSTR);
+- `rodata`: `.rodata` and its pieces;
+- `data.rel.ro`: tables that hold addresses, constant once loaded;
+- `data`: written data that has an initial image (`.data` and its pieces, `.tdata`);
+- `bss`: written data that has none (SHT_NOBITS);
+- `other`: every other allocated section: unwind tables, the tables of the dynamic linker,
+  the GOT, the init arrays.
+
+FLASH is text + rodata + data.rel.ro + data, and RAM is data + bss. An image grew when its flash or
+its RAM grew. `other` is printed and not judged: it is what a host shared library carries for its
+loader and its unwinder, which the device images these libraries stand for do not.
+
+## The receipt
+
+What one build of an image prints and `scripts/size-verdict.sh` keeps: one `RSEC <line>` for each
+line of `readelf -SW` of the library, and one `SYM <size> <kind> <name>` for each defined symbol of
+`nm -S -C --defined-only` (kinds tTrRdDbB). The section lines are kept as readelf writes them and
+read here, so the program a build runs, which is the measured tree's, holds no reader of its own.
+
+## Modes
+
+- `compare --label L --diff FILE BASE HEAD`: print the verdict of one image from two receipts,
+  write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
+  neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read.
+- `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import sys
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+
+#: The parts flash and RAM are made of, in the order they are printed.
+FLASH = ("text", "rodata", "data.rel.ro", "data")
+RAM = ("data", "bss")
+PARTS = ("text", "rodata", "data.rel.ro", "data", "bss", "other")
+#: The symbols of a library the verdict lists, the kinds `nm` gives code, constants and data.
+SYMBOL_KINDS = frozenset("tTrRdDbB")
+SHOWN = 5
+
+
+class Unreadable(Exception):
+    """A receipt that holds no section or no symbol, or a line that is not what a build prints."""
+
+
+def part(name: str, kind: str, flags: str) -> str | None:
+    """The part a section of `name`, of the section type `kind` and `flags` (readelf's letters),
+    counts in; `None` for one the loader does not place (not SHF_ALLOC)."""
+    if "A" not in flags:
+        return None
+    if "X" in flags:
+        return "text"
+    if kind == "NOBITS":
+        return "bss"
+    if name.startswith(".data.rel.ro"):
+        return "data.rel.ro"
+    if name.startswith(".rodata"):
+        return "rodata"
+    if name in (".data", ".tdata") or name.startswith(".data."):
+        return "data"
+    return "other"
+
+
+def section_line(line: str) -> tuple[str, str, int, str] | None:
+    """One line of `readelf -SW`: its name, type, size and flags; `None` for the null section and
+    for a line that is not a section's."""
+    head, sep, rest = line.partition("]")
+    if not sep or not head.strip().startswith("[") or not head.strip()[1:].strip().isdigit():
+        return None
+    t = rest.split()
+    # name type address offset size es [flags] link info align; the null section has no name.
+    if len(t) == 10:
+        name, kind, size, flags = t[0], t[1], t[4], t[6]
+    elif len(t) == 9:
+        name, kind, size, flags = t[0], t[1], t[4], ""
+    else:
+        return None
+    try:
+        return name, kind, int(size, 16), flags
+    except ValueError as err:
+        raise Unreadable(f"a section's size is not hex: {line.strip()!r}") from err
+
+
+class Receipt:
+    """One image's receipt: the bytes of each part and each defined symbol's."""
+
+    def __init__(self, text: str, what: str) -> None:
+        self.parts: dict[str, int] = {p: 0 for p in PARTS}
+        self.symbols: dict[str, int] = defaultdict(int)
+        sections = symbols = 0
+        for line in text.splitlines():
+            if line.startswith("RSEC "):
+                got = section_line(line[5:])
+                if got is None:
+                    continue
+                name, kind, size, flags = got
+                where = part(name, kind, flags)
+                if where is not None:
+                    self.parts[where] += size
+                    sections += 1
+            elif line.startswith("SYM "):
+                p = line.split(None, 3)
+                if len(p) != 4 or not p[1].isdigit():
+                    raise Unreadable(f"{what}: a symbol line is not `SYM <size> <kind> <name>`: {line!r}")
+                if p[2] in SYMBOL_KINDS:
+                    self.symbols[f"{p[2]} {p[3]}"] += int(p[1])
+                    symbols += 1
+        if not sections:
+            raise Unreadable(f"{what}: no allocated section (a receipt of the symbols alone is an old "
+                             "one, which the verdict no longer reads)")
+        if not symbols:
+            raise Unreadable(f"{what}: no symbol")
+
+    def flash(self) -> int:
+        return sum(self.parts[p] for p in FLASH)
+
+    def ram(self) -> int:
+        return sum(self.parts[p] for p in RAM)
+
+    def symbol_sum(self) -> int:
+        return sum(self.symbols.values())
+
+
+def moved_symbols(base: Receipt, head: Receipt) -> list[tuple[int, str]]:
+    """Each symbol whose bytes moved, with the move, largest growth first."""
+    moved = [(head.symbols.get(k, 0) - v, k) for k, v in base.symbols.items()
+             if head.symbols.get(k, 0) != v]
+    moved += [(v, k) for k, v in head.symbols.items() if k not in base.symbols]
+    return sorted(moved, key=lambda m: (-m[0], m[1]))
+
+
+def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
+    """Whether the image grew, and the lines that say so."""
+    def moves(names: tuple[str, ...]) -> str:
+        return " ".join(f"{p} {head.parts[p] - base.parts[p]:+d}" for p in names)
+
+    flash, ram = head.flash() - base.flash(), head.ram() - base.ram()
+    lines = [
+        f"  {label:<6} flash base {base.flash()}  head {head.flash()}  delta {flash:+d}  ({moves(FLASH)})",
+        f"  {'':<6} ram   base {base.ram()}  head {head.ram()}  delta {ram:+d}  ({moves(RAM)})",
+        f"  {'':<6} not judged: other {head.parts['other'] - base.parts['other']:+d}, "
+        f"symbols {head.symbol_sum() - base.symbol_sum():+d}",
+    ]
+    return flash > 0 or ram > 0, lines
+
+
+def compare(label: str, base_path: Path, head_path: Path, diff: Path) -> int:
+    try:
+        base = Receipt(base_path.read_text(), str(base_path))
+        head = Receipt(head_path.read_text(), str(head_path))
+    except (OSError, Unreadable) as err:
+        print(f"size-verdict: {err}", file=sys.stderr)
+        return 2
+    grew, lines = verdict(label, base, head)
+    moved = moved_symbols(base, head)
+    diff.write_text("".join(f"{d}\t{k}\n" for d, k in moved))
+    for line in lines:
+        print(line)
+    if grew:
+        for d, k in moved[:SHOWN]:
+            print(f"      {d}\t{k}"[:166])
+    return 1 if grew else 0
+
+
+# -- selftest ---------------------------------------------------------------------------------
+
+_HEADER = ("RSEC Section Headers:\n"
+           "RSEC   [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al\n"
+           "RSEC   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0\n")
+
+
+def _receipt(sections: dict[str, int], symbols: dict[str, int]) -> str:
+    kinds = {".text": ("PROGBITS", "AX"), ".rodata": ("PROGBITS", "A"),
+             ".eh_frame": ("PROGBITS", "A"), ".rela.dyn": ("RELA", "A"),
+             ".data.rel.ro": ("PROGBITS", "WA"), ".data": ("PROGBITS", "WA"),
+             ".bss": ("NOBITS", "WA"), ".shstrtab": ("STRTAB", "")}
+    out = [_HEADER]
+    for i, (name, size) in enumerate(sections.items(), 1):
+        kind, flags = kinds[name]
+        out.append(f"RSEC   [{i:2}] {name:<17} {kind:<15} {0:016x} {0:06x} {size:06x} 00 {flags:>3}  0   0  8\n")
+    out += [f"SYM {size} {k}\n" for k, size in symbols.items()]
+    return "".join(out)
+
+
+BASE_SECTIONS = {".text": 4096, ".rodata": 2048, ".eh_frame": 512, ".rela.dyn": 240,
+                 ".data.rel.ro": 1024, ".data": 64, ".bss": 128, ".shstrtab": 300}
+BASE_SYMBOLS = {"T wz::step": 4000, "r wz::ENCODING_NAMES": 140, "d wz::TABLE": 1000,
+                "D wz::CONFIG": 64, "B wz::STATE": 128}
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(what: str, ok: bool, got: object = "") -> None:
+        if not ok:
+            failures.append(f"{what}: {got!r}")
+
+    def judge(sections: dict[str, int], symbols: dict[str, int]) -> tuple[bool, Receipt, Receipt]:
+        base = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS), "base")
+        head = Receipt(_receipt({**BASE_SECTIONS, **sections}, {**BASE_SYMBOLS, **symbols}), "head")
+        return verdict("x", base, head)[0], base, head
+
+    base = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS), "base")
+    expect("each part is read off its section", base.parts == {
+        "text": 4096, "rodata": 2048, "data.rel.ro": 1024, "data": 64, "bss": 128,
+        "other": 752}, base.parts)
+    expect("flash is text, rodata, data.rel.ro and data", base.flash() == 4096 + 2048 + 1024 + 64,
+           base.flash())
+    expect("RAM is data and bss", base.ram() == 64 + 128, base.ram())
+
+    grew, b, h = judge({}, {"r wz::ENCODING_NAMES": 1000})
+    expect("a literal moved into a named table is no growth", not grew
+           and h.flash() == b.flash() and h.ram() == b.ram())
+    expect("... and its symbols say where it went", moved_symbols(b, h) == [(860, "r wz::ENCODING_NAMES")],
+           moved_symbols(b, h))
+    grew, b, h = judge({}, {"r wz::ENCODING_NAMES": 0})
+    expect("a table whose literal lost its name is no shrink", not grew and h.flash() == b.flash())
+    grew, b, h = judge({".text": 4096 + 240, ".rodata": 2048 + 104, ".data.rel.ro": 1024 - 848},
+                       {"r wz::ENCODING_NAMES": 1000, "T wz::step": 4249})
+    expect("the merge that read +1,109 by its symbols reads -504 by its sections",
+           not grew and h.flash() - b.flash() == -504 and h.symbol_sum() - b.symbol_sum() == 1109,
+           (h.flash() - b.flash(), h.symbol_sum() - b.symbol_sum()))
+    grew, b, h = judge({".text": 4112}, {})
+    expect("code that grew grows flash", grew and h.flash() - b.flash() == 16)
+    grew, b, h = judge({".bss": 160}, {})
+    expect("bss that grew grows RAM and not flash", grew and h.ram() - b.ram() == 32
+           and h.flash() == b.flash())
+    grew, b, h = judge({".data": 72}, {})
+    expect("data that grew grows flash and RAM", grew and h.flash() - b.flash() == 8
+           and h.ram() - b.ram() == 8)
+    grew, b, h = judge({".data.rel.ro": 1040}, {})
+    expect("an address table that grew grows flash and not RAM", grew and h.ram() == b.ram())
+    grew, b, h = judge({".eh_frame": 900, ".rela.dyn": 480}, {})
+    expect("unwind and relocation tables are not judged", not grew
+           and h.parts["other"] - b.parts["other"] == 628, h.parts)
+    grew, b, h = judge({".text": 4000, ".bss": 160}, {})
+    expect("RAM that grew is growth while flash shrank", grew)
+    grew, b, h = judge({".shstrtab": 9000}, {})
+    expect("a section the loader does not place counts in no part", not grew
+           and h.parts == b.parts)
+
+    expect("the null section and a header line are no section",
+           section_line("  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0") is None
+           and section_line("  [Nr] Name              Type            Address") is None)
+    expect("a section with no flags is read",
+           section_line("  [29] .shstrtab         STRTAB          0000000000000000 01b0c4 00011f 00      0   0  1")
+           == (".shstrtab", "STRTAB", 0x11F, ""))
+    expect("a name readelf runs into its type is read",
+           section_line("  [ 1] .note.gnu.property NOTE            00000000000002a8 0002a8 000020 00   A  0   0  8")
+           == (".note.gnu.property", "NOTE", 0x20, "A"))
+    for what, text in (("a receipt of the symbols alone", "SYM 4 T f\n"),
+                       ("a receipt of no symbol", _receipt(BASE_SECTIONS, {})),
+                       ("a symbol line of no size", _receipt(BASE_SECTIONS, BASE_SYMBOLS) + "SYM x T f\n")):
+        try:
+            Receipt(text, what)
+            failures.append(f"{what} is read")
+        except Unreadable:
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "b").write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS))
+        (d / "h").write_text(_receipt({**BASE_SECTIONS, ".text": 4112}, {**BASE_SYMBOLS, "T wz::new": 16}))
+        (d / "old").write_text("SYM 4 T f\n")
+        quiet = io.StringIO()
+        with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+            grew_rc = compare("x", d / "b", d / "h", d / "diff")
+            same_rc = compare("x", d / "b", d / "b", d / "diff2")
+            old_rc = compare("x", d / "old", d / "h", d / "diff3")
+        expect("an image that grew exits 1", grew_rc == 1, grew_rc)
+        expect("... and its diff names the symbol", (d / "diff").read_text() == "16\tT wz::new\n",
+               (d / "diff").read_text())
+        expect("an image that did not grow exits 0", same_rc == 0, same_rc)
+        expect("an old receipt is unreadable, exit 2", old_rc == 2, old_rc)
+
+    for failure in failures:
+        print(f"size_verdict selftest: FAIL {failure}")
+    print(f"size_verdict selftest: {'FAIL' if failures else 'ok'} ({len(failures)} failure(s))")
+    return 1 if failures else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    parser = argparse.ArgumentParser(prog="size_verdict.py")
+    sub = parser.add_subparsers(dest="mode", required=True)
+    cmp = sub.add_parser("compare")
+    cmp.add_argument("--label", required=True)
+    cmp.add_argument("--diff", required=True, type=Path)
+    cmp.add_argument("base", type=Path)
+    cmp.add_argument("head", type=Path)
+    args = parser.parse_args(argv)
+    return compare(args.label, args.base, args.head, args.diff)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
