@@ -1266,25 +1266,27 @@ def manifest_package(root_dir: str, manifest: str) -> Package | None:
 
 
 def binary_keys(pkg: Package, rel: str) -> frozenset[str]:
-    """The keys of the binaries a file of `pkg` (`rel` from its root) is built into, as a cargo
-    run prints them: the library's and a main's for a file under `src/`, a bin's under
-    `src/bin/`, a test target's under `tests/`; none for any other place."""
+    """The keys of the binaries a file of `pkg` (`rel` from its root) is built into, as a run
+    prints them: the library's and a main's for a file under `src/`, a bin's under `src/bin/`, a
+    test target's under `tests/`, none for any other place; each as cargo names it and as a run of
+    the binary by itself does (`<stem>|bin`, `test_legs.binary_key`)."""
     parts = rel.split("/")
     if parts[0] == "tests" and len(parts) >= 2:
         target = rel if len(parts) == 2 else f"tests/{parts[1]}/main.rs"
-        stem = pkg.tests.get(target) or (parts[1].removesuffix(".rs") if len(parts) == 2 else parts[1])
-        return frozenset({f"{stem.replace('-', '_')}|{target}"})
-    if parts[0] == "src" and len(parts) >= 3 and parts[1] == "bin":
-        target = rel if len(parts) == 3 else f"src/bin/{parts[2]}/main.rs"
-        return frozenset({f"{parts[2].removesuffix('.rs').replace('-', '_')}|{target}"})
-    if parts[0] == "src":
-        return frozenset({f"{pkg.lib[0]}|{pkg.lib[1]}", f"{pkg.name.replace('-', '_')}|src/main.rs"})
-    return frozenset()
+        built = {(pkg.tests.get(target) or (parts[1].removesuffix(".rs") if len(parts) == 2 else parts[1]), target)}
+    elif parts[0] == "src" and len(parts) >= 3 and parts[1] == "bin":
+        built = {(parts[2].removesuffix(".rs"), rel if len(parts) == 3 else f"src/bin/{parts[2]}/main.rs")}
+    elif parts[0] == "src":
+        built = {pkg.lib, (pkg.name, "src/main.rs")}
+    else:
+        return frozenset()
+    named = {(stem.replace("-", "_"), target) for stem, target in built}
+    return frozenset({f"{stem}|{target}" for stem, target in named} | {f"{stem}|bin" for stem, _ in named})
 
 
 def _all_keys(pkg: Package, files: list[str]) -> set[str]:
     """Every key a binary of `pkg` prints, from the files its tree holds (`files` from its root)."""
-    out = {f"{pkg.lib[0]}|{pkg.lib[1]}"} if pkg.lib[1] in files else set()
+    out = {f"{pkg.lib[0]}|{pkg.lib[1]}", f"{pkg.lib[0]}|bin"} if pkg.lib[1] in files else set()
     for rel in files:
         parts = rel.split("/")
         if rel == "src/main.rs" or (parts[0] == "tests" and (len(parts) == 2 and rel.endswith(".rs")
@@ -2453,13 +2455,13 @@ def selftest() -> int:
     expect("a file's binaries: the library's and main's under src/, a bin's, a test target's",
            [sorted(binary_keys(pkg, rel)) for rel in
             ("src/x/y.rs", "src/bin/tool.rs", "tests/one.rs", "tests/big/files/f.rs", "benches/b.rs")]
-           == [["wz_a|src/lib.rs", "wz_a|src/main.rs"], ["tool|src/bin/tool.rs"], ["one|tests/one.rs"],
-               ["large|tests/big/main.rs"], []])
+           == [["wz_a|bin", "wz_a|src/lib.rs", "wz_a|src/main.rs"], ["tool|bin", "tool|src/bin/tool.rs"],
+               ["one|bin", "one|tests/one.rs"], ["large|bin", "large|tests/big/main.rs"], []])
     expect("a file's modules under its target",
            [file_modules(rel) for rel in ("src/lib.rs", "src/a/b.rs", "src/a/mod.rs", "tests/it/files/x.rs",
                                           "tests/one.rs", "src/bin/t/m.rs")]
            == [(), ("a", "b"), ("a",), ("files", "x"), (), ("m",)])
-    lib = frozenset({"wz_a|src/lib.rs"})
+    lib = frozenset({"wz_a|src/lib.rs", "wz_a|bin"})
     it_a, it_b = frozenset({"it|tests/it/main.rs"}), frozenset({"it|tests/it/main.rs"})
     ign = [Ignored("wz-a", "crates/a/src/lib.rs", "tests::run", 1, lib),
            Ignored("wz-a", "crates/a/tests/it/files/x.rs", "t", 2, it_a, ("files", "x")),
@@ -2481,6 +2483,8 @@ def selftest() -> int:
     expect("a child whose parent no record runs says so, and a test in no binary says that",
            "tests::parent" in (got["wz-a/crates/a/src/lib.rs:tests::kid"] or "")
            and "no test binary" in (got["wz-a/crates/a/benches/b.rs:b"] or ""), got)
+    expect("a run of the test binary by itself is a run",
+           reach(ign, calls, shared, {"wz_a|bin|tests::run"})["wz-a/crates/a/src/lib.rs:tests::run"] is None)
     got2 = reach(ign, calls, shared, {"wz-a|src/lib.rs|tests::parent"})
     expect("a child is run where a record runs its parent",
            got2["wz-a/crates/a/src/lib.rs:tests::kid"] is None
