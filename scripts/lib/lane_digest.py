@@ -7513,6 +7513,8 @@ def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
 
 
 def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, decls_from: str | None) -> dict:
+    if lane_id.startswith(JOB_UNIT):
+        return _job_record(context(root, rev), lane_id)
     ctx = context(root, rev, decls_from=decls_from)
     lane, part = _split_id(lane_id)
     a = analyse(ctx, lane, part)
@@ -7949,6 +7951,359 @@ def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
         COUNTS["unwritten"] += 1
     else:
         COUNTS["written"] += 1
+
+# -- a job of a workflow ---------------------------------------------------------------------------
+
+#: The prefix of a unit that is a job of a workflow and runs no lane: `job:<workflow file>:<job id>`.
+#: Its record is read from the job's steps by the walk a lane's is read by (`_job_analysis`).
+JOB_UNIT = "job:"
+WORKFLOW_DIR = ".github/workflows"
+#: A workflow expression, which the runner puts into a step's text before the step's shell reads it.
+_EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.S)
+#: What a step's text holds where an expression stood whose value this reader cannot tell: a
+#: variable no text binds, which a path or a cargo call that spells it leaves unread.
+_UNREAD_EXPRESSION = "${WZ_WORKFLOW_EXPRESSION}"
+#: The most texts the values of a static matrix make of one step; past it, its expressions are
+#: read as unread ones.
+_MATRIX_TEXTS = 64
+#: The shells whose text this reader reads as a shell's.
+_STEP_SHELLS = ("bash", "sh")
+
+
+def job_unit(workflow: str, job: str) -> str:
+    """The unit of job `job` of `.github/workflows/<workflow>`."""
+    return f"{JOB_UNIT}{workflow}:{job}"
+
+
+def _job_of(lane_id: str) -> tuple[str, str]:
+    workflow, sep, job = lane_id[len(JOB_UNIT):].partition(":")
+    if not sep or not workflow or not job:
+        raise DigestError(f"{lane_id} names no job: a job unit is {JOB_UNIT}<workflow file>:<job id>")
+    return workflow, job
+
+
+def _literal_env(*maps: object) -> dict[str, str]:
+    """The variables of `env` maps, later ones over earlier, each that holds a value no expression
+    writes."""
+    out: dict[str, str] = {}
+    for m in maps:
+        for k, v in (m.items() if isinstance(m, dict) else ()):
+            if isinstance(v, (str, int, float, bool)) and "${{" not in str(v):
+                out[str(k)] = str(v)
+            else:
+                out.pop(str(k), None)
+    return out
+
+
+def _matrix_values(job: dict) -> dict[str, list[str]] | None:
+    """The values each key of a job's static matrix takes, from its lists and its `include` rows ("" too
+    for a key some row leaves out); None for a matrix an expression writes."""
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if matrix is None:
+        return {}
+    if not isinstance(matrix, dict):
+        return None
+    base = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+    out: dict[str, list[str]] = {}
+    for key, values in base.items():
+        if not isinstance(values, list) or any(isinstance(v, (dict, list)) or "${{" in str(v) for v in values):
+            return None
+        out[key] = [str(v) for v in values]
+    include = matrix.get("include") or []
+    if not isinstance(include, list):
+        return None
+    for row in include:
+        if not isinstance(row, dict) or any(isinstance(v, (dict, list)) or "${{" in str(v) for v in row.values()):
+            return None
+        for k, v in row.items():
+            got = out.setdefault(str(k), [])
+            if str(v) not in got:
+                got.append(str(v))
+    for k in out:
+        if k not in base and any(k not in row for row in include) and "" not in out[k]:
+            out[k].append("")
+    return out
+
+
+def _put_expressions(text: str, env: dict[str, str], matrix: dict[str, list[str]] | None,
+                     known: dict[str, str]) -> list[str]:
+    """The texts a step's `text` is once the runner puts its expressions in: `env.X` of a literal value,
+    each name `known` gives a value, and `matrix.X` once for each value of the static matrix (up to
+    `_MATRIX_TEXTS` texts); any other expression is `_UNREAD_EXPRESSION`."""
+    values = matrix or {}
+    keys = sorted({m.group(1)[len("matrix."):] for m in _EXPRESSION.finditer(text)
+                   if m.group(1).startswith("matrix.") and m.group(1)[len("matrix."):] in values})
+    combos: list[dict[str, str]] = [{}]
+    for k in keys:
+        combos = [{**c, k: v} for c in combos for v in values[k]]
+        if len(combos) > _MATRIX_TEXTS:
+            combos = [{}]
+            break
+
+    def value(expr: str, combo: dict[str, str]) -> str:
+        if expr in known:
+            return known[expr]
+        if expr.startswith("env.") and expr[len("env."):] in env:
+            return env[expr[len("env."):]]
+        if expr.startswith("matrix.") and expr[len("matrix."):] in combo:
+            return combo[expr[len("matrix."):]]
+        return _UNREAD_EXPRESSION
+
+    return list(dict.fromkeys(_EXPRESSION.sub(lambda m: value(m.group(1), combo), text) for combo in combos))
+
+
+def _may_run_windows(job: dict, matrix: dict[str, list[str]] | None) -> bool:
+    """Whether a runner the job asks for may be a Windows one: a label that names it, or one an
+    expression writes that no static matrix value tells."""
+    labels = job.get("runs-on")
+    for word in (labels if isinstance(labels, list) else [labels]):
+        for text in _put_expressions(str(word), {}, matrix, {}):
+            if "windows" in text.lower() or _UNREAD_EXPRESSION in text:
+                return True
+    return False
+
+
+def _job_analysis(ctx: Ctx, lane_id: str, declared: bool = True) -> tuple[Analysis, dict]:
+    """What job `lane_id` (`JOB_UNIT`) runs and reads at this tree, and its definition: each step's
+    text read as a lane's texts are (`_walk`), with the expressions the runner puts in
+    (`_put_expressions`); each local action's directory and, for a composite one, its steps; the
+    files and directories a literal variable of the job names. A step this reader cannot read (a
+    shell other than bash, a step that may run in pwsh, a working directory an expression writes)
+    makes the unit opaque, as a lane that runs what it cannot read is; a cargo call it cannot read
+    is read as the packages the job's entry of `JOB_DECL` declares, as a lane's declaration stands
+    for one (`declared` False reads the job without it)."""
+    import yaml
+
+    workflow, job_id = _job_of(lane_id)
+    tree = ctx.tree
+    path = f"{WORKFLOW_DIR}/{workflow}"
+    text = tree.text(path)
+    if text is None:
+        raise DigestError(f"{path} is not in the tree of {tree.commit[:12]}")
+    try:
+        doc = yaml.safe_load(text) or {}
+    except yaml.YAMLError as err:
+        raise DigestError(f"{path} at {tree.commit[:12]} does not parse: {err}") from err
+    job = (doc.get("jobs") or {}).get(job_id) if isinstance(doc, dict) else None
+    if not isinstance(job, dict):
+        raise DigestError(f"{path} at {tree.commit[:12]} has no job {job_id}")
+    definition = json.loads(json.dumps({"env": doc.get("env"), "defaults": doc.get("defaults"), "job": job},
+                                       sort_keys=True, default=str))
+    matrix = _matrix_values(job)
+    windows = _may_run_windows(job, matrix)
+    shell_default = (((job.get("defaults") or {}).get("run") or {}).get("shell")
+                     or ((doc.get("defaults") or {}).get("run") or {}).get("shell"))
+    r = _Reach()
+    opaque: list[str] = []
+    queue: list[_Reading] = []
+    gitlinks = tree.gitlinks()
+
+    def named(value: str, where: str) -> None:
+        # A literal value that is a path of the tree is a file or a directory the job reads.
+        p = posixpath.normpath(value.strip()) if value.strip() else ""
+        if not p or p == "." or p.startswith(("/", "..")):
+            return
+        if p in tree.entries and p not in gitlinks:
+            r.files.add(p)
+        elif p in ctx.dirs:
+            r.named_dirs.add(p)
+        else:
+            return
+        r.named_by.setdefault(p, set()).add((where, ""))
+
+    def steps(items: object, where: str, env: dict[str, str], shell_of: str | None, known: dict[str, str],
+              seen: frozenset[str]) -> None:
+        for i, step in enumerate(items if isinstance(items, list) else []):
+            if not isinstance(step, dict):
+                continue
+            name = f"{where} step {i + 1}"
+            step_env = {**env, **_literal_env(step.get("env"))}
+            for v in _literal_env(step.get("env")).values():
+                named(v, name)
+            if "run" in step:
+                shell = step.get("shell") or shell_of
+                if shell is None:
+                    if windows:
+                        opaque.append(f"{name} names no shell, and on a Windows runner it runs in pwsh, "
+                                      f"which this reader does not read")
+                        continue
+                    shell = "bash"
+                if str(shell).split()[0] not in _STEP_SHELLS:
+                    opaque.append(f"{name} runs in {shell}, which this reader does not read")
+                    continue
+                base = str(step.get("working-directory") or ".")
+                if "${{" in base:
+                    opaque.append(f"{name} runs in a directory an expression writes ({base})")
+                    continue
+                base = posixpath.normpath(base)
+                for once in _put_expressions(str(step["run"]), step_env, matrix, known):
+                    queue.append((once, base, "shell", name, None, None, "", ""))
+            elif isinstance(step.get("uses"), str) and step["uses"].startswith("./"):
+                action = posixpath.normpath(step["uses"][2:])
+                found = next((f"{action}/{n}" for n in ("action.yml", "action.yaml") if f"{action}/{n}" in tree.entries),
+                             None)
+                if found is None:
+                    opaque.append(f"{name} uses {step['uses']}, which holds no action.yml")
+                    continue
+                r.named_dirs.add(action)
+                r.named_by.setdefault(action, set()).add((name, ""))
+                if action in seen:
+                    continue
+                try:
+                    spec = yaml.safe_load(tree.text(found) or "") or {}
+                except yaml.YAMLError as err:
+                    opaque.append(f"{found} does not parse: {err}")
+                    continue
+                runs = spec.get("runs") if isinstance(spec, dict) else None
+                if isinstance(runs, dict) and runs.get("using") == "composite":
+                    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+                    inputs = spec.get("inputs") if isinstance(spec.get("inputs"), dict) else {}
+                    values = {f"inputs.{k}": str(given[k] if k in given else
+                                                 (d.get("default", "") if isinstance(d, dict) else ""))
+                              for k, d in inputs.items()}
+                    values = {k: v for k, v in values.items() if "${{" not in v}
+                    for v in values.values():
+                        named(v, name)
+                    steps(runs.get("steps"), found, step_env, None, {**values, "github.action_path": action},
+                          seen | {action})
+
+    env = _literal_env(doc.get("env"), job.get("env"))
+    for v in env.values():
+        named(v, f"{path} job {job_id}")
+    steps(job.get("steps"), f"{path} job {job_id}", env, shell_default, {}, frozenset())
+    if job.get("uses"):
+        opaque.append(f"it calls the workflow {job['uses']}, which this reader does not follow")
+    _walk(ctx, queue, r)
+    _narrow_scripts(tree, r)
+    _key_libraries(tree, r)
+    if r.runs_runci:
+        opaque.append("it runs a lane of run-ci.sh, which a lane step of its own would run")
+    entry = job_decls(tree.text(JOB_DECL))[0].get(f"{workflow}:{job_id}") if declared else None
+    for spec in entry.packages if entry else ():
+        got = lane_graph.resolve(ctx.spaces, spec)
+        if not got:
+            opaque.append(f"declared package {spec} of {JOB_DECL} resolves to no package")
+        for root, key in got:
+            r.build(root, key, lane_graph.EVERY_FEATURE)
+    if r.unresolved and entry is None:
+        opaque.extend(r.unresolved)
+    files, links = set(r.files), dict(r.links)
+    for d in r.named_dirs:
+        for p in tree.under(d):
+            if p in gitlinks:
+                links[p] = gitlinks[p]
+            else:
+                files.add(p)
+    present: set[str] = set()
+    if r.reads_graph:
+        graph_paths, graph_links = lane_graph.manifest_inputs(tree)
+        present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
+        files |= graph_paths - present
+        links.update(graph_links)
+    if r.formats:
+        format_paths, format_links = lane_graph.format_inputs(tree)
+        files |= format_paths
+        links.update(format_links)
+    made = _built(ctx, r.builds, r.asks, files)
+    links.update(made.links)
+    files |= made.kept | made.named
+    links.update(made.named_links)
+    views = dict(made.views)
+    views.update({p: PRESENT for p in present - files})
+    files |= present
+    if r.builds and TOOLCHAIN in tree.entries:
+        files.add(TOOLCHAIN)
+    why: dict[str, list] = {f"named:{p}": sorted([w, q] for w, q in readings) for p, readings in r.named_by.items()}
+    why.update({f"build:{root}": sorted(keys) for root, keys in r.builds.items()})
+    if r.forms:
+        why["forms"] = sorted(([root, sub, list(keys), None if feats is None else sorted(feats), default, dev]
+                               for root, sub, keys, feats, default, dev in r.forms),
+                              key=lambda f: json.dumps(f, sort_keys=True))
+    if r.unnamed:
+        why["unnamed"] = sorted([root, sub, key] for root, sub, key in r.unnamed)
+    return Analysis({"unit": "job", "declared": list(entry.packages) if entry else []}, dict(r.scripts), files, links, sorted(made.lock), sorted(set(opaque)), views,
+                    frozenset(r.scripts) | frozenset(made.paths), why, dict(r.via)), definition
+
+
+#: What a job builds that its steps do not say where this reader cannot read them, one entry a job.
+JOB_DECL = "scripts/lib/job_reads.toml"
+JOB_DECL_SCHEMA = "wz-job-reads/1"
+
+
+class JobDecl(NamedTuple):
+    """An entry of `JOB_DECL`: `id` the job (`<workflow file>:<job id>`), `packages` what it builds where
+    its steps' cargo calls do not say (specs as `lanes.toml`'s, `lane_graph.resolve`), `reason` why the
+    reader cannot read them."""
+    id: str
+    packages: tuple[str, ...]
+    reason: str
+
+
+def job_decls(text: str | None) -> tuple[dict[str, JobDecl], list[str]]:
+    """The entries of `JOB_DECL` and what of the file does not read as one."""
+    if not text:
+        return {}, []
+    try:
+        doc = lane_decl.read_decl_toml(text)
+    except ValueError as err:
+        return {}, [f"{JOB_DECL}: not a declaration this reader knows: {err}"]
+    found: list[str] = []
+    if doc.get("schema") != JOB_DECL_SCHEMA:
+        found.append(f"{JOB_DECL}: schema is {doc.get('schema')!r}, want {JOB_DECL_SCHEMA!r}")
+    out: dict[str, JobDecl] = {}
+    for n, entry in enumerate(doc.get("job") or [], 1):
+        job = entry.get("id") if isinstance(entry, dict) else None
+        packages = entry.get("packages") if isinstance(entry, dict) else None
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        if (not isinstance(job, str) or ":" not in job or not isinstance(packages, list) or not packages
+                or not all(isinstance(p, str) for p in packages) or not isinstance(reason, str) or not reason.strip()
+                or set(entry) - {"id", "packages", "reason"}):
+            found.append(f"{JOB_DECL}: entry {n} is not an `id` (<workflow file>:<job id>), a list of "
+                         f"`packages` and a `reason`")
+            continue
+        if job in out:
+            found.append(f"{JOB_DECL}: {job} has two entries")
+            continue
+        out[job] = JobDecl(job, tuple(packages), reason)
+    return out, found
+
+
+def job_findings(root: Path, rev: str, units: Iterable[str]) -> list[str]:
+    """What keeps a job of `units` from being judged by what it reads: a job this reader cannot read
+    whole, a declaration that does not read, an entry of `JOB_DECL` naming no job of `units` or one
+    the reader reads whole without it (an entry only shrinks)."""
+    ctx = context(root, rev)
+    decls, found = job_decls(ctx.tree.text(JOB_DECL))
+    units = sorted(set(units))
+    for unit in units:
+        rec = record(root, rev, unit)
+        if rec["opaque"]:
+            found.append(f"JOBREADS {unit}: {'; '.join(rec['opaque'])}: a red of it is one no change of the "
+                         f"tree clears; make each step one this reader reads (what a cargo call it cannot "
+                         f"read builds may be declared in {JOB_DECL})")
+    for job, entry in sorted(decls.items()):
+        unit = job_unit(*job.split(":", 1))
+        if unit not in units:
+            found.append(f"JOBREADS {JOB_DECL}: the entry {job} names no job a row of the ledger holds; take it out")
+        elif not _job_analysis(ctx, unit, declared=False)[0].opaque:
+            found.append(f"JOBREADS {JOB_DECL}: the reader reads job {job} whole without its entry; take it out")
+    return found
+
+
+def _job_record(ctx: Ctx, lane_id: str) -> dict:
+    a, definition = _job_analysis(ctx, lane_id)
+    _, env = _tree_env(ctx.tree)
+    return _Record({
+        "schema": SCHEMA,
+        "lane": lane_id,
+        "opaque": a.opaque,
+        "spec": {"job": lane_id, "definition": definition, "declared": a.runci["declared"],
+                 "scripts": sorted([p, oid] for p, oid in a.scripts.items())},
+        "env": env,
+        "inputs": _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a),
+    })
+
 
 def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str = "",
                    env: Iterable[str] = (), env_reader: EnvReader | None = None) -> dict | None:
@@ -9041,6 +9396,86 @@ def selftest() -> int:
                {k[len("build:"):]: set(v) for k, v in computed_p.why.items() if k.startswith("build:")}
                == {space: set(ws.members) for space, ws in ctx0.spaces.items()}
                and set(ctx0.tree.gitlinks()) <= set(computed_p.links), computed_p.why)
+        # A job of a workflow, read as a lane's texts are (`_job_analysis`).
+        with Fixture() as fxj:
+            job_yml = (
+                "on: push\n"
+                "jobs:\n"
+                "  plain:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    strategy:\n"
+                "      matrix:\n"
+                "        pkg: [leaf, support]\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - run: bash scripts/job.sh\n"
+                "      - shell: bash\n"
+                "        run: cargo test -p ${{ matrix.pkg }} --lib\n"
+                "      - uses: ./.github/actions/act\n"
+                "  win:\n"
+                "    runs-on: windows-latest\n"
+                "    steps:\n"
+                "      - run: bash scripts/job.sh\n"
+                "  computed:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: for p in $(cat list); do cargo build -p \"$p\"; done\n"
+            )
+            job_files = {".github/workflows/w.yml": job_yml, "scripts/job.sh": "cat docs/notes/a.md\n",
+                         ".github/actions/act/action.yml": "runs:\n  using: composite\n  steps:\n"
+                                                          "    - shell: bash\n"
+                                                          "      run: bash ${{ github.action_path }}/run.sh\n",
+                         ".github/actions/act/run.sh": "cat docs/other.md\n"}
+            jrev = fxj.commit({**FIXTURE, **job_files}, lane_graph.FIXTURE_LINKS)
+            plain = record(fxj.root, jrev, job_unit("w.yml", "plain"))
+            pfiles = {row[0] for row in plain["inputs"]["files"]}
+            # Red if a step's script, a value the matrix puts in a cargo call, a composite action's own
+            # script or a path a script names is not read, or a package no step builds is.
+            expect("a job reads its steps' scripts, the packages its matrix names and its action's texts",
+                   plain["opaque"] == [] and {"crates/leaf/src/lib.rs", "crates/support/src/lib.rs", "docs/notes/a.md",
+                                              ".github/actions/act/run.sh", "docs/other.md"} <= pfiles
+                   and "crates/app/src/main.rs" not in pfiles
+                   and "scripts/job.sh" in {s for s, _ in plain["spec"]["scripts"]}, (plain["opaque"], sorted(pfiles)))
+            jd = lambda rev, job: digest(fxj.root, rev, job_unit("w.yml", job), env_reader=reader)  # noqa: E731
+            jnext = fxj.commit({"scripts/job.sh": "cat docs/notes/a.md\ntrue\n"})
+            jaway = fxj.commit({"crates/app/src/main.rs": "fn main() { let _ = 1; }\n"})
+            # Red if a job's key misses a script its step runs, or holds a package no step builds.
+            expect("a job's key moves with a script its step runs and not with a package it never builds",
+                   jd(jrev, "plain") != jd(jnext, "plain") and jd(jnext, "plain") == jd(jaway, "plain"),
+                   [jd(r, "plain") for r in (jrev, jnext, jaway)])
+            win = record(fxj.root, jaway, job_unit("w.yml", "win"))
+            computed = record(fxj.root, jaway, job_unit("w.yml", "computed"))
+            # Red if a step that runs in pwsh is read as bash, or a cargo call whose package a word
+            # computes is read as building nothing.
+            expect("a step with no shell on Windows and a computed package leave their jobs opaque",
+                   any("pwsh" in why for why in win["opaque"])
+                   and any("through a variable" in why for why in computed["opaque"]), (win["opaque"], computed["opaque"]))
+            jobs_at = [job_unit("w.yml", j) for j in ("plain", "win", "computed")]
+            found = job_findings(fxj.root, jaway, jobs_at)
+            decl_text = ('schema = "wz-job-reads/1"\n\n[[job]]\nid = "w.yml:computed"\npackages = ["crates:core"]\n'
+                         'reason = "the list is read at run time"\n')
+            jdecl = fxj.commit({JOB_DECL: decl_text})
+            computed_d = record(fxj.root, jdecl, job_unit("w.yml", "computed"))
+            found_d = job_findings(fxj.root, jdecl, jobs_at)
+            wider = fxj.commit({JOB_DECL: decl_text.replace('["crates:core"]', '["crates:core", "crates:leaf"]')})
+            # Red if the packages a declaration stands for are not in the job's key.
+            expect("a job's key moves with the packages its entry declares",
+                   digest(fxj.root, jdecl, job_unit("w.yml", "computed"), env_reader=reader)
+                   != digest(fxj.root, wider, job_unit("w.yml", "computed"), env_reader=reader))
+            stale = fxj.commit({JOB_DECL: decl_text + '\n[[job]]\nid = "w.yml:plain"\npackages = ["crates:leaf"]\n'
+                                                      'reason = "x"\n[[job]]\nid = "w.yml:gone"\n'
+                                                      'packages = ["crates:leaf"]\nreason = "x"\n'})
+            found_s = job_findings(fxj.root, stale, jobs_at)
+            # Red if an opaque job is not a finding, a declaration does not stand for the call it cannot
+            # read, or an entry no job needs, or one naming no job, is kept.
+            expect("an opaque job is a finding until its entry declares what it builds, and an entry only shrinks",
+                   sorted(f.split(":")[0] + ":" + f.split(":")[1] for f in found if f.startswith("JOBREADS job:"))
+                   == ["JOBREADS job:w.yml", "JOBREADS job:w.yml"]
+                   and computed_d["opaque"] == []
+                   and "crates/core/src/lib.rs" in {row[0] for row in computed_d["inputs"]["files"]}
+                   and [f for f in found_d if "computed" in f] == []
+                   and any("w.yml:plain" in f and "without its entry" in f for f in found_s)
+                   and any("w.yml:gone" in f and "names no job" in f for f in found_s), (found, found_d, found_s))
         listed = digests(root, first, env_reader=reader, tables=tables)
         # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
         # than `digest`: the parity of the Rust port would compare other digests than the plan's.
