@@ -740,3 +740,44 @@ an established link loses it) and
 `the_close_stops_every_watcher_and_hands_back_their_sinks`; wz-capi-coop `faces`'
 `the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link`, `group`'s
 `a_close_leaves_no_link_in_the_table_and_its_group_left` and `close_tells`' one-face table.
+
+### 8.16 S1R-8b: a close is each row's look at its life
+
+After S1R-8 the close closed every life under its lock through an I/O of its own (`EndIo`), and
+let go of each row's link after, under the row's slot: two bodies for one end, and the loss's
+body reached from two callers. After this step a row's close is the one body, under the row's
+slot, as a read's look is:
+
+- Under the session's lock, once: the groups leave, every peer is told and the closes drained,
+  and each wire is ended (`LinkSupervisor::tell_end`: a table of one face's own end tells its
+  peer there). `EngineHalf::released` is set in the same hold of the lock.
+- The lock is let go of. Under the reader's seat, each row's slot is taken, then the lock
+  (`Session::close_row`): where `released` is set, the life is told `Close`
+  (`SessionState::close_face`) with the read's I/O (`DirectIo`): its loss is the read's loss's
+  body, with no loss counted or logged, and its let-go (`LetGoIo`, new on `DirectIo`) lets
+  go of the dial under way and the record's link; the place goes with it
+  (`FacePlaces::let_go_place`, in place of `keep_dial_only`). What is left of the row's
+  link goes with the lock let go of (`DirectFace::let_go`).
+- A group's tables go with its group (`Registry::group_ended`, from `drop_groups`), not with
+  the whole table.
+- The engine's drop closes a session never closed the same way: the drain, then each row's
+  close.
+
+The order that keeps the window between the drain and the rows' closes safe:
+
+1. `closed` is set before the close takes the lock, so no read looks at a life from then on
+   (`Session::live` answers none), and a read that ends reads the session closed and closes
+   the rows it can take (`read_ends`).
+2. `released` is set under the lock the drain is made under, before that lock is let go of.
+   A row's close reads it under the lock, so a read in the window closes a life only once the
+   peers were told, and the loss it carries out is no loss of the peer's: it is not counted.
+   Set after the lock is let go of, a read in the window would leave the life open and the
+   close's pass would find it; set by no one, no life would close.
+3. A life closed is `Closed`, a final state: a second `Close` answers nothing, so a row
+   closed by a read and again by the close's pass ends once.
+
+Test: wz-capi-coop `faces`'
+`a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no_loss` makes the
+read in that window (`Takes::close_window`): it finds the session closed with both links held
+and closes both rows; each link is lost once (`Takes::links_lost_by_lives`), none counted
+(`Takes::losses_noted`), and nothing is written on either link.
