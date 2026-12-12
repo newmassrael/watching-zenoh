@@ -72,8 +72,9 @@ impl LaneEpoch {
 }
 
 /// The count of the writes of a table a lane reads, read under the session's lock: made at zero,
-/// it only rises, one at each write counted ([`Self::wrote`]), and stops at its bound rather than
-/// wrap, so an equal count is no write since and an equal sum of counts is equal counts.
+/// it only rises, one at each write counted ([`Self::wrote`]), so an equal count is no write since
+/// and an equal sum of counts is equal counts. A `u64` counted one write at a time does not come
+/// back to zero in any session's life; a debug build says so where it would.
 #[derive(Debug, Default, Clone)]
 pub struct RisingCount {
     count: Cell<u64>,
@@ -89,7 +90,9 @@ impl RisingCount {
     /// Count one write of the table.
     #[inline]
     pub fn wrote(&self) {
-        self.count.set(self.count.get().saturating_add(1));
+        let next = self.count.get().wrapping_add(1);
+        debug_assert_ne!(next, 0, "a count of a table's writes came back to zero");
+        self.count.set(next);
     }
 }
 

@@ -71,8 +71,8 @@ where the reader stands:
 | a take, under the session's lock (`decide_put`'s plan) | the sum of three counts read now | the faces' links (`LinkSupervisor::generation`), their peers' declarations (`MatchingRead::written`), the session's own subscribers (`LocalSubscribers::epoch`) |
 | a bare put with nothing held (`Session::put_prepared`) | one version (`LaneEpoch`) | the version the take that kept the put read |
 
-Each count is a `RisingCount`: made at zero, moved only by `wrote`, which adds one and never
-wraps, so an equal sum of the three is three equal counts and no write of one hides behind another.
+Each count is a `RisingCount`: made at zero, moved only by `wrote`, which adds one (a `u64` that
+does not come back to zero in a session's life; a debug build asserts it), so an equal sum of the three is three equal counts and no write of one hides behind another.
 The take reads the sum at its start, under the lock, so a write made earlier in the same hold leaves
 the plan.
 
