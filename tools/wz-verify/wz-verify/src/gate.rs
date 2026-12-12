@@ -116,6 +116,14 @@ pub trait Gate: Sync {
         false
     }
 
+    /// Whether its command line takes `--selftest`, which a lane then runs and
+    /// `hold_over_this_repository` makes too. The port of a script that had no selftest refuses
+    /// the word as the script did, and no lane runs it: its hold runs it only to see it refused.
+    #[cfg(test)]
+    fn takes_selftest(&self) -> bool {
+        true
+    }
+
     /// The forms a lane runs it in beside its check, its selftest and its listing, each one a
     /// run over this repository can make as written: `hold_over_this_repository` makes them too,
     /// so what the port declares a run reads covers every form a lane runs.
@@ -575,7 +583,10 @@ const FAILED_LINES: usize = 40;
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
-    let mut forms: Vec<Vec<String>> = vec![words(gate.check_args()), words(&["--selftest"])];
+    let mut forms: Vec<Vec<String>> = vec![words(gate.check_args())];
+    if gate.takes_selftest() {
+        forms.push(words(&[SELFTEST]));
+    }
     if gate.lists() {
         forms.push(words(&["--list"]));
     }
@@ -663,6 +674,16 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
         );
     }
     let mut found = Vec::new();
+    if !gate.takes_selftest() {
+        let cx = Context::new(this_repository());
+        let (report, _) = traced_main(gate, &cx, &[SELFTEST.to_string()]);
+        if report.code == 0 {
+            found.push(format!(
+                "its command line passed `{SELFTEST}`, which its port says it does not take \
+                 (`Gate::takes_selftest`): a lane may run that form, so its hold must"
+            ));
+        }
+    }
     if !red.is_empty() {
         found.push(format!(
             "{} of its {count} run(s) over this repository did not pass, which the lane running \
@@ -1062,7 +1083,7 @@ mod tests {
     }
 
     /// The finding of a hold that failed.
-    fn hold_finding(gate: &'static Napper, limit: std::time::Duration) -> String {
+    fn hold_finding(gate: &'static dyn Gate, limit: std::time::Duration) -> String {
         std::panic::catch_unwind(|| hold_within(gate, limit))
             .expect_err("the hold fails")
             .downcast::<String>()
@@ -1095,6 +1116,65 @@ mod tests {
         // Red when a run that gives no verdict (exit 2) is taken for a pass.
         let finding = hold_finding(&NO_VERDICT, Duration::from_secs(60));
         assert!(finding.contains("`--selftest` exited 2"), "{finding}");
+    }
+
+    /// A gate whose command line takes no `--selftest` (`refuses`: it exits 2 on it, as an
+    /// argparse does) or, though it says so, runs one.
+    struct Wordless {
+        refuses: bool,
+    }
+
+    impl Gate for Wordless {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/wordless_gate.py")
+        }
+
+        fn takes_selftest(&self) -> bool {
+            false
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+
+        fn selftest(&self, cx: &Context) -> Report {
+            self.main(cx, &[SELFTEST.to_string()])
+        }
+
+        fn main(&self, cx: &Context, argv: &[String]) -> Report {
+            if argv.iter().any(|arg| arg == SELFTEST) && self.refuses {
+                return Report {
+                    code: 2,
+                    ..Report::default()
+                };
+            }
+            self.check(cx)
+        }
+    }
+
+    #[test]
+    fn a_hold_runs_no_selftest_a_command_line_refuses_and_fails_one_it_takes() {
+        use std::time::Duration;
+        static REFUSES: Wordless = Wordless { refuses: true };
+        static TAKES: Wordless = Wordless { refuses: false };
+        // Red when the hold runs a selftest form no lane runs and fails on the refusal.
+        hold_within(&REFUSES, Duration::from_secs(60));
+        // Red when a gate that says it takes no selftest, and runs one, is held without it.
+        let finding = hold_finding(&TAKES, Duration::from_secs(60));
+        assert!(
+            finding.starts_with("wordless_gate: its command line passed `--selftest`")
+                && finding.contains("Gate::takes_selftest"),
+            "{finding}"
+        );
     }
 
     #[test]
