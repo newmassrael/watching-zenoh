@@ -677,6 +677,10 @@ struct LinkData {
     /// Whether the session goes on without the link once it was up and is lost with no endpoint
     /// to dial again ([`UnicastLink::rest_when_lost`]).
     rests_lost: bool,
+    /// The bound the dial owed now and the handshake after it are given from the dial's report,
+    /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
+    #[cfg(feature = "link-settings")]
+    dial_open_us: Option<u64>,
 }
 
 impl LinkData {
@@ -687,7 +691,11 @@ impl LinkData {
 
     /// When a deadline set at `now_us` passes.
     fn deadline_from(&self, now_us: u64) -> u64 {
-        now_us.saturating_add(self.times.open_us)
+        #[cfg(feature = "link-settings")]
+        let open_us = self.dial_open_us.unwrap_or(self.times.open_us);
+        #[cfg(not(feature = "link-settings"))]
+        let open_us = self.times.open_us;
+        now_us.saturating_add(open_us)
     }
 
     /// The wait of the next round of a session that dials again, whose first is `first_us`, the
@@ -781,6 +789,8 @@ impl UnicastLink {
                 redial_next_ms: None,
                 rests_unreached: false,
                 rests_lost: false,
+                #[cfg(feature = "link-settings")]
+                dial_open_us: None,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -868,6 +878,20 @@ impl UnicastLink {
     pub fn hold_dial_until(&mut self, deadline_us: u64) {
         if self.dial_under_way() {
             self.data.deadline_us = deadline_us;
+        }
+    }
+
+    /// Give the dial owed now, and the handshake after it, `open_ms` from the dial's report in
+    /// place of the open's timeout, or the open's timeout for `None`: the bound the endpoint
+    /// dialled states apart from the session's (`link-settings`), as zenoh holds the whole open
+    /// of a link to the one bound its transport states
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`). Nothing for a link that
+    /// owes no report of a dial; each dial the walk asks for starts from the open's timeout again.
+    #[cfg(feature = "link-settings")]
+    pub fn bound_dial(&mut self, open_ms: Option<u64>) {
+        if self.data.stage == DialStage::Owed {
+            self.data.dial_open_us = open_ms.map(|ms| ms.saturating_mul(1000));
         }
     }
 
@@ -1261,6 +1285,10 @@ impl UnicastLink {
     fn dial_row(&mut self, row: usize) {
         self.data.row = row;
         self.data.stage = DialStage::Owed;
+        #[cfg(feature = "link-settings")]
+        {
+            self.data.dial_open_us = None;
+        }
     }
 
     /// Raise `event`, the input's at endpoint `from`, and take the duties it ran; the wake is
@@ -1462,6 +1490,16 @@ pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
     /// at once.
     fn dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> LinkInput;
 
+    /// The bound, in milliseconds, the dial of endpoint `row` for the face at `at` and the
+    /// handshake after it are given from the dial's report, where the endpoint states one apart
+    /// from the open's timeout (`link-settings`, [`UnicastLink::bound_dial`]); `None` for the
+    /// open's. The provided form states none.
+    #[cfg(feature = "link-settings")]
+    fn dial_bound_ms(&mut self, state: &SessionState<P>, at: usize, row: usize) -> Option<u64> {
+        let _ = (state, at, row);
+        None
+    }
+
     /// Whether the departure of the lost link of the face at `at` is told
     /// ([`Effects::departs`]): [`LinkInput::DepartureTold`] once the face's place holds it untold
     /// no more, or when it was held for no watcher, and [`LinkInput::Tick`] while it is held,
@@ -1565,9 +1603,16 @@ impl<P: FaceLives> SessionState<P> {
                 input = io.departure(self, at);
                 continue;
             }
+            // The bound a dial's endpoint states is the life's before the dial's report reaches it.
+            #[cfg(feature = "link-settings")]
+            let mut bound = None;
             input = if effects.begin_handshake() {
                 io.begin_handshake(self, at)
             } else if let Some(row) = effects.dial() {
+                #[cfg(feature = "link-settings")]
+                {
+                    bound = Some(io.dial_bound_ms(self, at, row));
+                }
                 io.dial(self, at, row)
             } else {
                 // A wait to dial again is the life's: its wake brings the engine's next look.
@@ -2025,6 +2070,9 @@ mod state_look_tests {
         goes_at_dial: bool,
         #[cfg(feature = "face-departures")]
         held: bool,
+        /// The rows whose endpoints state a bound of their own, with it, in milliseconds.
+        #[cfg(feature = "link-settings")]
+        bounds: &'static [(usize, u64)],
     }
 
     impl<const TAKES: bool> Recording<TAKES> {
@@ -2094,6 +2142,19 @@ mod state_look_tests {
             } else {
                 LinkInput::DialMade
             }
+        }
+
+        #[cfg(feature = "link-settings")]
+        fn dial_bound_ms(
+            &mut self,
+            _state: &SessionState<Parts>,
+            _at: usize,
+            row: usize,
+        ) -> Option<u64> {
+            self.bounds
+                .iter()
+                .find(|(bounded, _)| *bounded == row)
+                .map(|(_, ms)| *ms)
         }
 
         #[cfg(feature = "face-departures")]
@@ -2177,6 +2238,49 @@ mod state_look_tests {
                 row: 1,
                 deadline_us: 20 + 1000 * MS,
             })
+        );
+    }
+
+    /// A dial whose endpoint states a bound of its own is given that bound from its report, its
+    /// handshake held to it, and the next endpoint, which states none, the open's timeout again.
+    /// Turned red by a look that asks the engine no bound before the dial's report
+    /// (`SessionState::carry`), or one that keeps a row's bound for the next.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_dial_is_given_the_bound_its_endpoint_states() {
+        let mut state = state(1, 2);
+        let mut io = Recording::<false> {
+            bounds: &[(0, 3)],
+            ..Recording::default()
+        };
+        assert_eq!(
+            io.give(&mut state, LinkInput::Open),
+            Ok(Some(10 + 3 * MS)),
+            "the endpoint's bound, from the made dial's report"
+        );
+        assert_eq!(
+            phase(&mut state),
+            Some(LinkPhase::Handshaking {
+                row: 0,
+                deadline_us: 10 + 3 * MS,
+            })
+        );
+        io.asked.clear();
+        io.clock_us = 10 + 3 * MS;
+        assert_eq!(
+            io.give(&mut state, LinkInput::Tick),
+            Ok(Some(20 + 3 * MS + 1000 * MS)),
+            "the next endpoint's dial, given the open's timeout"
+        );
+        assert_eq!(
+            io.asked,
+            [
+                Asked::EndHandshake(0),
+                Asked::Dial(1),
+                Asked::Now(20 + 3 * MS),
+                Asked::Begin,
+                Asked::Now(30 + 3 * MS),
+            ]
         );
     }
 
@@ -3510,6 +3614,35 @@ mod tests {
         assert_eq!(last.end_handshake(), Some(2));
         assert_eq!(last.dial(), None);
         assert!(last.ends_session(), "a link never up dials none again");
+    }
+
+    /// A dial given a bound of its own is given up there, and the next endpoint's dial, which the
+    /// walk asks for afresh, at the open's timeout. Turned red by `deadline_from` reading no bound,
+    /// or `dial_row` leaving a row's bound to the next.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn a_bounded_dial_is_given_up_at_its_bound_and_the_next_at_the_opens() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        link.input(LinkInput::Open, 0);
+        link.bound_dial(Some(3));
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        assert!(link.input(LinkInput::Tick, 3 * MS - 1).is_empty());
+        let late = link.input(LinkInput::Tick, 3 * MS);
+        assert_eq!(late.gives_up_dial(), Some(0), "at the endpoint's bound");
+        assert_eq!(late.dial(), Some(1));
+        assert!(link.input(LinkInput::DialPending, 3 * MS).is_empty());
+        assert!(
+            link.input(LinkInput::Tick, 3 * MS + 1000 * MS - 1)
+                .is_empty(),
+            "the next endpoint's dial is not held to the bound"
+        );
+        assert_eq!(
+            link.input(LinkInput::Tick, 3 * MS + 1000 * MS)
+                .gives_up_dial(),
+            Some(1),
+            "the open's timeout"
+        );
     }
 
     /// Only a dial the network has not answered by its deadline is given up: one made, one

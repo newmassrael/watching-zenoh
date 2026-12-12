@@ -304,6 +304,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.engine.transport.links.advance_face_id();
         let at = held.at();
+        // The bound its first dial is given where that endpoint states one; the walk's later dials
+        // are given theirs by the look (`FaceIo::dial_bound_ms`).
+        #[cfg(feature = "link-settings")]
+        let bound = {
+            let transport = &self.engine.transport;
+            match &dial {
+                Beside::Row { row, .. } => transport.handshake_bound_ms(
+                    transport.endpoints.dial_text(*row),
+                    dialled_for(Some(&DialEndpoint::Listed(*row)), self.engine.found_node())
+                        .as_ref(),
+                ),
+                Beside::Named { named, node } => {
+                    transport.handshake_bound_ms(named.as_str(), node.as_ref())
+                }
+            }
+        };
         // Its life walks the session's endpoints from its row while the retry lasts, or the one
         // endpoint named apart once.
         let life = match &dial {
@@ -374,7 +390,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.engine.transport.links.advance_face_id();
         let at = held.at();
-        let life = (self.link_times(), LinkRole::Taken, 0);
+        let times = self.link_times();
+        // A link taken on a port whose endpoint states its own handshake bound is held to it.
+        #[cfg(feature = "link-settings")]
+        let times = {
+            let transport = &self.engine.transport;
+            LinkTimes {
+                accept_timeout_ms: transport
+                    .handshake_bound_ms(transport.endpoints.listen_text(port), None)
+                    .unwrap_or(times.accept_timeout_ms),
+                ..times
+            }
+        };
+        let life = (times, LinkRole::Taken, 0);
         if self.push_face(held, life, super::link_sets::taken(port)) {
             Ok(at)
         } else {

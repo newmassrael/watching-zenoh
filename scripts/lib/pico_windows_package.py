@@ -3249,8 +3249,14 @@ def size_findings(facts: dict, wz_image: bytes, pico_image: bytes, header: str,
 # ---------------------------------------------------------------------------
 
 
+def trace(cmd: list[str]) -> None:
+    """The command about to run, on standard error as a shell's trace is: a diagnostic, never part of
+    what a caller reads from standard output (`pico_upstream_programs.py --list`'s ids)."""
+    print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
+
+
 def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
-    print("+ " + " ".join(cmd), flush=True)
+    trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
@@ -4115,7 +4121,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           ARCHES[arch][0], form, target_root):
-                    print("+ " + " ".join(cmd), flush=True)
+                    trace(cmd)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
@@ -4682,7 +4688,8 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     """The findings and the notes of the reading `point` of `case` against its row of the ceiling
     table, the row the reading sets printed first; a case with no row, or with a malformed one, is a
     finding. `remeasure` names the command that prints the row again."""
-    row = ceiling.ceiling_rows(ceiling.load_ceiling()).get(case)
+    table = ceiling.load_ceiling()
+    row = ceiling.ceiling_rows(table).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
     budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
@@ -4690,15 +4697,16 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
                then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
+    owes = row.get(ceiling.OWES) if isinstance(row, dict) else None
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
-                               budget if type(budget) is int else None, landing)
+                               budget if type(budget) is int else None, landing, owes if isinstance(owes, list) else None)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
     if row is None:
         return [f"{case} has no row in {ceiling.HOST_CEILING.relative_to(ROOT).as_posix()}"], []
     shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
-    return ceiling.grade_ceiling(case, row, point, remeasure)
+    return ceiling.grade_ceiling(case, row, point, remeasure, owed=ceiling.table_owed(table))
 
 
 def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
@@ -7861,7 +7869,9 @@ def selftest() -> int:
     expect("a value switch pico built at the number asked is no note",
            size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 65535\n", asked_cache)
            == ([], []))
-    committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
+    committed_table = ceiling.load_ceiling()
+    committed_rows = ceiling.ceiling_rows(committed_table)
+    committed_owed = ceiling.table_owed(committed_table)
     expect("the committed ceiling table has a well-formed row for the release DLL of each arm and width",
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
@@ -7998,7 +8008,7 @@ def selftest() -> int:
                and ceiling.landing_findings(ceiling_case(arch, True), committed_rows[ceiling_case(arch, True)]) == []
                for arch in ARCHES))
     moved_build, _ = ceiling.grade_ceiling(release_case, release_row,
-                                           release_reading(then["wz_text"], "sha256:" + "f" * 64))
+                                           release_reading(then["wz_text"], "sha256:" + "f" * 64), owed=committed_owed)
     expect("a release DLL of another build is not graded by its size: its row is to be locked again "
            "from it",
            len(moved_build) == 1 and "another product" in moved_build[0])
@@ -8006,16 +8016,26 @@ def selftest() -> int:
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET
            and "debt" not in release_row and "verdict" not in release_row)
-    expect("a release DLL over zenoh-pico at its ratchet passes with no note",
-           then["wz_text"] > then["pico_text"]
-           and ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"])) == ([], []))
-    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100))
+    owes = ceiling.owed_target(release_case, release_row, committed_owed)
+    at_ratchet, at_ratchet_said = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"]),
+                                                        owed=committed_owed)
+    expect("a release DLL over zenoh-pico at its ratchet passes, its one note, where its row owes growth, the "
+           "ratio it reads once that is taken back",
+           then["wz_text"] > then["pico_text"] and at_ratchet == []
+           and len(at_ratchet_said) == (0 if owes is None else 1)
+           and all(f"taken back is {owes}" in note for note in at_ratchet_said))
+    grown, _ = ceiling.grade_ceiling(release_case, release_row, release_reading(then["wz_text"] * 103 // 100),
+                                     owed=committed_owed)
     expect("a release DLL that grew past its ratchet fails, saying the row refuses growth",
            len(grown) == 1 and "refuses growth" in grown[0])
-    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1))
-    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet",
-           won == [] and len(tighter) == 1 and '"target": "ratchet"' in tighter[0]
-           and "verdict" not in tighter[0])
+    won, tighter = ceiling.grade_ceiling(release_case, release_row, release_reading(then["pico_text"] - 1),
+                                         owed=committed_owed)
+    asked = [note for note in tighter if "taken back is" not in note]
+    expect("a release DLL that reads WIN passes, asked only to commit the tighter ratchet, which keeps what "
+           "its row owes",
+           won == [] and len(asked) == 1 and '"target": "ratchet"' in asked[0] and "verdict" not in asked[0]
+           and len(tighter) == (1 if owes is None else 2)
+           and (owes is None or json.dumps(release_row[ceiling.OWES]) in asked[0]))
     expect("a release DLL row held to WIN, or a like-for-like row held to no WIN, is a finding",
            ceiling.row_findings(release_case, {k: v for k, v in release_row.items() if k != "target"},
                                 CASE_TARGETS[release_case]) != []

@@ -284,6 +284,15 @@ key-matching-listener = []
 # `open-plan`, the one way a plan's `aggregation/*` reaches it, which the pico C ABI leaves off.
 declaration-aggregation = []
 
+# `entity-change`: the origin of a standing subscriber or queryable, and a queryable's completeness,
+# changed while its row stands (`SessionTables::change_entity`), as a C ABI's door changes a live
+# entity's settings. The row keeps each as a byte a change writes through the shared row its calls
+# and a published fan read in place (`session_tables::row_fact`), and a face the entity was told to
+# and is told no more is owed its retraction while the row stands. Off by default, the rows keeping
+# the facts as declared; named by the cooperative engine's `entity-change`, which the pico ABI's
+# capability of the same name selects.
+entity-change = []
+
 # `shared-application-half`: an application half that several faces share, each face with its own
 # peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
 # declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
