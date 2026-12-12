@@ -873,7 +873,9 @@ impl TxQueueConf {
     /// negotiated batch MTU, the session's configured batch size, the unit
     /// a lane's bound counts in ([`crate::link::TxQueueShape::queue_unit_bytes`]),
     /// and the session's keep-alive interval in microseconds, the wait of the
-    /// link's close ([`crate::link::TxPipeline::close_wait_us`]).
+    /// link's close ([`crate::link::TxPipeline::close_wait_us`]). The close
+    /// lingers upstream's linger for its peer's end
+    /// ([`crate::link::TxPipeline::close_linger_us`]).
     /// The unit is never less than the batch MTU.
     pub const fn shape(
         &self,
@@ -895,6 +897,7 @@ impl TxQueueConf {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
                 close_wait_us: keep_alive_us,
+                close_linger_us: crate::link::DEFAULT_CLOSE_LINGER_US,
             },
         }
     }
@@ -1044,6 +1047,11 @@ mod shape_tests {
         assert_eq!(
             shaped.close_wait_us, 1_234,
             "the close waits the interval it is told"
+        );
+        assert_eq!(
+            shaped.close_linger_us,
+            crate::link::DEFAULT_CLOSE_LINGER_US,
+            "the close lingers upstream's linger whatever interval it is told"
         );
     }
 }

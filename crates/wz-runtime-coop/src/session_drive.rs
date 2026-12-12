@@ -312,7 +312,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
     /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]), then reads
-    /// what its peer still sends until the peer's end within the same wait ([`CloseTurn::Reads`]). The turns of
+    /// what its peer still sends until the peer's end, within its linger once all was written
+    /// ([`wz_session_core::link::TxPipeline::close_linger_us`], [`CloseTurn::Reads`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
     /// whose stack its session's end lets go of.
