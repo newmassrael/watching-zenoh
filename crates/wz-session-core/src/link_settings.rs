@@ -11,7 +11,7 @@
 //! A link reads four layers, each member from the innermost layer that states it: the session's
 //! own, its path's (a named bundle of endpoints, [`LinkPath`]), its endpoint's (one the
 //! configuration dials, listens on or joins) and its node's, once the link names the node it
-//! reached ([`LinkStatements::of_peer`]). One rule resolves them ([`LinkSettings::within`]), so a
+//! reached ([`LinkStatements::of_node`]). One rule resolves them ([`LinkSettings::within`]), so a
 //! member an inner layer leaves unstated is never read as the session's while an outer one states
 //! it.
 //!
@@ -317,6 +317,26 @@ impl LinkSettings {
         }
     }
 
+    /// This statement read inside `outer` ([`Self::within`]), its width and its batch the narrower
+    /// of the two where both state one: a node's statement is judged against the session's layer
+    /// alone, a node being reached through any endpoint, so read inside an endpoint's it offers no
+    /// more than the endpoint's layer sized.
+    fn narrowed_within(self, outer: Self) -> Self {
+        let sn_resolution = match (self.sn_resolution, outer.sn_resolution) {
+            (Some(own), Some(outer)) if outer.wire_code() < own.wire_code() => Some(outer),
+            (own, outer) => own.or(outer),
+        };
+        let batch_size = match (self.batch_size, outer.batch_size) {
+            (Some(own), Some(outer)) => Some(own.min(outer)),
+            (own, outer) => own.or(outer),
+        };
+        Self {
+            sn_resolution,
+            batch_size,
+            ..self.within(outer)
+        }
+    }
+
     /// The statement judged as a node's: a link's, with no carrier, since the stack a link rides is
     /// chosen before the link names its node.
     fn judged_for_node(self) -> Result<Self, LinkSettingsRefused> {
@@ -335,6 +355,40 @@ impl LinkSettings {
             Some(member) => Err(LinkSettingsRefused::NotOfItsKind(member)),
             None => Ok(settings),
         }
+    }
+}
+
+/// The statement made for the node whose zid on the wire is `node` among `nodes`.
+fn stated_for_node(
+    nodes: &[([u8; CREDENTIAL_ZID_BYTES], LinkSettings)],
+    node: &[u8],
+) -> Option<LinkSettings> {
+    let node = zid_from_wire(node)?;
+    nodes
+        .iter()
+        .find(|(stated, _)| *stated == node)
+        .map(|(_, settings)| *settings)
+}
+
+/// The statements made for nodes, as a link taken on a listener holds them while its handshake
+/// runs (`SessionLinkActions::answer_nodes_with`): once its InitSyn names a node one is made for,
+/// the link answers that node by it, over what its listener's statement opened it with. A
+/// handshake that names its node again from the cookie its OpenSyn echoes reads it again, so the
+/// link holds the copy until it is established.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeAnswers {
+    nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
+}
+
+impl NodeAnswers {
+    /// The statement made for the node whose zid on the wire is `node`, alone.
+    pub fn of(&self, node: &[u8]) -> Option<LinkSettings> {
+        stated_for_node(&self.nodes, node)
+    }
+
+    /// Whether a statement is made for any node.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 }
 
@@ -623,23 +677,31 @@ impl LinkStatements {
     }
 
     /// The statement a link to `locator` reads once it names its node `node` (its zid on the
-    /// wire): the node's, read inside the endpoint's ([`Self::of`]); `None` when no layer states
-    /// anything for it.
+    /// wire): the node's, read inside the endpoint's ([`Self::of`]), its width and its batch no
+    /// wider than the endpoint's; `None` when no layer states anything for it.
     pub fn of_node(&self, locator: Option<&str>, node: &[u8]) -> Option<LinkSettings> {
         let outer = self.of(locator);
         match (self.node(node), outer) {
-            (Some(node), Some(outer)) => Some(node.within(outer)),
+            (Some(node), Some(outer)) => Some(node.narrowed_within(outer)),
             (node, outer) => node.or(outer),
         }
     }
 
     /// The statement made for the node whose zid on the wire is `node`, alone.
     pub fn node(&self, node: &[u8]) -> Option<LinkSettings> {
-        let node = zid_from_wire(node)?;
-        self.nodes
-            .iter()
-            .find(|(stated, _)| *stated == node)
-            .map(|(_, settings)| *settings)
+        stated_for_node(&self.nodes, node)
+    }
+
+    /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
+    /// empty when none is made, and [`LinkSettingsRefused::NoRoom`] when the heap has no room for
+    /// the copy.
+    pub fn node_answers(&self) -> Result<NodeAnswers, LinkSettingsRefused> {
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(self.nodes.len())
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        nodes.extend_from_slice(&self.nodes);
+        Ok(NodeAnswers { nodes })
     }
 
     /// Whether a statement is made for any node: what a link taken on a listener reads its node's
@@ -1363,6 +1425,77 @@ mod tests {
         ] {
             assert!(tasks.any(), "{tasks:?}");
         }
+    }
+
+    /// A node's width and batch, judged against the session's alone, are read no wider than the
+    /// endpoint's a link to it is dialled to, while its other members win as an inner layer's do;
+    /// the answers a taken link holds read each node's statement by its zid. Turned red by a node's
+    /// batch read past its endpoint's, or a narrower node's read as the endpoint's.
+    #[test]
+    fn a_nodes_width_and_batch_are_no_wider_than_its_endpoints() {
+        let node = LinkSettings {
+            batch_size: Some(1024),
+            lease_ms: Some(700),
+            ..width_of(SnResolution::Bits32)
+        };
+        let narrow = LinkSettings {
+            batch_size: Some(512),
+            lease_ms: Some(5_000),
+            ..width_of(SnResolution::Bits16)
+        };
+        assert_eq!(
+            node.narrowed_within(narrow),
+            LinkSettings {
+                batch_size: Some(512),
+                lease_ms: Some(700),
+                ..width_of(SnResolution::Bits16)
+            }
+        );
+        let wide = LinkSettings {
+            batch_size: Some(2048),
+            ..width_of(SnResolution::Bits64)
+        };
+        assert_eq!(node.narrowed_within(wide), node, "the narrower node's");
+        assert_eq!(
+            node.narrowed_within(LinkSettings::default()),
+            node,
+            "an endpoint that states neither"
+        );
+        let mut statements = LinkStatements::new();
+        let paced = LinkSettings {
+            batch_size: Some(1024),
+            ..lease_of(700)
+        };
+        assert_eq!(statements.state_node(&NODE, paced), Ok(()));
+        assert_eq!(
+            statements.state(
+                DIAL,
+                LinkSettings {
+                    batch_size: Some(256),
+                    ..LinkSettings::default()
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            statements.of_node(Some(DIAL), &NODE),
+            Some(LinkSettings {
+                batch_size: Some(256),
+                ..lease_of(700)
+            })
+        );
+        let answers = statements.node_answers().expect("the heap has room");
+        assert!(!answers.is_empty());
+        assert_eq!(
+            answers.of(&NODE_PADDED),
+            Some(paced),
+            "one node, two spellings"
+        );
+        assert_eq!(answers.of(&[0xa2]), None);
+        assert!(LinkStatements::new()
+            .node_answers()
+            .expect("nothing to copy")
+            .is_empty());
     }
 
     /// The zid of the node the tests state for, and the same node spelt to sixteen bytes.

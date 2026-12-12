@@ -310,10 +310,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-settings")]
         let bound = {
             let transport = &self.engine.transport;
-            transport.handshake_bound_ms(match &dial {
-                Beside::Row { row, .. } => transport.endpoints.dial_text(*row),
-                Beside::Named { named, .. } => named.as_str(),
-            })
+            match &dial {
+                Beside::Row { row, .. } => transport.handshake_bound_ms(
+                    transport.endpoints.dial_text(*row),
+                    dialled_for(Some(&DialEndpoint::Listed(*row)), self.engine.found_node())
+                        .as_ref(),
+                ),
+                Beside::Named { named, node } => {
+                    transport.handshake_bound_ms(named.as_str(), node.as_ref())
+                }
+            }
         };
         // Its life walks the session's endpoints from its row while the retry lasts, or the one
         // endpoint named apart once.
@@ -393,7 +399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let transport = &self.engine.transport;
             LinkTimes {
                 accept_timeout_ms: transport
-                    .handshake_bound_ms(transport.endpoints.listen_text(port))
+                    .handshake_bound_ms(transport.endpoints.listen_text(port), None)
                     .unwrap_or(times.accept_timeout_ms),
                 ..times
             }

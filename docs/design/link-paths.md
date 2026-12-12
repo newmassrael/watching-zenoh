@@ -73,6 +73,26 @@ and the engine sizes a `tcp/` and a `tls/` socket by them (`stream-socket-buffer
 ABI keeps the two keys on such an endpoint under `link-settings`, where pico's own reading of a
 config would leave them out.
 
+## 3a. A node's statement
+
+A node's statement is stated by its zid (`zext_config_set_node_settings`) and read at two places:
+
+- **A link dialled for a node** (the node a lookup found at the endpoint, whose zid the InitAck
+  must carry) reads it before its handshake, inside its endpoint's statement
+  (`LinkStatements::of_node`): its width and batch the narrower of the two, since a node's are
+  judged against the session's alone, a node being reached through any endpoint. Its dial and
+  handshake are bound by the node's `handshake_ms` where it states one.
+- **A link taken on a listener** holds the statements made for nodes (`NodeAnswers`) and, once
+  its InitSyn names a node one is made for, answers it by that statement over its listener's: the
+  node's width and batch bound the peer's caps before the InitAck is written, so the InitAck and
+  every reader of the negotiated ring and batch read the bounded values, and its lease,
+  keep-alive, origin and crossing are read in place of the listener's. A stateless acceptor
+  reads it again when the cookie its OpenSyn echoes names the node. The taken link's handshake
+  keeps its listener's bound: the node is named after the bound began.
+
+A link dialled to an endpoint for no node reads the endpoint's statement alone: its InitSyn
+offered its width and batch before its node was known.
+
 ## 4. Paths
 
 A path is a name and the endpoints it bundles (`zext_config_set_path`): an endpoint belongs to

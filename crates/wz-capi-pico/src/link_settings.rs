@@ -324,6 +324,47 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
     })
 }
 
+/// State what every link to the node `zid` reads once it names that node, in place of whatever was
+/// stated for the node before, whole: a link dialled for the node reads it before its handshake,
+/// inside its endpoint's statement, and a link taken on a listener answers the node its InitSyn
+/// names by it, over its listener's (`docs/design/link-paths.md`, section 2). A node's statement
+/// is a link's and names no carrier, no beacon interval and no member cap.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config, zid or settings; `Z_EINVAL` for a zid of zeros, a
+/// carrier, beacon interval or member cap stated, and every refusal
+/// [`zext_config_set_link_settings`] answers for the statement itself; `ZEXT_ERR_POLICY_OFF` as
+/// it answers; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for a new node. A refused
+/// call leaves the config as it was, the earlier statement of the node included.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `zid` is null or points to a `z_id_t`; `settings`
+/// is null or holds `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_set_node_settings(
+    config: *mut z_loaned_config_t,
+    zid: *const crate::zid::z_id_t,
+    settings: *const zext_link_settings_t,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null() || (*config).handle.is_null() || zid.is_null() {
+            return Z_ERR_NULL;
+        }
+        let raw = match crate::sized_in::read_in(settings) {
+            Ok(raw) => raw,
+            Err(code) => return code,
+        };
+        let settings = match settings_of(&raw) {
+            Ok(settings) => settings,
+            Err(code) => return code,
+        };
+        let state = &mut *((*config).handle as *mut ConfigState);
+        match state.link_settings.state_node(&(*zid).id, settings) {
+            Ok(()) => Z_OK,
+            Err(refused) => refusal_code(refused),
+        }
+    })
+}
+
 /// Whether the link to `locator` of a session opened from `cfg` rides the program's transport:
 /// its statement's carrier, or the config's when it states none.
 #[cfg(feature = "app-transport")]
@@ -853,6 +894,89 @@ mod tests {
             )),
             Z_EINVAL
         );
+    }
+
+    /// A node's statement is held by its zid, as zenoh writes a zid with its trailing zeros
+    /// dropped, and replaced whole when stated again; a zid of zeros, a missing argument and a
+    /// carrier, beacon interval or member cap, members no node's statement has, are refused and
+    /// leave the config as it was. Turned red by a door that stores the statement under the
+    /// endpoints, or one that takes a carrier for a node.
+    #[test]
+    fn a_nodes_statement_is_held_by_its_zid_and_refused_with_a_member_of_another_kind() {
+        let node = crate::zid::z_id_t {
+            id: [0xa1, 0xa2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let paced = zext_link_settings_t {
+            lease_ms: 1_500,
+            keep_alive: 3,
+            batch_size: 512,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let stated = |cfg: &mut ConfigState,
+                      zid: *const crate::zid::z_id_t,
+                      raw: *const zext_link_settings_t| {
+            let mut config = loaned(cfg);
+            // SAFETY: a live config, a zid that is null or a whole one, and a whole statement.
+            unsafe { zext_config_set_node_settings(&mut config, zid, raw) }
+        };
+        let mut cfg = config(false);
+        assert_eq!(stated(&mut cfg, &node, &paced), Z_OK);
+        let held = LinkSettings {
+            lease_ms: Some(1_500),
+            keep_alive: Some(3),
+            batch_size: Some(512),
+            ..LinkSettings::default()
+        };
+        assert_eq!(cfg.link_settings.node(&[0xa1, 0xa2]), Some(held));
+        assert_eq!(cfg.link_settings.node(&[0xa1]), None, "another node");
+        assert_eq!(held(&cfg, DIAL), None, "no endpoint's statement");
+        // Stated again, the node's statement is replaced whole.
+        let lease = zext_link_settings_t {
+            lease_ms: 900,
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(stated(&mut cfg, &node, &lease), Z_OK);
+        assert_eq!(
+            cfg.link_settings.node(&node.id),
+            Some(LinkSettings {
+                lease_ms: Some(900),
+                ..LinkSettings::default()
+            })
+        );
+        let before = cfg.link_settings.clone();
+        let zero = crate::zid::z_id_t { id: [0; 16] };
+        for (zid, raw, refused) in [
+            (&zero as *const _, &paced, Z_EINVAL),
+            (core::ptr::null(), &paced, Z_ERR_NULL),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    carrier: ZEXT_LINK_CARRIER_SYSTEM,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    join_interval_ms: 100,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+            (
+                &node as *const _,
+                &zext_link_settings_t {
+                    max_members: 2,
+                    ..zext_link_settings_t::DEFAULT
+                },
+                Z_EINVAL,
+            ),
+        ] {
+            assert_eq!(stated(&mut cfg, zid, raw), refused);
+            assert_eq!(cfg.link_settings, before, "a refusal leaves the config");
+        }
+        assert_eq!(stated(&mut cfg, &node, core::ptr::null()), Z_ERR_NULL);
     }
 
     /// The handshake bound and the crossing are read as stated, 0 and `ZEXT_LINK_CROSSING_SESSION`

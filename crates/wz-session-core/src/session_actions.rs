@@ -1333,6 +1333,18 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-settings")]
     pub(crate) stated_crossing: Option<crate::policy::CrossingLinks>,
+    /// The statements made for nodes, by which this link, taken on a listener, answers the node
+    /// its InitSyn names ([`SessionLinkActions::answer_nodes_with`]); empty for a link that answers
+    /// every node alike. An input of the link, as `stated_initial_sn` is: a stateless acceptor
+    /// reads it again when the cookie its OpenSyn echoes names the node once more.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub(crate) node_answers: crate::link_settings::NodeAnswers,
+    /// The statement of the node this link answers, once its InitSyn, or the cookie its OpenSyn
+    /// echoes, names a node one is made for: its lease, keep-alive, origin and crossing are read
+    /// in place of the link's own, and its width and batch bound the caps its InitAck answers.
+    /// Learned on the wire, so let go of with the peer's zid.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub(crate) answered_node: Option<crate::link_settings::LinkSettings>,
     /// R311td — the remote peer's WhatAmI role as the 2-bit INIT wire form
     /// (`InitBody::whatami()` = `cbyte & 0x03`: 0 Router, 1 Peer, 2 Client),
     /// captured at handshake from BOTH the inbound InitSyn (Accepting side) and
@@ -1431,6 +1443,54 @@ impl HandshakeFacts {
         crate::extpatch::has_fragmentation_markers(
             self.negotiated_patch.unwrap_or(crate::extpatch::NO_PATCH),
         )
+    }
+
+    /// The first sequence number this link announces in place of the derived one: the statement's
+    /// of the node it answers, else its endpoint's.
+    #[cfg(feature = "link-settings")]
+    pub(crate) fn stated_origin(&self) -> Option<u64> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some(origin) = self.answered_node.and_then(|node| node.initial_sn) {
+            return Some(origin);
+        }
+        self.stated_initial_sn
+    }
+
+    /// The crossing rule stated for this link: the statement's of the node it answers, else its
+    /// endpoint's; `None` for the session's.
+    #[cfg(feature = "link-settings")]
+    pub(crate) fn stated_crossing_rule(&self) -> Option<crate::policy::CrossingLinks> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some(crossing) = self.answered_node.and_then(|node| node.crossing) {
+            return Some(crossing);
+        }
+        self.stated_crossing
+    }
+
+    /// Answer the node the InitSyn, or the cookie its OpenSyn echoes, named (the peer's zid this
+    /// row holds) by the statement made for it, and `caps`, the peer's sizing caps, bounded by
+    /// that statement's width and batch, so the InitAck answers within them and every reader of
+    /// the negotiated ring and batch reads what it answered. A node no statement is made for is
+    /// answered as the link's own statement says, `caps` as they are.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub(crate) fn answer_node(&mut self, caps: PeerInitCaps) -> PeerInitCaps {
+        let node = self
+            .inbound_peer_zid
+            .as_deref()
+            .and_then(|zid| self.node_answers.of(zid));
+        self.answered_node = node;
+        let Some(node) = node else {
+            return caps;
+        };
+        PeerInitCaps {
+            seq_num_res: node.sn_resolution.map_or(caps.seq_num_res, |width| {
+                width.wire_code().min(caps.seq_num_res)
+            }),
+            batch_size: node
+                .batch_size
+                .map_or(caps.batch_size, |batch| batch.min(caps.batch_size)),
+            ..caps
+        }
     }
 }
 
@@ -4245,6 +4305,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_initial_sn: None,
                         #[cfg(feature = "link-settings")]
                         stated_crossing: None,
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        node_answers: crate::link_settings::NodeAnswers::default(),
+                        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                        answered_node: None,
                     },
                     #[cfg(feature = "action-trace")]
                     trace: ActionTrace::default(),
@@ -5565,11 +5629,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let has_ext = false;
                 // The head under the cookie's mutex when it echoes one, then the staged chain
                 // under the chain's: the two scopes stay disjoint.
+                // Read before the cookie's hold: the lease is read under the same lock.
+                let lease_ms = self.own_lease_ms();
                 if echo_inbound_cookie {
                     self.fact_inbound_cookie(|cookie| {
                         encode_open_head_into(
                             buf,
                             &self.params,
+                            lease_ms,
                             initial_sn,
                             is_ack,
                             cookie.as_deref(),
@@ -5577,7 +5644,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         )
                     })?;
                 } else {
-                    encode_open_head_into(buf, &self.params, initial_sn, is_ack, None, has_ext)?;
+                    encode_open_head_into(
+                        buf,
+                        &self.params,
+                        lease_ms,
+                        initial_sn,
+                        is_ack,
+                        None,
+                        has_ext,
+                    )?;
                 }
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
@@ -6669,6 +6744,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let initial_sn = self.open_initial_sn()?;
         let mut params = self.params.clone();
         params.initial_sn = crate::sn::to_wire(initial_sn);
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        {
+            params.lease_ms = self.own_lease_ms();
+        }
         Some(params)
     }
 
@@ -6692,7 +6771,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn derive_open_initial_sn(&self, facts: &SessionFacts) -> Option<crate::sn::Sn> {
         let mask = self.sn_mask_for(facts.handshake.inbound_peer_init_caps);
         #[cfg(feature = "link-settings")]
-        if let Some(stated) = facts.handshake.stated_initial_sn {
+        if let Some(stated) = facts.handshake.stated_origin() {
             return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
         }
         facts
@@ -7225,6 +7304,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
+            // The node the cookie names is answered by its statement again, as at its InitSyn;
+            // a release lets go of it with the zid.
+            #[cfg(feature = "link-settings")]
+            let caps = match caps {
+                Some(caps) => Some(f.handshake.answer_node(caps)),
+                None => {
+                    f.handshake.answered_node = None;
+                    None
+                }
+            };
             self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, caps);
         });
     }
@@ -9883,6 +9972,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // InitAck (zenoh-pico unicast/transport.c:123-140 rejection condition).
         let caps =
             PeerInitCaps::from_init_body(init.s.map(|s| s.sn_res), init.s.map(|s| s.batch_size));
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        let caps = if init.is_ack {
+            caps
+        } else {
+            f.handshake.answer_node(caps)
+        };
         self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
     }
 
@@ -10415,11 +10510,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| facts.handshake.stated_crossing = Some(crossing));
     }
 
-    /// The crossing rule stated for this link ([`Self::state_crossing`]); `None` for the
-    /// session's.
+    /// The crossing rule stated for this link: the statement's of the node it answers
+    /// ([`Self::answer_nodes_with`]) where it states one, else its endpoint's
+    /// ([`Self::state_crossing`]); `None` for the session's.
     #[cfg(feature = "link-settings")]
     pub fn stated_crossing(&self) -> Option<crate::policy::CrossingLinks> {
-        self.with_facts(|facts| facts.handshake.stated_crossing)
+        self.with_facts(|facts| facts.handshake.stated_crossing_rule())
+    }
+
+    /// Hands this link, taken on a listener, the statements made for nodes: once its InitSyn names
+    /// a node one is made for, the link answers it by that statement, over what its listener's
+    /// statement opened it with. The node's width and batch bound the caps its InitAck answers,
+    /// and its lease, keep-alive, origin and crossing are read in place of the link's own. The
+    /// engine that takes the link calls it before the handshake starts; the bound of the
+    /// handshake stays the listener's, the node being named after it began.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub fn answer_nodes_with(&self, answers: crate::link_settings::NodeAnswers) {
+        self.with_facts(|facts| facts.handshake.node_answers = answers);
+    }
+
+    /// The statement of the node this link answers ([`Self::answer_nodes_with`]), once its
+    /// handshake named one a statement is made for; `None` before, and for any other node.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    pub fn answered_node(&self) -> Option<crate::link_settings::LinkSettings> {
+        self.with_facts(|facts| facts.handshake.answered_node)
     }
 
     /// Initiator-side InitAck identity admission, the dispatcher pre-classify
@@ -15666,10 +15780,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// same `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
         let peer = self.fact_peer_open_lease_ms(|ms| *ms);
+        let own = self.own_lease_ms();
         match peer {
-            Some(advertised) => advertised.min(self.params.lease_ms),
-            None => self.params.lease_ms,
+            Some(advertised) => advertised.min(own),
+            None => own,
         }
+    }
+
+    /// The lease this link announces in its Open and adopts at most: the session's, or the one
+    /// the statement of the node it answers states (`link-settings`).
+    fn own_lease_ms(&self) -> u64 {
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node?.lease_ms) {
+            return lease;
+        }
+        self.params.lease_ms
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -15679,6 +15804,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wake (`drive::keepalive_wake_deadline`, a build with
     /// `transport-keepalive`) and every pacer read.
     pub fn keepalive_interval_ms(&self) -> u64 {
+        // The keep-alives and the lease of the node this link answers, where its statement states
+        // them, divide as the session's do.
+        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
+            let keep_alive = crate::session_init_params::KeepAliveConf {
+                per_lease: node.keep_alive.unwrap_or(self.params.keep_alive.per_lease),
+                ..self.params.keep_alive
+            };
+            return keep_alive
+                .interval_ms(node.lease(self.params.lease_ms), self.adopted_lease_ms());
+        }
         self.params
             .keep_alive
             .interval_ms(self.params.lease_ms, self.adopted_lease_ms())
@@ -18287,6 +18423,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 f.handshake.inbound_peer_zid = None;
                 f.handshake.remote_peer_zid = None;
                 f.handshake.peer_whatami = None;
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                {
+                    f.handshake.answered_node = None;
+                }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:
                 // upstream builds its region state `None` on every link. R2780 —
                 // that clear is `return_to_offer` below: the region joined the

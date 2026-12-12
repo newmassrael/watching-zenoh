@@ -6047,7 +6047,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: usize,
     ) -> Option<u64> {
         let transport = &state.engine.transport;
-        transport.handshake_bound_ms(transport.endpoints.dial_text(row))
+        // The node the dial is made for, as its link's handshake is told it (`dialled_for`).
+        let node = dialled_for(Some(&DialEndpoint::Listed(row)), state.engine.found_node());
+        transport.handshake_bound_ms(transport.endpoints.dial_text(row), node.as_ref())
     }
 
     #[cfg(feature = "connectivity")]

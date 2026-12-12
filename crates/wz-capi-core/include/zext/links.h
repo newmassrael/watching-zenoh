@@ -415,6 +415,32 @@ zext_link_settings_default(zext_link_settings_t *settings);
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
+
+/* Since revision @abi-revision(node-link-settings): state what every link to
+ * the node zid reads once it names that node, in place of whatever was stated
+ * for the node before, whole. A link dialled for the node (the node a lookup
+ * found at the endpoint) reads it before its handshake, inside its endpoint's
+ * statement, its width and batch no wider than the endpoint's. A link taken
+ * on a listener answers the node its InitSyn names by it, over its listener's
+ * statement: the node's width and batch bound what its InitAck answers, and
+ * its lease_ms, keep_alive, initial_sn and crossing are read in place of the
+ * listener's; the taken link's handshake keeps its listener's handshake_ms,
+ * the node being named after it began. A node's statement names no carrier,
+ * the stack being chosen before the node is known, and no join_interval_ms or
+ * max_members.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config, zid or settings; Z_EINVAL for a zid
+ * of zeros, a carrier, join_interval_ms or max_members stated, and every
+ * refusal zext_config_set_link_settings answers for the statement itself;
+ * ZEXT_ERR_POLICY_OFF as it answers; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the
+ * heap has no room for a new node. A refused call leaves the config as it
+ * was, the earlier statement of the node included. z_open then refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a batch past the session's and an origin past
+ * the ring of the session's width when the statement leaves the width to it.
+ * Requires: link-settings. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_node_settings(z_loaned_config_t *config, const z_id_t *zid,
+                              const zext_link_settings_t *settings);
 #endif
 
 /* ================================================ several groups
@@ -722,6 +748,9 @@ typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
     zext_link_settings_t *settings);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(
     z_loaned_config_t *config, const char *locator,
+    const zext_link_settings_t *settings);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_node_settings_t)(
+    z_loaned_config_t *config, const z_id_t *zid,
     const zext_link_settings_t *settings);
 typedef void (ZEXT_CALL *zext_pfn_group_options_default_t)(
     zext_group_options_t *options);
