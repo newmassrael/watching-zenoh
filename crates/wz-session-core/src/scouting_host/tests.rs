@@ -88,6 +88,28 @@ fn a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other() {
     assert_eq!(iface("udp/224.0.0.224:7446?rel"), Err(NoValue("rel")));
 }
 
+/// A refused locator is told by its cause in one word and the part of the locator it names, so a
+/// log names the key to fix with no text form of the refusal. Turned red by a cause that loses the
+/// key it names, or two refusals told in one word.
+#[test]
+fn a_refused_scouting_locator_is_told_by_its_cause_and_the_key_it_names() {
+    let cause = |locator| parse_multicast_locator(locator).map_err(|refused| refused.cause());
+    assert_eq!(cause("tcp/127.0.0.1:7447"), Err(("not_a_group", "")));
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface="),
+        Err(("no_interface", ""))
+    );
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface"),
+        Err(("no_value", "iface"))
+    );
+    assert_eq!(
+        cause("udp/224.0.0.224:7446#iface=lo;ttl=1"),
+        Err(("unread_key", "ttl"))
+    );
+    assert!(cause(MULTICAST_LOCATOR_DEFAULT).is_ok());
+}
+
 fn hello(zid: u8) -> ScoutedHello {
     ScoutedHello {
         version: 0x09,

@@ -128,6 +128,37 @@ impl PosixNetError {
     }
 }
 
+impl crate::group::CallFailure for PosixNetError {
+    fn call(&self) -> &'static str {
+        match self {
+            Self::Socket(_) => "Socket",
+            Self::ReceiveTimeout(_) => "ReceiveTimeout",
+            Self::Bind(_) => "Bind",
+            Self::NonBlocking(_) => "NonBlocking",
+            Self::ReuseAddr(_) => "ReuseAddr",
+            Self::ReusePort(_) => "ReusePort",
+            Self::Membership(_) => "Membership",
+            Self::InterfaceFamily => "InterfaceFamily",
+            Self::MulticastOption(_) => "MulticastOption",
+            Self::Listen(_) => "Listen",
+            Self::SockName(_) => "SockName",
+            Self::NoPortChosen => "NoPortChosen",
+            Self::Send(..) => "Send",
+            Self::Poll(_) => "Poll",
+            Self::Recv(_) => "Recv",
+            Self::Connect(_) => "Connect",
+            Self::NoDelay(_) => "NoDelay",
+            Self::PeerName(_) => "PeerName",
+            Self::Write(_) => "Write",
+            Self::Buffer(_) => "Buffer",
+        }
+    }
+
+    fn code(&self) -> Option<i32> {
+        self.errno()
+    }
+}
+
 wz_runtime_coop::with_heap_link_seams! {
 /// What a wait on a socket asks `poll` for: input where `input`, room where `room`.
 fn wait_events(input: bool, room: bool) -> libc::c_short {
