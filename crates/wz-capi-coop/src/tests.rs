@@ -5630,6 +5630,135 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     );
 }
 
+/// A subscriber's origin changed while it stands: moved to its session's traffic alone, the router
+/// is told its retraction under its id, the subscriber standing and read back with the new
+/// origin; moved back, its declaration again under the same id. A completeness is refused of a
+/// subscriber, a change of one undeclared as undeclared and one of a closed session as closed.
+/// CONTROL: the declaration the router read first. Turned red by a change that tells the router
+/// nothing (`Session::change_entity` dropping the `ToldChange`), one told under another id, or a
+/// completeness written into a subscriber.
+#[cfg(feature = "entity-change")]
+#[test]
+fn a_subscriber_changed_off_and_on_a_peers_traffic_is_retracted_and_declared_under_its_id() {
+    use wz_capi_port::{ChangeRefusal, EntitySettings, SettingsChange};
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let before = router.seen(|s| s.subscriber_changes.len());
+    let declared = engine
+        .declare_entity_on_wire(
+            "demo/changed",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.subscriber_changes.len() == before + 1)
+    });
+    let id = router.seen(|s| s.subscriber_changes[before].1);
+    let origin = |origin| SettingsChange {
+        origin: Some(origin),
+        ..SettingsChange::default()
+    };
+    let change = |change| wz_capi_port::SessionApi::change_entity(&*engine, declared.id, change);
+    assert_eq!(change(origin(Locality::SessionLocal)), Ok(()));
+    assert_eq!(
+        wz_capi_port::SessionApi::entity_settings(&*engine, declared.id),
+        Ok(EntitySettings {
+            origin: Locality::SessionLocal,
+            complete: false,
+        })
+    );
+    until(&engine, "the retraction", || {
+        router.seen(|s| s.subscriber_changes.len() == before + 2)
+    });
+    assert_eq!(
+        router.seen(|s| s.subscriber_changes[before + 1]),
+        (false, id),
+        "retracted under its id"
+    );
+    assert_eq!(change(origin(Locality::Any)), Ok(()));
+    until(&engine, "the declaration again", || {
+        router.seen(|s| s.subscriber_changes.len() == before + 3)
+    });
+    assert_eq!(
+        router.seen(|s| s.subscriber_changes[before + 2]),
+        (true, id),
+        "declared again under its id"
+    );
+    let complete = SettingsChange {
+        complete: Some(true),
+        ..SettingsChange::default()
+    };
+    assert_eq!(change(complete), Err(ChangeRefusal::NotOfKind));
+    engine.undeclare_entity(declared.id);
+    assert_eq!(
+        change(origin(Locality::Remote)),
+        Err(ChangeRefusal::Undeclared)
+    );
+    router.send(Command::Close);
+    drop(router);
+    until(&engine, "the session to end", || {
+        SessionDrive::is_closed(&*engine)
+    });
+    assert_eq!(change(origin(Locality::Remote)), Err(ChangeRefusal::Closed));
+}
+
+/// A queryable's completeness changed while it stands is told to the router by its declaration
+/// again under its id, and read back changed. CONTROL: the declaration the router read first.
+/// Turned red by a changed completeness the router is not told again, or one told under another
+/// id.
+#[cfg(all(feature = "entity-change", feature = "queryable"))]
+#[test]
+fn a_queryables_changed_completeness_is_declared_again_under_its_id() {
+    use wz_capi_port::{EntitySettings, SettingsChange};
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let before = router.seen(|s| s.queryables.len());
+    let declared = engine
+        .declare_entity_on_wire(
+            "demo/completes",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+            ),
+        )
+        .expect("the session declares the queryable");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.queryables.len() == before + 1)
+    });
+    let complete = SettingsChange {
+        complete: Some(true),
+        ..SettingsChange::default()
+    };
+    assert_eq!(
+        wz_capi_port::SessionApi::change_entity(&*engine, declared.id, complete),
+        Ok(())
+    );
+    assert_eq!(
+        wz_capi_port::SessionApi::entity_settings(&*engine, declared.id),
+        Ok(EntitySettings {
+            origin: Locality::Any,
+            complete: true,
+        })
+    );
+    until(&engine, "the declaration again", || {
+        router.seen(|s| s.queryables.len() == before + 2)
+    });
+    let ids = router.seen(|s| s.queryables[before..].to_vec());
+    assert_eq!(
+        ids[0], ids[1],
+        "told again under the id it was declared with"
+    );
+}
+
 /// `zid-derivation = address-ports`: the zid is the first listen endpoint's own address, the
 /// lowest tcp and udp ports and the eight bytes the source gives, in the wire form; a session
 /// whose listeners name no address of the node is refused with the reason, and a source that

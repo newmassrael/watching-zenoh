@@ -25363,6 +25363,229 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
+    /// The session's [`SessionApi::entity_settings`]: read off the row of the subscriber or the
+    /// queryable `row` names, as the samples and the queries are matched by it.
+    #[cfg(feature = "entity-change")]
+    pub fn entity_settings(
+        &self,
+        row: EntityRow,
+    ) -> Result<wz_capi_port::EntitySettings, wz_capi_port::ChangeRefusal> {
+        use wz_capi_port::ChangeRefusal;
+        use wz_session_core::declare_form::GroupDeclaration;
+        let declared = DeclaredRow::from_bits(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
+        if !matches!(
+            declared.table,
+            DeclaredTable::Subscribers | DeclaredTable::Queryables
+        ) {
+            return Err(ChangeRefusal::NotOfKind);
+        }
+        let guard = self.live().ok_or(ChangeRefusal::Closed)?;
+        let found = tables(&guard.0.app)
+            .declaration_of(declared)
+            .ok_or(ChangeRefusal::Undeclared)?;
+        Ok(wz_capi_port::EntitySettings {
+            origin: found.origin,
+            complete: matches!(found.what, GroupDeclaration::Queryable { complete: true }),
+        })
+    }
+
+    /// The session's [`SessionApi::change_entity`]. Under the lock the row's facts change
+    /// (`SessionTables::change_entity`) and the peers are told what that owes them: the
+    /// declaration again to each face and each group, or the retraction of one no longer told, as
+    /// a declaration and an undeclaration of those facts tell them; a subscriber whose origin moves
+    /// it on or off an aggregate of the session's plan stands on it or leaves it first, as its
+    /// declaration and its undeclaration would. After the lock the router hosts the entity by its
+    /// new facts, and a matching listener that counts the session's own entities is told a verdict
+    /// the change moved.
+    #[cfg(feature = "entity-change")]
+    pub fn change_entity(
+        &self,
+        row: EntityRow,
+        change: wz_capi_port::SettingsChange,
+    ) -> Result<(), wz_capi_port::ChangeRefusal> {
+        use wz_capi_port::ChangeRefusal;
+        use wz_session_core::session_tables::{ChangeRefused, EntityChange, ToldChange};
+        let declared = DeclaredRow::from_bits(row.bits()).ok_or(ChangeRefusal::Undeclared)?;
+        // A row of another table than a subscriber's or a queryable's has none of these facts,
+        // whatever the tables find at its place.
+        if !matches!(
+            declared.table,
+            DeclaredTable::Subscribers | DeclaredTable::Queryables
+        ) {
+            return Err(ChangeRefusal::NotOfKind);
+        }
+        // Whether the change moved a matching listener's verdict, told once the lock is let go.
+        let mut matched = false;
+        // What the router hosts the entity by from here on, read under the lock: its id, its key,
+        // and its origin and kind where a peer's traffic reaches it.
+        #[cfg(feature = "router")]
+        let mut rehost: Option<(
+            EntityId,
+            String,
+            Option<(Locality, router_role::HostAs)>,
+        )> = None;
+        // The aggregate the subscriber left last, and the one made for it to stand on, which the
+        // router hosts in its place.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut retired: Vec<DeclaredRow> = Vec::new();
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
+        let changed = self
+            .planned(|core, legs| -> Result<(), ChangeRefusal> {
+                // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
+                // it stood on; one moved onto such an origin stands on the aggregate its key falls
+                // under, made now where none stands, as its declaration would (`declare_row`).
+                #[cfg(feature = "open-plan")]
+                let mut leaves = false;
+                #[cfg(feature = "open-plan")]
+                let mut stands_on: Option<String> = None;
+                #[cfg(feature = "open-plan")]
+                if let (Some(origin), DeclaredTable::Subscribers) = (change.origin, declared.table)
+                {
+                    let tables = tables(&core.app);
+                    let Some(found) =
+                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                            .and_then(|handle| tables.subscriber(handle))
+                            .filter(|found| found.callback().kind() == ListenerKind::Samples)
+                    else {
+                        return Err(ChangeRefusal::Undeclared);
+                    };
+                    if found.untold() && !origin.allows_remote() {
+                        leaves = true;
+                    } else if !found.untold() && !found.origin().allows_remote() {
+                        stands_on = core
+                            .engine
+                            .aggregation
+                            .subscriber_aggregate(origin, found.key().as_str())
+                            .map(String::from);
+                    }
+                }
+                #[cfg(feature = "open-plan")]
+                if let Some(aggregate) = &stands_on {
+                    match core.stand_on_aggregate(
+                        aggregation::Side::Subscribers,
+                        aggregate,
+                        declared,
+                        legs,
+                    ) {
+                        // A node's router hosts the aggregate's row and not the subscriber on it.
+                        #[cfg(feature = "router")]
+                        Ok(made_now) => {
+                            host_aggregate = made_now.map(|made_now| (made_now, aggregate.clone()));
+                        }
+                        #[cfg(not(feature = "router"))]
+                        Ok(_) => {}
+                        Err(_) => return Err(ChangeRefusal::NoRoom),
+                    }
+                }
+                #[cfg(feature = "open-plan")]
+                let untold = if leaves {
+                    Some(false)
+                } else {
+                    stands_on.as_ref().map(|_| true)
+                };
+                let ask = EntityChange::NONE
+                    .with_origin(change.origin)
+                    .with_complete(change.complete);
+                #[cfg(feature = "open-plan")]
+                let ask = ask.with_untold(untold);
+                let changed = tables_mut(&mut core.app)
+                    .change_entity(declared, ask)
+                    .map_err(|why| match why {
+                        ChangeRefused::Undeclared => ChangeRefusal::Undeclared,
+                        ChangeRefused::NotOfKind => ChangeRefusal::NotOfKind,
+                    })?;
+                match changed.told {
+                    ToldChange::Same => {}
+                    // Told as a key step tells a declaration again (`Replays::announce_key`).
+                    ToldChange::Again => {
+                        core.tell_faces_again(declared, legs);
+                        core.tell_groups_declared(declared, None, legs);
+                    }
+                    ToldChange::Withdrawn(facts) => {
+                        let gone = retraction_of(declared.table, changed.id, Some(&facts));
+                        core.retract(declared, gone, changed.links, legs);
+                        // The faces' writer finds the retraction each face it was told to is owed;
+                        // the router speaks for the session on the faces where it is made.
+                        #[cfg(feature = "router")]
+                        let tells_faces = core.engine.speaks_on_faces();
+                        #[cfg(not(feature = "router"))]
+                        let tells_faces = true;
+                        if tells_faces {
+                            tables_mut(&mut core.app).owe_withdrawals();
+                        }
+                        // One of the session's keys, let go of under the lock.
+                        drop(facts);
+                    }
+                }
+                #[cfg(feature = "open-plan")]
+                if leaves {
+                    if let aggregation::Left::Last(aggregate) =
+                        core.engine.aggregation.leave(declared)
+                    {
+                        // Its row calls nothing, so nothing of it is handed back.
+                        let _ = core.remove_row(aggregate, true, legs);
+                    }
+                    #[cfg(feature = "router")]
+                    retired.extend(core.engine.aggregation.take_retired());
+                }
+                #[cfg(feature = "router")]
+                {
+                    let tables = tables(&core.app);
+                    if let Some(found) =
+                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                            .and_then(|handle| tables.subscriber(handle))
+                    {
+                        #[cfg(feature = "open-plan")]
+                        let untold = found.untold();
+                        #[cfg(not(feature = "open-plan"))]
+                        let untold = false;
+                        let kind = match found.callback().kind() {
+                            #[cfg(feature = "queryable")]
+                            ListenerKind::Queries => router_role::HostAs::Queryable {
+                                complete: found.complete(),
+                            },
+                            _ => router_role::HostAs::Subscriber,
+                        };
+                        let hosted = (found.origin().allows_remote() && !untold)
+                            .then(|| (found.origin(), kind));
+                        rehost = Some((found.id(), String::from(found.key().as_str()), hosted));
+                    }
+                }
+                if self.counted_locally(declared.table) {
+                    matched = self.read_matching(core);
+                }
+                Ok(())
+            })
+            .unwrap_or(Err(ChangeRefusal::Closed));
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        for aggregate in retired {
+            self.unhost_in_router(aggregate);
+        }
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        if let Some(((row, id), aggregate)) = host_aggregate {
+            self.host_in_router(
+                row,
+                id,
+                &aggregate,
+                Locality::Any,
+                router_role::HostAs::Subscriber,
+            );
+        }
+        // Hosted again by its new facts: the router reads them as it hosts it.
+        #[cfg(feature = "router")]
+        if let Some((id, keyexpr, hosted)) = rehost {
+            self.unhost_in_router(declared);
+            if let Some((origin, kind)) = hosted {
+                self.host_in_router(declared, id, &keyexpr, origin, kind);
+            }
+        }
+        if self.counted_locally(declared.table) {
+            self.tell_matching(matched);
+        }
+        changed
+    }
+
     /// The session's [`SessionApi::undeclare_entity`].
     #[inline(always)]
     pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
@@ -27193,6 +27416,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn redeclare_entity(&self, row: EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal> {
         Session::redeclare_entity(self, row)
+    }
+
+    #[cfg(feature = "entity-change")]
+    #[inline(always)]
+    fn entity_settings(
+        &self,
+        row: EntityRow,
+    ) -> Result<wz_capi_port::EntitySettings, wz_capi_port::ChangeRefusal> {
+        Session::entity_settings(self, row)
+    }
+
+    #[cfg(feature = "entity-change")]
+    #[inline(always)]
+    fn change_entity(
+        &self,
+        row: EntityRow,
+        change: wz_capi_port::SettingsChange,
+    ) -> Result<(), wz_capi_port::ChangeRefusal> {
+        Session::change_entity(self, row, change)
     }
 
     #[inline(always)]
