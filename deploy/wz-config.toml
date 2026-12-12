@@ -83,7 +83,10 @@
 # `storage` says what a limit is to the memory behind it. A `capacity` sizes storage: the rows a
 # table is built with, paid for whether they are used or not. A `quota` bounds storage that is
 # already there, refusing the one more without sizing anything. A limit that is `both` is the
-# capacity of the fixed storage profile and a quota of the heap profile. `binding_heap` and
+# capacity of the fixed storage profile and a quota of the heap profile. A `build-constant` is a
+# number the code runs with that sizes no storage and only the build decides (a wait, a depth): a
+# parameter both profiles fix at the build or do not read, which no snapshot holds and no reading
+# of what the build reserves counts. `binding_heap` and
 # `binding_fixed` are its binding (below) under each storage profile, `none` where that profile
 # does not read it. A capacity is decided by the open at the latest, a quota at the open or later.
 # The fixed profile decides the capacity of a limit that is `both` at the build, or at the open
@@ -95,9 +98,10 @@
 # the limits their creator resolved and hands them, so a value a document states reaches them.
 # `build`: still from the build's value, so a statement would be taken and never read, and a reader
 # of a document refuses it by name. Every limit a stage after the build may decide states it; a
-# capacity alone states none. A limit of a runtime is read from the snapshot only where the node
-# hands its machines the runtime's snapshot it resolved. The gate `limit_read_gate` holds this to
-# the code both ways, so a limit moves to `snapshot` in the change that moves its readers.
+# capacity alone, or a build constant, states none. A limit of a runtime is read from the snapshot
+# only where the node hands its machines the runtime's snapshot it resolved. The gate
+# `limit_read_gate` holds this to the code both ways, so a limit moves to `snapshot` in the change
+# that moves its readers.
 #
 # `read_by` names the capability whose machines alone read a limit read from the `snapshot`. A build
 # without that capability reads the limit nowhere, so a reader of a document refuses a statement of
@@ -6440,6 +6444,36 @@ millisecond. It is read only when that policy is on.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the datagram-fragment-pacing policy is wz's own."
+
+[[limit]]
+id = "LINK_CLOSE_LINGER_US"
+kconfig = "WZ_LIMIT_LINK_CLOSE_LINGER_US"
+kind = "parameter"
+range = [0, 4294967295]
+default = 10000000
+# A link's close reads the build's value alone, as upstream's TCP link lingers a constant of its
+# build; no session or document has asked for another.
+storage = "build-constant"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is timing: a peer sees the link's end later or sooner.
+wire = "timing"
+help = '''
+How long, in microseconds, a stream link's close waits for its peer once its
+own sending half has ended behind the last byte: for the peer to have every
+byte and to end its own stream. A connection let go of while its peer still
+reads what the stack holds for it is reset by the peer's next send, and the
+stack throws away what it had not delivered. The close never waits less than
+one keep-alive interval there, and 0 keeps that interval alone. A close that
+lets go before its peer's end tells it as the link's loss. Upstream's TCP
+link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's TCP link lingers a constant of its build at its close, 10 seconds."
+cite = ["`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`"]
 
 [[limit]]
 id = "QUERY_PARAMETERS_MAX_BYTES"

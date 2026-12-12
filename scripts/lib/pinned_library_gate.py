@@ -246,11 +246,16 @@ def facts_of(path: pathlib.Path) -> dict:
     return pe_facts_of(data) if data[:2] == b"MZ" else elf_facts_of(data, "nm")
 
 
+def metadata_command(manifest: pathlib.Path, *args: str) -> list[str]:
+    """The `cargo metadata` of the workspace of `manifest`, with `args`, held to the workspace's lock
+    as the builds it reads for are: a stale lock fails the reading and is not written into the tree."""
+    return ["cargo", "metadata", "--format-version", "1", "--locked", *args, "--manifest-path", str(manifest)]
+
+
 def built_library(manifest: pathlib.Path, target: str, library: str) -> pathlib.Path:
     """Where the resolved build leaves `library` in the workspace of `manifest`."""
-    metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                                          "--manifest-path", str(manifest)], capture_output=True, text=True,
-                                         check=True).stdout)
+    metadata = json.loads(subprocess.run(metadata_command(manifest, "--no-deps"), capture_output=True,
+                                         text=True, check=True).stdout)
     out = pathlib.Path(metadata["target_directory"]) / target / capi_library_build.PROFILE
     return out / (f"{library}.dll" if "windows" in target else f"lib{library}.so")
 
@@ -279,9 +284,8 @@ def pinned_build(manifest: pathlib.Path, crate: str, library: str, target: str,
     PINNED checkout's `capi_library_build.py --print` prints, a preset of this checkout named by its
     path in that one. Kconfig's interpreter is this run's (the one `scripts/provision-kconfiglib.sh`
     provided), handed to the pinned script on its path, as a pinning repository provides its own."""
-    metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--manifest-path",
-                                          str(manifest)], cwd=manifest.parent, capture_output=True, text=True,
-                                         check=True, env={**os.environ, **GIT_CLI_ENV}).stdout)
+    metadata = json.loads(subprocess.run(metadata_command(manifest), cwd=manifest.parent, capture_output=True,
+                                         text=True, check=True, env={**os.environ, **GIT_CLI_ENV}).stdout)
     checkout = capi_library_build.wz_checkout(metadata)
     script = checkout / "scripts" / "lib" / pathlib.Path(capi_library_build.__file__).name
     pinned = [checkout / p.relative_to(ROOT) if p.is_relative_to(ROOT) else p for p in presets]
@@ -437,8 +441,7 @@ def git_source(work: pathlib.Path) -> tuple[str, str]:
     repository's include SCE's own, down to one of tens of thousands of test files; the library reads
     none of them. Its URL and its commit."""
     head = git_out(["rev-parse", "HEAD"], ROOT).strip()
-    metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                                          "--manifest-path", str(CRATES / "Cargo.toml")], cwd=CRATES,
+    metadata = json.loads(subprocess.run(metadata_command(CRATES / "Cargo.toml", "--all-features"), cwd=CRATES,
                                          capture_output=True, text=True, check=True).stdout)
     packages = [p for p in capi_library_build.build_normalization.graph_packages(metadata, WZ_CRATE)
                 if pathlib.Path(p["manifest_path"]).resolve().is_relative_to(ROOT.resolve())]
@@ -484,7 +487,8 @@ def git_fixture(work: pathlib.Path) -> pathlib.Path:
     copy_fixture(pinned)
     (pinned / member).write_text(text, encoding="utf-8")
     # wz's packages now come from a git source, which the lock names: cargo writes their entries
-    # again and keeps the version of every other package, so the build that follows is locked.
+    # again and keeps the version of every other package, so the build that follows is locked. The
+    # one reading not held to a lock (`metadata_command`): it writes the lock of the fixture's copy.
     subprocess.run(["cargo", "metadata", "--format-version", "1", "--manifest-path", str(pinned / "Cargo.toml")],
                    cwd=pinned, capture_output=True, text=True, check=True, env={**os.environ, **GIT_CLI_ENV})
     return pinned / "Cargo.toml"
@@ -631,6 +635,11 @@ def selftest() -> int:
            relocation_finding(b"abc", b"abc") is None
            and "first differing at offset 1" in (relocation_finding(b"abc", b"axc") or "")
            and "first differing at offset 2" in (relocation_finding(b"ab", b"abc") or ""))
+    expect("every reading of a workspace is held to its lock, so a stale lock fails it and is not written",
+           metadata_command(pathlib.Path("/w/Cargo.toml"), "--no-deps")
+           == ["cargo", "metadata", "--format-version", "1", "--locked", "--no-deps", "--manifest-path",
+               str(pathlib.Path("/w/Cargo.toml"))]
+           and metadata_command(pathlib.Path("/w/Cargo.toml"))[4] == "--locked")
     expect("a manifest's library name is its [lib] table's",
            lib_name('[package]\nname = "a"\n[lib]\nname = "b"\n') == "b" and lib_name('[package]\nname = "a"\n') is None)
     expect("a root's code lines leave its comments out",

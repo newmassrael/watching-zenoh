@@ -4945,6 +4945,190 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5519": {
+      "decision_summary": "Read what the kernel drops at each UDP socket of a play, so a play that never ends says how many datagrams its sockets lost.",
+      "changes_bullets": [
+        "feat(pico-upstream): Read what the kernel drops at a play's sockets."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 267/267 incl. a real kernel drop count read by socket inode; reason_citation, python_floor, gate_provenance, soft_job rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5520": {
+      "decision_summary": "Turn on the peer slots, publication targets, query request id and link report doors in the extended release profiles that ship them.",
+      "changes_bullets": [
+        "build(capi-pico): Carry peer slots, targets, request id, report too."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest and --check (198 cases), release_proof_ledger_gate --check, wz_config --check rc0; no implied capability newly turned on"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5521": {
+      "decision_summary": "Judge an image's size by its sections and name the machine that built each side, so a verdict across two machines says so.",
+      "changes_bullets": [
+        "fix(size-verdict): Compare only images built by one set of tools.",
+        "fix(size-verdict): Judge an image by its sections, not its symbols."
+      ],
+      "verification_bullets": [
+        "size_verdict --selftest rc0; size-verdict on this tip read sections: nostd +0, pdef +0, api -24 (text -16, rodata -8)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5522": {
+      "decision_summary": "Give a group's row a link life of its own role and turn it by the row's one turn and look, the group found by its place through one body.",
+      "changes_bullets": [
+        "build(out): Derive the link life with the group role's event.",
+        "test(capi-coop): State a group test's redial as a non-zero wait.",
+        "refactor(capi-coop): Find a group by its place through one body.",
+        "refactor(capi-coop): Take a group's look arms into the one look.",
+        "refactor(capi-coop): Arm a group's life wake as a face's is.",
+        "test(capi-coop): Read a joined group's row life as up after the open.",
+        "refactor(capi-coop): Turn a group's row by the row's one turn and look.",
+        "refactor(capi-coop): Pass over every group whose row's life rests.",
+        "feat(capi-coop): Drive a group's upkeep by its row's link life.",
+        "feat(session-core): Give a group's row a link life of its own role.",
+        "build(session-core): Add the group role's event to the link life."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-249/-299; clippy wz-capi-coop group and send-lock forms and session-core group-role rc0; group life_input tests 174/174, 147/147, 163/163"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5523": {
+      "decision_summary": "Build the drop-in pairs once into a relocatable directory and replay them from it, refusing a directory built from other inputs.",
+      "changes_bullets": [
+        "feat(pico-upstream): Build the programs once and play them in parts.",
+        "feat(pico-upstream): Say the seconds each scenario's plays took.",
+        "feat(pico-upstream): Name each library relative to its program."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 280/280 incl. a real build moved to another path and run; only scripts/lib/pico_upstream_programs.py changes, so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5524": {
+      "decision_summary": "Hold a closing stream link open past its last write for the keep-alive or the linger, whichever is longer, so the peer reads every byte.",
+      "changes_bullets": [
+        "build(config): Pack the names of the build's constants as capacities'.",
+        "refactor(coop): End a link through one body out of line.",
+        "refactor(coop): Start a close's linger where its due is set.",
+        "refactor(coop): End a close's sending half at one place.",
+        "fix(coop): Fold the close's linger into its one due and one end.",
+        "build(fixtures): Write the package fixtures with the close's linger.",
+        "feat(config): Declare a limit that is a constant of the build.",
+        "fix(coop): Hold the close's linger as a limit of the build.",
+        "fix(package): Hold each cargo metadata reading to its lock.",
+        "fix(coop): Read a slow peer to its end within the close's linger."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -31/-90/-90; clippy runtime-coop (default and switchboard,held-sessions,codec-close), runtime-posix, session-core rc0; 16 close tests and the posix byte test pass; wz_config --selftest 921/921 and --check rc0; prose_feature_gate, facade_forward_gate --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5525": {
+      "decision_summary": "List only the ids a library's run plays, read from its profile or a prebuilt directory.",
+      "changes_bullets": [
+        "feat(pico-upstream): List the ids a library's run plays."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 282/282; --list --host-library host-peer-ext-admin printed the played ids, rc 0; only scripts/lib/pico_upstream_programs.py changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5526": {
+      "decision_summary": "Name the census shards within what a run records, and follow a script a Python file runs, not one it mentions.",
+      "changes_bullets": [
+        "fix(census): Follow a script a Python file runs, not one it mentions.",
+        "fix(ci): Name the census shards within what a run records."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check: 0 findings; apt_package_census --check: 294 pairs across 42 jobs adjudicated, rc 0; selftests pass; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5527": {
+      "decision_summary": "Read a Python file's strings as the commands they open in every census check, not only in following scripts.",
+      "changes_bullets": [
+        "fix(census): Read a Python file's strings as the commands they open."
+      ],
+      "verification_bullets": [
+        "apt_package_census --check rc 0 (42 jobs, 25 cmake sites) and --selftest rc 0; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5528": {
+      "decision_summary": "Judge a commit's lanes by content-addressed analyses kept in the machine's cache, each guard question asked once by name.",
+      "changes_bullets": [
+        "feat(lane-digest): Say what each worker held, beside the pool size.",
+        "fix(plan-store): Keep the records in the machine's user cache.",
+        "fix(git-tree): Fold a reading's guard questions into one name.",
+        "fix(git-tree): Keep a reading's guard questions apart, by their name.",
+        "fix(lane-digest): Keep what an analysis asked, so --check reads warm.",
+        "test(dll-lanes): Judge a worktree while a follow holds another.",
+        "docs(design): Record how the planner store was split.",
+        "fix(plan-store): Keep one content per name, indexes per checkout.",
+        "fix(dll-lanes): Keep each commit's own digests by its reader.",
+        "fix(dll-lanes): Hold only the worktree a judging moves, and say who.",
+        "feat(dll-lanes): say where a commit's own meaning counts otherwise.",
+        "fix(verify): read a commit's receipts by its own reader's digest."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; dll_lanes --check ok at pc6 jobs 2 in 254 s (main 407 s); peak 1.13 GB at one worker (main 1.28 GB); no write into the git dir; selftests of twelve modules pass, five twice against the shared cache"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

@@ -4667,6 +4667,15 @@ const CAPACITY_LIMIT_IDS: [&str; 53] = [
     "QUIC_RECEIVE_RING_BYTES",
 ];
 
+/// Every limit that is a constant of the build, by its id: a number the code runs with that
+/// sizes no storage and only the build decides, so neither snapshot holds it, a document that
+/// states it is refused by name, and no reading of what the build reserves counts it.
+pub static BUILD_CONSTANT_LIMITS: PackedNames<1, { packed_len(&BUILD_CONSTANT_LIMIT_IDS) }> =
+    PackedNames::new(BUILD_CONSTANT_LIMIT_IDS);
+
+/// The words [`BUILD_CONSTANT_LIMITS`] packs, in its order.
+const BUILD_CONSTANT_LIMIT_IDS: [&str; 1] = ["LINK_CLOSE_LINGER_US"];
+
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
 /// the most the process reserves, and the first open's config the count it does reserve.
