@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the interop/M red: a droppable put on a busy group is told, as pico does; the test puts with BLOCK.
+'''
+changes = '''
+- test(capi-pico): Put on a connected group with a blocking put.
+'''
+verification = '''
+- bx Layer M form: wz-capi-pico object-pool connect_group_roundtrip 2 passed; static gates 17 rc0; test file only, no image moves
+'''
+carry = '''
+- None.
+'''
