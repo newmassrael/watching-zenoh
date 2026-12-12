@@ -2328,7 +2328,7 @@ class Library:
     """A library the programs are compiled against: the letter of its arm (W the library under test,
     P zenoh-pico), what a verdict line calls it, its include directories, what links it (Linux: cc's
     words; Windows: its import libraries) and the files a program needs beside it to run (Windows:
-    its DLLs; Linux: nothing, the link records the run path)."""
+    its DLLs; Linux: nothing, its link names the directories of `run_from` relative to itself)."""
 
     letter: str
     label: str
@@ -2354,6 +2354,17 @@ class Library:
     # Windows the toolset's DLL, which runs beside the program (in `runtime` too).
     sanitizer: str = ""
     sanitizer_runtime: pathlib.Path | None = None
+    # Linux: the directories its shared libraries are loaded from, which a program's link names
+    # relative to the program (`run_path_words`), so a tree of programs and libraries moved whole
+    # still runs.
+    run_from: list[pathlib.Path] = field(default_factory=list)
+
+
+def run_path_words(lib: Library, work: pathlib.Path) -> list[str]:
+    """The linker's words that make a program written in `work` load `lib`'s shared libraries from
+    `lib.run_from`, each named from the program's own directory (`$ORIGIN`), never by where the tree
+    was built: the tree is read from wherever it is moved to (`--build-into`, `--prebuilt`)."""
+    return [f"-Wl,-rpath,$ORIGIN/{pathlib.Path(os.path.relpath(d, work)).as_posix()}" for d in lib.run_from]
 
 
 @dataclass
@@ -2438,7 +2449,7 @@ class Linux:
         if lib.sanitizer:
             return self.compile_sanitized(compiler, flags, lang, sources, exe, lib, crypto, work)
         cmd = ([compiler] + flags + lang + sources + (["-x", "none"] if lang else []) + ["-o", str(exe)]
-               + lib.link + crypto.link)
+               + lib.link + run_path_words(lib, work) + crypto.link)
         built = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                encoding="utf-8", errors="replace")
         if built.returncode != 0:
@@ -2460,7 +2471,8 @@ class Linux:
         if compiled.returncode != 0:
             return Compiled(None, compiled.stdout)
         made = [str(objects / f"{pathlib.Path(source).stem}.o") for source in sources]
-        linked = subprocess.run([compiler, "-pthread"] + made + ["-o", str(exe)] + lib.link + crypto.link
+        linked = subprocess.run([compiler, "-pthread"] + made + ["-o", str(exe)] + lib.link
+                                + run_path_words(lib, work) + crypto.link
                                 + sanitized_link(lib.sanitizer_runtime), cwd=work, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
         if linked.returncode != 0:
@@ -2840,11 +2852,11 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
         raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
     header = pwp.arm_header(decl, features, plan["env"], platform)
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
+    link = ["-L", str(libdir), f"-l{pwp.LIBRARY}"]
     return (Library(LIBRARY, f"{said} without std ({target}){built_under}", [arm], link, [], header_tls(header),
                     multi=header_multi_thread(header, f"the config.h of {said}"),
                     on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
-                    sanitizer_runtime=runtime), features)
+                    sanitizer_runtime=runtime, run_from=[libdir]), features)
 
 
 def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
@@ -3381,19 +3393,25 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
         return control_library(label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], header, crypto)
-    libdir = build / "lib"
-    if not (libdir / "libzenohpico.so").exists():
-        raise Refusal(f"the reference build left no libzenohpico.so in {libdir}")
-    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], header,
-                           crypto)
+    built_lib = build / "lib"
+    if not (built_lib / "libzenohpico.so").exists():
+        raise Refusal(f"the reference build left no libzenohpico.so in {built_lib}")
+    # Beside its headers, as the library's own is (`lib-W`), so the programs and the two libraries
+    # are one tree apart from the build's, which a run moves whole (`--build-into`).
+    libdir = scratch / "lib-P"
+    libdir.mkdir(parents=True)
+    for so in sorted(built_lib.glob("libzenohpico.so*")):
+        shutil.copy2(so, libdir / so.name, follow_symlinks=False)
+    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir])
 
 
 def control_library(label: str, includes: list[pathlib.Path], link: list[str], runtime: list[pathlib.Path],
-                    header: str, crypto: Crypto | None) -> Library:
+                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None) -> Library:
     """The control as the programs are built against it: its tls/ link and its threading arm as the
-    config.h its build generated (`header`) states them."""
+    config.h its build generated (`header`) states them; on Linux its shared library is loaded from
+    `run_from`."""
     return Library(REFERENCE, label, includes, link, runtime, header_tls(header), crypto=crypto,
-                   multi=header_multi_thread(header, "zenoh-pico's config.h"))
+                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []))
 
 
 def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> None:
@@ -5105,6 +5123,32 @@ def selftest() -> int:
            refused(lambda: Linux().compile_sanitized("cc", [], [], ["a.c"], pathlib.Path("a"),
                                                      Library(LIBRARY, "w", [], [], [], sanitizer="address"),
                                                      Crypto([], []), pathlib.Path("."))))
+    run_words = run_path_words(Library(LIBRARY, "w", [], [], [], run_from=[pathlib.Path("/t/run/lib-W")]),
+                               pathlib.Path("/t/run/build/W/tests/z_a"))
+    expect("a program names its library's directory from its own, with no path of the tree it was built in",
+           run_words == ["-Wl,-rpath,$ORIGIN/../../../../lib-W"], run_words)
+    if sys.platform.startswith("linux") and shutil.which("cc") is not None:
+        with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+            built_in, moved_to = pathlib.Path(tmp) / "built", pathlib.Path(tmp) / "moved"
+            libdir, work = built_in / "lib-W", built_in / "build" / "W" / "tests" / "probe"
+            libdir.mkdir(parents=True)
+            work.mkdir(parents=True)
+            (libdir / "probe.c").write_text("int probe(void) { return 7; }\n", encoding="utf-8")
+            (work / "main.c").write_text("int probe(void);\nint main(void) { return probe() == 7 ? 0 : 1; }\n",
+                                         encoding="utf-8")
+            steps = [["cc", "-shared", "-fPIC", "-o", str(libdir / "libprobe.so"), str(libdir / "probe.c")],
+                     ["cc", "-o", str(work / "probe"), str(work / "main.c"), "-L", str(libdir), "-lprobe",
+                      *run_path_words(Library(LIBRARY, "w", [], [], [], run_from=[libdir]), work)]]
+            said = [subprocess.run(step, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                                   errors="replace") for step in steps]
+            made = all(step.returncode == 0 for step in said)
+            if made:
+                shutil.move(str(built_in), str(moved_to))
+            unaided = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+            ran = made and subprocess.run([str(moved_to / "build" / "W" / "tests" / "probe" / "probe")], env=unaided,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            expect("a program linked by those words loads its library from the tree moved whole to another path",
+                   ran and not built_in.exists(), [step.stdout for step in said])
     expect("a sanitizer is a host library's: a package's run naming one is refused",
            arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d", sanitizer="address"))
            and not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None,
