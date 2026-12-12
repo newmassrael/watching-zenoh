@@ -331,11 +331,15 @@ impl Turns {
     /// A session of `config` over `links` under `policy`, holding `key_ids`, stepped by each turn
     /// from here, its open taken only as far as its first dial is begun (`OpenUntil::DialBegun`):
     /// the turns, not the open, complete a handshake, as no other session is stepped while an open
-    /// waits. What the tests of a node's group open (`tests/router_group.rs`).
-    #[cfg(all(
-        feature = "router",
-        feature = "app-transport",
-        feature = "multicast-beside-unicast"
+    /// waits. What the tests of a node's group and of a write's fallback to one open
+    /// (`tests/router_group.rs`, `tests/publish_fallback.rs`).
+    #[cfg(any(
+        all(
+            feature = "router",
+            feature = "app-transport",
+            feature = "multicast-beside-unicast"
+        ),
+        feature = "publish-fallback"
     ))]
     pub(super) fn open_links_begun(
         &self,

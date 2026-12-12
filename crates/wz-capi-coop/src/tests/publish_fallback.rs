@@ -5,17 +5,14 @@
 //! program of the test's own that carries both a stream one session dials to another's listener
 //! and the multicast groups the sessions join: the node's face and the node's groups are then two
 //! paths to one node, and the tests read which one a publish takes, that the node takes it once,
-//! and that it takes the publishes in the order they were made. Each session is stepped by its
-//! read task.
+//! and that it takes the publishes in the order they were made. The sessions run on the simulated
+//! world's clock and entropy, each stepped by the test's turns (`group_stack::Turns`).
 
 use std::collections::HashMap;
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
-use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::host;
+use wz_capi_port::{PeerLists, SubscriberSink, WireKey};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
@@ -30,15 +27,16 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::group_stack::profile;
-use super::{app_links, client_config, config_zid, AppLinks};
-use crate::{CoopConfig, EngineHold, Session};
+use super::group_stack::{profile, Turns, WorldMember as Engine};
+use super::{app_links, client_config, config_zid};
+use crate::{CoopConfig, EngineHold};
 
-type Engine = Session<AppLinks, host::Clock>;
+/// The seed of every world here.
+const SEED: u64 = 0x9b_f417;
 
-/// How long a wait for an event of the sessions may take before the test calls the run stalled: a
-/// guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
+/// How long the world runs on after the last event a test waited for before it reads what did not
+/// arrive: many turns past the one that carries a datagram already sent to its receiver.
+const SETTLE_MS: u64 = 100;
 
 /// The locator the node listens on and the sender dials: the program's, which no socket serves.
 const AT: &str = "tcp/192.0.2.9:7447";
@@ -200,23 +198,6 @@ impl AppPort for End {
     }
 }
 
-/// A session whose read task is running, closed when it is let go of.
-struct Stepped(EngineHold<Engine>);
-
-impl Deref for Stepped {
-    type Target = Engine;
-
-    fn deref(&self) -> &Engine {
-        &self.0
-    }
-}
-
-impl Drop for Stepped {
-    fn drop(&mut self) {
-        SessionDrive::close(&*self.0);
-    }
-}
-
 /// The join of `endpoint` as the session's group of place `index`.
 fn join(endpoint: &str, index: usize) -> GroupJoin {
     GroupJoin {
@@ -248,8 +229,8 @@ fn config(member: u8, listen: &[&str], dial: &[&str], groups: &[&str]) -> CoopCo
     }
 }
 
-/// The session of `member` on `net`, opened with `config` and stepped by its read task.
-fn open(net: &Arc<Net>, member: u8, config: CoopConfig) -> Stepped {
+/// The session of `member` on `net`, opened with `config` and stepped by `turns`.
+fn open(turns: &Turns, net: &Arc<Net>, member: u8, config: CoopConfig) -> EngineHold<Engine> {
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
         Box::new(End(Arc::clone(net), member)),
@@ -258,20 +239,13 @@ fn open(net: &Arc<Net>, member: u8, config: CoopConfig) -> Stepped {
         .lock()
         .unwrap()
         .insert(member, Arc::downgrade(&transport));
+    // Waited on by their owner: a stream link left to wait in its own loop would wait on the
+    // host's time inside a turn, where the world's clock does not move.
     let links = app_links(SessionTransport::new(transport, &config.limits)).waited_by_owner();
-    let engine = Session::open(links, host::Clock, host::Entropy, config)
-        .expect("the session opens over the program's transport");
-    SessionDrive::start_read_task(&*engine).expect("the read task starts");
-    Stepped(engine)
-}
-
-/// Wait until `done`, or call the run stalled.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let stalled = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < stalled, "STALL: waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let policy = crate::engine::resolve_policy(&config);
+    turns
+        .open_links_begun(links, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens over the program's transport")
 }
 
 /// A subscriber of `engine` on [`KEY`] and the payloads it heard, in the order it heard them.
@@ -343,12 +317,13 @@ fn groups_listing(engine: &Engine, member: u8) -> usize {
 
 /// The sessions of a test here, each heard on [`KEY`] but the sender: the node, which listens and
 /// joins both groups; a member of each group alone; and the sender, which dials the node and joins
-/// both groups, the first first. Closed in that order, the sender first.
+/// both groups, the first first; and the turns that step them.
 struct World {
-    sender: Stepped,
-    _of_second: Stepped,
-    _of_first: Stepped,
-    _node: Stepped,
+    turns: Turns,
+    sender: EngineHold<Engine>,
+    _of_second: EngineHold<Engine>,
+    _of_first: EngineHold<Engine>,
+    _node: EngineHold<Engine>,
     at_node: Arc<Mutex<Vec<Vec<u8>>>>,
     at_first: Arc<Mutex<Vec<Vec<u8>>>>,
     at_second: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -358,15 +333,31 @@ struct World {
 /// The [`World`] of a test, once the sender's face to the node is up and the sender lists the
 /// node in both groups and the other member of each.
 fn world() -> World {
+    let turns = Turns::new(SEED);
     let net = Arc::new(Net::default());
-    let node = open(&net, NODE, config(NODE, &[AT], &[], &[FIRST, SECOND]));
-    let of_first = open(&net, OF_FIRST, config(OF_FIRST, &[], &[], &[FIRST]));
-    let of_second = open(&net, OF_SECOND, config(OF_SECOND, &[], &[], &[SECOND]));
-    let sender = open(&net, SENDER, config(SENDER, &[], &[AT], &[FIRST, SECOND]));
+    let node = open(
+        &turns,
+        &net,
+        NODE,
+        config(NODE, &[AT], &[], &[FIRST, SECOND]),
+    );
+    let of_first = open(&turns, &net, OF_FIRST, config(OF_FIRST, &[], &[], &[FIRST]));
+    let of_second = open(
+        &turns,
+        &net,
+        OF_SECOND,
+        config(OF_SECOND, &[], &[], &[SECOND]),
+    );
+    let sender = open(
+        &turns,
+        &net,
+        SENDER,
+        config(SENDER, &[], &[AT], &[FIRST, SECOND]),
+    );
     let at_node = subscribe(&node);
     let at_first = subscribe(&of_first);
     let at_second = subscribe(&of_second);
-    until(
+    turns.until(
         "the sender's face to the node and both groups' members",
         || {
             has_face_to(&sender, NODE)
@@ -376,6 +367,7 @@ fn world() -> World {
         },
     );
     World {
+        turns,
         sender,
         _of_second: of_second,
         _of_first: of_first,
@@ -391,9 +383,10 @@ impl World {
     /// Cut the sender's stream to the node, and wait until the sender holds no face to it.
     fn cut(&self) {
         self.net.cut_streams();
-        until("the sender to lose its face to the node", || {
-            !has_face_to(&self.sender, NODE)
-        });
+        self.turns
+            .until("the sender to lose its face to the node", || {
+                !has_face_to(&self.sender, NODE)
+            });
     }
 }
 
@@ -416,10 +409,12 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 
     // The face is up: the run goes to it alone.
     let made = publish_run(&world.sender, &to_node(NodeFallback::Groups), "face", RUN);
-    until("the node to hear the run on its face", || {
-        world.at_node.lock().unwrap().len() >= RUN
-    });
-    std::thread::sleep(Duration::from_millis(100));
+    world
+        .turns
+        .until("the node to hear the run on its face", || {
+            world.at_node.lock().unwrap().len() >= RUN
+        });
+    world.turns.for_ms(SETTLE_MS);
     assert_eq!(
         take(&world.at_node),
         made,
@@ -435,7 +430,7 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 
     // CONTROL: no face and no fallback, no node.
     publish_run(&world.sender, &to_node(NodeFallback::Nothing), "none", RUN);
-    std::thread::sleep(Duration::from_millis(100));
+    world.turns.for_ms(SETTLE_MS);
     assert!(
         take(&world.at_node).is_empty(),
         "CONTROL: no fallback reaches nobody"
@@ -447,13 +442,17 @@ fn a_publish_to_a_node_takes_its_face_else_one_group_and_reaches_it_once_in_orde
 
     // No face: the run goes to the first group, which holds the node, and to no other.
     let made = publish_run(&world.sender, &to_node(NodeFallback::Groups), "group", RUN);
-    until("the first group's member to hear the run", || {
-        world.at_first.lock().unwrap().len() >= RUN
-    });
-    until("the node to hear the run on a group", || {
-        world.at_node.lock().unwrap().len() >= RUN
-    });
-    std::thread::sleep(Duration::from_millis(100));
+    world
+        .turns
+        .until("the first group's member to hear the run", || {
+            world.at_first.lock().unwrap().len() >= RUN
+        });
+    world
+        .turns
+        .until("the node to hear the run on a group", || {
+            world.at_node.lock().unwrap().len() >= RUN
+        });
+    world.turns.for_ms(SETTLE_MS);
     assert_eq!(
         take(&world.at_node),
         made,
@@ -544,7 +543,7 @@ fn a_publish_to_a_node_reports_its_face_else_its_one_group() {
     let noted = on_group.0.lock().unwrap().clone();
     assert_eq!(noted.len(), 1, "one group alone: {noted:?}");
     assert_eq!((noted[0].1, noted[0].2), (None, LinkOutcome::Sent));
-    until("the node to hear it on the group", || {
+    world.turns.until("the node to hear it on the group", || {
         world.at_node.lock().unwrap().iter().any(|p| p == b"group")
     });
 }

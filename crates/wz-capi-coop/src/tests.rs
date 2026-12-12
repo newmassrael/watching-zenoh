@@ -7031,7 +7031,7 @@ mod host_unixsock;
 #[cfg(feature = "push")]
 mod host_app;
 // A publish to one node that falls back to its groups, over a program that carries a stream
-// beside the groups, each session stepped by its read task.
+// beside the groups, the sessions stepped by the test's turns on the simulated world's clock.
 #[cfg(all(
     unix,
     feature = "publish-fallback",
