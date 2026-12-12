@@ -86,7 +86,11 @@ clone's (`plan_store.py`), so a clone that has never planned can read another's.
 path, "opaque": true}} (each key only where it holds: "packages" is (a), the files (b)), "not": {lane:
 "inputs only" | "no input" | "no unit"}, "units": {lane: [[job, step],
 ...]}}. `job` and `step` are the workflow's names, a matrix value
-written `${{ ... }}` where the plan writes it.
+written `${{ ... }}` where the plan writes it. A commit whose declaration the running reader
+refuses (`wz_config.DeclarationRefused`: the commit breaks a rule of this reader's, such as one
+added after it) has no definition: it is derived as no build and no lane, and the reader's words
+are its `underivable`. That is the commit's answer, kept as any derivation is, and not a failure
+of the derivation.
 
 ## The reds (`--reds SHA`)
 
@@ -109,16 +113,20 @@ the SHAs of one call that share `REV` share its derivation:
 the ci.yml job (or jobs) the lane is a step of. `why` is `not run`, `not measured: <why>` (bx ran
 it and gave no verdict: no machine that can, a machine lost), or `not owed`. `hosted` names the runs of
 ci.yml that judged the commit, to be read by a person: nothing here is decided by them. A commit
-whose tree has no lane declaration has no lane to count, and says why in `predates`. Each unit that
-counts is said by name on stderr, with the seconds of the derivation and of the receipts.
+whose tree has no lane declaration has no lane to count, and says why in `predates`. A commit that
+cannot be derived holds no lane either, and its line carries the reader's words in `underivable`.
+Each unit that counts is said by name on stderr, with the seconds of the derivation and of the
+receipts.
 
 `--pick PINNED CANDIDATE...` prints one JSON line: the line of the commit picked (or of the newest
 candidate, when none is), and `"pinned"`, `"pick": SHA or null`, `"because"`, `"pin_reds"` and
 `"pin_unjudged"` (the pinned commit's two lists), `"lines": [{"sha", "reds": N, "unjudged": N}]` of every
-commit read. The candidates are given newest first, and the one picked holds the fewest reds and
-units not judged, counted alike, when that is fewer than the pinned commit's counted so; of several
-that hold as few, the newest. A pinned commit that holds none moves to the newest candidate that
-holds none (`pick` says what is never picked).
+commit read, each with `"underivable"` too where it cannot be derived. The candidates are given
+newest first, and the one picked holds the fewest reds and units not judged, counted alike, when
+that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
+commit that holds none moves to the newest candidate that holds none. A commit that cannot be
+derived has no verdict: as the pinned commit, any candidate a receipt judges holds fewer; as a
+candidate, it is passed and the reading goes on (`pick` says what is never picked).
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
@@ -151,9 +159,10 @@ judging of a clone runs at a time: a second waits for the first and then finds i
 `--no-wait` ends at once. It ends with the process that started it, and its bx job a while after
 nobody waits for it (`--orphan cancel`).
 
-Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged (`--plan`:
-one is to run); 2 a usage error, a definition that cannot be derived, or a commit whose units cannot be
-read (the reason on stderr, and no line); 5 another judging runs (`--no-wait`).
+Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged, or the
+commit cannot be derived (`--plan`: one is to run); 2 a usage error, a derivation that fails other than
+by the commit's declaration (`underivable` is an answer), or a commit whose units cannot be read (the
+reason on stderr, and no line); 5 another judging runs (`--no-wait`).
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -166,6 +175,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -215,6 +225,11 @@ SITES_ENV = "WZ_TOOL_MEMORY_SITES"
 
 class Refusal(Exception):
     """The question cannot be answered as asked: a usage error or an underivable definition."""
+
+
+class Underivable(Refusal):
+    """The commit's own declaration is refused by the running reader: that commit has no definition
+    to derive. `derive` answers it as the commit's (`underivable`); it ends no other commit's reading."""
 
 
 class Busy(Exception):
@@ -559,7 +574,8 @@ def named_lanes(root: Path, rev: str, lanes: list[str]) -> dict:
 def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
     """The line of a commit (module docstring): the DLL lanes of the definition `derived`, and what
     the receipts say of each of `units` (`units_at`). A lane no unit of the commit runs is not owed
-    there; a commit whose lanes cannot be read (`undeclared`) says so in `predates`."""
+    there; a commit whose lanes cannot be read (`undeclared`) says so in `predates`, and one whose
+    declaration the reader refuses in `underivable`."""
     lanes = derived["lanes"]
     jobs = {lane: ", ".join(sorted({step[0] for step in derived["units"].get(lane, [])})) for lane in lanes}
     mine = [u for u in units if u["lane"] in jobs]
@@ -572,7 +588,8 @@ def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
     unjudged += [{"lane": lane, "unit": "", "job": jobs[lane], "why": NOT_OWED} for lane in lanes if lane not in owed]
     return {"sha": sha, "at": at, "lanes": lanes, "jobs": sorted({step[0] for lane in lanes for step in derived["units"].get(lane, [])}),
             "digests": {u["unit"]: u["digest"] for u in mine}, "reds": reds, "unjudged": unjudged,
-            **({"predates": derived["predates"]} if derived.get("predates") else {})}
+            **({"predates": derived["predates"]} if derived.get("predates") else {}),
+            **({"underivable": derived["underivable"]} if derived.get("underivable") else {})}
 
 
 def unjudged_count(line: dict) -> int:
@@ -601,7 +618,8 @@ def named(line: dict) -> list[str]:
 def said_of(line: dict, word: str, took: tuple[float, float] | None = None) -> list[str]:
     """What is said of a line on stderr: its counts under `word`, and each unit by name."""
     cost = f"; derive {took[0]:.1f} s, receipts {took[1]:.1f} s" if took else ""
-    state = f", {line['predates']}" if line.get("predates") else ""
+    state = (f", {line['predates']}" if line.get("predates")
+             else f", cannot be derived: {line['underivable']}" if line.get("underivable") else "")
     head = f"dll-lanes: {line['sha'][:12]}: {word}, reds {len(line['reds'])}, not judged {unjudged_count(line)}{state}{cost}"
     return [head, *(f"dll-lanes:   {one}" for one in named(line))]
 
@@ -612,8 +630,9 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     counted as a red, are the fewest, when they are fewer than the pinned commit's counted so; the
     newest of several that hold as few. A pinned commit that holds none moves to the newest candidate
     that holds none. None, and why, otherwise. Never picked: the pinned commit itself, a commit that
-    predates the lane declaration (its count is of nothing), and one no receipt judges any unit of
-    (its count is what the lanes are, not what it is).
+    predates the lane declaration (its count is of nothing), one that cannot be derived, and one no
+    receipt judges any unit of (its count is what the lanes are, not what it is). A pinned commit that
+    cannot be derived has no verdict, which any candidate a receipt judges improves on.
 
     `lines` is read lazily, the pinned commit's first and then the candidates' in their order, and
     no further than a candidate that holds none, below which nothing is. `say` is given each line as
@@ -633,7 +652,7 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
 
     base = line_of(pinned)
     tell(pinned, "pinned")
-    held = debt(base)
+    held = math.inf if base.get("underivable") else debt(base)
     best: dict | None = None
     newest: dict | None = None
     for sha in dict.fromkeys(candidates):
@@ -641,7 +660,7 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
             continue
         line = line_of(sha)
         newest = newest or line
-        barred = line.get("predates") or base.get("predates") or not judged_any(line)
+        barred = line.get("predates") or line.get("underivable") or base.get("predates") or not judged_any(line)
         if not barred and (debt(line) < held or held == debt(line) == 0) and (best is None or debt(line) < debt(best)):
             best = line
             tell(sha, "qualifies")
@@ -652,6 +671,10 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     counts = f"reds {len(base['reds'])} + not judged {unjudged_count(base)}"
     if base.get("predates"):
         because = f"the pinned commit cannot be counted: {base['predates']}"
+    elif base.get("underivable"):
+        because = f"the pinned commit cannot be derived: {base['underivable']}; " + (
+            "no candidate is judged" if best is None
+            else f"reds {len(best['reds'])} + not judged {unjudged_count(best)} are judged")
     elif best is None:
         because = ("the pinned commit is green and no candidate is" if held == 0
                    else f"no candidate holds fewer than the pinned commit's {counts}")
@@ -662,7 +685,8 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     shown = best or newest or base
     return {**shown, "pinned": pinned, "pick": best["sha"] if best is not None else None, "because": because,
             "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
-            "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line)}
+            "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line),
+                       **({"underivable": line["underivable"]} if line.get("underivable") else {})}
                       for line in by.values()]}
 
 
@@ -1009,9 +1033,14 @@ def utc_now() -> str:
 
 
 def shipped_builds(pwp, wz_config) -> list[tuple[str, list[str]]]:
-    """(profile, the library's features) of every build of the DLL (module docstring, step 1)."""
+    """(profile, the library's features) of every build of the DLL (module docstring, step 1). A
+    declaration the reader refuses is `Underivable`, in the reader's words; any other error of the
+    reader is its own and goes up as it is."""
     profiles = list(dict.fromkeys([*pwp.RELEASE_PROFILES, *(p for pair in pwp.THREAD_ARMS.items() for p in pair)]))
-    decl = wz_config.load_decl()
+    try:
+        decl = wz_config.load_decl()
+    except wz_config.DeclarationRefused as err:
+        raise Underivable(str(err)) from err
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     out = []
     for profile in profiles:
@@ -1164,6 +1193,7 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
         mark[0] = now
 
     tree = git_tree.GitTree(root, rev)
+    name = named or tree.commit
     here = Path(__file__).resolve().parents[2]
     # Only a tree this program unpacked is written into; a checkout holds its own submodules.
     if not (here / ".git").exists():
@@ -1173,6 +1203,11 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
             raise Refusal(f"the commit cannot be derived: {err}") from err
     try:
         builds = shipped_builds(pwp, wz_config)
+    except Underivable as err:
+        # A reader newer than the commit may hold its declaration to a rule added after it.
+        return {"schema": SCHEMA, "spent": spent, "at": name, "builds": [], "crates": {}, "reached": [],
+                "gitlinks": {}, "read": [], "lanes": [], "why": {}, "not": {}, "units": {},
+                "underivable": str(err)}
     except OSError as err:
         raise Refusal(f"the DLL's builds at {rev}: {err}") from err
     took("builds")
@@ -1185,7 +1220,6 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
-    name = named or tree.commit
     predates = undeclared(tree, name, lane_decl.DECL_PATH)
     if predates is not None:
         return {"schema": SCHEMA, "spent": spent, "at": name,
@@ -1343,6 +1377,9 @@ def check(root: Path) -> int:
         asked_file = Path(tmp) / "asked.json"
         derived = derive_at(root, head, record=asked_file)
         asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    if derived.get("underivable"):
+        print(f"dll-lanes: FAIL -- HEAD cannot be derived: {derived['underivable']}", file=sys.stderr)
+        return 1
     print("dll-lanes: asked of the whole tree -- " + ", ".join(f"{kind} {len(asked[kind])}" for kind in sorted(asked)))
     # The declaration is measured: what the whole tree's derivation asked outside it, and what its
     # projection's derivation answers otherwise (a read no guard sees, a child process's).
@@ -1485,6 +1522,25 @@ def selftest() -> int:
     expect("a candidate that predates the declaration is never picked", picked([pin, early])[0] == "")
     expect("a pinned commit that does picks none and says why",
            picked([early, line("f", "pppp")]) == ("", f"the pinned commit cannot be counted: {reason}"))
+    # A commit whose declaration the reader refuses: red if it is picked, if as the pinned commit it
+    # holds a candidate back, or if its reason is lost from its line or the answer.
+    refusal = "policy `p`: its upstream note says zenoh-pico runs `x`"
+    broken = verdict_line("b" * 40, "b" * 40, {"lanes": [], "units": {}, "underivable": refusal}, [])
+    expect("a commit that cannot be derived keeps the reader's words in its line, and is said with them",
+           broken["underivable"] == refusal and debt(broken) == 0
+           and said_of(broken, "pinned")[0] == f"dll-lanes: {'b' * 12}: pinned, reds 0, not judged 0, cannot be derived: {refusal}",
+           (broken, said_of(broken, "pinned")))
+    expect("a candidate that cannot be derived is never picked, and the answer names it with why",
+           picked([pin, broken])[0] == ""
+           and pick([pin, broken], pin["sha"], [broken["sha"]])["lines"][1]
+           == {"sha": "b" * 40, "reds": 0, "unjudged": 0, "underivable": refusal})
+    expect("the reading goes on past a candidate that cannot be derived",
+           picked([pin, broken, line("e", "fppp")])[0] == "e")
+    expect("a pinned commit that cannot be derived moves to a judged candidate, however red, and to none unjudged",
+           [picked([broken, line("e", "ffff")]), picked([broken, line("e", "uuuu")])]
+           == [("e", f"the pinned commit cannot be derived: {refusal}; reds 4 + not judged 0 are judged"),
+               ("", f"the pinned commit cannot be derived: {refusal}; no candidate is judged")],
+           [picked([broken, line("e", "ffff")]), picked([broken, line("e", "uuuu")])])
     expect("a lane not owed counts nothing",
            picked([line("d", "fppp"), verdict_line("e" * 40, "e" * 40, pin_def, [unit(n, "pass") for n in lanes4[:3]])])[0] == "e")
     expect("a green pin moves to the newest green candidate alone",
@@ -1794,6 +1850,36 @@ def selftest() -> int:
         expect("a profile that does not resolve refuses the derivation", False)
     except Refusal as err:
         expect("a profile that does not resolve refuses the derivation", "bad" in str(err), err)
+    # Red if a declaration the reader refuses ends the reading, or a fault of the reader is taken
+    # for the commit's.
+    class FakeDeclRefused(ValueError):
+        pass
+
+    def reader_says(error: Exception) -> str:
+        def load_decl() -> dict:
+            raise error
+        try:
+            shipped_builds(pwp, types.SimpleNamespace(load_decl=load_decl, manifest_features=lambda _p: {},
+                                                      MANIFESTS={"pico": None}, DeclarationRefused=FakeDeclRefused))
+        except Underivable as err:
+            return f"underivable: {err}"
+        except ValueError as err:
+            return f"ValueError: {err}"
+        return "nothing"
+    expect("a declaration the reader refuses makes the commit underivable, in the reader's words",
+           reader_says(FakeDeclRefused("policy `p`: refused")) == "underivable: policy `p`: refused",
+           reader_says(FakeDeclRefused("policy `p`: refused")))
+    expect("any other error of the reader is its own and goes up as it is",
+           reader_says(ValueError("a fault")) == "ValueError: a fault", reader_says(ValueError("a fault")))
+    import wz_config  # noqa: E402
+
+    try:
+        wz_config.decl_of({"schema_version": 0})
+        refused_by = ""
+    except wz_config.DeclarationRefused as err:
+        refused_by = str(err)
+    expect("the reader's verdict on a declaration is a DeclarationRefused, a ValueError",
+           issubclass(wz_config.DeclarationRefused, ValueError) and "schema_version is 0" in refused_by, refused_by)
 
     # A derivation is kept by its key and read back; a record that is not one is made again, and
     # a directory that cannot be written keeps nothing and answers all the same.
@@ -1998,6 +2084,37 @@ def selftest() -> int:
     expect("a derivation whose reader is gone ends", (orphan.returncode, orphan.stderr) == (1, ""),
            (orphan.returncode, orphan.stderr[-300:]))
 
+    # --follow over commits whose declaration the running reader refuses, each derived in its own
+    # unpacked tree: red if the pick ends with exit 2 and no line, in place of answering with each
+    # commit and the reader's words.
+    held_cache, here_cwd = os.environ.get("XDG_CACHE_HOME"), Path.cwd()
+    said_out, said_err = io.StringIO(), io.StringIO()
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        refused_pin = fx.commit({"deploy/wz-config.toml": "schema_version = 0\n"})
+        refused_tip = fx.commit({"deploy/wz-config.toml": "schema_version = -1\n"})
+        git(fx.root, "branch", "-M", "main")
+        git(fx.root, "remote", "add", "origin", str(fx.root))
+        os.environ["XDG_CACHE_HOME"] = tmp
+        try:
+            os.chdir(fx.root)
+            with contextlib.redirect_stdout(said_out), contextlib.redirect_stderr(said_err):
+                followed = main(["--follow", refused_pin, "--plan"])
+        finally:
+            os.chdir(here_cwd)
+            if held_cache is None:
+                del os.environ["XDG_CACHE_HOME"]
+            else:
+                os.environ["XDG_CACHE_HOME"] = held_cache
+    printed = said_out.getvalue().strip().splitlines()
+    answered = json.loads(printed[-1]) if printed else {}
+    why_of = {one["sha"]: one.get("underivable", "") for one in answered.get("lines", [])}
+    expect("--follow answers over commits the reader cannot derive, each named with the reader's words",
+           followed == ANSWERED and answered.get("pick") is None and set(why_of) == {refused_pin, refused_tip}
+           and "schema_version is 0" in why_of[refused_pin] and "schema_version is -1" in why_of[refused_tip]
+           and answered["because"].startswith("the pinned commit cannot be derived: schema_version is 0")
+           and f"{refused_tip[:12]}: passed, reds 0, not judged 0, cannot be derived: " in said_err.getvalue(),
+           (followed, answered, said_err.getvalue()[-2000:]))
+
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
         usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha]), main(["--receipts", sha]),
@@ -2163,7 +2280,7 @@ def answer(root: Path, args: argparse.Namespace) -> int:
         # read whole by every one after, where a candidate's is read only where main did not move it.
         for sha in dict.fromkeys([pinned, *candidates]):
             lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
-            missing += todo if args.plan else unjudged_count(lines[sha])
+            missing += todo if args.plan else unjudged_count(lines[sha]) + bool(lines[sha].get("underivable"))
     if args.follow:
         chosen = pick([lines[pinned], *(lines[sha] for sha in candidates)], pinned, candidates, say=told)
         out(chosen, [pinned, chosen["sha"]])

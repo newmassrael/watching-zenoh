@@ -626,16 +626,21 @@ def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list
     raise ValueError(f"line {opened}: an array that runs over lines is never closed")
 
 
+class DeclarationRefused(ValueError):
+    """A declaration this reader's rules refuse, the findings in its words: what the declaration
+    says, not a fault of the reader, so a reader of many commits can tell the two apart."""
+
+
 def load_decl(path: pathlib.Path = DECL) -> dict:
     return decl_of(read_decl_toml(path.read_text(encoding="utf-8")))
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
     """A read declaration, validated, in the shape the derivations take; `sources` as
-    `validate_decl` takes them."""
+    `validate_decl` takes them. One the rules refuse is `DeclarationRefused`."""
     problems = validate_decl(data, sources)
     if problems:
-        raise ValueError("; ".join(problems))
+        raise DeclarationRefused("; ".join(problems))
     caps = {c["id"]: c for c in data["capability"]}
     return {
         "catalog_version": data["catalog_version"],
