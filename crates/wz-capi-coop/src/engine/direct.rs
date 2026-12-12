@@ -1102,16 +1102,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(wz_pushes_apart)]
     fn reads_apart(&self) -> bool {
         #[cfg(feature = "group")]
-        if self.group.is_some() {
-            return false;
-        }
+        let of_link = self.group.is_none();
+        #[cfg(not(feature = "group"))]
+        let of_link = true;
         #[cfg(wz_face_joins)]
         {
-            self.one_link()
+            of_link && self.one_link()
         }
         #[cfg(not(wz_face_joins))]
         {
-            true
+            of_link
         }
     }
 
