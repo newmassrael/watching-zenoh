@@ -1516,6 +1516,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/slot_observer.rs` | S3 | |
 | `crates/wz-session-core/src/sn.rs` | S1 | |
 | `crates/wz-session-core/src/sorted_chunks.rs` | S2 | |
+| `crates/wz-session-core/src/sorted_vec.rs` | S3 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
 | `crates/wz-session-core/src/stats.rs` | S3 | |
 | `crates/wz-session-core/src/stats_registry.rs` | S3 | |
