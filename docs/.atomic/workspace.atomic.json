@@ -13807,6 +13807,25 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5497": {
+      "decision_summary": "Build a read profile's CRC table once where it rests, and record the RSS open chain.",
+      "changes_bullets": [
+        "refactor(capi-pico): Stack an open's links in a stage of its own.",
+        "docs(rss): Read the release library's open, tables and arena.",
+        "docs(rss): Read the staged open and leave the key store as it is.",
+        "refactor(app-schema): Keep a read profile's CRC table where it rests.",
+        "docs(rss): Ground the CRC table's place on the profile's heap block."
+      ],
+      "verification_bullets": [
+        "size-verdict +0 / +0 / +0 (base 42a6d9b08a merged); crc_table tests ran=2 (boxed equals new, boxed refusal equals new refusal); clippy wz-app-schema default and no-default rc0; check wz-app-frame --all-targets rc0; static gates rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "POLICIES as a generated closed enum dispatch; read the SessionE2e chain after the CRC move."
+      ]
     }
   },
   "inventory_entries": {
