@@ -1501,7 +1501,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
             wz_session_core::diag_warn!(
                 "group {}: its socket refused a send for good, which ends the link: {}",
                 AddrText(self.group),
-                CallText(*error)
+                CallText(error)
             );
             self.failure = Some(error);
             self.carrier.fail();

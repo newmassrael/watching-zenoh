@@ -501,8 +501,9 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
             if let Err(e) = socket.send_to(self.group, datagram) {
                 if S::lost_datagram(&e).is_none() {
                     wz_session_core::diag_warn!(
-                        "group {}: its socket refused a send for good, which ends the link: {e:?}",
-                        wz_session_core::text_out::AddrText(self.group)
+                        "group {}: its socket refused a send for good, which ends the link: {}",
+                        wz_session_core::text_out::AddrText(self.group),
+                        CallText(e)
                     );
                     self.failure = Some(e);
                 }
