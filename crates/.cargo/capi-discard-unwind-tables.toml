@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# The library without `std` on Linux with no unwind tables at all: the prebuilt `core` and
-# `alloc` keep theirs after `.cargo/capi-nostd.toml` drops those of the crates this build
-# compiles, so the link discards them (`wz-capi-pico/link/discard-unwind-tables.ld`). Named on the
+# The library without `std` on Linux with no unwind tables in its loaded image: the link moves
+# every `.eh_frame` input section into a section that is not loaded, which the package moves into
+# the library's debug file as its frame descriptions (`wz-capi-pico/link/discard-unwind-tables.ld`,
+# scripts/lib/unwind_debug_frame.py). Named on the
 # command line after the configuration of that form, with the host's own target, from `crates/`:
 #
 #   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
@@ -14,9 +15,8 @@
 # tables, and the ABI crate's build script refuses this file (`wz-capi-pico/build.rs`). The script's path
 # is from `crates/`, the directory cargo runs the compiler and so the linker in for a member of
 # this workspace. The form is linked by GNU ld, named here (`-fuse-ld=bfd`, after any linker a
-# caller's own configuration names, so it is the one the C compiler takes): GNU ld honours the
-# script's discard, while the toolchain's default linker, lld, keeps `.eh_frame` under it
-# (measured with LLD 22.1.6) and mold refuses the script. What it costs and why nothing needs the
-# tables: docs/c-abi-size-diet.md T7.
+# caller's own configuration names, so it is the one the C compiler takes), the linker its sizes
+# are measured with; lld honours the script as well (18.1.3, and 23.1.5 of the toolchain) and mold
+# refuses it. What it costs and why nothing needs the tables at run time: docs/c-abi-size-diet.md T7.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "link-arg=-fuse-ld=bfd", "-C", "link-arg=-Wl,-T,wz-capi-pico/link/discard-unwind-tables.ld"]

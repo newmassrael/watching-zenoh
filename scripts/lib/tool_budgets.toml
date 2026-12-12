@@ -1615,6 +1615,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."unwind_debug_frame.py"]
+mem_mb = 512
+where = "local"
+
+[tool."unwind_debug_frame.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."unwired_lane_lint.py"]
 mem_mb = 512
 where = "local"
