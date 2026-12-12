@@ -325,9 +325,30 @@ pub type SharedOwnMappingSpace = alloc::rc::Rc<dyn OwnMappingSpace>;
 /// built, so a build reads only the policies it keeps. They are two parameters because the
 /// two tables are two values a caller may hold under two policies (a peer's side and a
 /// session's tables).
-pub struct MappingSpaces<'a, P: Storage, O: Storage = P> {
+#[repr(transparent)]
+pub struct MappingSpaces<'a, P: Storage, O: Storage = P>(
+    PairRows<'a, P, O::Key, O::KeyLen, O::Layout>,
+);
+
+/// A [`MappingSpaces`] apart from the policy of our own space: its row type, as
+/// [`OwnSpaceRepr`] is. The pair is this value itself, so a reader lends the whole pair by one
+/// reference whichever policy keeps our own table.
+struct PairRows<'a, P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> {
     half: PeerHalf<'a, P>,
-    own: Option<OwnSpace<'a, O>>,
+    own: Option<OwnSpaceRepr<'a, Key, Len, Rows>>,
+}
+
+impl<P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> Clone
+    for PairRows<'_, P, Key, Len, Rows>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Storage, Key, Len, Rows: crate::slot_map::RowLayout> Copy
+    for PairRows<'_, P, Key, Len, Rows>
+{
 }
 
 // By hand rather than derived: a derive would ask the policies themselves to be `Copy`, and
@@ -695,7 +716,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// sender ([`crate::wire_id::sender_peer_key`]). A pair is built reading sender 0, the one
     /// peer of a table that holds one.
     pub fn from_sender(mut self, sender: u64) -> Self {
-        self.half.peer.sender = sender;
+        self.0.half.peer.sender = sender;
         self
     }
 
@@ -703,7 +724,10 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// form names its key in the sender's space only (the `ext_keyexpr` of an
     /// undeclaration) and must not be handed an `M=0` half it would silently read.
     pub fn without_own(self) -> Self {
-        Self { own: None, ..self }
+        Self(PairRows {
+            own: None,
+            ..self.0
+        })
     }
 
     /// This pair with the key ids every node of the deployment shares beside it. An id the
@@ -713,38 +737,38 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// two declared spaces are still never read for each other.
     #[cfg(feature = "shared-key-ids")]
     pub fn with_shared(self, ids: &'a crate::shared_key_ids::KeyIds) -> Self {
-        Self {
+        Self(PairRows {
             half: PeerHalf {
                 shared: Some(ids),
-                ..self.half
+                ..self.0.half
             },
-            ..self
-        }
+            ..self.0
+        })
     }
 
     /// The key the shared dictionary names `id`, when the pair holds one that does.
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.half.shared_literal(id)
+        self.0.half.shared_literal(id)
     }
 
     /// This pair with `own` as its own space, the peer's half unchanged: what a
     /// caller that holds the peer's table through a pair and has an own space of
     /// its own to put beside it needs, without a table type to name.
     pub fn with_own_space(self, own: &'a dyn OwnMappingSpace) -> Self {
-        Self {
-            own: Some(OwnSpace::of_handle(own)),
-            ..self
-        }
+        Self(PairRows {
+            own: Some(OwnSpaceRepr::Handle(own)),
+            ..self.0
+        })
     }
 
     /// The pair over the peer's aliases in the table of its storage policy, beside the keys of the
     /// owner that holds it ([`PairedIds`]), with `own` as our own space: the session's table of
     /// its declarations, or a space a host keeps behind a handle.
     pub(crate) fn of_aliases(peer: AliasesRef<'a, P>, own: Option<OwnSpace<'a, O>>) -> Self {
-        Self {
+        Self(PairRows {
             half: PeerHalf::of(PeerSpace::of_aliases(peer)),
-            own,
-        }
+            own: own.map(|own| own.0),
+        })
     }
 
     /// The peer's half as a raw table, for a caller that must INSPECT it rather
@@ -769,7 +793,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// growable policy's map is not lent as a `HashMap`, because a pair of the static
     /// policy has none to lend and the answer must not depend on which it holds.
     pub fn peer(&self) -> PeerSpaceView<'a, P> {
-        PeerSpaceView(self.half.peer)
+        PeerSpaceView(self.0.half.peer)
     }
 
     /// The literal the PEER declared for `id`, and nothing about our own space:
@@ -778,14 +802,14 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     /// peer's.
     #[cfg(feature = "codec-declare")]
     pub(crate) fn peer_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        self.half.peer.literal(id)
+        self.0.half.peer.literal(id)
     }
 
     /// Whether an `M=0` alias can resolve at all. Diagnostic: it separates
     /// "this node has no own space" from "this node declared no such id",
     /// which the `None` of a resolution cannot.
     pub fn has_own(&self) -> bool {
-        self.own.is_some()
+        self.0.own.is_some()
     }
 }
 
@@ -808,18 +832,18 @@ impl<'a, P: Storage<Keys = InlineKeys>> MappingSpaces<'a, P> {
 impl<'a> MappingSpaces<'a, crate::bounded::Heap> {
     /// Only the peer's space is known. `M=0` aliases refuse.
     pub fn peer_only(peer: &'a HashMap<u64, String>) -> Self {
-        Self {
+        Self(PairRows {
             half: PeerHalf::of(PeerSpace::of_map(peer)),
             own: None,
-        }
+        })
     }
 
     /// Both spaces are known. `M=1` reads the peer's, `M=0` reads ours.
     pub fn with_own(peer: &'a HashMap<u64, String>, own: &'a dyn OwnMappingSpace) -> Self {
-        Self {
+        Self(PairRows {
             half: PeerHalf::of(PeerSpace::of_map(peer)),
-            own: Some(OwnSpace::of_handle(own)),
-        }
+            own: Some(OwnSpaceRepr::Handle(own)),
+        })
     }
 
     /// The pair for a message this node SENDS: its `M=1` names the ids we declared
@@ -829,10 +853,10 @@ impl<'a> MappingSpaces<'a, crate::bounded::Heap> {
         ours: &'a crate::declared_keyexprs::DeclaredKeyexprs<crate::bounded::Heap>,
         theirs: &'a dyn OwnMappingSpace,
     ) -> Self {
-        Self {
+        Self(PairRows {
             half: PeerHalf::of(PeerSpace::of_ours(ours)),
-            own: Some(OwnSpace::of_handle(theirs)),
-        }
+            own: Some(OwnSpaceRepr::Handle(theirs)),
+        })
     }
 }
 
@@ -910,6 +934,7 @@ pub fn resolve_parts_in<P: Storage, O: Storage>(
     // names the same key in both spaces; never the other declared space.
     let base = if senders {
         spaces
+            .0
             .half
             .peer
             .literal(id)
@@ -917,8 +942,9 @@ pub fn resolve_parts_in<P: Storage, O: Storage>(
             .map(str::to_string)?
     } else {
         spaces
+            .0
             .own
-            .and_then(|own| own.resolve_own_mapping(id))
+            .and_then(|own| OwnSpace::<O>(own).resolve_own_mapping(id))
             .or_else(|| spaces.shared_literal(id).map(str::to_string))?
     };
     Some(match suffix_opt {
@@ -1193,7 +1219,7 @@ pub fn resolve_wireexpr_view_held_over<
     if let WireexprVariantIn::WireexprLocal(_) = body {
         let (id, suffix) = id_and_suffix_view(body);
         if id != 0 && suffix.is_none() {
-            if let Some(found) = spaces.half.peer.declared(id) {
+            if let Some(found) = spaces.0.half.peer.declared(id) {
                 return Ok(Some(found));
             }
         }
@@ -1343,7 +1369,7 @@ pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Sto
         return Ok(parts.suffix.map(|text| (text, None)));
     }
     if parts.senders && parts.suffix.is_none() {
-        if let Some(found) = spaces.half.peer.declared(parts.id) {
+        if let Some(found) = spaces.0.half.peer.declared(parts.id) {
             return Ok(Some(found));
         }
     }
@@ -1493,52 +1519,15 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    // Lent, not copied into one value: a copy of both spaces, built again at every caller of the
-    // resolver, was most of each call's cost. Each is lent from a place of its own: every byte of
-    // a place whose address is lent out is kept, so lending both from the pair's one place wrote
-    // out the peer half a caller held in registers and copied the own space in beside it.
-    let MappingSpaces {
-        half,
-        own: installed,
-    } = spaces;
-    let installed = installed.map(|own| own.0);
+    // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
+    // of both spaces, built again at every caller, was most of each call's cost, and a part of the
+    // pair lent apart from it kept the whole pair rebuilt in a place of the call's own.
     let apart = own.map(|own| own.0);
-    let ours = OwnRows {
-        installed: &installed,
-        apart: &apart,
-    };
-    resolve_rows(arm, id, suffix_opt, &half, ours, out, home)
+    resolve_rows(arm, id, suffix_opt, &spaces.0, &apart, out, home)
 }
 
-/// Our own spaces as [`resolve_rows`] reads them, apart from their policies: `installed`, the one
-/// the pair holds, first, then `apart`, the session's tables apart from it.
-struct OwnRows<'a, IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout> {
-    installed: &'a Option<OwnSpaceRepr<'a, IK, IL, IR>>,
-    apart: &'a Option<OwnSpaceRepr<'a, AK, AL, AR>>,
-}
-
-impl<IK, IL, IR: crate::slot_map::RowLayout, AK, AL, AR: crate::slot_map::RowLayout>
-    OwnRows<'_, IK, IL, IR, AK, AL, AR>
-where
-    IK: KeyBacking,
-    IL: crate::bounded::KeyLength,
-    AK: KeyBacking,
-    AL: crate::bounded::KeyLength,
-{
-    /// Our own literal for `id` appended to `out`, as [`OwnMappingSpace::append_own_mapping`].
-    fn append(
-        &self,
-        id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
-    ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
-        match self.installed {
-            Some(installed) => installed.append(id, out),
-            None => self.apart.as_ref().and_then(|apart| apart.append(id, out)),
-        }
-    }
-}
-
-/// [`resolve_parts`] over the rows of our own spaces and the peer's half of the pair.
+/// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
+/// `installed`, the one the pair holds, read first, then `apart`.
 // The one body every form of a wireexpr and every home of its key is resolved by, out of line and
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
@@ -1556,8 +1545,8 @@ fn resolve_rows<
     arm: Space,
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
-    half: &PeerHalf<'k, P>,
-    own: OwnRows<'_, IK, IL, IR, AK, AL, AR>,
+    pair: &PairRows<'k, P, IK, IL, IR>,
+    apart: &Option<OwnSpaceRepr<'_, AK, AL, AR>>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound>
@@ -1575,7 +1564,10 @@ where
     // the own spaces.
     let ours = match arm {
         Space::Peer => None,
-        Space::Own | Space::Declared => own.append(id, out),
+        Space::Own | Space::Declared => match &pair.own {
+            Some(installed) => installed.append(id, out),
+            None => apart.as_ref().and_then(|apart| apart.append(id, out)),
+        },
     };
     let ours = match ours {
         None => false,
@@ -1585,7 +1577,7 @@ where
     // The peer's literal, lent from its table.
     let peer = match arm {
         Space::Own => None,
-        Space::Peer | Space::Declared => half.peer.literal(id),
+        Space::Peer | Space::Declared => pair.half.peer.literal(id),
     };
     if ours {
         // A declared scope the peer holds under another literal is one the wire cannot settle:
@@ -1596,7 +1588,7 @@ where
     } else {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        let Some(base) = peer.or_else(|| half.shared_literal(id)) else {
+        let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
             return Ok(None);
         };
         if suffix_opt.is_none() && home == KeyHome::Lent {
@@ -1703,8 +1695,11 @@ pub fn resolve_declared_keyexpr<S: WireexprStorage, P: Storage, O: Storage>(
     if id == 0 {
         return suffix_opt.map(str::to_string);
     }
-    let peer_base = spaces.half.peer.literal(id).map(str::to_string);
-    let own_base = spaces.own.and_then(|own| own.resolve_own_mapping(id));
+    let peer_base = spaces.0.half.peer.literal(id).map(str::to_string);
+    let own_base = spaces
+        .0
+        .own
+        .and_then(|own| OwnSpace::<O>(own).resolve_own_mapping(id));
     let base = match (peer_base, own_base) {
         (Some(peer), Some(own)) if peer == own => peer,
         // Both spaces claim the id under DIFFERENT literals. zenoh would take
