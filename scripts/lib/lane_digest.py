@@ -4736,13 +4736,34 @@ def outside_names(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
 
 
 
-def cargo_calls(text: str) -> list[Call]:
-    """Every cargo call of an executed shell text (see `_cargo_calls`)."""
-    return list(_cargo_calls(text))
+def cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> list[Call]:
+    """Every cargo call of an executed shell text (see `_cargo_calls`); `scope` is what the text
+    that defines it binds once (`text_constants`), which a function defined in a body sees."""
+    return list(_cargo_calls(text, scope))
+
+
+def text_constants(text: str) -> tuple[tuple[str, str], ...]:
+    """Each variable a shell text binds exactly once, by a plain assignment of a value whose
+    variables are such constants too, with that value: what a function the text defines sees of
+    it whenever it runs. A variable bound twice, or by any other way, is none."""
+    body = executed(text)
+    counts: dict[str, int] = {}
+    for m in re.finditer(r"(?:^|[\s;(])(?:local\s+|export\s+|readonly\s+|declare\s+(?:-\w+\s+)?)?([A-Za-z_]\w*)\+?=", body):
+        counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+    for m in re.finditer(r"\b(?:read|for|mapfile|readarray)\s+(?:-\w+\s+)*([A-Za-z_]\w*)", body):
+        counts[m.group(1)] = counts.get(m.group(1), 0) + 2
+    out: dict[str, str] = {}
+    for line in body.splitlines():
+        a = _ASSIGN.match(line)
+        if a and counts.get(a.group(1)) == 1:
+            value = _expand(a.group(3), out)
+            if "$" not in value and "`" not in value:
+                out[a.group(1)] = value
+    return tuple(sorted(out.items()))
 
 
 @functools.lru_cache(maxsize=None)
-def _cargo_calls(text: str) -> tuple[Call, ...]:
+def _cargo_calls(text: str, scope: tuple[tuple[str, str], ...] = ()) -> tuple[Call, ...]:
     """Every cargo call of an executed shell text (see `Call`). A selector that is the variable
     of a `for` over literal words (`for crate in a b; do ... -p "$crate"`) names every word of
     every such `for` since the variable was last bound another way (a `read`, a `local`, an
@@ -4757,6 +4778,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
     substituted."""
     out: list[Call] = []
     assigned: dict[str, str] = {}
+    # What the text that defines this one binds once is seen by its features (`text_constants`);
+    # the packages and the directory are read from this text's own bindings alone.
+    seen = dict(scope)
     looped: dict[str, list[str]] = {}
     last_cd: str | None = None
     last_cd_raw: str | None = None
@@ -4861,7 +4885,7 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             if quoted and not packages and manifest_raw is None:
                 continue
             manifests = [None] if manifest_raw is None else _word_values(manifest_raw, assigned, looped, constant)
-            features, default = _features_of(m.group(2), assigned)
+            features, default = _features_of(m.group(2), {**seen, **assigned})
             held = (tuple(sorted({h[1] for h in holds if h is not None}))
                     if all(h is not None and [h[0]] == packages for h in holds) else None)
             targets = _targets_of(m.group(1), m.group(2), held)
@@ -4871,7 +4895,7 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
-            unread = _features_unread(m.group(2), assigned)
+            unread = _features_unread(m.group(2), {**seen, **assigned})
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
                             outside, dev, not unread, unread)
                        for manifest in manifests)
@@ -6795,6 +6819,8 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
     that leaves one unread is unresolved, as the text alone would leave it. A forward of the words
     a wrapper of cargo itself is given is the call each cargo call makes where it stands."""
     gitlinks = ctx.tree.gitlinks()
+    # A function defined in the text runs where the text's own bindings are in scope.
+    scope = text_constants(text)
     for name, unit in units(text):
         if name is None or name == "cargo" or not _PARAMETERS.search(unit):
             given = [unit]
@@ -6807,7 +6833,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                 # the cargo call of that wrapper's caller, read where that stands.
                 given = given_texts(unit, sites) if sites else []
         for once in given:
-            for call in cargo_calls(once):
+            for call in cargo_calls(once, scope):
                 if call.sub in CARGO_READS:
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
@@ -10877,6 +10903,19 @@ def selftest() -> int:
                stored_output(key) == "out\n" and stored_output(keys[1]) == 2 and stored_output(keys[2]) is None
                and stored_output("not a key") is None)
         PROGRAMS_STORE = None
+    # Red if a function a lane defines in its body reads none of the lane's bindings, or a variable
+    # bound twice is read as either value.
+    scoped_text = ('layer_x() {\n    local base="a,b"\n    local feats="$base,c"\n    local twice=p\n    twice=q\n'
+                   '    _neg() {\n        cargo test -p x --features "$feats"\n        cargo test -p x --features "$twice"\n'
+                   '    }\n}\n')
+    expect("a text's bindings made once are its constants, a binding made twice is none",
+           dict(text_constants(scoped_text)) == {"base": "a,b", "feats": "a,b,c"}, text_constants(scoped_text))
+    nested = dict(units(scoped_text))["_neg"]
+    expect("a function defined in a body reads its features through the body's constants",
+           [(c.features, c.unread_features) for c in cargo_calls(nested, text_constants(scoped_text))]
+           == [(("a", "b", "c"), ""), (None, "$twice")]
+           and [c.features for c in cargo_calls(nested)] == [None, None],
+           cargo_calls(nested, text_constants(scoped_text)))
     fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")

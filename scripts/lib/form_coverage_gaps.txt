@@ -80,11 +80,8 @@ spawner scripts/lib/wz_package.py
 spawner scripts/lib/z8_upstream_suite.py
 spawner scripts/lib/zenoh_stats_golden.py
 unnamed C0 test wz-capture
-unnamed C1ba clippy wz-runtime-tokio
 unnamed C1bj clippy wz-runtime-tokio
 unnamed C1bj test wz-runtime-tokio
-unnamed C1bk clippy wz-runtime-tokio
-unnamed C1bk test wz-runtime-tokio
 unnamed C1bm clippy wz-capi-pico
 unnamed C1bm test wz-capi-pico
 unnamed C1bw test wz-session-core
@@ -93,11 +90,8 @@ unnamed C1cc clippy wz-capi-c
 unnamed C1ch build wz-capi-c
 unnamed C1cn check wz
 unnamed C1co test wz-capi-pico
-unnamed C1f test wz-session-core
 unnamed C1j test wz-runtime-tokio
 unnamed C1own test wz-session-core
-unnamed C1y clippy wz-router-core
-unnamed C1y clippy wz-runtime-tokio
 unnamed C4 build wz
 unnamed C4b build wz
 unnamed C4c build wz-runtime-tokio
