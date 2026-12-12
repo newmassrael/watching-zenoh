@@ -3769,7 +3769,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         SeatHeld(self.lock_called())
     }
 
+    // Out of line: a wait blocks, and its let-go before the wait is one body for every seat's
+    // wait rather than a copy in each reader that waits.
     #[cfg(feature = "threads")]
+    #[inline(never)]
     fn wait<'a>(&'a self, held: SeatHeld<'a, L, C, Abi>) -> SeatHeld<'a, L, C, Abi> {
         SeatHeld(held.0.wait(&self.changed))
     }
