@@ -7254,15 +7254,15 @@ mod link_stamps {
         assert_eq!(deadline, stamp_ms + 1 + lease, "and no later than it must");
     }
 
-    /// A message read 8 s after the establishment: under zenoh's rule it stamps its time, the lease
-    /// counts from it and its expiry keeps nothing; under zenoh-pico's it marks the link and moves
-    /// nothing, the judgment a lease after the establishment finds the mark, takes it and keeps
-    /// the link until the next, one lease later, which finds no mark and keeps nothing, and a
-    /// message after a judgment marks the link for the next. The CONTROL is zenoh's rule over the
-    /// same receipt. Turned red by a lease that reads no rule, or reads it off the build and not
-    /// the session, by a receipt that moves the lease under `once-a-lease` or marks it under
-    /// zenoh's rule, by a judgment that keeps an unmarked link or leaves the mark, or by a next
-    /// judgment anywhere but one lease after the last.
+    /// A message read 8 s after the establishment stamps its time under either rule: under zenoh's
+    /// the lease counts from it and its expiry keeps nothing; under zenoh-pico's it moves nothing,
+    /// the judgment a lease after the establishment finds it, keeps the link and counts the lease
+    /// from itself, the next, one lease later, finds no receipt since and keeps nothing, and a
+    /// message after a judgment is heard by the next. The CONTROL is zenoh's rule over the same
+    /// receipt. Turned red by a lease that reads no rule, or reads it off the build and not the
+    /// session, by a receipt that moves the lease under `once-a-lease`, by a judgment under
+    /// zenoh's rule that keeps the link, by one that keeps a link heard nothing since the last or
+    /// leaves the count where it was, or by a next judgment anywhere but one lease after the last.
     #[cfg(feature = "original-zenoh-pico")]
     #[test]
     fn a_receipt_moves_the_lease_or_keeps_the_link_by_the_rule_the_session_states() {

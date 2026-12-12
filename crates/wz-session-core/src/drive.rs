@@ -3283,8 +3283,8 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// The end of the millisecond of the later of the establishment and the last receipt, plus
-    /// the adopted lease.
+    /// The end of the millisecond of the later of the establishment and the last receipt (the
+    /// last judgment that kept the link, under `once-a-lease`), plus the adopted lease.
     expiry: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
@@ -3327,7 +3327,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
     // the keep-alive and the declaration watch count from too, and a receipt costs no more.
-    let expiry = max_stamp(stamps.established_at, stamps.last_inbound_at)?
+    let expiry = max_stamp(stamps.established_at, actions.lease_counted_from(&stamps))?
         .saturating_add(1)
         .saturating_add(actions.adopted_lease_ms());
     Some(LeaseDeadlines {

@@ -47,59 +47,104 @@ pub trait FlagCell {
     fn reset(&self) -> bool;
 }
 
-/// Whether a link's peer or a group's member was heard since the last judgment of its lease,
-/// under `lease-expiry = once-a-lease`: zenoh-pico's mark of a peer received
-/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `peer->common._received = true;`), which
-/// a receipt sets and the judgment takes. A build whose domain leaves that rule out holds no flag
-/// and no code of it: the mark is an array of [`RECEIPT_MARKS`] flags, as a `Bound` holds
-/// none of a policy the build fixes.
-pub(crate) struct ReceiptMark<F> {
-    mark: [F; RECEIPT_MARKS],
+/// Where a lease judged once a lease (`lease-expiry = once-a-lease`) is counted from: the reading
+/// before the last judgment that kept the peer, so the next falls one lease after that judgment, as
+/// zenoh-pico's lease task sleeps a lease once it has judged
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;`).
+/// A receipt writes nothing here: it stamps its time under either rule, and the judgment reads
+/// whether that stamp stands after the reading the lease was last counted from, which is
+/// zenoh-pico's mark of a peer received (`_received`) with no store of its own on the receive
+/// path. A build whose domain leaves the rule out holds no word of it: the count is an array of
+/// [`LEASE_JUDGMENT_WORDS`] words, as a `Bound` holds none of a policy the build fixes. Built
+/// where a link's lease or a group's members' is judged.
+#[cfg(any(
+    feature = "session-multicast",
+    all(feature = "storage-profile", feature = "session-unicast")
+))]
+pub(crate) struct LeaseJudgment<W> {
+    from: [W; LEASE_JUDGMENT_WORDS],
 }
 
-/// How many flags a [`ReceiptMark`] holds: one where the build's domain allows
+/// How many words a [`LeaseJudgment`] holds: one where the build's domain allows
 /// `once-a-lease`, none where it does not.
-pub(crate) const RECEIPT_MARKS: usize =
+#[cfg(any(
+    feature = "session-multicast",
+    all(feature = "storage-profile", feature = "session-unicast")
+))]
+pub(crate) const LEASE_JUDGMENT_WORDS: usize =
     <crate::policy::LeaseExpiry as crate::policy_binding::PolicyValue>::DOMAIN
         .contains_index(crate::policy::LeaseExpiry::OnceALease as usize) as usize;
 
-impl<F: FlagCell> ReceiptMark<F> {
-    /// A mark that is not set.
+/// The word of a [`LeaseJudgment`] whose lease was never counted.
+#[cfg(any(
+    feature = "session-multicast",
+    all(feature = "storage-profile", feature = "session-unicast")
+))]
+const UNCOUNTED: u64 = u64::MAX;
+
+#[cfg(any(
+    feature = "session-multicast",
+    all(feature = "storage-profile", feature = "session-unicast")
+))]
+impl<W: WordCell> LeaseJudgment<W> {
+    /// A lease not counted yet.
     pub(crate) fn new() -> Self {
         Self {
-            mark: core::array::from_fn(|_| F::new(false)),
+            from: core::array::from_fn(|_| W::new(UNCOUNTED)),
         }
     }
 
-    /// Set the mark: a message was received.
+    /// Count the lease from `now_ms`, the instant of an admission or of a judgment that kept the
+    /// peer: from the reading before it, so a receipt stamped in that millisecond is heard since.
     #[inline]
-    pub(crate) fn set(&self) {
-        if let Some(mark) = self.mark.first() {
-            mark.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// The judgment of the lease at `now_ms`, its due or later, of a lease counted from the
-    /// instant `from` holds: whether the mark was set, which it takes, so a receipt after it sets
-    /// the next judgment's. A judgment that finds it counts the lease from itself, to the end of
-    /// the millisecond before, so the next falls one lease after it, as zenoh-pico's lease task
-    /// sleeps a lease once it has judged. The one body a link's judgment and a member's share.
-    #[inline]
-    pub(crate) fn keep_at<W: WordCell>(&self, from: &W, now_ms: u64) -> bool {
-        let kept = self.mark.first().is_some_and(F::reset);
-        if kept {
+    pub(crate) fn count_from(&self, now_ms: u64) {
+        if let Some(from) = self.from.first() {
             from.store(now_ms.saturating_sub(1), Ordering::Release);
         }
-        kept
+    }
+
+    /// Forget the count, as a peer's departure or a link's reopen does.
+    #[cfg(any(feature = "session-multicast", feature = "session-reconnect"))]
+    #[inline]
+    pub(crate) fn clear(&self) {
+        if let Some(from) = self.from.first() {
+            from.store(UNCOUNTED, Ordering::Release);
+        }
+    }
+
+    /// The reading the lease is counted from; `None` before any count, and in a build that
+    /// holds none.
+    #[inline]
+    pub(crate) fn counted_from(&self) -> Option<u64> {
+        self.from
+            .first()
+            .map(|from| from.load(Ordering::Acquire))
+            .filter(|&at| at != UNCOUNTED)
+    }
+
+    /// The judgment at `now_ms` of a peer last heard at `heard_ms`: whether it was heard after
+    /// the reading the lease was last counted from (heard at all, where it never was), which keeps
+    /// it and counts the lease from the judgment. The one body a link's judgment and a member's
+    /// share.
+    pub(crate) fn keep_at(&self, heard_ms: Option<u64>, now_ms: u64) -> bool {
+        if self.from.is_empty() {
+            return false;
+        }
+        let heard = match (heard_ms, self.counted_from()) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(heard), Some(from)) => heard > from,
+        };
+        if heard {
+            self.count_from(now_ms);
+        }
+        heard
     }
 }
 
 /// A `u64` written through a shared reference: `AtomicU64` or `Cell<u64>`. Additions wrap, as
 /// an atomic's do.
 pub trait WordCell {
-    /// The flag of the same concurrency: a holder of words that marks an event beside them
-    /// ([`ReceiptMark`]) needs no second parameter to name it.
-    type Flag: FlagCell;
     /// A word holding `value`.
     fn new(value: u64) -> Self;
     /// The value, read with `order` where the word is atomic.
@@ -267,8 +312,6 @@ impl FlagCell for Cell<bool> {
 
 #[cfg(target_has_atomic = "64")]
 impl WordCell for AtomicU64 {
-    type Flag = AtomicBool;
-
     #[inline]
     fn new(value: u64) -> Self {
         AtomicU64::new(value)
@@ -310,12 +353,6 @@ impl WordCell for AtomicU64 {
 // host builds it too, so its tests run it.
 #[cfg(any(not(target_has_atomic = "64"), feature = "no_std"))]
 impl WordCell for crate::atomic64::AtomicU64 {
-    #[cfg(target_has_atomic = "8")]
-    type Flag = AtomicBool;
-    // Where the core has no swap, the flag whose `reset` is still one step.
-    #[cfg(not(target_has_atomic = "8"))]
-    type Flag = portable_atomic::AtomicBool;
-
     #[inline]
     fn new(value: u64) -> Self {
         crate::atomic64::AtomicU64::new(value)
@@ -399,8 +436,6 @@ mod modelled {
     }
 
     impl WordCell for AtomicU64 {
-        type Flag = AtomicBool;
-
         fn new(value: u64) -> Self {
             AtomicU64::new(value)
         }
@@ -434,8 +469,6 @@ mod modelled {
 }
 
 impl WordCell for Cell<u64> {
-    type Flag = Cell<bool>;
-
     #[inline]
     fn new(value: u64) -> Self {
         Cell::new(value)
@@ -591,5 +624,51 @@ mod tests {
         count_round::<Cell<u32>>();
         assert_eq!(core::mem::size_of::<Cell<u32>>(), 4);
         assert_eq!(core::mem::size_of::<AtomicU32>(), 4);
+    }
+
+    /// A judgment keeps a peer heard after the lease was last counted from and counts it anew
+    /// from itself; one that finds no receipt since keeps nothing and moves nothing; a receipt in
+    /// the millisecond of the judgment is the next one's; a lease never counted keeps a peer heard
+    /// at all, and none never heard. A build whose domain leaves `once-a-lease` out holds no word
+    /// and keeps nothing. Turned red by a judgment that keeps an unheard peer, leaves the count
+    /// where it was, or counts from anything but the reading before itself, or by a word held in a
+    /// build without the rule.
+    #[cfg(any(
+        feature = "session-multicast",
+        all(feature = "storage-profile", feature = "session-unicast")
+    ))]
+    #[test]
+    fn a_judgment_keeps_a_peer_heard_since_the_lease_was_last_counted() {
+        let judged = LeaseJudgment::<Cell<u64>>::new();
+        assert_eq!(
+            core::mem::size_of::<LeaseJudgment<Cell<u64>>>(),
+            8 * LEASE_JUDGMENT_WORDS
+        );
+        assert_eq!(judged.counted_from(), None, "never counted");
+        if LEASE_JUDGMENT_WORDS == 0 {
+            assert!(!judged.keep_at(Some(5), 10), "a build without the rule");
+            judged.count_from(10);
+            assert_eq!(judged.counted_from(), None, "and nothing to count");
+            return;
+        }
+        assert!(!judged.keep_at(None, 10), "never heard");
+        assert_eq!(judged.counted_from(), None);
+        assert!(judged.keep_at(Some(3), 10), "heard before any count");
+        assert_eq!(
+            judged.counted_from(),
+            Some(9),
+            "the reading before the judgment"
+        );
+        assert!(!judged.keep_at(Some(8), 20), "heard before the judgment");
+        assert_eq!(judged.counted_from(), Some(9), "and nothing moved");
+        assert!(judged.keep_at(Some(10), 25), "heard in its millisecond");
+        assert_eq!(judged.counted_from(), Some(24));
+        judged.count_from(100);
+        assert!(judged.keep_at(Some(100), 150), "an admission is heard");
+        #[cfg(any(feature = "session-multicast", feature = "session-reconnect"))]
+        {
+            judged.clear();
+            assert_eq!(judged.counted_from(), None, "a departure forgets the count");
+        }
     }
 }

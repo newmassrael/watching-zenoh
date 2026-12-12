@@ -232,8 +232,8 @@ pub struct MulticastConfig {
     /// (`crate::session_init_params::LinkRxConf::chain_rules`) where the config is a group
     /// session's (`Self::of_group`), the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
-    /// What a member's receipt is and when its lease ends (`lease-expiry`,
-    /// [`crate::peer_rx::PeerRx::heard_under`]): the group's session's where the config is a
+    /// How a member's lease ends (`lease-expiry`), read as each member is admitted: the group's
+    /// session's where the config is a
     /// group session's ([`Self::of_group`]), the build's for one built of the lease alone. A
     /// build fixes the policy, so it is held in no byte.
     pub lease_expiry: crate::policy_binding::Bound<
@@ -602,6 +602,9 @@ struct PeerSlot<W: WordCell> {
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`; a free slot's
     /// keeps at most the zid of the peer that left it for a gap.
     rx: crate::peer_rx::PeerRx<W>,
+    /// Where the member's lease is counted from under `lease-expiry = once-a-lease`: from the
+    /// JOIN that admitted it, then from each judgment that kept it (`Self::keep_if_heard`).
+    lease_judged: crate::runtime_cell::LeaseJudgment<W>,
     /// Whether the JOIN that admitted the member offered next numbers per priority.
     #[cfg(feature = "transport-qos")]
     offered_qos: bool,
@@ -681,6 +684,7 @@ impl<W: WordCell> PeerSlot<W> {
                 engine: _,
                 src: _,
                 rx: _,
+                lease_judged: _,
                 #[cfg(feature = "transport-qos")]
                     offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
@@ -707,6 +711,7 @@ impl<W: WordCell> PeerSlot<W> {
             );
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
+            addr_of_mut!((*at).lease_judged).write(crate::runtime_cell::LeaseJudgment::new());
             #[cfg(feature = "transport-qos")]
             addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
@@ -771,6 +776,29 @@ impl<W: WordCell> PeerSlot<W> {
         self.src.is_some()
     }
 
+    /// The member's lease due (`PeerRx::lapse_due_ms`), its lease capped at `cap_ms`: under
+    /// `once-a-lease` a judgment one lease after the last count (`Self::keep_if_heard`), which no
+    /// receipt moves.
+    fn lapse_due_ms(&self, cap_ms: u64) -> Option<u64> {
+        match self.lease_judged.counted_from() {
+            Some(from) => Some(
+                from.saturating_add(self.rx.lease_ms()?.min(cap_ms))
+                    .saturating_add(1),
+            ),
+            None => self.rx.lapse_due_ms(cap_ms),
+        }
+    }
+
+    /// At the member's due or later, under `once-a-lease`: whether the judgment keeps it, which it
+    /// does when a receipt was stamped since the last count, as zenoh-pico's lease task keeps a
+    /// member it heard since the last (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `curr_peer->common._received = false;`). A member admitted under `after-last-receipt` has
+    /// no count, and nothing keeps it past its due.
+    fn keep_if_heard(&self, now_ms: u64) -> bool {
+        self.lease_judged.counted_from().is_some()
+            && self.lease_judged.keep_at(self.rx.heard_ms(), now_ms)
+    }
+
     /// The member that holds the row, as the table reports it; `None` for a row no member holds.
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
@@ -818,7 +846,13 @@ impl<W: WordCell> PeerSlot<W> {
         // The zid, and the node role the member view reports and the Designated-Router
         // election (§5.21 I3b) filters on, heard now and held to the JOIN's lease.
         self.rx
-            .admit(zid, baseline.whatami, baseline.lease_ms, now_ms, rule);
+            .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
+        // Under `once-a-lease` the lease counts from the admission and the JOIN that admits is
+        // heard, as zenoh-pico marks the member its JOIN makes.
+        match rule {
+            crate::policy::LeaseExpiry::OnceALease => self.lease_judged.count_from(now_ms),
+            crate::policy::LeaseExpiry::AfterLastReceipt => self.lease_judged.clear(),
+        }
         self.engine
             .process_event(MulticastPeerEvent::PeerDiscovered);
         if self.take_duties().has(PeerBinding::INIT_RX_SEQ) {
@@ -888,6 +922,7 @@ impl<W: WordCell> PeerSlot<W> {
         // lease and its negotiated patch level, so a recycled index can never read a new peer's
         // frames or fragment chains under a dead peer's gates or marker contract.
         self.rx.clear();
+        self.lease_judged.clear();
         // §5.21 routing-namespace — drop this peer's blocked-id / incomplete-alias
         // correlation state with the slot so a recycled index can never inherit a
         // dead peer's namespace ingress state (the same recycle-safety the SN /
@@ -2033,7 +2068,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             // Known address: a Join is just another inbound message (§3.2
             // "Active: any msg refresh last_seen"). The FSM stays Active;
             // the baselines re-store from the fresh advertisement.
-            peer.rx.heard_under(rule, now_ms);
+            peer.rx.heard(now_ms);
             // §5.21 routing-namespace — a re-JOIN from the SAME address but a
             // DIFFERENT zid is a NEW peer reusing the slot before the old peer's
             // lease expired: drop the dead peer's per-peer namespace correlation
@@ -2073,7 +2108,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             }
             // The zid and role from this JOIN: a same-slot zid reuse is a different peer, and
             // both the member view and the DR candidate set (§5.21 I3b) must see its role.
-            peer.rx.restate(zid, baseline.whatami, baseline.lease_ms);
+            peer.rx
+                .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
             // The re-seed is the Router's refresh, not `init_rx_seq`: the machine
             // states that duty for a peer entering Discovered, and an Active
             // peer's JOIN is another inbound message the machine does not see
@@ -2149,7 +2185,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             self.note_incompatible_join();
             return Some(JoinOutcome::Refused(JoinRefuse::TermsChanged));
         }
-        peer.rx.heard_under(self.config.lease_expiry.get(), now_ms);
+        peer.rx.heard(now_ms);
         Some(JoinOutcome::Refreshed)
     }
 
@@ -2407,7 +2443,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         else {
             return HeadIngest::UnknownPeer;
         };
-        slot.rx.heard_under(self.config.lease_expiry.get(), now_ms);
+        slot.rx.heard(now_ms);
         HeadIngest::Judged {
             peer_idx,
             sn_mask: slot.rx.gates().ring(),
@@ -2446,7 +2482,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub fn refresh_by_src(&self, src: SocketAddr, now_ms: u64) -> bool {
         match self.find_by_src(src).and_then(|idx| self.peers.get(idx)) {
             Some(peer) => {
-                peer.rx.heard_under(self.config.lease_expiry.get(), now_ms);
+                peer.rx.heard(now_ms);
                 true
             }
             None => false,
@@ -2605,24 +2641,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             return None;
         }
         let cap = self.config.lease_ms;
-        let once = matches!(
-            self.config.lease_expiry.get(),
-            crate::policy::LeaseExpiry::OnceALease
-        );
         while let Some(slot) = self.peers.get(walk.at) {
             let at = walk.at;
             walk.at = at.saturating_add(1);
-            let Some(mut due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
+            let Some(mut due_ms) = slot.lapse_due_ms(cap).filter(|_| slot.stands()) else {
                 continue;
             };
             if now_ms >= due_ms {
                 // Under `once-a-lease` the due is a judgment, which keeps a member heard since
                 // the last and counts its lease from itself: the next is a lease after it.
-                if !(once && slot.rx.keep_if_heard(now_ms)) {
+                if !slot.keep_if_heard(now_ms) {
                     on_evict(at);
                     return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
                 }
-                due_ms = slot.rx.lapse_due_ms(cap).unwrap_or(due_ms);
+                due_ms = slot.lapse_due_ms(cap).unwrap_or(due_ms);
             }
             walk.next_due_ms = walk.next_due_ms.min(due_ms);
             #[cfg(feature = "transport-keepalive")]
@@ -3950,9 +3982,9 @@ mod tests {
     }
 
     /// Under `once-a-lease` the members' lease due is a judgment, as zenoh-pico's lease task makes
-    /// one: a member marked heard since the last is kept and judged again a lease after the last,
-    /// and one not marked is let go. A and B, admitted at 1 s, are kept by the first judgment, as
-    /// the JOIN that admits marks each; B, heard at 3 s and at 7 s, is kept by the second, which
+    /// one: a member heard since the last is kept and judged again a lease after the last, and one
+    /// not heard is let go. A and B, admitted at 1 s, are kept by the first judgment, as the JOIN
+    /// that admits is heard; B, heard at 3 s and at 7 s, is kept by the second, which
     /// lets A go, and let go by the third. The CONTROL is `after-last-receipt` over the same
     /// receipts, where each is let go a lease after it was last heard. Turned red by a member let
     /// go though heard since the last judgment, by a judgment that keeps a member and leaves its
