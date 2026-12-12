@@ -692,6 +692,14 @@
 # budget is the program's time and a node refused on one. The filter is the shared word.
 "wz-capi-c:time_base:0a17fd74" = "wz-capi-c|hook|time_base|"
 "wz-capi-c:time_base:0a17fd74 time-base" = ""
+
+# The key ids the build is made with (`static-key-ids`): the whole crate, so every test runs with
+# a put's key asked of the build's table on each link and each face's tables told the link's
+# reading after each handshake message. A test build is given no list, so the table is empty and no link agrees it: what this
+# leg holds is that the engine is unchanged by the switch; the table, its negotiation and the keys
+# it names are the session core's legs'.
+"wz-capi-coop:*:65147ded" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:65147ded static-key-ids" = ""
 "wz-capi-coop:*:6788cc2e" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:6788cc2e host-sys" = ""
 
@@ -1911,6 +1919,14 @@
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
 "wz-capi-coop:tests::key_set:::86cab9f8 key-set-closed" = ""
 
+# The key ids the build is made with (`static-key-ids`), given the session core's fixture table
+# by a path read from that crate's directory (`WZ_STATIC_KEY_IDS`): the engine's link to a
+# router stand-in of the same build agrees the table, and a put's listed key goes by its id
+# (`tests::key_table::`). The engine's leg with the switch and no table runs the same test.
+"wz-capi-coop:tests::key_table:::038b7548" = "wz-capi-coop|hook|tests::key_table::|"
+"wz-capi-coop:tests::key_table:::038b7548 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::key_table:::038b7548 static-key-ids" = ""
+
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
@@ -2334,6 +2350,14 @@
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
+
+# The router role (`router`) given the same fixture table (`static-key-ids`): a put a client
+# names by the table's id is read by the hub's router as its face's link agreed it, and routed to
+# the other client (`tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed`).
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec" = "wz-capi-coop|hook|tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed|"
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec router" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec static-key-ids" = ""
 
 # A routing session's get refuses a report of its links by name (`link-report` with `router`).
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
@@ -6259,6 +6283,27 @@
 "wz-session-core:*:991a4e99 transport-qos" = ""
 "wz-session-core:*:991a4e99 transport-shm" = ""
 "wz-session-core:*:991a4e99 transport-stats" = ""
+
+# The key ids the build is made with (`static-key-ids`), with a dictionary handed beside it
+# (`shared-key-ids`), the Put's head (`codec-push`) and a dialled and accepted unicast session
+# that reopens: the whole crate, so every test runs over the fixture's table, which is the build's
+# in the crate's tests (`static_key_ids/fixture.json`), each Init announcing it: the table's
+# lookups, its negotiation, and where the session reads a received id, mints, and names a key.
+"wz-session-core:*:a67730a7" = "wz-session-core|hook||"
+"wz-session-core:*:a67730a7 codec-close" = ""
+"wz-session-core:*:a67730a7 codec-frame" = ""
+"wz-session-core:*:a67730a7 codec-init-body" = ""
+"wz-session-core:*:a67730a7 codec-keep-alive" = ""
+"wz-session-core:*:a67730a7 codec-open-body" = ""
+"wz-session-core:*:a67730a7 codec-push" = ""
+"wz-session-core:*:a67730a7 pubsub-put" = ""
+"wz-session-core:*:a67730a7 session-reconnect" = ""
+"wz-session-core:*:a67730a7 session-unicast" = ""
+"wz-session-core:*:a67730a7 session-unicast-accept" = ""
+"wz-session-core:*:a67730a7 session-unicast-open" = ""
+"wz-session-core:*:a67730a7 shared-key-ids" = ""
+"wz-session-core:*:a67730a7 static-key-ids" = ""
+"wz-session-core:*:a67730a7 transport-keepalive" = ""
 
 # S9d: the receive path of the slot profile lends the control records (a
 # Declare, an Interest, a ResponseFinal) where their frame lies, and every

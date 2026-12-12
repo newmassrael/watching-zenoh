@@ -377,6 +377,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/in_place.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/joins_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_set.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/key_table.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/lease_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/let_go.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_accessors.rs` | excluded: test | Test-only file by its name. |
@@ -1256,6 +1257,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/extbound.rs` | S1 | |
 | `crates/wz-session-core/src/extcompression.rs` | S1 | |
 | `crates/wz-session-core/src/extfragment.rs` | S1 | |
+| `crates/wz-session-core/src/extkeytable.rs` | S12 | |
 | `crates/wz-session-core/src/extlowlatency.rs` | S1 | |
 | `crates/wz-session-core/src/extmultilink.rs` | S1 | |
 | `crates/wz-session-core/src/extpatch.rs` | S1 | |
@@ -1528,6 +1530,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sn.rs` | S1 | |
 | `crates/wz-session-core/src/sorted_chunks.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
+| `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
+| `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |
+| `crates/wz-session-core/src/static_key_ids/none_generated.rs` | excluded: generated | The empty table a build given no list holds, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` through `build.rs`. |
 | `crates/wz-session-core/src/stats.rs` | S3 | |
 | `crates/wz-session-core/src/stats_registry.rs` | S3 | |
 | `crates/wz-session-core/src/stats_registry/tests.rs` | excluded: test | Test-only file by its name. |

@@ -541,6 +541,13 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 hand.stamp_shm(face, stamp);
             }
         }
+        // What the link's receive told its readers of the build's key table is the face's tables'
+        // to read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
+        // receive tells none: it negotiates nothing with its members.
+        #[cfg(feature = "static-key-ids")]
+        if matches!(event, IterationEvent::KeyTable(_)) {
+            hand.follow_link(face, event);
+        }
         // What the declaration watches are told of this frame is this face's peer's.
         #[cfg(any(
             feature = "remote-declaration-watch",

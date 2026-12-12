@@ -2540,6 +2540,24 @@ implies = ["unstable-api", "key-wire-forms"]
 help = "Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says."
 
 [[capability]]
+id = "static-key-ids"
+kconfig = "WZ_CAP_STATIC_KEY_IDS"
+# Off by default: a key named by an id of the build's table is read only by a node built with the
+# same table, which a stock peer is not. Neither upstream has a table of keys made at build time:
+# zenoh-pico numbers a key when the program declares it, at run time
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
+# The table is read-only data the build is given (WZ_STATIC_KEY_IDS, the table
+# `wz_config.py --static-key-ids` writes from a list in the shape of zext/key-ids), so a build with
+# no heap has it too, and it adds no door.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "Key ids the build is made with: a list of key expressions and their ids every node of a deployment is built with (the table scripts/lib/wz_config.py --static-key-ids writes from a list in the shape of the zext/key-ids member, named to the build as WZ_STATIC_KEY_IDS), placed at build time so a key and an id are each found by one probe of read-only data with nothing allocated. Each Init announces the table's digest, and only on a link whose peer announced the same table is a put's key of the table named by its id with nothing declared, and a received id no declaration names read in the table; a link to any other peer names its keys as a build without the table does."
+
+[[capability]]
 id = "link-settings"
 kconfig = "WZ_CAP_LINK_SETTINGS"
 # Off by default: a stock node offers its session's width on every link, derives each link's first

@@ -2113,6 +2113,16 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         }
     }
 
+    /// Have the tables of face `face` take `event`, its link's report of how the build's key
+    /// table is read (`FaceRow::follow_link`); a face the face table no longer holds takes
+    /// nothing.
+    #[cfg(feature = "static-key-ids")]
+    pub(super) fn follow_link(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.follow_link(event);
+        }
+    }
+
     /// One iteration's event of face `face` that is no record: no plane reads one, since every
     /// record is lent and handed by its kind (`Self::dispatch_record`), so the declaration
     /// watches are told what the face's last records declared and nothing else is done.

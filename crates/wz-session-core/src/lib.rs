@@ -405,6 +405,11 @@ pub mod outbound_key_gate;
 #[cfg(feature = "key-wire-forms")]
 pub mod shared_key_ids;
 
+// Key ids compiled into the build (`static-key-ids`): a table of read-only data a key and an id are
+// found in by one probe, with no allocator.
+#[cfg(feature = "static-key-ids")]
+pub mod static_key_ids;
+
 // What one link of a session is opened with apart from the session's (`link-settings`).
 #[cfg(feature = "link-settings")]
 pub mod link_settings;
@@ -2057,6 +2062,12 @@ pub mod extqos_offer;
 // extension (it is absent from the 1.5.0 establishment `ext/` tree), and
 // zenoh is its only reference: zenoh-pico has no region identity at all.
 pub mod extregion;
+
+// The `0xF` KEY-TABLE establishment ext, wz's own: the digest of the key ids the build was made
+// with, announced on Init and read off the peer's, which decides per link whether a key of the
+// table is named by its id there (`static-key-ids`).
+#[cfg(feature = "static-key-ids")]
+pub mod extkeytable;
 
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by

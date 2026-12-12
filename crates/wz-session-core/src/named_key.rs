@@ -103,6 +103,16 @@ impl<'a> NamedKey<'a> {
             .or_else(|| Self::literal(text))
     }
 
+    /// `text` named by its id in the build's key table, when the table lists it whole: one probe
+    /// of read-only data, nothing kept and nothing declared. For a link whose peer holds the same
+    /// table (`SessionLinkActions::named_by_key_table`), which reads the id there. `None` for a
+    /// text the table does not list.
+    #[cfg(feature = "static-key-ids")]
+    pub fn by_key_table(text: &'a str) -> Option<Self> {
+        let id = MappedId::new(crate::static_key_ids::BUILT.id_of(text)?)?;
+        Self::under(text, Prefix::of(id, text))
+    }
+
     /// `text` named by the declaration `head` writes its Put for, with nothing after it: for a
     /// write filter's row that found the session names its key so
     /// ([`crate::session_tables::WriteFilterRow::keep_plan`]). `None` for an empty text.
@@ -280,6 +290,33 @@ mod tests {
         );
         assert_eq!(NamedKey::under_or_whole("", Some(prefix)), None);
         assert_eq!(NamedKey::under_or_whole("", None), None);
+    }
+
+    /// A key the build's table lists whole is named by its id there, with no allocation, while
+    /// the session's own naming of it stays whole: what a peer is sent the id for is a link's
+    /// choice. A key the table lists only a prefix of, or does not list, has no id there. The
+    /// fixture's table is the build's in the crate's tests (`static_key_ids/fixture.json`). Turned
+    /// red by a session naming that reads the table, which would send the id to every link, or by
+    /// a lookup that names a key the table does not list.
+    #[cfg(feature = "static-key-ids")]
+    #[test]
+    fn a_key_the_builds_table_lists_is_named_by_its_id_there_and_whole_by_the_session() {
+        let listed = MappedId::new(60_996).unwrap();
+        let named = || NamedKey::by_key_table("built/rig");
+        #[cfg(feature = "alloc")]
+        let named = crate::test_heap::refused(named);
+        #[cfg(not(feature = "alloc"))]
+        let named = named();
+        let named = named.unwrap();
+        assert_eq!(named.text(), "built/rig");
+        assert_eq!(named.wire(), WireKey::Id(listed));
+        assert_eq!(
+            NamedKey::under_or_whole("built/rig", None),
+            NamedKey::literal("built/rig"),
+            "the session names it whole"
+        );
+        assert_eq!(NamedKey::by_key_table("built/rig/x"), None);
+        assert_eq!(NamedKey::by_key_table("home/temp"), None);
     }
 
     /// A key made by a front end is not proven and is judged by the wire's gate, which refuses a

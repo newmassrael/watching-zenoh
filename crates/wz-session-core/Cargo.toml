@@ -555,6 +555,14 @@ keyexpr-declare-on-use = ["key-wire-forms"]
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
 shared-key-ids = ["key-wire-forms"]
 
+# `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
+# read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list
+# `WZ_STATIC_KEY_IDS` names (`build.rs`), in which a key and an id are each found by one probe and
+# nothing is allocated. It needs no allocator, so a build with no heap has it too. Every node of
+# the deployment must be built with the same table, which a stock peer does not hold, so it is off
+# unless a deployment asks for it. Without it no key is named by an id the build holds.
+static-key-ids = []
+
 # §5.23 — the admin space (`adminspace-core`, `-fixed`, `-write`, `-metrics`,
 # `-introspection-handlers`, `-plugins-handlers`, `-config-hotreload`,
 # `-router-linkstate`) is the wz-admin crate's since the server-layer split (steps 6

@@ -126,6 +126,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
+    ("static-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("link-tasks", &["core", "pico"]),
     ("link-dispatch", &["core", "pico"]),
