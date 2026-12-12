@@ -211,7 +211,9 @@ run_units() {
     started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "postsubmit: running ${ids//,/ } at ${commit:0:12} in one \`bx --checks ci\` call ($mode)"
     set +e
-    "$bx_bin" --checks ci "${only[@]}" --results "$work/results-$label.jsonl" -- \
+    # --show-passing: a passing lane's output holds the tests its layer ran, without which its
+    # receipt is no verdict (gate_ledger.py record).
+    "$bx_bin" --checks ci "${only[@]}" --show-passing --results "$work/results-$label.jsonl" -- \
         python3 -I "$tool" units --head "$commit" --ids "$ids" 2>&1 \
         | tee "$work/bx-$label.log"
     bx_rc=${PIPESTATUS[0]}

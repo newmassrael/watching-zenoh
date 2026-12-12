@@ -661,25 +661,10 @@ def read_receipts(records: Iterable[dict], on_main: Callable[[str], bool], since
 
 
 def store_records(root: Path) -> list[dict]:
-    """Every sound receipt of the clone's store (`gate_ledger.receipts`)."""
+    """Every sound receipt of the clone's store (`gate_ledger.all_receipts`)."""
     import gate_ledger
 
-    store = gate_ledger.store_root(root)
-    out: list[dict] = []
-    if not store.is_dir():
-        return out
-    skip = {gate_ledger.LOGS_DIR, gate_ledger.PLANS_DIR, gate_ledger.SHAPES_DIR}
-    for lane_dir in sorted(p for p in store.iterdir() if p.is_dir() and p.name not in skip):
-        for digest_dir in sorted(lane_dir.glob("*/*")):
-            ids: set[str] = set()
-            for path in digest_dir.glob("*.json"):
-                try:
-                    ids.add(str(json.loads(path.read_bytes()).get("lane_id") or ""))
-                except (OSError, ValueError, AttributeError):
-                    continue
-            for lane_id in sorted(i for i in ids if i):
-                out += gate_ledger.receipts(root, lane_id, digest_dir.name)
-    return out
+    return gate_ledger.all_receipts(root)
 
 
 # -- the ledger ------------------------------------------------------------------------------------

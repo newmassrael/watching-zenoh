@@ -67,6 +67,7 @@
 //! [`UnicastLink::rest_when_unreached`]: crate::link_life::UnicastLink::rest_when_unreached
 
 use core::mem::MaybeUninit;
+use core::num::NonZeroU64;
 use core::ptr::addr_of_mut;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -143,8 +144,10 @@ pub struct LinkTimes {
     /// How long a dial, and the handshake that follows it, may take, in milliseconds.
     pub open_timeout_ms: u64,
     /// How long the session waits to dial its endpoints again once none answered, in
-    /// milliseconds; `None` for a session that dials none again.
-    pub redial_ms: Option<u64>,
+    /// milliseconds; `None` for a session that dials none again. Never zero, so the wait and
+    /// its absence share one word: a schedule that states no wait is dialled again at the
+    /// smallest one, as the config's reading resolves it.
+    pub redial_ms: Option<NonZeroU64>,
     /// How often a dial under way is asked whether it was answered, in milliseconds.
     pub dial_look_ms: u64,
     /// How long the handshake of a link accepted on a port may take, in milliseconds.
@@ -601,6 +604,8 @@ enum DialStage {
 #[derive(Debug, Clone, Copy)]
 struct TimesUs {
     open_us: u64,
+    /// A wait `LinkTimes` holds never zero, kept here with its tag: a niche in the link's life
+    /// would move where the face row lays the life out, and every reader of the row pays for it.
     redial_us: Option<u64>,
     /// The first wait of a session that dials again, from which its waits grow.
     #[cfg(feature = "retry-schedule")]
@@ -617,9 +622,9 @@ impl TimesUs {
         let us = |ms: u64| ms.saturating_mul(1000);
         Self {
             open_us: us(times.open_timeout_ms),
-            redial_us: times.redial_ms.map(us),
+            redial_us: times.redial_ms.map(|ms| us(ms.get())),
             #[cfg(feature = "retry-schedule")]
-            redial_ms: times.redial_ms,
+            redial_ms: times.redial_ms.map(NonZeroU64::get),
             dial_look_us: us(times.dial_look_ms),
             accept_us: us(times.accept_timeout_ms),
             retry: times.open_retry,
@@ -1462,7 +1467,7 @@ mod state_look_tests {
 
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
-        redial_ms: Some(5000),
+        redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
@@ -2114,7 +2119,7 @@ mod state_look_tests {
     /// say whether the session ends, or a bring-up told the clock read after an I/O.
     #[test]
     fn the_carrier_brings_up_at_the_inputs_time_and_loses_before_it_dials_again() {
-        for redial_ms in [Some(5000), None] {
+        for redial_ms in [NonZeroU64::new(5000), None] {
             let mut state = state_of(1, LinkTimes { redial_ms, ..TIMES }, LinkRole::Dial, 1);
             let mut io = Recording::<false>::default();
             assert_eq!(
@@ -2233,7 +2238,7 @@ mod tests {
     const MS: u64 = 1000;
     const TIMES: LinkTimes = LinkTimes {
         open_timeout_ms: 1000,
-        redial_ms: Some(5000),
+        redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
         accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
@@ -2330,7 +2335,7 @@ mod tests {
         );
         let endless = LinkTimes {
             open_timeout_ms: u64::MAX,
-            redial_ms: Some(u64::MAX),
+            redial_ms: Some(NonZeroU64::MAX),
             dial_look_ms: u64::MAX,
             accept_timeout_ms: u64::MAX,
             open_retry: OpenRetry::Endless,
@@ -2606,7 +2611,7 @@ mod tests {
     /// up, or ends the session when the session dials none again.
     #[test]
     fn a_handshake_over_at_the_last_endpoint_backs_off_or_ends() {
-        for redial_ms in [Some(5000), None] {
+        for redial_ms in [NonZeroU64::new(5000), None] {
             let mut slot = MaybeUninit::uninit();
             let link = made(&mut slot, LinkTimes { redial_ms, ..TIMES }, 1);
             bring_up(link, 0);
@@ -2945,7 +2950,7 @@ mod tests {
     fn a_session_that_dials_again_waits_longer_each_round_until_a_link_is_up() {
         let mut slot = MaybeUninit::uninit();
         let times = LinkTimes {
-            redial_ms: Some(1000),
+            redial_ms: NonZeroU64::new(1000),
             pace: PaceRule::of(crate::retry_period::RetryPolicy::ZENOH_DEFAULT),
             ..TIMES
         };

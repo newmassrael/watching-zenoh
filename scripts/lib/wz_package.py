@@ -862,6 +862,43 @@ def safe_relpath(path: str) -> bool:
     return bool(path) and not path.startswith("/") and ".." not in path.split("/") and "\\" not in path
 
 
+#: A dynamic loader among a row's `system_assumed`: no file NEEDs it, an executable names it as its
+#: interpreter (PT_INTERP), and a shared library names none.
+LOADER_RE = re.compile(r"^ld-[A-Za-z0-9_.-]*\.so\.\d+$")
+
+
+def assumed_loaders(manifest: dict, row: dict) -> tuple[list[str], list[str]]:
+    """The loaders the row assumes, read from the package's executables alone: (findings, the loaders
+    not measured). An executable's interpreter the row does not assume is a finding, and so is a loader
+    the row assumes that no executable names while some executable names another; a package with no
+    executable measures none, which is said, never passed."""
+    loaders = [n for n in row.get("system_assumed", []) if LOADER_RE.match(n)]
+    named = sorted({pathlib.PurePosixPath(art["elf"]["interpreter"]).name for art in manifest["artifacts"]
+                    if isinstance(art.get("elf"), dict) and art["elf"].get("interpreter")})
+    findings = [f"an executable's interpreter is {name}, which the platform does not assume"
+                for name in named if name not in row.get("system_assumed", [])]
+    unmeasured: list[str] = []
+    for loader in loaders:
+        if not named:
+            unmeasured.append(f"{loader}: no artifact of the package is an executable, and only an "
+                              "executable names its loader (PT_INTERP)")
+        elif loader not in named:
+            findings.append(f"the platform assumes the loader {loader} and the package's executables "
+                            f"name {', '.join(named)}")
+    return findings, unmeasured
+
+
+def unmeasured_assumptions(out: pathlib.Path, decl: dict) -> list[str]:
+    """What `system_assumed` names that the package in `out` cannot measure (`assumed_loaders`); none
+    for a directory `verify_dir` refuses before it reads its platform."""
+    try:
+        manifest = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
+        row = next((p for p in decl["platforms"] if p["id"] == manifest["platform"]["id"]), None)
+        return [] if row is None else assumed_loaders(manifest, row)[1]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
     """What is wrong with a packaged directory, from its files and the declaration.
 
@@ -903,7 +940,8 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
         findings.append(f"toolchain.sdk is a `{sdk.get('kind')}` and the platform row names "
                         f"`{row.get('sdk_kind')}`")
     sdk_keys = {"android-ndk": {"kind", "revision"}, "qnx-sdp": {"kind", "revision"},
-                "yocto": {"kind", "revision", "target_arch", "target_os"}}
+                "yocto": {"kind", "revision", "target_arch", "target_os"},
+                "gcc-multilib": {"kind", "compiler", "libc"}}
     if sdk is not None and set(sdk) != sdk_keys.get(sdk.get("kind"), set()):
         findings.append(f"toolchain.sdk has the keys {sorted(sdk)}, the entry writes "
                         f"{sorted(sdk_keys.get(sdk.get('kind'), set())) or 'a kind it knows'} for that kind")
@@ -1006,6 +1044,7 @@ def verify_dir(out: pathlib.Path, decl: dict, resolver=None) -> list[str]:
         findings.append(f"{name} is needed as bundled and the manifest bundles no {name}")
     for name in sorted(set(names) - asked):
         findings.append(f"{name} is bundled and nothing in the package needs it")
+    findings += assumed_loaders(manifest, row)[0]
     profile = manifest["profile"]
     if profile is not None:
         # A profile is a registered contract, so it is resolved again from its file: a manifest that
@@ -1155,6 +1194,8 @@ def sdk_identity(platform: dict, cross: bool) -> dict | None:
                           "one release under .packages/metadata: source the SDP's environment script "
                           "(scripts/qnx-toolchain-env.sh does)")
         return {"kind": kind, "revision": release}
+    if kind == "gcc-multilib":
+        return gcc_multilib_identity(platform)
     if kind != "android-ndk":
         raise Refusal(f"platform {platform['id']}: the entry cannot read a `{kind}` SDK")
     cc = os.environ.get(f"CC_{platform['triple'].replace('-', '_')}", "")
@@ -1163,6 +1204,53 @@ def sdk_identity(platform: dict, cross: bool) -> dict | None:
         raise Refusal(f"CC_{platform['triple'].replace('-', '_')} is not inside an NDK "
                       "(no source.properties with a Pkg.Revision above it)")
     return {"kind": kind, "revision": revision}
+
+
+#: The ELF class of the C library a host's multilib compiler links for a triple's architecture.
+MULTILIB_CLASS = {"i686": 32, "i586": 32, "x86_64": 64}
+GLIBC_RELEASE_RE = re.compile(rb"GNU C Library [^\n\x00]*? release version (\d+\.\d+(?:\.\d+)?)")
+
+
+def glibc_release(blob: bytes) -> str | None:
+    """The release a GNU C library states in its own banner (`release version 2.39.`), None without one."""
+    found = GLIBC_RELEASE_RE.search(blob)
+    return found.group(1).decode("ascii") if found else None
+
+
+def gcc_multilib_identity(platform: dict) -> dict:
+    """The host's own GCC building for another width of the same system (`CC_<triple>` = `cc -m32`):
+    the compiler's release (`-dumpfullversion`) and the release of the C library of that width it links
+    (the `libc.so.6` it names with `-print-file-name`, read from its banner and held to the width), so
+    the manifest holds two values and never a path."""
+    width = MULTILIB_CLASS.get(platform["triple"].split("-", 1)[0])
+    if width is None:
+        raise Refusal(f"platform {platform['id']}: no multilib width is known for its architecture")
+    words = platform["triple"].replace("-", "_")
+    command = os.environ.get(f"CC_{words}", "")
+    if not command.strip():
+        raise Refusal(f"CC_{words} is not set: a gcc-multilib platform builds with the host's compiler of "
+                      "its width (`cc -m32`)")
+    argv = shlex.split(command)
+    compiler = (run_text([*argv, "-dumpfullversion"]) or "").strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)*", compiler):
+        raise Refusal(f"CC_{words} ({command}) did not answer -dumpfullversion")
+    named = (run_text([*argv, "-print-file-name=libc.so.6"]) or "").strip()
+    libc = pathlib.Path(named)
+    if not libc.is_absolute() or not libc.is_file():
+        raise Refusal(f"CC_{words} ({command}) finds no libc.so.6 of its width: install the C library of "
+                      "that width (the multilib packages)")
+    blob = libc.read_bytes()
+    try:
+        found = elf_facts.header_facts(blob)["class"]
+    except elf_facts.ElfError as err:
+        raise Refusal(f"the libc.so.6 CC_{words} links is no ELF file: {err}") from err
+    if found != width:
+        raise Refusal(f"the libc.so.6 CC_{words} ({command}) links is {found}-bit and the platform is "
+                      f"{width}-bit: the compiler is not set to the platform's width")
+    release = glibc_release(blob)
+    if release is None:
+        raise Refusal(f"the libc.so.6 CC_{words} links states no GNU C Library release")
+    return {"kind": "gcc-multilib", "compiler": compiler, "libc": release}
 
 
 def unique(items: list[str]) -> list[str]:
@@ -1804,6 +1892,8 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
         findings = verify_dir(out, decl)
         if findings:
             raise RuntimeError("the manifest just written does not verify: " + "; ".join(findings))
+        for line in unmeasured_assumptions(out, decl):
+            print(f"  wz-package NOT MEASURED: system_assumed {line}")
         if layout.record is not None:
             layout.record.write_text(json.dumps({"layout": "own", "artifacts": shipped}, indent=1, sort_keys=True)
                                      + "\n", encoding="utf-8")
@@ -3020,6 +3110,8 @@ def _selftest() -> int:
         for v in yocto_vars:
             os.environ.pop(v, None)
         os.environ.update(saved_y)
+    _selftest_multilib(expect, refuses)
+    _selftest_loaders(expect)
 
     _selftest_bundle(decl, expect, refuses)
 
@@ -3070,6 +3162,82 @@ def _selftest() -> int:
            all("/" not in a["file"] for a in decl["artifacts"]))
     print("wz-package: selftest OK")
     return 0
+
+
+def _selftest_multilib(expect, refuses) -> None:
+    """The host's multilib compiler as a platform's SDK, through a stand-in `cc` and C libraries made here."""
+    row = {"id": "x", "triple": "i686-unknown-linux-gnu", "sdk_kind": "gcc-multilib"}
+    var = "CC_i686_unknown_linux_gnu"
+    banner = b"\x00GNU C Library (Test GLIBC 2.39-0test1) stable release version 2.39.\n\x00"
+    saved = os.environ.get(var)
+    with tempfile.TemporaryDirectory(prefix="wz-multilib-") as work:
+        top = pathlib.Path(work)
+        lib32 = top / "lib32" / "libc.so.6"
+        lib64 = top / "lib64" / "libc.so.6"
+        bare = top / "lib32b" / "libc.so.6"
+        # EM_386 at 32 bits, EM_X86_64 at 64.
+        for path, cls, machine in ((lib32, 32, 3), (lib64, 64, 62), (bare, 32, 3)):
+            path.parent.mkdir()
+            elf = elf_facts.build_test_elf(soname="libc.so.6", cls=cls, machine=machine)
+            path.write_bytes(elf + (b"" if path == bare else banner))
+
+        def cc(name: str, libc: str, version: str = "13.3.0") -> str:
+            script = top / name
+            script.write_text(f'#!/bin/sh\ncase "$*" in\n*-dumpfullversion*) echo {version} ;;\n'
+                              f'*-print-file-name=libc.so.6*) echo {libc} ;;\n*) exit 1 ;;\nesac\n')
+            script.chmod(0o755)
+            return f"{script} -m32"
+
+        try:
+            os.environ.pop(var, None)
+            refuses("a gcc-multilib platform with no compiler named", "CC_i686_unknown_linux_gnu is not set",
+                    lambda: sdk_identity(row, True))
+            os.environ[var] = cc("cc", str(lib32))
+            # Red when the identity carries a path, or another key than the kinds of the manifest's check.
+            expect("a gcc-multilib build records the compiler's and the C library's releases, no path",
+                   sdk_identity(row, True) == {"kind": "gcc-multilib", "compiler": "13.3.0", "libc": "2.39"})
+            os.environ[var] = cc("cc64", str(lib64))
+            refuses("a compiler that links the C library of another width", "is 64-bit and the platform is 32-bit",
+                    lambda: sdk_identity(row, True))
+            os.environ[var] = cc("ccnone", "libc.so.6")
+            refuses("a compiler that finds no C library of its width", "finds no libc.so.6 of its width",
+                    lambda: sdk_identity(row, True))
+            os.environ[var] = cc("ccbare", str(bare))
+            refuses("a C library with no release banner", "states no GNU C Library release",
+                    lambda: sdk_identity(row, True))
+            os.environ[var] = cc("ccver", str(lib32), version="")
+            refuses("a compiler that states no release", "did not answer -dumpfullversion",
+                    lambda: sdk_identity(row, True))
+            os.environ[var] = cc("cc", str(lib32))
+            refuses("a gcc-multilib platform of an architecture with no known width", "no multilib width",
+                    lambda: sdk_identity({**row, "triple": "armv7-unknown-linux-gnueabihf"}, True))
+        finally:
+            if saved is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = saved
+
+
+def _selftest_loaders(expect) -> None:
+    """A row's loader is measured from an executable's interpreter alone."""
+    row = {"system_assumed": ["libgcc_s.so.1", "libc.so.6", "ld-linux.so.2"]}
+
+    def manifest(*interpreters) -> dict:
+        return {"artifacts": [{"elf": {"interpreter": i}} for i in interpreters]}
+
+    # Red when a package of shared libraries alone reads as having measured its loader.
+    expect("a package with no executable leaves the loader not measured, and finds nothing",
+           assumed_loaders(manifest(None, None), row) == ([], [
+               "ld-linux.so.2: no artifact of the package is an executable, and only an executable names its "
+               "loader (PT_INTERP)"]))
+    expect("an executable whose interpreter is the assumed loader measures it",
+           assumed_loaders(manifest(None, "/lib/ld-linux.so.2"), row) == ([], []))
+    found, unmeasured = assumed_loaders(manifest("/lib64/ld-linux-x86-64.so.2"), row)
+    expect("an executable of another loader is a finding of both the loader it names and the one assumed",
+           unmeasured == [] and len(found) == 2 and "ld-linux-x86-64.so.2, which the platform does not assume" in found[0]
+           and "assumes the loader ld-linux.so.2" in found[1])
+    expect("a row that assumes no loader and a package of shared libraries is neither",
+           assumed_loaders(manifest(None), {"system_assumed": ["libc.so"]}) == ([], []))
 
 
 def _selftest_bundle(decl: dict, expect, refuses) -> None:
@@ -3360,7 +3528,11 @@ def by_words(argv: list[str]) -> int:
         for finding in findings:
             print(f"  wz-package FAIL: {finding}", file=sys.stderr)
         if not findings:
-            print(f"  wz-package: {argv[1]} verifies")
+            unmeasured = unmeasured_assumptions(pathlib.Path(argv[1]), decl)
+            for line in unmeasured:
+                print(f"  wz-package NOT MEASURED: system_assumed {line}")
+            print(f"  wz-package: {argv[1]} verifies"
+                  + (f", {len(unmeasured)} assumption(s) not measured" if unmeasured else ""))
         return 1 if findings else 0
     platform_id = out = profile_id = node_id = None
     node_file: pathlib.Path | None = None

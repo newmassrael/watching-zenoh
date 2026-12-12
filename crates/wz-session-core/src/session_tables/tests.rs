@@ -6744,17 +6744,17 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     let own = Some(tables.declared_space());
     let mut out = KeyexprBuf::new();
     assert_eq!(
-        resolve_wireexpr_into_over(&sender, spaces, own, &mut out),
+        resolve_wireexpr_into_over(&sender, spaces, own.as_ref(), &mut out),
         Ok(Some("peers/temp")),
         "M=1 reads the peer's aliases"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, own, &mut out),
+        resolve_wireexpr_into_over(&receiver, spaces, own.as_ref(), &mut out),
         Ok(Some("ours/temp")),
         "M=0 reads the table set's declarations under the same id"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, None::<OwnSpace<'_, Static>>, &mut out),
+        resolve_wireexpr_into_over(&receiver, spaces, None::<&OwnSpace<'_, Static>>, &mut out),
         Ok(None),
         "CONTROL: with no own space handed the M=0 key resolves to nothing"
     );
@@ -6766,7 +6766,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
         Some(&installed as &dyn OwnMappingSpace),
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, with_handle, own, &mut out),
+        resolve_wireexpr_into_over(&receiver, with_handle, own.as_ref(), &mut out),
         Ok(Some("installed/temp")),
         "a space installed on the pair is read before the tables"
     );

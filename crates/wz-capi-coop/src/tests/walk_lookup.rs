@@ -33,7 +33,7 @@ const BUDGET_MS: u64 = 50;
 static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
 
 /// A client of the world that states nothing to dial and looks its node up, looking again after a
-/// loss where `after_loss`, its walk started again at once after a loss.
+/// loss where `after_loss`, its walk started again at the smallest wait after a loss.
 fn looking(sim: &Sim, after_loss: bool) -> CoopConfig {
     looking_as(sim, after_loss, false)
 }
@@ -62,7 +62,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> CoopConfig {
             after_loss,
             dials: LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
         }),
-        redial_ms: after_loss.then_some(0),
+        redial_ms: after_loss.then_some(core::num::NonZeroU64::MIN),
         ..sim.config()
     }
 }

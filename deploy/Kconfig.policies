@@ -2259,6 +2259,42 @@ config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_NO_REDIAL
+	bool "no-redial"
+	default n
+	help
+	  What a session does once its link to an endpoint its config connects to is
+	  lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
+	  dials the endpoint again on its reconnect schedule until a dial answers, so a
+	  program's transport is asked to open the stream again. On, as zenoh-pico's
+	  peer, it dials the lost endpoint no more and goes on with its other links and
+	  its listener, and a node that comes back reaches it only by dialling it; a
+	  config states it for a peer that is to behave as zenoh-pico's. The
+	  cooperative engine reads it; the tokio engine dials again as zenoh does.
+	  Upstream: A session whose link to an endpoint its config connects to is lost
+	  dials that endpoint again on the `connect/retry` schedule, a peer and a router
+	  as a client does (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`).
+	  zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for
+	  a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `f._fut_fn = _z_client_reopen_task_fn;`).
+
+config WZ_POLICY_NO_REDIAL_ALLOWS_OFF
+	bool "no-redial allows off" if WZ_POLICY_NO_REDIAL
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_NO_REDIAL_ALLOWS_ON
+	bool "no-redial allows on" if !WZ_POLICY_NO_REDIAL
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_LISTEN_IN_BACKGROUND
 	bool "listen-in-background"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

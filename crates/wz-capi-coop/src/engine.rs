@@ -32,7 +32,7 @@ use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 #[cfg(feature = "time-base")]
 use alloc::sync::Arc;
 use core::any::Any;
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 // A 64-bit atomic where the target has one, and a critical section where it does not (a
@@ -785,8 +785,9 @@ pub struct CoopConfig<E = Vec<String>> {
     pub open_timeout_ms: u64,
     /// How long a session whose link was lost waits to dial its endpoints again after a round of
     /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
-    /// `None` for a session that ends with its link.
-    pub redial_ms: Option<u64>,
+    /// `None` for a session that ends with its link. Never zero, so the wait needs no tag beside
+    /// it: the config's reading raises a schedule that states no wait to the smallest one.
+    pub redial_ms: Option<NonZeroU64>,
     /// Where the dial role's walk takes the endpoints it dials ([`DialFrom`]): those `endpoints`
     /// lists, or those of the node a lookup finds.
     pub dial_from: DialFrom,
@@ -11468,7 +11469,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         &mut self,
         at: usize,
         now_us: u64,
-        redial_ms: Option<u64>,
+        redial_ms: Option<NonZeroU64>,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
     ) where
         C: Clone;
@@ -11798,12 +11799,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         &mut self,
         at: usize,
         now_us: u64,
-        redial_ms: Option<u64>,
+        redial_ms: Option<NonZeroU64>,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
     ) where
         C: Clone,
     {
-        let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
+        let again_at = |ms: NonZeroU64| now_us.saturating_add(ms.get().saturating_mul(1000));
         let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) else {
             return;
         };

@@ -86,7 +86,7 @@ fn a_watcher_is_told_of_the_face_lost_and_the_one_dialled_again() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -335,7 +335,7 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -396,7 +396,7 @@ fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });
@@ -421,7 +421,7 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(CoopConfig {
             lease_ms: 600,
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         });

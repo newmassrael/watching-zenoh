@@ -399,7 +399,9 @@ help = "The x86_64 Linux host the workspace is built and tested on; the one plat
 # The 32-bit width of the same Linux: the pico C library and the crates it links are built and
 # tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
 # the C library are the host row's, so it provides what that row does; `system_assumed` is the
-# host row's set with the i386 dynamic loader in place of the x86_64 one.
+# host row's set with the i386 dynamic loader in place of the x86_64 one, which only an executable
+# names (its PT_INTERP), so a package of libraries alone leaves it not measured. The SDK is the
+# host's own GCC at that width (`CC_i686_unknown_linux_gnu="cc -m32"`, the multilib packages).
 [[platform]]
 id = "linux-x86-glibc"
 triple = "i686-unknown-linux-gnu"
@@ -408,6 +410,7 @@ libc = "glibc"
 std = "prebuilt"
 lane = "none"
 support = "built"
+sdk_kind = "gcc-multilib"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
 help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
@@ -9138,6 +9141,28 @@ session starts again after the loss, over sockets its arena holds.
 zenoh-pico = "on"
 
 [[policy]]
+id = "no-redial"
+kind = "bool"
+kconfig = "WZ_POLICY_NO_REDIAL"
+default = "off"
+upstream = "A session whose link to an endpoint its config connects to is lost dials that endpoint again on the `connect/retry` schedule, a peer and a router as a client does (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+What a session does once its link to an endpoint its config connects to is
+lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
+dials the endpoint again on its reconnect schedule until a dial answers, so a
+program's transport is asked to open the stream again. On, as zenoh-pico's
+peer, it dials the lost endpoint no more and goes on with its other links and
+its listener, and a node that comes back reaches it only by dialling it; a
+config states it for a peer that is to behave as zenoh-pico's. The
+cooperative engine reads it; the tokio engine dials again as zenoh does.
+'''
+
+[[policy]]
 id = "listen-in-background"
 kind = "bool"
 kconfig = "WZ_POLICY_LISTEN_IN_BACKGROUND"
@@ -9813,6 +9838,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9906,6 +9932,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9996,6 +10023,7 @@ interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
 lookup-after-loss = "on"
+no-redial = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
