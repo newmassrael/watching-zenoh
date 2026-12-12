@@ -100,6 +100,27 @@ passes = ["RUSTUP_HOME", "CARGO_HOME", "https_proxy", "HTTPS_PROXY", "http_proxy
           "no_proxy", "NO_PROXY"]
 products = ["target/zenoh-c-unstable"]
 
+# Upstream's own size table of every opaque type on each of the four api-compat-c ABI arms, the
+# stderr of zenoh-c's generator crate built from the `zenoh-c` fixture's source tree with the
+# toolchain release that tree names (scripts/zenoh-c-opaque-tables.sh): what
+# check-capi-c-opaque-arms.sh compares wz against and `wz-verify capi_c_abi_provenance` derives the
+# moving types from. `zenoh-c`'s key is in this one's, so a pin bump is a new table. The release is
+# installed by scripts/install-rust-toolchain.sh where the account lacks it, which fetches.
+[[fixture]]
+name = "zenoh-c-opaque-tables"
+requires = ["zenoh-c"]
+recipe = ["bash", "scripts/zenoh-c-opaque-tables.sh"]
+fetches = true
+inputs = [
+    "scripts/zenoh-c-opaque-tables.sh",
+    "scripts/install-rust-toolchain.sh",
+    "scripts/lib/artifact-root.sh",
+]
+env = ["RUSTFLAGS"]
+passes = ["RUSTUP_HOME", "CARGO_HOME", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+          "no_proxy", "NO_PROXY"]
+products = ["target/zenoh-c-opaque"]
+
 # The reference router at the pin, with the plugins and examples its source build installs beside
 # it. Only the router is a product: a build from crates.io (ZENOHD_FORCE_CRATES_IO=1) makes no
 # plugin and no example, and the resolver of each says so when it is absent.

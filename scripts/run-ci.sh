@@ -28177,16 +28177,15 @@ layer_c1cc_api_compat_c() {
     #
     # Behind a flag because a COLD run builds the zenoh dependency graph twice
     # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
-    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
-    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
-    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
-    # provisions it.
+    # same on-demand shape `build-zenohd.sh` has. Upstream's four size tables are
+    # the `zenoh-c-opaque-tables` fixture, made once per machine for each pin;
+    # the script fails, with the reason, on a fixture it cannot have.
     if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
         _runci_leg opaque-arms -- bash scripts/check-capi-c-opaque-arms.sh
         # R2239 (open-debt item 586) — WHY each of those numbers is that number.
-        # Run HERE and not on its own because the script above is what leaves
-        # the four generator tables on disk, and this gate refuses a partial
-        # read of them: the moving-type population is derived from all four.
+        # Run HERE and not on its own because the script above is what links
+        # the four generator tables into the tree, and this gate refuses a
+        # partial read of them: the moving-type population is derived from all four.
         _runci_leg abi-provenance --after opaque-arms -- bash scripts/wz-verify.sh capi_c_abi_provenance
     fi
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A

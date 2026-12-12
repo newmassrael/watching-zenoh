@@ -3089,20 +3089,16 @@ jobs:
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
       - name: Cache the opaque-type size tables
-        # Only the generator's STDERR is cached, not its target dirs. The stderr
-        # IS the artifact — `check-capi-c-opaque-arms.sh` reuses any arm whose
-        # file already carries size records — and it is a few tens of kilobytes
-        # against gigabytes of build output.
+        # The `zenoh-c-opaque-tables` test fixture's store entry: the four
+        # generator stderr files alone, a few tens of kilobytes against the
+        # gigabytes of build output the recipe removes. An entry is complete only
+        # once its marker holds its key, so a restored entry is a whole table.
         id: capi-c-arms-cache
-        # R2872 — restore/save split, for the reason on `zenohd-cache`. The save
-        # sits after the step that GENERATES these tables, gated on its success:
-        # the script reuses a file on "non-empty and carries one size record",
-        # so a truncated table saved from a red run would pass that test and be
-        # restored as though complete.
+        # R2872 — restore/save split, for the reason on `zenohd-cache`.
         uses: actions/cache/restore@v4
         with:
-          path: target/zenoh-c-opaque/*.stderr
-          key: capi-c-opaque-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/check-capi-c-opaque-arms.sh') }}
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-opaque-tables
+          key: zenoh-c-opaque-tables-1.10.2-ubuntu-22.04-${{ hashFiles('scripts/zenoh-c-opaque-tables.sh', 'scripts/install-rust-toolchain.sh', 'scripts/install-zenoh-c.sh', 'scripts/zenoh-c-oracle.pin', 'scripts/lib/artifact-root.sh', 'scripts/lib/fixtures.toml', 'scripts/lib/fixtures.py') }}
 
       - name: Cache Cargo registry + build artifacts
         # Class `rust-capi-c-arms`: a private SAVER (about 8 of 32 minutes cold
@@ -3121,10 +3117,21 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Provision the opaque-type size tables
+        # On a restored entry this only links it into the tree.
+        id: capi-c-arms-tables
+        run: python3 scripts/lib/fixtures.py ensure zenoh-c-opaque-tables
+
+      - name: Save the opaque-type size tables (cache miss only)
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms-tables.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/watching-zenoh/oracles/fixtures/zenoh-c-opaque-tables
+          key: ${{ steps.capi-c-arms-cache.outputs.cache-primary-key }}
+
       - name: api-compat-c — all four ABI arms against upstream's own size table
-        # WZ_CAPI_C_ARMS_REQUIRE=1 because THIS job provisions what the script
-        # needs: without it an absent checkout is a SKIP, and a skip is green —
-        # the masked-skip burn this tree has taken twice.
+        # Everything the script needs is a fixture the tree makes, so what it
+        # cannot have fails it with the reason; it has no skip to mask.
         #
         # Run directly rather than through `run-ci.sh --layer C1cc`, which is now
         # a step of its own below. The WZ_C1CC_OPAQUE_ARMS flag inside that lane
@@ -3138,20 +3145,7 @@ jobs:
         # same class as the two comments R311y864 fixed in `link.rs`, and the
         # reason this move looked impossible until the step list was read.
         id: capi-c-arms
-        env:
-          WZ_CAPI_C_ARMS_REQUIRE: "1"
         run: bash scripts/check-capi-c-opaque-arms.sh
-
-      - name: Save the opaque-type size tables (cache miss only)
-        # ⚠ Stated rather than hidden: this step both GENERATES and CHECKS, so a
-        # genuine ABI mismatch also withholds the save, and the next run pays the
-        # four arm builds again. That is the conservative side of the choice; the
-        # other side is restoring a table no run has shown to be complete.
-        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: target/zenoh-c-opaque/*.stderr
-          key: ${{ steps.capi-c-arms-cache.outputs.cache-primary-key }}
 
       - name: api-compat-c — WHY each footprint is that number (R2239, item 586)
         # The step above answers "is the number right". This answers "is it
