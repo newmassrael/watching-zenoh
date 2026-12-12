@@ -5016,6 +5016,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5523": {
+      "decision_summary": "Build the drop-in pairs once into a relocatable directory and replay them from it, refusing a directory built from other inputs.",
+      "changes_bullets": [
+        "feat(pico-upstream): Build the programs once and play them in parts.",
+        "feat(pico-upstream): Say the seconds each scenario's plays took.",
+        "feat(pico-upstream): Name each library relative to its program."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 280/280 incl. a real build moved to another path and run; only scripts/lib/pico_upstream_programs.py changes, so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
