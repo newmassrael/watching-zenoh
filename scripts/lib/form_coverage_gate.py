@@ -40,8 +40,12 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
 
 ## The verdict
 
-A gap is a package no form compiles (`<dir> * built`), or a feature arm no form compiles
-(`<dir> <feature> on|off`). `GAPS` lists the gaps the tree had when this gate came, each a debt;
+A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
+(`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
+(`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way), or a lane's or a hosted
+job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
+is unknown, so a new one fails as a new gap does, and its features are spelled in the call or read
+from a declaration this gate reads. `GAPS` lists the gaps the tree had when this gate came, each a debt;
 a gap not listed fails (a feature, a `cfg` or a crate added with no build of its arm), and so does
 a listed one that is no gap any more (the list shrinks with the work that pays it). A lane whose
 calls cannot be read, a leg whose package resolves to nothing, a case whose features do not
@@ -71,6 +75,29 @@ GAPS = "scripts/lib/form_coverage_gaps.txt"
 SIZE_VERDICT = "scripts/size-verdict.sh"
 WORKFLOWS = ".github/workflows"
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
+#: (lane, subcommand, package) of each call whose features no reader can name, read by `lane_forms`
+UNNAMED: set[tuple[str, str, str]] = set()
+#: The programs that spawn cargo from an argv list whose forms this gate reads another way: a
+#: spawner not here builds forms no reader names, and is a finding unless `GAPS` lists it.
+READ_SPAWNERS = {
+    "scripts/lib/capability_cost_gate.py": "each case is a form (case_forms)",
+    "scripts/lib/nondefault_legs.py": "each leg is a form (leg_forms)",
+}
+
+
+def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
+    """The rows of the calls no reader names: `spawner <program>` for a program that spawns cargo
+    from an argv list and is not read another way (`READ_SPAWNERS`), `unnamed <lane> <sub>
+    <package>` for a shell call whose features are computed. Each is a gap: what it builds is unknown."""
+    out: set[str] = set()
+    for lane, sub, pkg in unnamed:
+        if sub.startswith("argv of "):
+            program = sub[len("argv of "):]
+            if program not in READ_SPAWNERS:
+                out.add(f"spawner {program}")
+        else:
+            out.add(f"unnamed {lane} {sub} {pkg}")
+    return out
 
 #: A feature a cfg names, after comments are taken out.
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"\\]+)"')
@@ -206,10 +233,13 @@ def read_gaps(text: str | None) -> set[str]:
     return {line.strip() for line in (text or "").splitlines() if line.strip() and not line.startswith("#")}
 
 
-def judge(found: list[Gap], listed: set[str]) -> list[str]:
-    """The findings: a gap `GAPS` does not list, and a listed row that is no gap now."""
-    now = {g.line() for g in found}
-    out = [f"NEW {line}: no declared build compiles it; add a leg or a lane call that does"
+def judge(found: list[Gap], listed: set[str], unnamed: set[str] | None = None) -> list[str]:
+    """The findings: a gap or an unnamed call `GAPS` does not list, and a listed row that is
+    neither now."""
+    now = {g.line() for g in found} | (unnamed or set())
+    out = [f"NEW {line}: no reader names the form it builds; spell its features, or read them from a "
+           f"declaration this gate reads" if line.startswith(("spawner ", "unnamed ")) else
+           f"NEW {line}: no declared build compiles it; add a leg or a lane call that does"
            for line in sorted(now - listed)]
     out += [f"STALE {line}: a declared build compiles it now; take its row out of {GAPS}"
             for line in sorted(listed - now)]
@@ -233,6 +263,8 @@ def lane_forms(ctx) -> tuple[list[Form], list[str]]:
             unread.append(f"UNREAD lane {lane}: {err}")
             continue
         forms += [Form(f"lane {lane}", f.root, f.keys, f.ask) for f in got]
+        UNNAMED.update((lane, sub, ctx.spaces[root].packages[key].name)
+                       for root, sub, key in lane_digest.lane_unnamed(ctx, lane))
     return forms, unread
 
 
@@ -241,8 +273,12 @@ def job_forms(ctx, workflows: dict[str, str]) -> list[Form]:
     (`lane_digest.text_forms`): a step that runs a lane is the lane's."""
     import lane_digest
 
-    return [Form(source, f.root, f.keys, f.ask) for source, run in job_steps(workflows)
-            for f in lane_digest.text_forms(ctx, run)]
+    out: list[Form] = []
+    for source, run in job_steps(workflows):
+        out += [Form(source, f.root, f.keys, f.ask) for f in lane_digest.text_forms(ctx, run)]
+        UNNAMED.update((source.replace(" ", ":"), sub, ctx.spaces[root].packages[key].name)
+                       for root, sub, key in lane_digest.text_unnamed(ctx, run))
+    return out
 
 
 def job_steps(workflows: dict[str, str]) -> list[tuple[str, str]]:
@@ -399,6 +435,14 @@ def selftest() -> int:
           why_gap(Gap("w/low", "fast", "off"), built_whole) == "on in all 1 form(s) that compile it: lane W"
           and why_gap(Gap("w/lone", "*", "built"), built_whole) == "no form compiles the package",
           why_gap(Gap("w/low", "fast", "off"), built_whole))
+    rows = unnamed_rows({("C0", "argv of scripts/lib/x.py", "a"), ("C0", "argv of scripts/lib/x.py", "b"),
+                         ("C1cs", "argv of scripts/lib/capability_cost_gate.py", "a"), ("C1", "build", "wz")})
+    # Red if a spawner whose forms are read another way is a gap, or one that is not is no gap.
+    check("an unread spawner is one row, a read one none, a computed shell call its own row",
+          rows == {"spawner scripts/lib/x.py", "unnamed C1 build wz"}, rows)
+    check("an unnamed call not listed fails, and one listed passes",
+          judge([], {"unnamed C1 build wz"}, rows)[0].startswith("NEW spawner scripts/lib/x.py: no reader names")
+          and judge([], rows, rows) == [], judge([], {"unnamed C1 build wz"}, rows))
     check("a listed gap passes", judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off"}) == [])
     check("and a new one does not", judge(gaps(arms, compiled(tree, spaces, whole)), set())[0].startswith("NEW "))
 
@@ -449,21 +493,24 @@ def main(argv: list[str]) -> int:
     root = args.root.resolve()
     found, unread, stats = read(root, args.rev)
     if args.gaps:
-        for g in found:
-            print(g.line())
+        for line in sorted({g.line() for g in found} | unnamed_rows(UNNAMED)):
+            print(line)
         for line in unread:
             print(f"# {line}", file=sys.stderr)
         return EXIT_PASS
     import lane_digest
 
     listed = read_gaps(lane_digest.context(root, args.rev).tree.text(GAPS))
-    findings = unread + judge(found, listed)
+    unnamed = unnamed_rows(UNNAMED)
+    findings = unread + judge(found, listed, unnamed)
     print(f"form-coverage: {stats['packages']} package(s), {stats['arms']} arm(s), {stats['forms']} form(s); "
           f"{len(found)} gap(s), {len(listed)} listed; {len(findings)} finding(s)")
     for line in findings:
         print(f"  {line}")
     for line in sorted(listed & {g.line() for g in found}):
         print(f"  listed: {line} -- {stats['why'][line]}")
+    for line in sorted(listed & unnamed):
+        print(f"  listed: {line}")
     return EXIT_FAIL if findings else EXIT_PASS
 
 

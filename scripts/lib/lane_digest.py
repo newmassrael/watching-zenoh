@@ -6178,6 +6178,7 @@ class _Reach:
         resolution (`Analysis.why` "forms", `lane_forms`). A call whose features this reader
         cannot read builds a form it cannot name, and is none: its packages' arms are unknown."""
         if not known:
+            self.unnamed.update((root, sub, key) for root, key in got)
             return
         held: dict[str, set[str]] = {}
         for root, key in got:
@@ -6212,6 +6213,8 @@ class _Reach:
         #: for every one, with the default set, dev) (`form`): each is one resolution of features,
         #: which the lane's merged `asks` are not
         self.forms: set[tuple] = set()
+        #: (workspace, subcommand, package) of each call whose features this reader cannot read
+        self.unnamed: set[tuple[str, str, str]] = set()
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
         #: whether a text names the dispatch script as a script it runs, not only one it reads
@@ -6528,6 +6531,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
                             r.build(root, key, lane_graph.EVERY_FEATURE)
+                        r.form(f"argv of {where}", pairs, lane_graph.EVERY_FEATURE, known=False)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -7017,6 +7021,8 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if r.tested:
         why["tests"] = sorted([root, key, None if t is None else sorted(t)]
                               for root, ran in r.tested.items() for key, t in ran.items())
+    if r.unnamed:
+        why["unnamed"] = sorted([root, sub, key] for root, sub, key in r.unnamed)
     if r.forms:
         why["forms"] = sorted(([root, sub, list(keys), None if feats is None else sorted(feats), default, dev]
                                for root, sub, keys, feats, default, dev in r.forms),
@@ -7920,6 +7926,24 @@ def text_forms(ctx: Ctx, text: str) -> list[Form]:
         for root, key in got:
             held.setdefault(root, []).append(key)
         out += [Form(root, call.sub, tuple(sorted(keys)), call.ask()) for root, keys in sorted(held.items())]
+    return out
+
+
+def lane_unnamed(ctx: Ctx, lane: str) -> list[tuple[str, str, str]]:
+    """(workspace, subcommand, package) of each cargo call of the lane whose features this reader
+    cannot read (`Call.features_known`), and so builds no form `lane_forms` names."""
+    return [tuple(x) for x in analyse(ctx, lane).why.get("unnamed", [])]
+
+
+def text_unnamed(ctx: Ctx, text: str) -> list[tuple[str, str, str]]:
+    """(workspace, subcommand, package) of each cargo call of a shell text whose features this
+    reader cannot read, which `text_forms` leaves out."""
+    out: list[tuple[str, str, str]] = []
+    for call in cargo_calls(text):
+        if call.sub in CARGO_READS or call.sub in CARGO_FORMATS or call.features_known:
+            continue
+        got, _links, why = _resolve_call(ctx, call)
+        out += [(root, call.sub, key) for root, key in got] if not why else []
     return out
 
 
@@ -10891,6 +10915,9 @@ def selftest() -> int:
         expect("a step's cargo call is a form when its words are read, and none when they are computed",
                [(f.root, f.sub, f.ask.features) for f in step_forms] == [("feat", "build", frozenset({"x"}))],
                step_forms)
+        step_unnamed = text_unnamed(context(fx6.root, frevs[-1]), 'cd feat && cargo build -p top --features "$Q"\n')
+        expect("and the computed one is unnamed", [(r, s) for r, s, _ in step_unnamed] == [("feat", "build")],
+               step_unnamed)
         expect("each cargo call of a lane is one form, its features and default set as it asks them, "
                "and a call whose features are computed is none",
                len(top) == 1 and [(s, fs, d, dev) for _, s, _, fs, d, dev in forms]

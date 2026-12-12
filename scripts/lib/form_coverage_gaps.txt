@@ -1,6 +1,7 @@
 # The arms no declared build compiles (scripts/lib/form_coverage_gate.py, GAPS): each a debt.
 # A row is "<package directory> <feature> on|off", or "<package directory> * built" for a package
-# no build compiles at all. The gate fails on a gap this list does not hold and on a row that is no
+# no build compiles at all; "spawner <program>" for a program that spawns cargo from an argv list
+# no reader names; "unnamed <lane> <subcommand> <package>" for a call whose features are computed. The gate fails on a gap this list does not hold and on a row that is no
 # gap any more, so the list only shrinks: pay a row by a leg (scripts/lib/nondefault_test_legs.toml)
 # or a lane's cargo call that compiles the arm, and take the row out in the same commit.
 crates/wz api-compat-c on
@@ -54,4 +55,63 @@ deploy/zephyr-capi-pico/rust * built
 deploy/zephyr-pico-compare/rust * built
 examples/pinned-library * built
 oracles/zenoh-stats-golden * built
+spawner scripts/formal/upstream_traces.py
+spawner scripts/host-bench/ap_matrix.py
+spawner scripts/lib/accessor_reach_census.py
+spawner scripts/lib/artifact_reap.py
+spawner scripts/lib/capi_library_build.py
+spawner scripts/lib/cdylib_soname_gate.py
+spawner scripts/lib/crate_layer_gate.py
+spawner scripts/lib/derived_merge.py
+spawner scripts/lib/feature_gate_diagnostic.py
+spawner scripts/lib/lane_digest.py
+spawner scripts/lib/no_allocator_link_gate.py
+spawner scripts/lib/offline_build.py
+spawner scripts/lib/pico_upstream_programs.py
+spawner scripts/lib/pico_windows_package.py
+spawner scripts/lib/platform_surface_matrix.py
+spawner scripts/lib/reduced_docs_gate.py
+spawner scripts/lib/reduced_points_gate.py
+spawner scripts/lib/rust_api_surface.py
+spawner scripts/lib/shape_runner.py
+spawner scripts/lib/test_legs.py
+spawner scripts/lib/verdict_leg_mutation.py
+spawner scripts/lib/wz_package.py
+spawner scripts/lib/z8_upstream_suite.py
+spawner scripts/lib/zenoh_stats_golden.py
+unnamed C0 test wz-capture
+unnamed C1ba clippy wz-runtime-tokio
+unnamed C1bj clippy wz-runtime-tokio
+unnamed C1bj test wz-runtime-tokio
+unnamed C1bk clippy wz-runtime-tokio
+unnamed C1bk test wz-runtime-tokio
+unnamed C1bm clippy wz-capi-pico
+unnamed C1bm test wz-capi-pico
+unnamed C1bw test wz-session-core
+unnamed C1cap test wz-capture
+unnamed C1cc clippy wz-capi-c
+unnamed C1ch build wz-capi-c
+unnamed C1cn check wz
+unnamed C1co test wz-capi-pico
+unnamed C1f test wz-session-core
+unnamed C1j test wz-runtime-tokio
+unnamed C1own test wz-session-core
+unnamed C1y clippy wz-router-core
+unnamed C1y clippy wz-runtime-tokio
+unnamed C4 build wz
+unnamed C4b build wz
+unnamed C4c build wz-runtime-tokio
+unnamed C4d clippy wz-runtime-tokio
+unnamed C4e build wz
+unnamed C4e clippy wz-runtime-tokio
+unnamed E build wz-capi-pico-lib
+unnamed E10 build wz-capi-pico-lib
+unnamed E5 build wz-capi-pico-lib
+unnamed F build wz-footprint-probe
+unnamed G build wz-session-core
+unnamed M build wz-capi-pico-lib
+unnamed S build wz-capi-pico-lib
+unnamed S test wz-capi-pico
+unnamed Z build wz-capi-pico-lib
+unnamed job:platform.yml:capi-coop build wz-capi-pico
 xtask forge off
