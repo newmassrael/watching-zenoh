@@ -63,5 +63,7 @@ trap 'rm -rf "$work"' EXIT
 generate "$work"
 # shellcheck disable=SC1091
 source "$work/env"
-cd "$root/crates"
-WZ_NANOPB_REFERENCE_REQUIRE=1 cargo test -p wz-capture --lib proto_nanopb_tests -- --nocapture
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$root/scripts/lib/guarded-test.sh"
+_runci_guarded_test "nanopb reference sizes" env WZ_NANOPB_REFERENCE_REQUIRE=1 \
+    cargo test -p wz-capture --lib proto_nanopb_tests -- --nocapture
