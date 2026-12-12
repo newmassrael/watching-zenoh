@@ -13,7 +13,12 @@
 //!
 //! Each member subscribes to the whole key space of the test and puts its own payload; a
 //! session also hears its own puts on its local plane, so what is asserted is that each heard the
-//! payload of every OTHER member. The group is a real one on the loopback interface, so the test
+//! payload of every OTHER member. Each put waits for the group's send place: a put that may be
+//! dropped is refused with `Z_ERR_TRANSPORT_TX_FAILED` while the session's read holds that place
+//! for its own sends, as pico's dropping send is refused on a held transmit lock
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_Z_INFO("Dropping zenoh message because of congestion control");`), which is not what this
+//! test is about. The group is a real one on the loopback interface, so the test
 //! needs a multicast route on the host, as every group test of the host's sockets does.
 
 #![cfg(all(feature = "multicast-transport", target_os = "linux"))]
@@ -27,12 +32,12 @@ use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
     z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
-    z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t,
-    z_owned_slice_t, z_owned_subscriber_t, z_put, z_sample_payload, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-    z_slice_move, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_MODE_KEY, Z_OK,
+    z_congestion_control_t, z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t,
+    z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put, z_put_options_default,
+    z_put_options_t, z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut,
+    z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_host_test_support::free_port;
@@ -40,6 +45,10 @@ use wz_host_test_support::free_port;
 /// How long the members are given to hear each other: a member's puts reach another once that
 /// one has taken its JOIN, which pico's preset sends every 2.5 s, so several intervals with room.
 const HEARD_WITHIN: Duration = Duration::from_secs(30);
+
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that waits for the group's send place rather than
+/// being dropped while another holder has it.
+const CONGESTION_BLOCK: z_congestion_control_t = 1;
 
 /// What every member subscribes to.
 const EVERY_KEY: &CStr = c"demo/connect-group/**";
@@ -131,7 +140,7 @@ impl Member {
         }
     }
 
-    /// Put this member's payload on its key.
+    /// Put this member's payload on its key, waiting for the group's send place.
     unsafe fn put(&self) {
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, self.key.as_ptr()), Z_OK);
@@ -140,12 +149,15 @@ impl Member {
             z_bytes_copy_from_str(&mut payload, self.says.as_ptr()),
             Z_OK
         );
+        let mut opts: z_put_options_t = std::mem::zeroed();
+        z_put_options_default(&mut opts);
+        opts.congestion_control = CONGESTION_BLOCK;
         assert_eq!(
             z_put(
                 z_session_loan(&self.session),
                 z_view_keyexpr_loan(&view),
                 z_bytes_move(&mut payload),
-                std::ptr::null(),
+                &opts,
             ),
             Z_OK,
             "a put of {:?} on its group",

@@ -23,9 +23,6 @@ sce_codegen_ensure "regen-transport-models" || {
 }
 bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
 
-# Without the schemas the generator reads the document unvalidated.
-export SCE_SCHEMAS_DIR="$WZ_SCE_DIR/schemas"
-
 doc="sources/session/proposed/transport.scxml"
 out="docs/formal/transport"
 features=(face-departures session-multicast session-unicast-accept transport-keepalive
@@ -35,19 +32,33 @@ slots=(--queue-slots 1 --delayed-slots 2)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# One module, through the door every spawn of the generator takes (its workspace, templates and
+# schemas named, a run that skipped the XSD refused); its stderr is shown when it fails.
+write_module() {
+    local into="$1"
+    shift
+    sce_codegen_spawn "$bin" "$WZ_SCE_DIR" "$tmp/model.err" model "$@" >"$into" || {
+        local rc=$?
+        cat "$tmp/model.err" >&2
+        echo "regen-transport-models: sce-codegen model $* exited $rc" >&2
+        exit 1
+    }
+}
+
 write_variant() {
     local module="$1"
     shift
-    "$bin" model --features "$@" --module "$module" "${slots[@]}" "$doc" >"$tmp/$module.tla"
-    "$bin" model --flat --features "$@" --module "$module" "${slots[@]}" "$doc" \
-        >"$tmp/${module}Flat.tla"
-    "$bin" model --assumptions --features "$@" --module "$module" "${slots[@]}" "$doc" \
-        >"$tmp/${module}Assumptions.tla"
+    local args=(--features "$@" --module "$module" "${slots[@]}" "$doc")
+    write_module "$tmp/$module.tla" "${args[@]}"
+    write_module "$tmp/${module}Flat.tla" --flat "${args[@]}"
+    write_module "$tmp/${module}Assumptions.tla" --assumptions "${args[@]}"
 }
 
 write_variant TransportChart "${features[@]}"
 write_variant TransportChartLeaseClose "${features[@]}" lease-expiry-close
 
-# Every module is written before any replaces the tree's, so a refusal leaves none half moved.
+# Every module is written before any replaces the tree's, so a refusal leaves none half moved. bx
+# runs the action in a copy of its inputs alone, which holds no directory of its outputs.
+mkdir -p "$out"
 mv "$tmp"/*.tla "$out"/
 echo "regen-transport-models: wrote $(cd "$out" && echo TransportChart*.tla)"

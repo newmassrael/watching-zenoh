@@ -9584,8 +9584,10 @@ def selftest() -> int:
         laid_at.append(commit)
         tree = GitTree(at, commit)
         product = formal_units.product({"docs/formal/models.json": [
-            {"schema": formal_units.PLAN_SCHEMA, "unit": unit, "kind": "run", "weight": 1, "key": "k",
-             "inputs": [{"path": p, "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
+            {"unit": unit, "kind": "run", "weight": 1, "key": "0" * 64, "scheme": formal_units.UNIT_KEY_SCHEME,
+             "generator": "unavailable",
+             "inputs": [{"path": f"docs/formal/{p}",
+                         "sha256": hashlib.sha256((tree.text(f"docs/formal/{p}") or "").encode()).hexdigest()}
                         for p in inputs]} for unit, inputs in planned.items()]})
         (into / formal_units.PRODUCT_DIR).mkdir(parents=True)
         (into / formal_units.PRODUCT_DIR / formal_units.PRODUCT_FILE).write_text(json.dumps(product), encoding="utf-8")

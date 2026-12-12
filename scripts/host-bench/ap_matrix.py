@@ -1367,8 +1367,8 @@ def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
     linked against wz-capi-c built with the package and features of the arm's size case
     (ENGINE_ROUTER_CASES) and the default's capabilities a router's speed rests on
     (ENGINE_ROUTER_CAPABILITIES), in the profile it ships in, and the layout arm of those headers, as
-    scripts/pico-compare.sh builds its engine pair (`parity_build_c_engines`), so the one thing the
-    two differ in is the engine."""
+    `scripts/pico-compare.sh parity c` builds a zenoh-c family's library, so the one thing the two
+    differ in is the engine."""
     import capability_cost_gate as ccg
     import zenoh_c_archive_arm
     from artifact_root import artifact
