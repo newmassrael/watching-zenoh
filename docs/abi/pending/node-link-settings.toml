@@ -1,0 +1,8 @@
+summary = '''
+What every link to one node reads once it names that node (zext_config_set_node_settings, over
+the zext_link_settings_t of an endpoint's statement): a link dialled for the node reads it before
+its handshake, and a link taken on a listener answers the node its InitSyn names by it, its width
+and batch bounding the InitAck, its lease, keep-alive, origin and crossing read in place of the
+listener's. A node's statement names no carrier, beacon interval or member cap.
+'''
+change = "addition"

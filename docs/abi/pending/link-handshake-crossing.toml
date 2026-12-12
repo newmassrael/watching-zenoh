@@ -1,0 +1,8 @@
+summary = '''
+The handshake bound and the crossing rule of one link stated apart from the session's
+(zext_link_settings_t): handshake_ms bounds the dial of a link and its handshake, or the handshake
+of a link taken on a listener, and crossing (ZEXT_LINK_CROSSING_*) names how a second link to the
+link's node, gone the other way, is judged against it, appended to the sized struct, 0 for the
+session's. z_open refuses either stated for a group. A program sized before them states neither.
+'''
+change = "addition"
