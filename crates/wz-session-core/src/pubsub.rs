@@ -4532,6 +4532,7 @@ impl<P: Storage> SubscriberPeer<P> {
             AliasChange::Kept => {}
             AliasChange::Bind(id, text) => {
                 let quota = self.naming.alias_quota;
+                let owner = self.plan_owner;
                 let mut aliases = self.naming.aliases_mut(keys);
                 // A refused alias is counted by the table and takes no plan's row.
                 let Ok(replaced) =
@@ -4548,11 +4549,14 @@ impl<P: Storage> SubscriberPeer<P> {
                     return;
                 };
                 // A key the plans' table has no row for is refused as the alias is: a key bound
-                // is never left without its plan.
-                match plans.bind_plan(self.plan_owner, row.key()) {
+                // is never left without its plan. Its alias goes as an undeclared one does, by
+                // the one door that lets an alias go.
+                let planned = plans.bind_plan(owner, row.key());
+                match planned {
                     Ok(plan) => row.plan_by(plan),
                     Err(crate::session_tables::PlansExhausted) => {
-                        let _ = aliases.unbind(id);
+                        drop(aliases);
+                        self.change_alias(keys, AliasChange::Unbind(id), plans);
                     }
                 }
             }
