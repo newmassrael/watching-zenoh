@@ -226,6 +226,16 @@ the host's compiler:
   nothing else (a sized struct, a filled one, bit-fields that fill their unit, a struct of another
   prefix, a function, a capability statement and a function-like macro under a guard, error names
   a macro or an enumerator defines).
+- the population as a value (section 11): the core's value is `zenoh-pico.h` then `zext.h` and
+  `zext_spi.h` by the core's prefixes on the target's platform; a population file is refused for
+  a key it does not know, a required key it lacks, a target the gate does not hold, a root that is
+  no directory, no prefix or a prefix that starts no identifier; a fixture library of other
+  prefixes (`qx_`, `QX_`) is extracted as a model holding exactly its own functions and macros
+  (not a name of the core's prefixes, not one of a directory searched after its roots, one its
+  define turns on), and two models of it compare by `classify`;
+- the core's population read as a value reproduces its committed baseline byte for byte, on the
+  first arm each target holds, and with one macro prefix less it does not. Without kconfiglib
+  this case is deferred out loud, not passed.
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
@@ -362,3 +372,64 @@ the DLL's version resource carries (`major.revision`).
 The re-baseline of revision 12 (the extension's final form) was made under the earlier form of R0,
 before any release, by a one-time path the gate no longer has; its entries stay in each baseline's
 `changes` as history.
+
+## 11. The population as a value
+
+Sections 1 to 3 describe one population: the core's headers, read through an arm's `config.h` for
+one target. The probe itself knows nothing of the core. What it reads is one value, `Population` in
+the gate, and the core's population is one instance of it (`core_population`). Another library's
+headers, a consumer's reference library say, are read by the same probe as another value, so the
+two ABIs are two readings by one method and one notation. A second extractor would make two
+readings of the same facts that drift apart.
+
+| Field | Meaning | The core's value |
+|---|---|---|
+| `roots` | include directories searched in order; a declaration in them is the population's | `vendor/zenoh-pico/include`, `crates/wz-capi-core/include` |
+| `overlay` | generated headers, written ahead of the roots and counted with them | the arm's `zenoh-pico/config.h` |
+| `search` | include directories searched after the roots; their declarations are not the population's | none |
+| `entries` | the headers a program includes, in order | `zenoh-pico.h`, `zext.h`, `zext_spi.h` |
+| `prefixes` | the names of functions and types kept | `z_`, `zp_`, `zext_` |
+| `macro_prefixes` | the names of object-like macros kept | `Z_`, `ZP_`, `ZEXT_` |
+| `defines` | `-D` the compiler reads them with | the target's platform (`ZENOH_LINUX`, `ZENOH_WINDOWS`) |
+| `std`, `flags` | the language standard and any other compile flag | `gnu11`, none |
+| `target` | one of the gate's targets (section 3), with its flags | each target in turn |
+| `prelude` | text before the entries | the Windows target's system headers and its `__asm__` rename |
+| `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-core/include` |
+
+Every place the probe read a fixed prefix now reads the population's; the baseline's own rules (the
+erratum's public types, the header rules) keep the core's. The AST dump's filter is the
+longest text every prefix holds (the core's `z`, as before) or, when the prefixes hold none in
+common, one dump per prefix, since an empty filter dumps the translation unit as one object.
+
+**The core's results do not move.** `--check` compares every committed baseline with the core's
+population read through the value and passes as it did before the value existed, and `--selftest`
+rewrites the first arm of each target from that reading and compares the bytes with the committed
+file.
+
+**`--extract --population <file> --out <model>`** reads a population file and writes its model.
+The file is a JSON object:
+
+- required: `target`, `roots`, `entries`, `prefixes` (not empty), `macro_prefixes` (may be
+  empty);
+- optional: `name` (the file's stem by default), `search`, `defines` (`NAME` or
+  `NAME=VALUE`), `flags`, `std` (`gnu11` by default), `prelude`;
+- paths are relative to the file's own directory. A key the gate does not read, a required key
+  missing, a value of the wrong shape, a target the gate does not hold, a root that is no directory
+  and a prefix that starts no C identifier are each refused: a population read past a mistake is a
+  reading of other headers. `overlay` and `rule_roots` are the core's alone.
+
+Extraction needs the pinned compiler, as `--write` does; without it nothing is written.
+
+**The model** holds the keys `format` (`wz-capi-abi-model`), `version` (2, the baseline's
+format, section 8), `population`, `target`, `prefixes`, `macro_prefixes`, then `functions`,
+`types` and `macros`, spelled exactly as a baseline of format 2 spells them. It holds no
+`major`, `revision`, `open_enums` or `changes`, and it is judged by neither the header rules
+nor C++ linkage. Those belong to the core's own surface: which change the core may make, and
+what the core's headers must be. A model only states what a library's headers are.
+
+**Comparing two readings.** The comparable form of a model and of a baseline is the same: its three
+kinds, each a map from a name to its spelling (the gate's `current`). Two readings are the same
+ABI when those maps are equal. `classify` sorts their difference into additions and breaks by
+section 4's rules, given the enums the comparer declares open. Both readings must be of the same
+target and come from the pinned compiler, since the spelling is that compiler's DWARF for that
+data model (section 3).

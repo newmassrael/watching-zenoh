@@ -23,6 +23,9 @@ reading of the text for one data model.
                          N: the landing's act for a correction of N's words (abi_register.py,
                          section Corrections); no compiler, and no fact of a baseline moves
     --selftest           every class of change, and C++ linkage, on fixture headers
+    --extract --population P --out M
+                         write the ABI model of the population file P (any C library's headers,
+                         read as the core's are) to M; no baseline is read or written
 
 ## The population
 
@@ -34,6 +37,13 @@ build, which the build states another of as it likes, and no layout or function 
 Every type a public type or a public prototype holds by value is held with it, whatever its name,
 because a program that allocates the public type allocates it too. A pointer holds only its
 pointee's name.
+
+That population is one value of Population (core_population): its include roots, entry headers,
+prefixes, macro prefixes, defines and flags, target, and the arm's config.h as a generated header.
+--extract reads any other value, stated in a JSON file (population_of), by the same probe and
+writes its facts in format 2's notation as a model (MODEL_KEYS): the facts of a baseline, without
+its major, revision, open enums or changes, which hold the core's surface alone. Two models, or a
+model and a baseline, compare by their kinds (current) with classify. Design section 11.
 
 ## What may change (design section 4)
 
@@ -185,6 +195,7 @@ the compiler's words. Neither is seen by a compile-only check: the failure is th
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import functools
 import json
 import os
@@ -368,6 +379,120 @@ def held_on(on: set[str], target: str) -> tuple[bool | None, str]:
 
 
 # ---------------------------------------------------------------------------------------------
+# The population (section The population)
+
+# The directory of a probe's work tree that the population's generated headers are written in,
+# searched ahead of its roots.
+OVERLAY = "overlay"
+
+
+@dataclasses.dataclass(frozen=True)
+class Population:
+    """What one probe reads, as a value: the headers a program includes (`entries`, found under
+    `roots`, the trees whose declarations are the population's), the names it keeps (functions and
+    types by `prefixes`, object-like macros by `macro_prefixes`), and how the compiler reads them
+    (`target`, a key of TARGETS; `std`, `flags`, `defines`; `prelude`, text before the entries).
+    `search` is searched after the roots and holds no declaration of the population; `overlay`
+    holds generated headers, (path, text), written ahead of the roots and counted with them; the
+    header rules hold the headers under `rule_roots`. The core's population is one value of it
+    (`core_population`); --extract reads any other (`population_of`)."""
+    name: str
+    target: str
+    roots: tuple[pathlib.Path, ...]
+    entries: tuple[str, ...]
+    prefixes: tuple[str, ...]
+    macro_prefixes: tuple[str, ...]
+    search: tuple[pathlib.Path, ...] = ()
+    defines: tuple[str, ...] = ()
+    flags: tuple[str, ...] = ()
+    std: str = "gnu11"
+    prelude: str = ""
+    overlay: tuple[tuple[str, str], ...] = ()
+    rule_roots: tuple[pathlib.Path, ...] = ()
+
+
+CORE_POPULATION = "wz-capi-pico"
+
+
+def core_population(arm_header: str, target: str) -> Population:
+    """The core's population for one arm and target: zenoh-pico.h through the arm's config.h, then
+    each root of EXT_ROOTS, on the target's platform, keeping FN_PREFIXES and MACRO_PREFIXES; the
+    header rules hold the extension headers."""
+    spec = TARGETS[target]
+    return Population(name=CORE_POPULATION, target=target, roots=(PICO_INCLUDE, EXT_INCLUDE),
+                      entries=("zenoh-pico.h", *EXT_ROOTS), prefixes=FN_PREFIXES,
+                      macro_prefixes=MACRO_PREFIXES, defines=(spec["platform"],),
+                      prelude=spec.get("head", ""),
+                      overlay=(("zenoh-pico/config.h", arm_header),), rule_roots=(EXT_INCLUDE,))
+
+
+# The keys of a population file: those --extract requires, then those it may hold.
+POPULATION_REQUIRED = ("target", "roots", "entries", "prefixes", "macro_prefixes")
+POPULATION_OPTIONAL = ("name", "search", "defines", "flags", "std", "prelude")
+PREFIX_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def population_of(spec: object, base: pathlib.Path, name: str) -> Population:
+    """The population a population file states ('spec', its JSON), its paths relative to 'base';
+    'name' when it states none. A key it does not know, a required key it lacks, a value of the
+    wrong shape, a target TARGETS does not hold and a root that is no directory are refused: a
+    population read past a mistake would be a reading of other headers."""
+    if not isinstance(spec, dict):
+        raise Refusal("a population is a JSON object")
+    unknown = sorted(set(spec) - set(POPULATION_REQUIRED) - set(POPULATION_OPTIONAL))
+    if unknown:
+        raise Refusal(f"a population holds {', '.join(unknown)}, which --extract does not read")
+    missing = [key for key in POPULATION_REQUIRED if key not in spec]
+    if missing:
+        raise Refusal(f"a population states no {', '.join(missing)}")
+
+    def strings(key: str, *, needed: bool) -> tuple[str, ...]:
+        value = spec.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            raise Refusal(f"a population's {key} is a list of non-empty strings")
+        if needed and not value:
+            raise Refusal(f"a population's {key} is empty")
+        return tuple(value)
+
+    def text(key: str, default: str) -> str:
+        value = spec.get(key, default)
+        if not isinstance(value, str):
+            raise Refusal(f"a population's {key} is a string")
+        return value
+
+    def dirs(key: str, *, needed: bool) -> tuple[pathlib.Path, ...]:
+        out = tuple((base / d).resolve() for d in strings(key, needed=needed))
+        absent = [str(d) for d in out if not d.is_dir()]
+        if absent:
+            raise Refusal(f"a population's {key} names {absent[0]}, which is no directory")
+        return out
+
+    target = text("target", "")
+    if target not in TARGETS:
+        raise Refusal(f"a population's target {target!r} is none of {', '.join(TARGETS)}")
+    prefixes, macro_prefixes = strings("prefixes", needed=True), strings("macro_prefixes", needed=False)
+    odd = [p for p in (*prefixes, *macro_prefixes) if not PREFIX_RE.fullmatch(p)]
+    if odd:
+        raise Refusal(f"a population's prefix {odd[0]!r} is no start of a C identifier")
+    return Population(name=text("name", name) or name, target=target,
+                      roots=dirs("roots", needed=True), entries=strings("entries", needed=True),
+                      prefixes=prefixes, macro_prefixes=macro_prefixes,
+                      search=dirs("search", needed=False), defines=strings("defines", needed=False),
+                      flags=strings("flags", needed=False), std=text("std", "gnu11"),
+                      prelude=text("prelude", ""))
+
+
+def population_file(path: pathlib.Path) -> Population:
+    """The population the JSON file at 'path' states (population_of), named by its stem when it
+    states no name."""
+    try:
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise Refusal(f"{path}: no population read: {err}") from err
+    return population_of(spec, path.resolve().parent, path.stem)
+
+
+# ---------------------------------------------------------------------------------------------
 # The probe
 
 def run(cmd: list[str], cwd: pathlib.Path) -> str:
@@ -394,10 +519,11 @@ def shipped_file(name: str, work: pathlib.Path, dirs: list[str]) -> str | None:
     return path if os.path.isfile(path) and in_shipped(path, dirs) else None
 
 
-def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) -> list[str]:
+def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path,
+                 name_filter: str) -> list[str]:
     """The compiler's own frontend command for probe_head.c (zig cc -###), its action changed from
-    an object to a JSON dump of the declarations whose names hold a 'z': the same include paths,
-    macros and target the probe is compiled with."""
+    an object to a JSON dump of the declarations whose names hold 'name_filter' (ast_filters): the
+    same include paths, macros and target the probe is compiled with."""
     done = subprocess.run([ZIG, "cc", "-###", *target_flags, *flags, "-c", "probe_head.c", "-o",
                            "unused.o"], cwd=work, capture_output=True, text=True)
     lines = [l for l in done.stderr.splitlines() if '"-cc1"' in l]
@@ -411,20 +537,34 @@ def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) 
             skip = True
         elif arg not in ("-sys-header-deps", "-MD"):
             out.append("-ast-dump=json" if arg == "-emit-obj" else arg)
-    return [*out, "-ast-dump-filter", "z"]
+    return [*out, "-ast-dump-filter", name_filter]
 
 
-# The kinds of declaration the dump is read for, and the text by which an object of the dump that
-# holds a public name is found before it is parsed: every public prefix begins with the filter's 'z'.
+# The kinds of declaration the dump is read for.
 AST_KINDS = {"FunctionDecl": "function", "TypedefDecl": "typedef", "RecordDecl": "struct",
              "EnumDecl": "enum", "VarDecl": "variable"}
-NAME_MARKS = tuple(f'"name": "{p}' for p in FN_PREFIXES)
 
 
-def ast_objects(lines: Iterable[str]) -> Iterator[dict]:
-    """Each object of a JSON AST dump that holds a public name. The dump writes one object per
-    declaration the filter matched, each opening with a line '{' and closing with a line '}' of its
-    own, so an object is read alone and the dump, every name that holds a 'z', is never held whole."""
+def ast_filters(prefixes: tuple[str, ...]) -> tuple[str, ...]:
+    """The -ast-dump-filter strings that reach every name with one of 'prefixes': the longest text
+    every prefix holds (the core's 'z'), or each prefix alone when they hold none in common. The
+    filter matches a name that holds it anywhere, so one dump reads a name of every prefix; an empty
+    filter is no filter, and the dump is then one object, the whole translation unit."""
+    shortest = min(prefixes, key=len)
+    for size in range(len(shortest), 0, -1):
+        for start in range(len(shortest) - size + 1):
+            part = shortest[start:start + size]
+            if all(part in p for p in prefixes):
+                return (part,)
+    return tuple(dict.fromkeys(prefixes))
+
+
+def ast_objects(lines: Iterable[str], prefixes: tuple[str, ...]) -> Iterator[dict]:
+    """Each object of a JSON AST dump that holds a name with one of 'prefixes'. The dump writes one
+    object per declaration the filter matched, each opening with a line '{' and closing with a line
+    '}' of its own, so an object is read alone and the dump, every name the filter matches, is never
+    held whole."""
+    marks = tuple(f'"name": "{p}' for p in prefixes)
     held: list[str] | None = None
     for line in lines:
         bare = line.rstrip("\n")
@@ -435,7 +575,7 @@ def ast_objects(lines: Iterable[str]) -> Iterator[dict]:
         held.append(line)
         if bare == "}":
             text, held = "".join(held), None
-            if any(mark in text for mark in NAME_MARKS):
+            if any(mark in text for mark in marks):
                 yield json.loads(text)
 
 
@@ -454,19 +594,19 @@ def declared_at(obj: dict) -> tuple[str, int]:
     return file, line
 
 
-def ast_declarations(cmd: list[str], work: pathlib.Path,
-                     dirs: list[str]) -> list[tuple[str, str, str, int]]:
-    """(kind, name, file, line) of each public declaration the JSON AST dump 'cmd' (cc1_ast_dump)
-    writes in the shipped include trees, read as the compiler streams it; the kind as C names it
-    (function, typedef, struct, union, enum, variable)."""
+def ast_declarations(cmd: list[str], work: pathlib.Path, dirs: list[str],
+                     prefixes: tuple[str, ...]) -> list[tuple[str, str, str, int]]:
+    """(kind, name, file, line) of each declaration of a name with one of 'prefixes' that the JSON
+    AST dump 'cmd' (cc1_ast_dump) writes in the shipped include trees, read as the compiler streams
+    it; the kind as C names it (function, typedef, struct, union, enum, variable)."""
     found = []
     err_path = work / "ast_dump.err"
     with open(err_path, "w", encoding="utf-8") as err, \
             subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=err,
                              encoding="utf-8") as proc:
-        for obj in ast_objects(proc.stdout):
+        for obj in ast_objects(proc.stdout, prefixes):
             kind, name = obj.get("kind"), obj.get("name", "")
-            if kind not in AST_KINDS or not name.startswith(FN_PREFIXES):
+            if kind not in AST_KINDS or not name.startswith(prefixes):
                 continue
             file, line = declared_at(obj)
             path = shipped_file(file, work, dirs)
@@ -480,13 +620,18 @@ def ast_declarations(cmd: list[str], work: pathlib.Path,
     return found
 
 
-def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str]):
-    """Public declarations and object-like macros the shipped headers make. The declarations are
-    the compiler's own reading (its AST: every declaration of the translation unit, with where it
-    is written), so a typedef of a function type or a macro of a call is never taken for a
-    function; the macros come from 'cc -E -dD', each attributed to the file its line marker names,
-    and so do the shipped headers the translation unit includes."""
-    decls = ast_declarations(cc1_ast_dump(target_flags, flags, work), work, dirs)
+def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, dirs: list[str],
+                 prefixes: tuple[str, ...], macro_prefixes: tuple[str, ...]):
+    """Public declarations (names with one of 'prefixes') and object-like macros (one of
+    'macro_prefixes') the shipped headers make. The declarations are the compiler's own reading (its
+    AST: every declaration of the translation unit, with where it is written), so a typedef of a
+    function type or a macro of a call is never taken for a function; the macros come from
+    'cc -E -dD', each attributed to the file its line marker names, and so do the shipped headers
+    the translation unit includes."""
+    decls = list(dict.fromkeys(
+        decl for name_filter in ast_filters(prefixes)
+        for decl in ast_declarations(cc1_ast_dump(target_flags, flags, work, name_filter), work,
+                                     dirs, prefixes)))
     macros, included = {}, set()
     arm_header = False
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
@@ -505,7 +650,7 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
             if arm_header and m and m.group(1).startswith(BUILD_LIMIT_PREFIX):
                 continue
-            if m and not m.group(2) and m.group(1).startswith(MACRO_PREFIXES):
+            if m and not m.group(2) and m.group(1).startswith(macro_prefixes):
                 macros[m.group(1)] = " ".join(m.group(3).split())
     return decls, macros, included
 
@@ -841,15 +986,17 @@ class Model:
         return f"{head} size={size} {{{'; '.join(members)}}}"
 
 
-def facts_of(model: Model, functions: set[str], ints: dict[str, str], texts: dict[str, str]) -> dict:
+def facts_of(model: Model, functions: set[str], ints: dict[str, str], texts: dict[str, str],
+             prefixes: tuple[str, ...] = FN_PREFIXES) -> dict:
     """The facts in this format's notation (read with 'model'), and the same facts in format 1's
-    under NOTATION_1."""
-    return {**spelled_facts(model, functions, ints, texts),
-            NOTATION_1: spelled_facts(Model(model.dies, legacy=True), functions, ints, texts)}
+    under NOTATION_1; a typedef of a name with one of 'prefixes' is held whatever reaches it."""
+    return {**spelled_facts(model, functions, ints, texts, prefixes),
+            NOTATION_1: spelled_facts(Model(model.dies, legacy=True), functions, ints, texts,
+                                      prefixes)}
 
 
 def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
-                  texts: dict[str, str]) -> dict:
+                  texts: dict[str, str], prefixes: tuple[str, ...]) -> dict:
     dies = model.dies
     fns = {}
     for d in dies.values():
@@ -862,7 +1009,7 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
                 raise Refusal(f"the probe's {name} is not a pointer to a function")
             fname = name[len("wz_abi_f_"):]
             fns[fname] = f"{model.spell(model.of(dies[sub]))} {fname}({model.params(dies[sub])})"
-        elif d["tag"] == "DW_TAG_typedef" and name.startswith(FN_PREFIXES):
+        elif d["tag"] == "DW_TAG_typedef" and name.startswith(prefixes):
             model.define(d["off"])
     values = {}
     for d in dies.values():
@@ -880,41 +1027,53 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
 
 
 def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str],
-             ext_dirs: list[str] | None = None) -> dict:
-    """The facts of probe_head.c in 'work', with the findings of the header rules under RULES:
-    those hold the headers of 'ext_dirs' (every shipped tree when None)."""
-    decls, macros, included = declarations(target_flags, flags, work, dirs)
+             ext_dirs: list[str] | None = None, *, prefixes: tuple[str, ...] = FN_PREFIXES,
+             macro_prefixes: tuple[str, ...] = MACRO_PREFIXES) -> dict:
+    """The facts of probe_head.c in 'work', names with one of 'prefixes' and macros with one of
+    'macro_prefixes', with the findings of the header rules under RULES: those hold the headers of
+    'ext_dirs' (every shipped tree when None)."""
+    decls, macros, included = declarations(target_flags, flags, work, dirs, prefixes,
+                                           macro_prefixes)
     functions = {name for kind, name, _, _ in decls if kind == "function"}
     obj, functions, ints, texts = compile_probe(target_flags, flags, work, functions, macros)
     model = Model(read_dies(obj))
-    facts = facts_of(model, functions, ints, texts)
+    facts = facts_of(model, functions, ints, texts, prefixes)
     held = [p for p in sorted(included) if in_shipped(p, ext_dirs if ext_dirs is not None else dirs)]
     facts[RULES] = rule_findings(model, decls, held,
                                  lambda names: undefined_constants(names, target_flags, flags, work))
     return facts
 
 
-def stage(work: pathlib.Path, arm_header: str, target: str) -> tuple[list[str], list[str]]:
-    """Writes the arm's config.h and probe_head.c (the shipped headers as a program of 'target'
-    includes them) in 'work'. Returns the macros and include paths a compiler reads them with,
-    without a language standard, and the shipped include directories."""
-    spec = TARGETS[target]
-    overlay = work / "overlay"
-    (overlay / "zenoh-pico").mkdir(parents=True)
-    (overlay / "zenoh-pico" / "config.h").write_text(arm_header, encoding="utf-8")
-    (work / "probe_head.c").write_text(spec.get("head", "") + '#include "zenoh-pico.h"\n'
-                                       + "".join(f'#include "{root}"\n' for root in EXT_ROOTS),
+def stage(work: pathlib.Path, population: Population) -> tuple[list[str], list[str]]:
+    """Writes the population's generated headers (its overlay) and probe_head.c (its entries as a
+    program of its target includes them) in 'work'. Returns the macros and include paths a compiler
+    reads them with, without a language standard, and the population's include directories."""
+    roots = list(population.roots)
+    if population.overlay:
+        overlay = work / OVERLAY
+        write_tree(overlay, dict(population.overlay))
+        roots.insert(0, overlay)
+    (work / "probe_head.c").write_text(population.prelude
+                                       + "".join(f'#include "{h}"\n' for h in population.entries),
                                        encoding="utf-8")
-    dirs = [str(d.resolve()) for d in (overlay, PICO_INCLUDE, EXT_INCLUDE)]
-    return [f"-D{spec['platform']}", f"-I{overlay}", f"-I{PICO_INCLUDE}", f"-I{EXT_INCLUDE}"], dirs
+    dirs = [str(pathlib.Path(d).resolve()) for d in roots]
+    return ([f"-D{d}" for d in population.defines]
+            + [f"-I{d}" for d in (*roots, *population.search)]), dirs
+
+
+def extract(population: Population) -> dict:
+    """The facts of one population (probe_in), its header rules holding its rule_roots."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        includes, dirs = stage(work, population)
+        return probe_in(work, TARGETS[population.target]["flags"],
+                        [f"-std={population.std}", *population.flags, *includes], dirs,
+                        [str(d.resolve()) for d in population.rule_roots],
+                        prefixes=population.prefixes, macro_prefixes=population.macro_prefixes)
 
 
 def probe(arm_header: str, target: str) -> dict:
-    with tempfile.TemporaryDirectory() as tmp:
-        work = pathlib.Path(tmp)
-        includes, dirs = stage(work, arm_header, target)
-        return probe_in(work, TARGETS[target]["flags"], ["-std=gnu11", *includes], dirs,
-                        [str(EXT_INCLUDE.resolve())])
+    return extract(core_population(arm_header, target))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1078,11 +1237,13 @@ def guard_prover(arm_header: str, target: str, why_not: str | None):
             raise Unjudged(why_not)
 
         def preprocess(marked: dict[str, str]) -> str:
+            population = core_population(arm_header, target)
             with tempfile.TemporaryDirectory() as tmp:
                 work = pathlib.Path(tmp)
-                includes, _ = stage(work, arm_header, target)
-                write_tree(work / "overlay", marked)
-                return preprocessed(work, TARGETS[target]["flags"], ["-std=gnu11", *includes])
+                includes, _ = stage(work, population)
+                write_tree(work / OVERLAY, marked)
+                return preprocessed(work, TARGETS[target]["flags"],
+                                    [f"-std={population.std}", *includes])
 
         return guard_proof(ext_headers(), names, preprocess)
     return prove
@@ -1304,7 +1465,7 @@ def linkage_in(work: pathlib.Path, includes: list[str], functions: list[str]) ->
 def linkage(arm_header: str, functions: list[str]) -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        includes, _ = stage(work, arm_header, CXX_TARGET)
+        includes, _ = stage(work, core_population(arm_header, CXX_TARGET))
         return linkage_in(work, includes, functions)
 
 
@@ -1968,6 +2129,34 @@ def cmd_restate(revision: int, reason: str) -> int:
     return 0
 
 
+MODEL_FORMAT = "wz-capi-abi-model"
+# The keys of a model, in the order --extract writes them: the population it was read from, then
+# the kinds a baseline holds, in FORMAT_VERSION's notation.
+MODEL_KEYS = ("format", "version", "population", "target", "prefixes", "macro_prefixes", *KINDS)
+
+
+def model_document(population: Population, facts: dict) -> dict:
+    """A model as --extract writes it: the keys of MODEL_KEYS, in that order."""
+    return {"format": MODEL_FORMAT, "version": FORMAT_VERSION, "population": population.name,
+            "target": population.target, "prefixes": list(population.prefixes),
+            "macro_prefixes": list(population.macro_prefixes), **current(facts)}
+
+
+def cmd_extract(population_path: pathlib.Path, out: pathlib.Path) -> int:
+    """Writes the model of the population file at 'population_path' to 'out'. Without the pinned
+    compiler nothing is written: a model read by another compiler is not the same reading."""
+    population = population_file(population_path)
+    why_not = compiler()
+    if why_not:
+        raise Refusal(f"no model of {population.name} extracted: {why_not}")
+    doc = model_document(population, extract(population))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    print(f"capi_abi_baseline_gate: extracted {population.name} on {population.target}: "
+          + ", ".join(f"{len(doc[kind])} {kind}" for kind in KINDS) + f", to {out}")
+    return 0
+
+
 def cmd_write(reason: str | None) -> int:
     major, rev, released = source_version()
     BASELINES.mkdir(parents=True, exist_ok=True)
@@ -2139,6 +2328,88 @@ typedef struct zext_guarded_t { uint32_t a; } zext_guarded_t;
 int zext_ruled(int32_t a);
 #endif
 """
+
+
+# A population of another library: its own prefixes (qx_, QX_), an entry header that includes one
+# of its own and one of a directory searched after its roots, whose declarations are not the
+# population's; a name of the core's prefixes, which this population does not keep; and a function
+# a define of the population turns on.
+SELFTEST_QX_ENTRY = """#ifndef INCLUDE_QX_H
+#define INCLUDE_QX_H
+#include <stddef.h>
+#include <stdint.h>
+#include "qx/detail.h"
+#include "outside_qx.h"
+#define QX_LIMIT 8
+#define QX_NAME "qx"
+#define qx_call(x) qx_take(x, QX_NAME)
+typedef struct qx_point_t { int32_t x; int32_t y; } qx_point_t;
+int qx_take(qx_point_t p, const char *name);
+int z_take_other(void);
+#define Z_OTHER_LIMIT 4
+#if defined(QX_WITH_EXTRA)
+int qx_extra(void);
+#endif
+#endif
+"""
+SELFTEST_QX_FILES = {
+    "lib/include/qx.h": SELFTEST_QX_ENTRY,
+    "lib/include/qx/detail.h": "typedef enum qx_mode_t { QX_MODE_A = 0, QX_MODE_B = 2 } qx_mode_t;\n"
+                               "qx_mode_t qx_mode(void);\n",
+    "dep/outside_qx.h": "int qx_outside(void);\n#define QX_OUTSIDE 1\n",
+}
+SELFTEST_QX = {"target": "x86_64-linux-gnu", "roots": ["lib/include"], "search": ["dep"],
+               "entries": ["qx.h"], "prefixes": ["qx_"], "macro_prefixes": ["QX_"],
+               "defines": ["QX_WITH_EXTRA"]}
+
+
+def selftest_extract(root: pathlib.Path, spec: dict, stem: str) -> dict | None:
+    """The model --extract writes for the population 'spec', written as root/<stem>.json beside
+    SELFTEST_QX_FILES; None when it exits other than 0."""
+    write_tree(root, {**SELFTEST_QX_FILES, f"{stem}.json": json.dumps(spec)})
+    out = root / "models" / f"{stem}.json"
+    if cmd_extract(root / f"{stem}.json", out) != 0:
+        return None
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def selftest_core_rewrites(failures: list[str]) -> str | None:
+    """The core population, read as a value, on the first arm each target holds: each probe's facts,
+    written into its committed baseline, must be that baseline's bytes, and the same population with
+    one value changed must not. Why it is not judged here, or None; a failure lands in 'failures'."""
+    no_arms = interpreter()
+    if REQUIRED and no_arms:
+        raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms}")
+    if no_arms:
+        return no_arms
+    first: dict[str, tuple[str, dict, str]] = {}
+    for arm, spec, target, held, _ in sorted(pairs(), key=lambda p: (p[2], p[0])):
+        if held:
+            first.setdefault(target, (arm, spec, target))
+    jobs = list(first.values())
+    facts = probe_all(jobs)
+
+    def rewritten(base: dict, read: dict) -> str:
+        return json.dumps(dict(base, **in_notation(base, read)), indent=1) + "\n"
+
+    texts = {}
+    for arm, _, target in jobs:
+        path = baseline_path(arm, target)
+        texts[(arm, target)] = path.read_text(encoding="utf-8") if path.is_file() else None
+        if texts[(arm, target)] is None or rewritten(json.loads(texts[(arm, target)]),
+                                                       facts[(arm, target)]) != texts[(arm, target)]:
+            failures.append(f"the core population of {arm} on {target}, read as a value, writes "
+                            f"{path.name} byte for byte")
+    if len(jobs) != len(TARGETS):
+        failures.append(f"the core population is held on every target: {len(jobs)} of {len(TARGETS)}")
+    arm, spec, target = jobs[0]
+    core = core_population(spec["headers"][target], target)
+    text = texts[(arm, target)]
+    narrowed = extract(dataclasses.replace(core, macro_prefixes=core.macro_prefixes[:-1]))
+    if text is None or rewritten(json.loads(text), narrowed) == text:
+        failures.append(f"the core population of {arm} on {target} with one macro prefix less "
+                        "does not write its committed baseline")
+    return None
 
 
 def selftest_dies(struct_name: str | None) -> dict[int, dict]:
@@ -2336,7 +2607,7 @@ def cmd_selftest() -> int:
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
     with tempfile.TemporaryDirectory() as tmp:
-        stage(pathlib.Path(tmp), "", "x86_64-linux-gnu")
+        stage(pathlib.Path(tmp), core_population("", "x86_64-linux-gnu"))
         head = (pathlib.Path(tmp) / "probe_head.c").read_text(encoding="utf-8")
     expect("the probe includes zext_spi.h after zext.h, so the interface's version is in the population",
            head.endswith('#include "zenoh-pico.h"\n#include "zext.h"\n#include "zext_spi.h"\n'))
@@ -2365,6 +2636,36 @@ def cmd_selftest() -> int:
            and len(document_findings(dict(recorded, frozen=True), 2, 3)) == 1
            and len(document_findings(unrecorded, 1, 3)) == 1)
     kind_arms(expect)
+    expect("one dump filter reaches every prefix: their common text, or each prefix alone",
+           ast_filters(FN_PREFIXES) == ("z",) and ast_filters(("qx_",)) == ("qx_",)
+           and ast_filters(("qx_", "qxp_")) == ("qx",) and ast_filters(("ab_", "cd")) == ("ab_", "cd"))
+    core = core_population("#define CONFIG 1\n", "x86-windows")
+    expect("the core population is zenoh-pico.h then EXT_ROOTS, by its prefixes, on its platform",
+           core.entries == ("zenoh-pico.h", *EXT_ROOTS) and core.prefixes == FN_PREFIXES
+           and core.macro_prefixes == MACRO_PREFIXES and core.defines == ("ZENOH_WINDOWS",)
+           and core.overlay == (("zenoh-pico/config.h", "#define CONFIG 1\n"),)
+           and core.prelude == TARGETS["x86-windows"]["head"] and core.rule_roots == (EXT_INCLUDE,))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        write_tree(root, SELFTEST_QX_FILES)
+        read = population_of(SELFTEST_QX, root, "fixture")
+        expect("a population file is read with its paths from its own directory, named by its stem",
+               read.name == "fixture" and read.roots == ((root / "lib/include").resolve(),)
+               and read.search == ((root / "dep").resolve(),) and read.std == "gnu11"
+               and read.overlay == () and read.rule_roots == ())
+        for what, spec in (("a key it does not know", dict(SELFTEST_QX, headers=["qx.h"])),
+                           ("no roots", {k: v for k, v in SELFTEST_QX.items() if k != "roots"}),
+                           ("a target TARGETS does not hold", dict(SELFTEST_QX, target="riscv64")),
+                           ("a root that is no directory", dict(SELFTEST_QX, roots=["lib/none"])),
+                           ("no prefix", dict(SELFTEST_QX, prefixes=[])),
+                           ("a prefix that starts no identifier", dict(SELFTEST_QX, prefixes=["q-x"])),
+                           ("entries that are no list", dict(SELFTEST_QX, entries="qx.h")),
+                           ("no object", ["qx.h"])):
+            try:
+                population_of(spec, root, "fixture")
+                expect(f"a population with {what} is refused", False)
+            except Refusal:
+                pass
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
@@ -2707,6 +3008,32 @@ def cmd_selftest() -> int:
            len(undeclared_enums(base, frozenset({"z_open_e"}))) == 1)
     expect("a baseline recording another open set is a finding",
            undeclared_enums(dict(base, open_enums=[]), frozenset({"z_open_e"})) != [])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        model = selftest_extract(root, SELFTEST_QX, "fixture")
+        without = selftest_extract(root, {k: v for k, v in SELFTEST_QX.items() if k != "defines"},
+                                   "bare")
+    expect("a population of other prefixes is extracted as a model with the keys --extract writes",
+           model is not None and tuple(model) == MODEL_KEYS and model["format"] == MODEL_FORMAT
+           and model["version"] == FORMAT_VERSION and model["population"] == "fixture"
+           and model["prefixes"] == ["qx_"] and model["macro_prefixes"] == ["QX_"])
+    expect("its functions are its prefix's in its roots, with its defines: not another prefix's, not "
+           "the searched directory's",
+           model is not None and model["functions"] == {
+               "qx_extra": "int qx_extra(void)", "qx_mode": "qx_mode_t qx_mode(void)",
+               "qx_take": "int qx_take(qx_point_t, const char *)"})
+    expect("its macros are its macro prefix's object-like macros in its roots",
+           model is not None and model["macros"] == {"QX_LIMIT": "= 8", "QX_NAME": 'text "qx"'})
+    expect("its types are what its functions hold by value and its typedefs, none of another prefix",
+           model is not None
+           and {"qx_point_t", "struct <qx_point_t>", "qx_mode_t", "enum <qx_mode_t>"} <= set(model["types"])
+           and model["types"]["enum <qx_mode_t>"] == "enum <qx_mode_t> size=4 {QX_MODE_A=0, QX_MODE_B=2}"
+           and not any(type_name(k).startswith(FN_PREFIXES) for k in model["types"]))
+    expect("two models compare by their kinds as a baseline does",
+           model is not None and without is not None
+           and classify(current(without), current(model), set()) == (["function qx_extra added"], [])
+           and classify(current(model), current(without), set()) == ([], ["function qx_extra removed"]))
+    deferred_core = selftest_core_rewrites(failures)
     inline = "static inline int z_inline(void) { return 1; }\n"
     expect("a header with C linkage links every function by its C name",
            selftest_linkage(SELFTEST_LINKED + inline) == [])
@@ -2745,6 +3072,9 @@ def cmd_selftest() -> int:
         print(f"capi_abi_baseline_gate selftest: FAIL {label}")
     if failures:
         return 1
+    if deferred_core:
+        print(f"capi_abi_baseline_gate selftest: DEFERRED the core population against its "
+              f"committed baselines: {deferred_core} (not a pass)")
     print("capi_abi_baseline_gate selftest: PASS")
     return 0
 
@@ -2761,6 +3091,10 @@ def main(argv: list[str]) -> int:
             return cmd_restate(int(args[1]), args[3])
         if args[0] == "--selftest":
             return cmd_selftest()
+        if args[0] == "--extract":
+            opts = dict(zip(args[1::2], args[2::2]))
+            if len(args) == 5 and set(opts) == {"--population", "--out"}:
+                return cmd_extract(pathlib.Path(opts["--population"]), pathlib.Path(opts["--out"]))
     except Refusal as err:
         print(f"capi_abi_baseline_gate: FAIL {err}")
         return 1
