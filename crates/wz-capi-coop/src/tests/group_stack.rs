@@ -259,25 +259,54 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
     app_links(SessionTransport::new(transport, &config.limits))
 }
 
+// The world the turns step is read by the tests of a group's traffic policy (`interceptors`), of
+// two groups held beside one another (`multicast-beside-unicast`) and of a write filter's scope
+// over a group (`listen`); a build with none of them reads no part of it.
+
 /// A member of the group on the simulated world's clock and entropy, stepped by [`Turns`].
+#[cfg(any(
+    feature = "interceptors",
+    feature = "multicast-beside-unicast",
+    feature = "listen"
+))]
 pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
 
 /// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
 /// ([`profile`]), so the members beacon, and lose one another, as their terms say.
+#[cfg(any(
+    feature = "interceptors",
+    feature = "multicast-beside-unicast",
+    feature = "listen"
+))]
 const TURN_MS: u64 = 5;
 
 /// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
 /// never a verdict, past the members' lease ([`profile`]).
+#[cfg(any(
+    feature = "interceptors",
+    feature = "multicast-beside-unicast",
+    feature = "listen"
+))]
 const TURNS: usize = 8_192;
 
 /// The members of a group over in-memory stacks on the simulated world's clock and entropy,
 /// stepped by the test's turns: each turn steps every member once, as its read would, and then
 /// moves the clock on by [`TURN_MS`]. A run is a function of its seed and of the test's calls.
+#[cfg(any(
+    feature = "interceptors",
+    feature = "multicast-beside-unicast",
+    feature = "listen"
+))]
 pub(super) struct Turns {
     sim: super::sim::Sim,
     members: core::cell::RefCell<Vec<EngineHold<WorldMember>>>,
 }
 
+#[cfg(any(
+    feature = "interceptors",
+    feature = "multicast-beside-unicast",
+    feature = "listen"
+))]
 impl Turns {
     /// A world of no member yet, of `seed`.
     pub(super) fn new(seed: u64) -> Self {

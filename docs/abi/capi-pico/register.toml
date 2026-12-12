@@ -1226,6 +1226,36 @@ and batch bounding the InitAck, its lease, keep-alive, origin and crossing read 
 listener's. A node's statement names no carrier, beacon interval or member cap.
 '''
 
+[[revision]]
+revision = 75
+major = 1
+records = ["link-dispatch", "link-tasks"]
+summary = '''
+A path's dispatch task (link-dispatch): the samples the links of a path that asks one at
+zext_config_set_path (dispatch_bytes, beside receive) deliver are copied into a lane of that many
+bytes and the subscribers' callbacks run, in order, on a thread named <path>/dispatch, which the
+session task doors count, name, arm, run and withdraw after the path's other tasks; once the bytes
+waiting reach the bound the path's read waits for it, and nothing is lost.
+
+A path's receive and lease tasks (link-tasks): the links of a path that asks a receive task at
+zext_config_set_path are read by a thread of the path's own, named as the path is, and those of a
+path that asks a lease task have their keep-alives sent by a thread named <path>/lease; the
+session task doors count, name, arm, run and withdraw each after the read task, and the read
+task's start and stop start and stop them. A session runs a receive task only while its
+concurrent-reads policy is on.
+'''
+
+[[revision]]
+revision = 76
+major = 1
+records = ["static-key-ids"]
+summary = '''
+The capability static-key-ids: a library built with a table of key ids every node of the deployment
+holds (the list WZ_STATIC_KEY_IDS names, placed by wz_config.py --static-key-ids) sends a key the
+table lists whole by its id with nothing declared, and reads a received id of the table with no
+allocation. No function, type or value of the ABI changes; a library built without it is as before.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1799,6 +1829,37 @@ outbound key gate took 11 on main, so no library of 11 has what they describe; t
 revision by this record, its words kept.
 '''
 approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 73
+records = ["correct-rev-73-profile-doors"]
+summary = '''
+A standing subscriber's or queryable's settings (the entity-settings capability):
+zext_subscriber_get_settings and zext_queryable_get_settings write its allowed origin and, of a
+queryable, its completeness; zext_subscriber_set_settings and zext_queryable_set_settings change
+the members stated in place, the entity keeping its id, and tell its peers the change under it.
+Off, as in the zenoh-pico preset, the doors are not in the library.
+Also at 73, the pico C ABI library a host program links with its own extension doors
+(host-peer-ext), the Windows release library over it in both of zenoh-pico's threading arms
+(host-peer-ext-admin, host-peer-ext-admin-st) and the library with every door (host-peer-all,
+host-peer-all-st) carry four capabilities they had off, so their config.h states each
+ZEXT_FEATURE_* macro 1 where it stated 0 and the doors under it are in the library:
+peer-slots, a config's table that gives a node, by its zid, a slot of links of its own, so a set
+naming the slot reaches that node alone (zext_config_set_peer_slots); publication-targets, one
+write to a set of nodes, sent to all of them or to none (the targets of the options of zext_put,
+zext_delete, zext_publisher_put and zext_publisher_delete); query-request-id, the id of the
+request a query came in, which its replies go back under (zext_query_get_request_id); and
+link-report, what became of each send of a get, link by link, in an array the program owns (the
+report member of zext_get's options). No signature, type or layout of a door those libraries
+had before changes.
+'''
+reason = '''
+Revision 73 was filed from one record, and the baselines it wrote also hold the four
+capabilities the arms above turned on, which had landed without a record of their own; its
+words named only the first change, so a reader of those libraries was not told the doors they
+gained.
+'''
+approved_by = "the owner's delegate, 2026-12-13"
 
 [[capability]]
 id = 1
@@ -2389,3 +2450,18 @@ since = 70
 id = 138
 name = "entity-settings"
 since = 73
+
+[[capability]]
+id = 139
+name = "link-dispatch"
+since = 75
+
+[[capability]]
+id = 140
+name = "link-tasks"
+since = 75
+
+[[capability]]
+id = 141
+name = "static-key-ids"
+since = 76

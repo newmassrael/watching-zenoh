@@ -692,6 +692,14 @@
 # budget is the program's time and a node refused on one. The filter is the shared word.
 "wz-capi-c:time_base:0a17fd74" = "wz-capi-c|hook|time_base|"
 "wz-capi-c:time_base:0a17fd74 time-base" = ""
+
+# The key ids the build is made with (`static-key-ids`): the whole crate, so every test runs with
+# a put's key asked of the build's table on each link and each face's tables told the link's
+# reading after each handshake message. A test build is given no list, so the table is empty and no link agrees it: what this
+# leg holds is that the engine is unchanged by the switch; the table, its negotiation and the keys
+# it names are the session core's legs'.
+"wz-capi-coop:*:65147ded" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:65147ded static-key-ids" = ""
 "wz-capi-coop:*:6788cc2e" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:6788cc2e host-sys" = ""
 
@@ -1047,6 +1055,25 @@
 "wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 wz-session-core/limits-zenoh" = ""
+
+# What an open runs of the tasks a path asks (`engine::path_task_admission::`): in the form
+# that runs a receive task (`link-tasks`, beside the listening host's leg) and in one that does
+# not (`link-settings` alone), whose open refuses it.
+"wz-capi-coop:engine::path_task_admission:::269711be" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::269711be link-tasks" = ""
+"wz-capi-coop:engine::path_task_admission:::269711be listen" = ""
+"wz-capi-coop:engine::path_task_admission:::269711be query" = ""
+"wz-capi-coop:engine::path_task_admission:::269711be queryable" = ""
+"wz-capi-coop:engine::path_task_admission:::269711be wz-session-core/limits-zenoh" = ""
+"wz-capi-coop:engine::path_task_admission:::5d9aa174" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::5d9aa174 link-settings" = ""
+"wz-capi-coop:engine::path_task_admission:::714e0762" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::714e0762 link-tasks" = ""
+
+# A path's dispatch task (`link-dispatch` alone, whose threads own no faces): its open refuses
+# it as it refuses the receive task beside it.
+"wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
+"wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
 
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
@@ -1841,6 +1868,17 @@
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 listen" = ""
 "wz-capi-coop:tests::host_app::beside_a_group:::0755ec76 transport-shm" = ""
 
+# Several joined groups bundled under one path (`link-tasks`, two groups beside the unicast
+# links): the path's task holds both groups' rows.
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2" = "wz-capi-coop|hook|tests::host_group::a_path_holds|"
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 group-host" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 link-tasks" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 listen" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 query" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 queryable" = ""
+"wz-capi-coop:tests::host_group::a_path_holds:171274a2 wz-session-core/limits-zenoh" = ""
+
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
 # streamed link, the CONTROL, the same.
@@ -1891,6 +1929,14 @@
 # `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
 "wz-capi-coop:tests::key_set:::86cab9f8 key-set-closed" = ""
+
+# The key ids the build is made with (`static-key-ids`), given the session core's fixture table
+# by a path read from that crate's directory (`WZ_STATIC_KEY_IDS`): the engine's link to a
+# router stand-in of the same build agrees the table, and a put's listed key goes by its id
+# (`tests::key_table::`). The engine's leg with the switch and no table runs the same test.
+"wz-capi-coop:tests::key_table:::038b7548" = "wz-capi-coop|hook|tests::key_table::|"
+"wz-capi-coop:tests::key_table:::038b7548 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::key_table:::038b7548 static-key-ids" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
@@ -1996,6 +2042,26 @@
 "wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c queryable" = ""
 "wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c read-team" = ""
 "wz-capi-coop:tests::listen_host::in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn:7319437c wz-session-core/limits-zenoh" = ""
+
+# A path's receive task (`link-tasks`): a path's links read by a task of its own and no
+# owner of the pool, and a callback blocked outside the path delaying none of them, over loopback
+# (`tests::listen_host::path_task_`), with the zenoh-c preset's limits as the team's legs have.
+"wz-capi-coop:tests::listen_host::path_task_:269711be" = "wz-capi-coop|hook|tests::listen_host::path_task_|"
+"wz-capi-coop:tests::listen_host::path_task_:269711be link-tasks" = ""
+"wz-capi-coop:tests::listen_host::path_task_:269711be listen" = ""
+"wz-capi-coop:tests::listen_host::path_task_:269711be query" = ""
+"wz-capi-coop:tests::listen_host::path_task_:269711be queryable" = ""
+"wz-capi-coop:tests::listen_host::path_task_:269711be wz-session-core/limits-zenoh" = ""
+
+# A path's dispatch task (`link-dispatch`): its callbacks run on a thread of its own, in order,
+# and the path's read waits while samples wait outside its lane, over loopback, in the receive
+# task's form with the dispatch task on.
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb" = "wz-capi-coop|hook|tests::listen_host::path_task_dispatch|"
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb link-dispatch" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb listen" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb query" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
+"wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb wz-session-core/limits-zenoh" = ""
 
 # The locators a listening session's ports are reached at through the engine (`host-locators`,
 # `SessionApi::listen_locators`), whose module only that feature compiles
@@ -2117,6 +2183,16 @@
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
 
+# A build that holds one group refuses a second before either is joined, and joins the one a
+# session names alone (`tests::one_group::`): the carrier's refusal a build without
+# `multicast-beside-unicast` makes, which only a build without the defaults reaches. Its features
+# are the one-thread group leg's (`tests::one_thread::group::`), so the two legs share one build.
+"wz-capi-coop:tests::one_group:::4bd89ace" = "wz-capi-coop|hook|tests::one_group::|"
+"wz-capi-coop:tests::one_group:::4bd89ace -default" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace app-transport" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace group" = ""
+"wz-capi-coop:tests::one_group:::4bd89ace std" = ""
+
 # The crate in the form of a `threads` image with no host lock: the environment withholds the
 # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
 # read task steps each link under the session's one lock (`wz_one_lock`) and a link's values
@@ -2186,6 +2262,17 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
+# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.
+"wz-capi-coop:tests::path_lease:::269711be" = "wz-capi-coop|hook|tests::path_lease::|"
+"wz-capi-coop:tests::path_lease:::269711be link-tasks" = ""
+"wz-capi-coop:tests::path_lease:::269711be listen" = ""
+"wz-capi-coop:tests::path_lease:::269711be query" = ""
+"wz-capi-coop:tests::path_lease:::269711be queryable" = ""
+"wz-capi-coop:tests::path_lease:::269711be wz-session-core/limits-zenoh" = ""
+"wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
+"wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
 # A publish addressed to a set of nodes on a build whose session hands its own subscribers
 # nothing (`local-subscriber` off): a set that names the session's own node is refused whole.
@@ -2274,6 +2361,14 @@
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
 "wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
+
+# The router role (`router`) given the same fixture table (`static-key-ids`): a put a client
+# names by the table's id is read by the hub's router as its face's link agreed it, and routed to
+# the other client (`tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed`).
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec" = "wz-capi-coop|hook|tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed|"
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec router" = ""
+"wz-capi-coop:tests::router_role::a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed:55f621ec static-key-ids" = ""
 
 # A routing session's get refuses a report of its links by name (`link-report` with `router`).
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
@@ -4166,6 +4261,13 @@
 "wz-capi-pico:link_sets:::e56bee03 switch-doors" = ""
 "wz-capi-pico:link_sets:::e56bee03 time-base" = ""
 
+# The path door where the build runs a path's dispatch task (`link-dispatch`): the door holds it
+# beside the receive task and refuses it alone.
+"wz-capi-pico:link_settings:::48f66ad6" = "wz-capi-pico|hook|link_settings::|"
+"wz-capi-pico:link_settings:::48f66ad6 app-transport" = ""
+"wz-capi-pico:link_settings:::48f66ad6 link-dispatch" = ""
+"wz-capi-pico:link_settings:::48f66ad6 object-pool" = ""
+
 # What one link is opened with apart from the session's (`link-settings`): the door's unit
 # tests and the integration file that reads it on the wire (`files::link_settings::`), each
 # with the program's transport (`app-transport`) its stack and group tests need, and the
@@ -4174,6 +4276,13 @@
 "wz-capi-pico:link_settings:::b81a045f app-transport" = ""
 "wz-capi-pico:link_settings:::b81a045f link-settings" = ""
 "wz-capi-pico:link_settings:::b81a045f object-pool" = ""
+
+# The path door where the build runs a path's receive task (`link-tasks`): the door holds
+# it, and the integration file reads the statements on the wire in that build too.
+"wz-capi-pico:link_settings:::faf7b601" = "wz-capi-pico|hook|link_settings::|"
+"wz-capi-pico:link_settings:::faf7b601 app-transport" = ""
+"wz-capi-pico:link_settings:::faf7b601 link-tasks" = ""
+"wz-capi-pico:link_settings:::faf7b601 object-pool" = ""
 "wz-capi-pico:link_table:::24185845" = "wz-capi-pico|hook|link_table::|"
 "wz-capi-pico:link_table:::24185845 entity-link-table" = ""
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
@@ -6186,6 +6295,27 @@
 "wz-session-core:*:991a4e99 transport-shm" = ""
 "wz-session-core:*:991a4e99 transport-stats" = ""
 
+# The key ids the build is made with (`static-key-ids`), with a dictionary handed beside it
+# (`shared-key-ids`), the Put's head (`codec-push`) and a dialled and accepted unicast session
+# that reopens: the whole crate, so every test runs over the fixture's table, which is the build's
+# in the crate's tests (`static_key_ids/fixture.json`), each Init announcing it: the table's
+# lookups, its negotiation, and where the session reads a received id, mints, and names a key.
+"wz-session-core:*:a67730a7" = "wz-session-core|hook||"
+"wz-session-core:*:a67730a7 codec-close" = ""
+"wz-session-core:*:a67730a7 codec-frame" = ""
+"wz-session-core:*:a67730a7 codec-init-body" = ""
+"wz-session-core:*:a67730a7 codec-keep-alive" = ""
+"wz-session-core:*:a67730a7 codec-open-body" = ""
+"wz-session-core:*:a67730a7 codec-push" = ""
+"wz-session-core:*:a67730a7 pubsub-put" = ""
+"wz-session-core:*:a67730a7 session-reconnect" = ""
+"wz-session-core:*:a67730a7 session-unicast" = ""
+"wz-session-core:*:a67730a7 session-unicast-accept" = ""
+"wz-session-core:*:a67730a7 session-unicast-open" = ""
+"wz-session-core:*:a67730a7 shared-key-ids" = ""
+"wz-session-core:*:a67730a7 static-key-ids" = ""
+"wz-session-core:*:a67730a7 transport-keepalive" = ""
+
 # S9d: the receive path of the slot profile lends the control records (a
 # Declare, an Interest, a ResponseFinal) where their frame lies, and every
 # registry that consumes one reads the lent form and the owned form through one
@@ -6319,6 +6449,10 @@
 "wz-session-core:declared_keyexprs:::9e6965aa declare-undeclare" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-keeps-keyexprs" = ""
 "wz-session-core:declared_keyexprs:::9e6965aa session-unicast" = ""
+
+# A lane of copied samples keeps the link's peer of each (`delivery_lane::copied::`).
+"wz-session-core:delivery_lane::copied:::59875b29" = "wz-session-core|hook|delivery_lane::copied::|"
+"wz-session-core:delivery_lane::copied:::59875b29 link-peer" = ""
 
 # ── a router's relayed Push, written once from the bytes it came as ──
 #

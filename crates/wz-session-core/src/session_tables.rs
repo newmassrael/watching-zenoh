@@ -5633,12 +5633,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The next key expression id: from 1, past any still declared and any `usable` refuses;
-    /// `None` when every id is one or the other.
+    /// The next key expression id: from 1, past any still declared, any `usable` refuses and any
+    /// of the build's table, which every node holds declared already; `None` when every id is one
+    /// of those.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
+            #[cfg(feature = "static-key-ids")]
+            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
+                continue;
+            }
             if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
@@ -7177,6 +7182,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
+        // A key named by no declaration is named by its id in the build's key table on a link
+        // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
+        // written for that id here, once, so a put planned for links that all name it so reads the
+        // table no more. The key whole has no head, so a link that names it whole is sent the
+        // plain Put, as without the table.
+        #[cfg(all(feature = "static-key-ids", feature = "codec-push"))]
+        let plain = plain.map(|(params, key)| match key.id {
+            0 => (
+                params,
+                KeyexprRef::by_id(
+                    crate::static_key_ids::BUILT
+                        .id_of(row.key.as_str())
+                        .unwrap_or(0),
+                ),
+            ),
+            _ => (params, key),
+        });
         row.plain.set(plain.map(|(params, key)| {
             // A build with no Push codec writes no head, and reads nothing of the declaration.
             #[cfg(not(feature = "codec-push"))]
