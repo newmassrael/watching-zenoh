@@ -884,7 +884,11 @@ PERF_UP = "Start listening."
 # client arm (no argument) is not judged (`ARMS_NOT_JUDGED`).
 PERF_PEER = ("peer",)
 PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
-_PERF_CLIENT_ARM = ("the stock zenohd 1.10.2 stops forwarding to the receiving side partway through, under the drop "
+# The router release the client arm's stall was measured against; the selftest holds it to the
+# router's pin (`zenohd_pin`), so a pin that moves leaves this reason unproven until the arm is
+# played again at the new release.
+PERF_CLIENT_MEASURED_AT = "1.10.2"
+_PERF_CLIENT_ARM = (f"the stock zenohd {PERF_CLIENT_MEASURED_AT} stops forwarding to the receiving side partway through, under the drop "
                     "congestion control the pair puts with (zenoh-pico's default), so the end packet never arrives: "
                     "with zenoh-pico on both sides it stalled in this runner (11 of 12 control plays of Platform runs "
                     "47994178989, 48069704321 and 48121151063 on Windows; 2 of 2 of Nightly run 48298372495 on "
@@ -3153,9 +3157,17 @@ def batch_words(words: list[str]) -> str:
 KCONFIGLIB_SCRIPT = "scripts/provision-kconfiglib.sh"
 ZENOHD_SCRIPT = "scripts/build-zenohd.sh"
 MBEDTLS_SCRIPT = "scripts/install-mbedtls.sh"
+# The router's pin as its script declares it (`ZENOHD_VERSION="${ZENOHD_VERSION:-<release>}"`).
+ZENOHD_PIN_RE = re.compile(r'^ZENOHD_VERSION="\$\{ZENOHD_VERSION:-([^}"]+)\}"', re.M)
 # Where the router's and the Mbed TLS's scripts put them, under the artifact root.
 ZENOHD_PRODUCT = "target/zenohd/zenohd"
 MBEDTLS_PRODUCT = "target/mbedtls"
+
+
+def zenohd_pin(text: str) -> str | None:
+    """The router release the script `text` of `ZENOHD_SCRIPT` pins, or None where it pins none."""
+    found = ZENOHD_PIN_RE.search(text)
+    return None if found is None else found[1]
 
 
 def run_provider(script: str, env: dict[str, str]) -> int:
@@ -5579,6 +5591,12 @@ def selftest() -> int:
            and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
     expect("the perf pair's client arm is the arm not judged, with its reason",
            set(ARMS_NOT_JUDGED) == {("tests/z_perf_tx", "client"), ("tests/z_perf_rx", "client")})
+    pinned = zenohd_pin((ROOT / ZENOHD_SCRIPT).read_text(encoding="utf-8"))
+    expect("the client arm's reason was measured at the router's pin; a pin that moved plays the arm again",
+           pinned == PERF_CLIENT_MEASURED_AT, (pinned, PERF_CLIENT_MEASURED_AT))
+    expect("a router script's pin is read from its declared default, and one that declares none pins nothing",
+           zenohd_pin('ZENOHD_VERSION="${ZENOHD_VERSION:-0.0.1}"\n') == "0.0.1"
+           and zenohd_pin('echo "$ZENOHD_VERSION"\n') is None)
     for (sc_id, arm), why in ARMS_NOT_JUDGED.items():
         playing = [sc for sc in SCENARIOS if sc.id == sc_id]
         expect(f"{sc_id} is not judged in its {arm} arm, a scenario plays it in another, and says why",
