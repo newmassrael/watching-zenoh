@@ -5327,7 +5327,7 @@ mod link_gates {
             |_: Delivery<'_>| {},
             |_| {},
         );
-        assert!(matches!(refused, Err(HostError::Refused(_))));
+        assert!(matches!(refused, Err(HostError::LinkGateWithoutHistory)));
         assert!(script.events().is_empty(), "nothing was declared");
 
         let script = Script::new(1);

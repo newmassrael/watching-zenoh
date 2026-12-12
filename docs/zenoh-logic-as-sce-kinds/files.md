@@ -685,6 +685,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/host/links.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
@@ -1336,6 +1337,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_class.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
+| `crates/wz-session-core/src/link_gate.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
 | `crates/wz-session-core/src/link_report.rs` | S1 | |

@@ -126,6 +126,10 @@ pub enum HostError {
     /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
     /// the session was planned for holds one until it goes.
     HoldBackSpent,
+    /// A gate of each link on its history was asked of a subscriber that asks no history, which
+    /// is what the gate waits on, so nothing was declared.
+    #[cfg(feature = "link-history-gate")]
+    LinkGateWithoutHistory,
 }
 
 impl HostError {
@@ -156,6 +160,10 @@ impl core::fmt::Display for HostError {
             Self::Declined(refused) => {
                 write!(f, "the engine refused an advanced subscriber: {refused}")
             }
+            #[cfg(feature = "link-history-gate")]
+            Self::LinkGateWithoutHistory => f.write_str(
+                "a link's gate waits on the history of the node it reaches, and the subscriber asks none",
+            ),
         }
     }
 }
@@ -1638,9 +1646,7 @@ fn admitted<E: SubscriberHost>(
     }
     #[cfg(feature = "link-history-gate")]
     if options.link_history && options.history.is_none() {
-        return Err(HostError::Refused(
-            "a link's gate asks the history of the node it reaches, and the subscriber asks none",
-        ));
+        return Err(HostError::LinkGateWithoutHistory);
     }
     if engine.is_closed() {
         return Err(HostError::Refused("the session is closed"));

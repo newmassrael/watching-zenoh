@@ -128,6 +128,16 @@ config WZ_CAP_ADVANCED_SOURCE_RETENTION
 	  The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources.
 	  Exported by: pico.
 
+config WZ_CAP_LINK_HISTORY_GATE
+	bool "link-history-gate"
+	default n
+	select WZ_CAP_ADVANCED
+	select WZ_CAP_CONNECTIVITY
+	select WZ_CAP_LINK_PEER
+	help
+	  Each new link of an advanced subscriber gated on its history (the link_history member of zext_advanced_subscriber_options_t, wz-own): a link that comes up after the declaration has its far node's history asked of that node alone, and its live samples are dropped until that get ends.
+	  Exported by: pico.
+
 config WZ_CAP_ADVANCED_NODE_CLOCK
 	bool "advanced-node-clock"
 	default n

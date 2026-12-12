@@ -12,7 +12,8 @@
 //! (`zenoh-ext/src/advanced_subscriber.rs` @
 //! `if state.last_delivered.is_none() && states.global_pending_queries != 0 {`). A dropped sample
 //! the history did not hold is a hole the machine reports, or recovers where it retransmits; a
-//! publisher that gates the same link (the engine's `link-history-gate`) sends none such.
+//! publisher that sends a new link nothing live before the Final of that link's history query
+//! sends none such.
 //!
 //! The links that stand at the declaration are asked by the startup get, so their gates stand
 //! open. A link is met by its face coming up ([`SessionApi::watch_faces`]) or, when its first

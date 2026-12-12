@@ -1741,6 +1741,8 @@ fn history(far: &FarEnd, history: &mut History, a: &mut Reader) {
             let mut ext = zext_advanced_subscriber_options_t {
                 struct_size: core::mem::size_of::<zext_advanced_subscriber_options_t>(),
                 storage,
+                link_history: 0,
+                reserved_link_history: [0; 7],
             };
             if cut {
                 ext.struct_size -= 1;
