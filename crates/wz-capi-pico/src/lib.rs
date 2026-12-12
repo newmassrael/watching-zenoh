@@ -840,6 +840,24 @@ pub mod transmit_hold;
     feature = "time-base"
 ))]
 mod sim_world;
+// The simulated world as a function written against the C ABI alone reaches it: by the symbols
+// `zext_internal_sim_world_*`, of the test build alone.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "transfer-endpoint",
+    feature = "publication-options",
+    feature = "link-peer",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+mod sim_world_surface;
 // Sessions of the simulated world whose stream the program's stack loses, and the dial again.
 #[cfg(all(
     test,
@@ -870,7 +888,13 @@ pub mod e2e_verdict;
             feature = "replay-cache",
             feature = "transfer-receiver",
             feature = "e2e-sender-demux",
-            feature = "instance-key"
+            feature = "instance-key",
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-options",
+                feature = "link-peer",
+                feature = "connectivity"
+            )
         )
     )
 ))]

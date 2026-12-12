@@ -225,7 +225,8 @@ impl Out for Fixed<'_> {
 
     fn put_slice(&mut self, bytes: &[u8]) {
         let end = self.len.saturating_add(bytes.len());
-        if let Some(at) = self.buf.get_mut(self.len..end) {
+        let room = self.buf.get_mut(self.len..);
+        if let Some(at) = room.and_then(|rest| rest.get_mut(..bytes.len())) {
             at.copy_from_slice(bytes);
         }
         self.len = end;

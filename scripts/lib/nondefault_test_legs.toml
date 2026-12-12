@@ -3540,6 +3540,13 @@
 "wz-capi-pico:entropy::tests:::7e19f3c7 session-step" = ""
 "wz-capi-pico:entropy::tests:::7e19f3c7 time-base" = ""
 
+# The extension interface the doors of the additional features read the core by
+# (`ext_interface::`), in the form with a transfer endpoint and the time base: the 64-bit reading
+# of a time base (`zext_interface_time_base_now_ms64`) is built only there.
+"wz-capi-pico:ext_interface:::0fab7516" = "wz-capi-pico|hook|ext_interface::|"
+"wz-capi-pico:ext_interface:::0fab7516 time-base" = ""
+"wz-capi-pico:ext_interface:::0fab7516 transfer-endpoint" = ""
+
 # The extension interface's hold of the time base (`e2e-sender` with `time-base`).
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
@@ -4507,6 +4514,22 @@
 # endpoints over the doors on a loopback the test carries, and every door's refusals.
 "wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
 "wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
+
+# A transfer endpoint bound to a session (`transfer_endpoint::binding::`): two endpoints moving a
+# message over sessions of the simulated world reached by its C surface, a transport closed at
+# either end, and every refusal of the binding; the binding is built only with the publication
+# options, the link peer and the link events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding::|"
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 publication-options" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:::e7e87092 transfer-endpoint" = ""
 
 # Bound transfer endpoints over sessions of the simulated world (`transfer-endpoint` with the
 # publication options, the link's peer and connectivity its binding needs).

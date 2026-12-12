@@ -193,7 +193,8 @@ const REQUIRED: &[Required] = &[
         needles: &["scripts/lib/capi_library_build.py --check"],
         seconds: "0.5 (the checkout's manifest, 2026-12-11; the hook's read adds one git show)",
         why: "a repository that pins wz is refused every pico C library it builds while the ABI \
-              crate's \x60pinning-lock\x60 misses a feature of the crate, and no build of wz's \
+              crate's lock (\x60crates/wz-capi-pico/Cargo.toml\x60 @ \x60pinning-lock = [\x60) misses a \
+              feature of the crate, and no build of wz's \
               own reads the list; Layer C0 alone read it, after the landing, and named a missed \
               feature among two dozen other red legs; pre-commit refuses the commit that leaves \
               one out, and a landing's merge runs no commit hook; this refuses a landing to main \

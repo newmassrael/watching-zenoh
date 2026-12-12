@@ -184,6 +184,8 @@ fn against_a_stock_pico_listener(form: &str) -> Vec<(Side, Vec<u8>)> {
     let session = zenoh::open(node("client", "", &connect, form))
         .wait()
         .expect("the wz client opens a session to the stock listener");
+    // The value is the one put_on_one_of_two_declarations puts, which z_sub prints quoted.
+    // barrier-origin: test-payload "'v'"
     put_on_one_of_two_declarations(&session, || {
         wait_for_substring(&mut z_sub_stdout, "'v'", Duration::from_millis(200)).is_ok()
     });

@@ -1533,7 +1533,6 @@ impl FoundLimit {
         }
         CAPACITY_LIMITS
             .iter()
-            .copied()
             .find(|capacity| *capacity == id)
             .map(Self::Capacity)
             .or_else(|| {
@@ -2454,7 +2453,7 @@ mod tests {
     use crate::limits::MaxSubscriptions;
     use crate::policy::{EventRingFull, KeySet, SubscriberOverload};
     use crate::policy_binding::{
-        Bound, Domain, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
+        Bound, Domain, FieldAt, Mutability, OutsideDomain, PolicyField, PolicyValue, Scope, Wire,
     };
     use std::format;
     use std::string::String;
@@ -2489,6 +2488,8 @@ mod tests {
     /// No field of the snapshot holds it, so it is selected into a `Bound` of its own, which
     /// refuses what its domain leaves out as a field's `select_*` does.
     impl PolicyField for Pinned {
+        const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
         fn select_in(_policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
             Bound::<Self, 1>::select(value).map(|_| ())
         }
@@ -2524,6 +2525,8 @@ mod tests {
     }
 
     impl PolicyField for BuildOnly {
+        const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
         fn select_in(_policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
             Bound::<Self, 1>::select(value).map(|_| ())
         }
@@ -3192,6 +3195,8 @@ mod tests {
         }
 
         impl PolicyField for Nothing {
+            const FIELD: FieldAt = FieldAt::fixture::<Self>();
+
             fn select_in(
                 _policy: &mut SessionPolicy,
                 value: Self,
@@ -3606,8 +3611,8 @@ mod tests {
     /// name, whatever creator resolves it.
     #[test]
     fn a_capacity_alone_is_in_neither_snapshot_and_is_refused_by_name() {
-        assert!(CAPACITY_LIMITS.contains(&"MAX_TASKS"));
-        for capacity in CAPACITY_LIMITS.iter().copied() {
+        assert!(CAPACITY_LIMITS.contains("MAX_TASKS"));
+        for capacity in CAPACITY_LIMITS.iter() {
             assert!(
                 SESSION_LIMITS.iter().all(|entry| entry.id() != capacity),
                 "{capacity}"

@@ -133,7 +133,15 @@ pub(crate) unsafe fn keyexpr_text<'a>(
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library.
-#[cfg(feature = "replay-cache")]
+#[cfg(any(
+    feature = "replay-cache",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
 pub(crate) unsafe fn session_facts(
     session: *const crate::session::z_loaned_session_t,
 ) -> Result<crate::ext_interface::zext_session_facts_t, crate::result::ZResult> {
@@ -266,7 +274,9 @@ mod tests {
             querier_max_pending_queries: 0,
             replay_depth_max: 0,
             outbound_key_canon: false,
-            reserved_tail: [0; 7],
+            targeted_publication: false,
+            link_peer_carried: false,
+            reserved_tail: [0; 5],
         }
     }
 

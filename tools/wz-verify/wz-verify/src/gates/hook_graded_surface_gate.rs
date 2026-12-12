@@ -67,8 +67,10 @@ static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
         Re::new(r"_staged_matching", pyre::NONE),
     ]
 });
-/// Commands that can only read the checkout.
-static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
+/// Commands that can only read the checkout. `wz_lock_offline_grade` is the door of
+/// `scripts/lib/lock-offline-grade.sh`, which the hook sources and which runs `cargo metadata` in
+/// each lock's directory of the checkout.
+static WORKTREE_CMD: LazyLock<[Re; 7]> = LazyLock::new(|| {
     [
         Re::new(r"cargo\s+fmt", pyre::NONE),
         Re::new(r"cargo\s+clippy", pyre::NONE),
@@ -76,6 +78,7 @@ static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
         Re::new(r"\bvalidate_once\.py\b", pyre::NONE),
         Re::new(r"\brustfmt(?![\w.-])", pyre::NONE),
         Re::new(r"cargo\s+metadata", pyre::NONE),
+        Re::new(r"\bwz_lock_offline_grade\b", pyre::NONE),
     ]
 });
 static COMMENT_OR_ECHO: LazyLock<Re> =
@@ -272,6 +275,24 @@ fn cases() -> Vec<(&'static str, bool, String)> {
             ),
         ),
         (
+            "worktree declared over the offline lock grader's door",
+            true,
+            sec(
+                c1,
+                Some("worktree"),
+                &format!("{SELECT}wz_lock_offline_grade \"$asked_locks\" 'pre-commit' || exit 1\n"),
+            ),
+        ),
+        (
+            "index-paths declared over the offline lock grader's door",
+            false,
+            sec(
+                c1,
+                Some("index-paths"),
+                &format!("{SELECT}wz_lock_offline_grade \"$asked_locks\" 'pre-commit' || exit 1\n"),
+            ),
+        ),
+        (
             "index-paths declared over the package graph of the checkout",
             false,
             sec(
@@ -456,7 +477,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (21 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (23 cases, both verdicts)\n"
         );
     }
 

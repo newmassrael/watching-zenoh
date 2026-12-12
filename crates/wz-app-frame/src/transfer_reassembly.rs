@@ -59,6 +59,8 @@
 //! The message lies in the lent storage from the segment that completed it
 //! until the next transfer begins or the stream is reset: [`Reassembler::message`].
 
+use core::num::NonZeroUsize;
+
 /// What a segment's offset counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OffsetUnit {
@@ -376,6 +378,9 @@ enum Current {
 
 /// What storing one segment in the open transfer did.
 enum Joined {
+    /// Its place lies outside the storage, which `Reassembler::place` admits none of: past the
+    /// total the storage was sized for.
+    Outside,
     Duplicate {
         identical: bool,
     },
@@ -388,8 +393,8 @@ enum Joined {
 
 /// Store `chunk` at its place in `open`. `Reassembler::place` held the
 /// offset and length inside the total and the index under the transfer's
-/// segment count, which the storage was sized for, so the slicing below stays
-/// in bounds.
+/// segment count, which the storage was sized for, so the place is always
+/// found.
 fn join(
     open: &mut Open,
     buffer: &mut [u8],
@@ -399,14 +404,19 @@ fn join(
     now_ms: u64,
 ) -> Joined {
     let (byte, bit) = (placed.index / 8, 1u8 << (placed.index % 8));
-    let range = placed.offset..placed.offset + chunk.len();
-    if marks[byte] & bit != 0 {
+    let held = buffer
+        .get_mut(placed.offset..)
+        .and_then(|rest| rest.get_mut(..chunk.len()));
+    let (Some(mark), Some(held)) = (marks.get_mut(byte), held) else {
+        return Joined::Outside;
+    };
+    if *mark & bit != 0 {
         return Joined::Duplicate {
-            identical: buffer[range] == *chunk,
+            identical: *held == *chunk,
         };
     }
-    buffer[range].copy_from_slice(chunk);
-    marks[byte] |= bit;
+    held.copy_from_slice(chunk);
+    *mark |= bit;
     let first = open.received == 0;
     let out_of_order = placed.index < open.high;
     open.high = open.high.max(placed.index + 1);
@@ -425,6 +435,8 @@ fn join(
 pub struct Reassembler<'s> {
     buffer: &'s mut [u8],
     marks: &'s mut [u8],
+    /// The shape's segment size, which `new` refuses as 0.
+    segment: NonZeroUsize,
     shape: TransferShape,
     timeouts: TransferTimeouts,
     current: Current,
@@ -444,14 +456,16 @@ impl<'s> Reassembler<'s> {
     ) -> Result<Self, ShapeRefused> {
         let need = shape.storage_size()?;
         let have = storage.len();
-        if have < need {
-            return Err(ShapeRefused::StorageShort { need, have });
-        }
-        let (buffer, rest) = storage.split_at_mut(shape.total_max);
-        let marks = &mut rest[..need - shape.total_max];
+        let segment = NonZeroUsize::new(shape.segment_bytes).ok_or(ShapeRefused::NoSegment)?;
+        let short = ShapeRefused::StorageShort { need, have };
+        let (buffer, rest) = storage.split_at_mut_checked(shape.total_max).ok_or(short)?;
+        let marks = rest
+            .get_mut(..need.saturating_sub(shape.total_max))
+            .ok_or(short)?;
         Ok(Self {
             buffer,
             marks,
+            segment,
             shape,
             timeouts,
             current: Current::Idle,
@@ -482,7 +496,7 @@ impl<'s> Reassembler<'s> {
     /// The message the last transfer joined and its number, while it is held.
     pub fn message(&self) -> Option<(u64, &[u8])> {
         match self.current {
-            Current::Complete { transfer, len } => Some((transfer, &self.buffer[..len])),
+            Current::Complete { transfer, len } => Some((transfer, self.buffer.get(..len)?)),
             _ => None,
         }
     }
@@ -512,14 +526,15 @@ impl<'s> Reassembler<'s> {
         // Both fit a usize now: the total is at most total_max, the offset below it.
         let total = segment.total as usize;
         let offset = offset as usize;
-        let size = self.shape.segment_bytes;
-        if !offset.is_multiple_of(size) {
+        let size = self.segment;
+        if offset % size != 0 {
             return Err(Refusal::Misaligned);
         }
         let index = offset / size;
-        let segments = total.div_ceil(size);
+        // The total is not 0, refused above.
+        let segments = total.saturating_sub(1) / size + 1;
         let last = index + 1 == segments;
-        let expected = if last { total - offset } else { size };
+        let expected = if last { total - offset } else { size.get() };
         if segment.chunk.len() != expected {
             return Err(Refusal::WrongLength);
         }
@@ -608,9 +623,9 @@ impl<'s> Reassembler<'s> {
                     Outcome::Refused(Refusal::TotalDisagrees)
                 } else {
                     bump(&mut self.counts.duplicates);
-                    let range = placed.offset..placed.offset + segment.chunk.len();
+                    let held = self.buffer.get(placed.offset..).unwrap_or_default();
                     Outcome::Duplicate {
-                        identical: self.buffer[range] == *segment.chunk,
+                        identical: held.get(..segment.chunk.len()) == Some(segment.chunk),
                     }
                 };
                 return receipt;
@@ -629,7 +644,10 @@ impl<'s> Reassembler<'s> {
                     Current::Complete { transfer, .. } => self.previous = Some(transfer),
                     Current::Idle => {}
                 }
-                self.marks[..placed.segments.div_ceil(8)].fill(0);
+                let marks = placed.segments.div_ceil(8).min(self.marks.len());
+                if let Some(marks) = self.marks.get_mut(..marks) {
+                    marks.fill(0);
+                }
                 self.current = Current::Open(Open {
                     transfer: segment.transfer,
                     total: placed.total,
@@ -655,6 +673,11 @@ impl<'s> Reassembler<'s> {
         );
         let (transfer, total, missing) = (open.transfer, open.total, open.high - open.received);
         match joined {
+            Joined::Outside => {
+                bump(&mut self.counts.refused);
+                receipt.outcome = Outcome::Refused(Refusal::PastTotal);
+                receipt.missing = missing;
+            }
             Joined::Duplicate { identical } => {
                 bump(&mut self.counts.duplicates);
                 receipt.outcome = Outcome::Duplicate { identical };
@@ -1357,5 +1380,57 @@ mod tests {
         assert_eq!(outcome(&mut r, &indexed(1), 0), Outcome::Closing);
         assert_eq!(r.message(), Some((4, msg)));
         assert_eq!(OffsetUnit::default(), OffsetUnit::Bytes);
+    }
+
+    /// A place past the storage or a mark past the map is not joined and moves nothing, though
+    /// `Reassembler::place` admits neither. Turned red by `join` storing or marking outside
+    /// what it was lent.
+    #[test]
+    fn a_place_outside_the_storage_is_not_joined() {
+        let mut open = Open {
+            transfer: 1,
+            total: 8,
+            segments: 1,
+            received: 0,
+            bytes: 0,
+            high: 0,
+            first_ms: 0,
+            last_ms: 0,
+        };
+        let (mut buffer, mut marks) = ([0u8; 8], [0u8; 1]);
+        let placed = |offset, index| Placed {
+            total: 8,
+            offset,
+            index,
+            segments: 1,
+        };
+        let joined = join(
+            &mut open,
+            &mut buffer,
+            &mut marks,
+            &placed(4, 0),
+            b"abcdefgh",
+            0,
+        );
+        assert!(matches!(joined, Joined::Outside));
+        let joined = join(&mut open, &mut buffer, &mut marks, &placed(0, 8), b"ab", 0);
+        assert!(matches!(joined, Joined::Outside));
+        assert_eq!((buffer, marks, open.received), ([0; 8], [0], 0));
+        let joined = join(
+            &mut open,
+            &mut buffer,
+            &mut marks,
+            &placed(0, 0),
+            b"abcdefgh",
+            5,
+        );
+        assert!(matches!(
+            joined,
+            Joined::Stored {
+                completed: true,
+                ..
+            }
+        ));
+        assert_eq!((&buffer, marks, open.received), (b"abcdefgh", [1], 1));
     }
 }

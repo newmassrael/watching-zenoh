@@ -308,8 +308,8 @@ impl SessionE2e {
                 return Err(Z_ERR_CONFIG_INVALID_VALUE);
             }
         };
-        sends.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
-        receives.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
+        in_key_order(&mut sends, |row| &*row.key);
+        in_key_order(&mut receives, |row| &*row.key);
         Ok(Self {
             sends: sends.into_boxed_slice(),
             receives: receives.into_boxed_slice(),
@@ -610,12 +610,74 @@ pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
   ],
 }"#;
 
+/// `rows` laid out in the order of their keys. The order is found by one sort of positions,
+/// compiled once for every row type, and the rows are moved into it in place: a sort of each row
+/// type's own would compile a sort for each, and the two kinds of rows here differ in size.
+fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) {
+    let keys: Vec<&str> = rows.iter().map(key).collect();
+    let order = key_order(&keys);
+    permute(rows, &order);
+}
+
+/// The positions of `keys` in the order of the keys, each placed by a binary search among those
+/// placed before it. Not the library's sort: over positions, a type it sorts with networks of
+/// compares unrolled, it compiles to more than a session's few rows are worth.
+#[inline(never)]
+fn key_order(keys: &[&str]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(keys.len());
+    for (at, key) in keys.iter().enumerate() {
+        let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
+        order.push(at);
+        if let Some(after) = order.get_mut(place..) {
+            after.rotate_right(1.min(after.len()));
+        }
+    }
+    order
+}
+
+/// `rows` rearranged so that the row at each place is the one that stood at `order`'s position
+/// for it, by swaps: the row that stood at a place already passed was swapped away along
+/// `order`, so it is followed there.
+fn permute<R>(rows: &mut [R], order: &[usize]) {
+    for at in 0..rows.len() {
+        let mut from = order.get(at).copied().unwrap_or(at);
+        while from < at {
+            from = order.get(from).copied().unwrap_or(at);
+        }
+        if let Some((head, tail)) = rows.split_at_mut_checked(from) {
+            if let (Some(here), Some(there)) = (head.get_mut(at), tail.first_mut()) {
+                core::mem::swap(here, there);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
     use wz_app_frame::e2e_receiver::Status;
     use wz_session_core::reliability::Reliability;
+
+    /// Rows come out in the order of their keys whatever order they were made in, each with its
+    /// own payload. Turned red by `permute` following the wrong chain or `key_order` comparing
+    /// anything but the keys.
+    #[test]
+    fn rows_are_laid_out_in_the_order_of_their_keys() {
+        let made = ["m/c", "m/a", "m/d", "m/b", "a"];
+        let mut rows: Vec<(&str, usize)> = made.iter().copied().zip(0..).collect();
+        in_key_order(&mut rows, |row| row.0);
+        assert_eq!(
+            rows,
+            vec![("a", 4), ("m/a", 1), ("m/b", 3), ("m/c", 0), ("m/d", 2)]
+        );
+        let mut none: Vec<(&str, usize)> = Vec::new();
+        in_key_order(&mut none, |row| row.0);
+        assert!(none.is_empty());
+        let mut cycle = ['a', 'b', 'c', 'd'];
+        permute(&mut cycle, &[2, 0, 3, 1]);
+        assert_eq!(cycle, ['c', 'a', 'd', 'b']);
+    }
 
     fn statement(node: &str) -> E2eStatement {
         E2eStatement::read(node, SYNTHETIC_CATALOG).expect("the catalog and the node are read")

@@ -34,6 +34,8 @@ Every tracked `Cargo.lock` beside a `Cargo.toml` is a workspace root: `crates/`,
 `oracles/`, each image under `deploy/`, ... A lock package without a `source` is local: its
 directory is the tracked manifest of that name the workspace's members, its path dependencies or its
 `[patch]` reach; one that lives in a submodule (`vendor/sce/...`) is that submodule's gitlink.
+A pinning repository's workspace that this tree carries without its wz (`pinning_layout.py`) is
+read as cargo reads it laid out: a path under its `wz/` is that path of this tree.
 
 ## Interface
 
@@ -108,6 +110,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
 import git_tree  # noqa: E402
+import pinning_layout  # noqa: E402
 from git_tree import GitTree, MemoryTree, glob_regex  # noqa: E402
 
 
@@ -299,6 +302,26 @@ def _path_refs(text: str, manifest_dir: str) -> set[str]:
     return out
 
 
+def _wz_laid_out(root: str, manifests: dict[str, str], gitlinks: dict[str, str]) -> str | None:
+    """Where the workspace at `root` holds wz when this tree carries it without one
+    (`pinning_layout.needs_layout`): cargo reads it only laid out, with this tree at that
+    directory. None for every other workspace. Whether the tree holds a wz there is read from its
+    manifests and gitlinks alone, the inputs a reading of the graph is keyed by (`_read_graph`)."""
+    if pinning_layout.EXCLUDES_WZ.search(manifests[root]) is None:
+        return None
+    wz = posixpath.join(root, pinning_layout.WZ) if root else pinning_layout.WZ
+    if any(_under(d, wz) for d in manifests) or any(_under(g, wz) for g in gitlinks):
+        return None
+    return wz
+
+
+def _laid_out(ref: str, wz: str | None) -> str:
+    """`ref`, a path a manifest names, as the tree path cargo reads when wz lies at `wz`."""
+    if wz is None or not _under(ref, wz):
+        return ref
+    return ref[len(wz) + 1:] if ref != wz else ""
+
+
 def _members(text: str, root: str, manifest_dirs: set[str]) -> set[str]:
     """The member directories `[workspace] members` names (globs resolved against the manifests)."""
     for header, body in _sections(text):
@@ -453,6 +476,7 @@ def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str 
     def inside(d: str) -> bool:
         return _under(d, root) and not any(_under(d, n) for n in nested)
 
+    wz = _wz_laid_out(root, manifests, gitlinks)
     member_dirs = _members(manifests[root], root, set(manifests)) | ({root} if names.get(root) else set())
     reached: set[str] = set(member_dirs)
     frontier = [d for d in manifests if inside(d)]
@@ -463,6 +487,7 @@ def _workspace(tree, root: str, manifests: dict[str, str], names: dict[str, str 
             continue
         seen.add(d)
         for ref in _path_refs(manifests.get(d, ""), d):
+            ref = _laid_out(ref, wz)
             reached.add(ref)
             if ref in manifests:
                 frontier.append(ref)
@@ -2555,6 +2580,34 @@ def selftest() -> int:
     expect("a lock whose dependency names no package of it breaks its own workspace only",
            sorted(workspaces(bad_tree)) == ["crates"] and "tool" in broken(bad_tree), broken(bad_tree))
     expect("an unknown package resolves to nothing", resolve(spaces, "nope") == [] and resolve(spaces, "nows:app") == [])
+    # A pinning repository's workspace carried without its wz (`pinning_layout.py`): its library
+    # reaches `core` through `../wz/crates/core`, which cargo reads with this tree at `pin/wz`.
+    pinned = {
+        "pin/Cargo.toml": '[workspace]\nmembers = ["library"]\nexclude = ["wz"]\nresolver = "2"\n',
+        "pin/library/Cargo.toml": '[package]\nname = "pinned"\nversion = "0.1.0"\n\n[dependencies]\ncore = { path = "../wz/crates/core" }\n',
+        "pin/library/src/lib.rs": "\n",
+        "pin/Cargo.lock": FIXTURE["tool/Cargo.lock"].replace('name = "tool"', 'name = "pinned"'),
+    }
+    pin_tree = MemoryTree({**FIXTURE, **pinned}, FIXTURE_LINKS)
+    pin = workspaces(pin_tree).get("pin")
+    # Red if a path under the workspace's wz is read as a path of the tree (`_laid_out`): no
+    # manifest lies there, and the workspace breaks on its first local package.
+    expect("a workspace carried without its wz reads wz's packages where this tree holds them",
+           pin is not None and [pin.packages[k].dirs for k in pin.find("core")] == [("crates/core",)]
+           and [pin.packages[k].gitlinks for k in pin.find("subcrate")] == [("vendor/sub",)]
+           and [pin.packages[k].member for k in pin.find("pinned")] == [True], broken(pin_tree))
+    # Red if a workspace that does not exclude wz is laid out too: cargo reads its paths in place.
+    in_place = MemoryTree({**FIXTURE, **pinned, "pin/Cargo.toml": '[workspace]\nmembers = ["library"]\n'}, FIXTURE_LINKS)
+    expect("a workspace that does not exclude wz reads its paths where they are",
+           "pin" in broken(in_place) and "core" in broken(in_place)["pin"], broken(in_place))
+    # Red if a workspace that carries its wz is laid out over it (`_wz_laid_out`).
+    carried = MemoryTree({**FIXTURE, **pinned, "pin/wz/crates/core/Cargo.toml": FIXTURE["crates/core/Cargo.toml"]
+                          .replace("../../vendor", "../../../../vendor").replace("../leaf", "../../../../crates/leaf")},
+                         FIXTURE_LINKS)
+    held_core = workspaces(carried).get("pin")
+    expect("a workspace that carries its wz reads the one it carries",
+           held_core is not None and [held_core.packages[k].dirs for k in held_core.find("core")] == [("pin/wz/crates/core",)],
+           broken(carried))
 
     ftree = MemoryTree(FEATURE_FIXTURE)
     fws = workspaces(ftree)["feat"]

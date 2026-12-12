@@ -289,12 +289,52 @@ struct Side {
 
 /// A session of the world, its handle at a place that stays while the world steps it, however the
 /// test moves the `Node`, and the index of the transport it opened over.
-pub(crate) struct Node(Box<z_owned_session_t>, usize);
+pub(crate) struct Node(Box<Placed>);
+
+/// What a `Node` keeps at its place: the session first, so the place of the one is the place of
+/// the other, and a caller handed the session's place ([`Node::into_place`]) hands back the
+/// transport with it ([`Node::from_place`]).
+#[repr(C)]
+struct Placed {
+    session: z_owned_session_t,
+    transport: usize,
+}
 
 impl Node {
+    /// The session's handle, given up to a caller that keeps its place until it hands it back
+    /// ([`Self::from_place`]).
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn into_place(self) -> *mut z_owned_session_t {
+        Box::into_raw(self.0).cast::<z_owned_session_t>()
+    }
+
+    /// The session whose place [`Self::into_place`] gave up.
+    ///
+    /// # Safety
+    /// `place` is what `into_place` gave up, taken back once for each time it was given up.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "transfer-endpoint",
+        feature = "publication-options",
+        feature = "link-peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
+        // SAFETY: as the caller promises.
+        Self(unsafe { Box::from_raw(place.cast::<Placed>()) })
+    }
+
     /// The session's handle, where it lies.
     pub(crate) fn place(&self) -> *const z_owned_session_t {
-        core::ptr::from_ref(&*self.0)
+        core::ptr::from_ref(&self.0.session)
     }
 
     fn key(&self) -> usize {
@@ -306,7 +346,7 @@ impl core::ops::Deref for Node {
     type Target = z_owned_session_t;
 
     fn deref(&self) -> &z_owned_session_t {
-        &self.0
+        &self.0.session
     }
 }
 
@@ -597,7 +637,7 @@ impl World {
             .iter()
             .flatten()
             .copied()
-            .find(|end| end.transport == node.1)
+            .find(|end| end.transport == node.0.transport)
             .expect("the session holds a stream");
         match fault {
             Fault::SendFails => self.state().send_fails.push(end.transport),
@@ -674,7 +714,10 @@ impl World {
     fn try_open(self: &Arc<Self>, key: u8, driven: bool) -> Result<Node, ZResult> {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
-        let mut node = Node(Box::new(unsafe { core::mem::zeroed() }), index);
+        let mut node = Node(Box::new(Placed {
+            session: unsafe { core::mem::zeroed() },
+            transport: index,
+        }));
         let peer = core::mem::take(&mut self.state().peer_next);
         // SAFETY: every pointer is to a live value of this frame or the world's transport, and
         // the open consumes the config.
@@ -745,7 +788,7 @@ impl World {
             if !driven {
                 self.state().opening.push(index);
             }
-            let opened = z_open(&mut *node.0, z_config_move(&mut config), &options);
+            let opened = z_open(&mut node.0.session, z_config_move(&mut config), &options);
             self.state().opening.retain(|&at| at != index);
             opened
         };
@@ -1115,7 +1158,7 @@ impl World {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);
         // SAFETY: a session of the world's, open or closed.
-        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) }
+        unsafe { z_close(z_session_loan_mut(&mut node.0.session), core::ptr::null()) }
     }
 
     /// Let go of `node`'s session, which the turns step no more, while the world goes on.
@@ -1123,7 +1166,7 @@ impl World {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);
         // SAFETY: the session the open wrote, let go of once, here.
-        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
+        unsafe { z_session_drop(z_session_move(&mut node.0.session)) };
     }
 
     /// Let go of `nodes`, in order, then of the program's reference to every transport: each

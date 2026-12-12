@@ -2510,7 +2510,7 @@ pub(super) fn pico_preset_limits() -> SessionLimits {
         for (id, value) in pico_preset() {
             let Some(entry) = SESSION_LIMITS.iter().find(|entry| entry.id() == id) else {
                 assert!(
-                    CAPACITY_LIMITS.contains(&id),
+                    CAPACITY_LIMITS.contains(id),
                     "{id}: a preset names a limit of the session, or a capacity of the build"
                 );
                 continue;

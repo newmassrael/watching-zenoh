@@ -4744,7 +4744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// face: `SessionLinkActions::transport_deleted` of the kernel they share) goes whole and is
     /// not carried, as upstream's receiver deletes the transport on such a Close and removes the
     /// one link only on a Close of the link
-    /// (`io/zenoh-transport/src/unicast/universal/rx.rs:76-77` @ `if session {`).
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if session {`).
     fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) -> bool {
         if !self.end.ended.load(Ordering::Acquire)
             || self.end.asked.load(Ordering::Acquire)
@@ -11380,7 +11380,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
     /// for (`DirectFace::told_owed`), read with no lock.
-    #[cfg(not(wz_told_at_once))]
+    ///
+    /// Its readers: a plan's write (`wz_plans`), every send path of a build whose faces share one
+    /// send place, and the test that holds the reads by face to the reads by place. A build of
+    /// face places with no plans (no `threads`) has none of them.
+    #[cfg(all(
+        not(wz_told_at_once),
+        any(not(wz_face_places), wz_plans, all(test, feature = "std"))
+    ))]
     pub(super) fn told_owes(&self, at: usize) -> bool {
         self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
