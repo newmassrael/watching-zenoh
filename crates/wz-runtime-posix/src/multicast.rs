@@ -1495,9 +1495,6 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     /// A refused send of its socket, read by the one table of refused datagram sends: one that
     /// loses the datagram alone (no room, too long) leaves the group as it was, and any other ends
     /// its link, kept as the link's failure (`Self::failure`) and logged; `true` when it did.
-    // Out of line: the path of a refused send, which neither send of a datagram that left takes.
-    #[cold]
-    #[inline(never)]
     fn refused(&mut self, error: S::Error) -> bool {
         let ends = !S::found_no_room(&error) && S::lost_datagram(&error).is_none();
         if ends {
