@@ -148,6 +148,11 @@ type MemberTable =
 type MemberPlace =
     wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS, crate::PeerGrowth>;
 
+/// What a group's index of its members hashes the addresses they send from under: the keys the
+/// session draws once from its entropy source at its open (`crate::PeerGrowth`'s, nothing where
+/// the table keeps no index), which every group's member table of the session is made with.
+pub(super) type MemberKeys = <crate::PeerGrowth as TableGrowth>::IndexKeys;
+
 /// The buffers a group's members' fragments rejoin in where they do not rejoin in the Router of
 /// the group's face (`reassembly-router` off, or its policy off): two for each row of the member
 /// table, one for each reliability, claimed of the session's chain buffers at a message's first
@@ -222,8 +227,13 @@ impl<
 {
     /// A row that holds no join, made in `slot`, where it stays: the member table's room is left
     /// as it is, so a row of kilobytes is made with no copy of them in a frame. Its members'
-    /// buffers are claimed of `chains`, made where they lie too.
-    fn init_in(slot: &mut core::mem::MaybeUninit<Self>, chains: &super::ChainSource) {
+    /// buffers are claimed of `chains`, made where they lie too, and its member table's index
+    /// hashes under `member_keys`, the session's.
+    fn init_in(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        chains: &super::ChainSource,
+        member_keys: &MemberKeys,
+    ) {
         let at = slot.as_mut_ptr();
         // SAFETY: `at` is storage for one row, each field written once here; the member table's
         // place is made where it lies, as a `MaybeUninit` of its own type.
@@ -234,9 +244,10 @@ impl<
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
-            MemberPlace::init_in(
+            MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
+                member_keys.clone(),
             );
             // An `UnsafeCell` lies as the value it holds.
             MemberRejoin::init_in(
@@ -456,16 +467,21 @@ impl<
         arena: &mut Arena,
         rows: usize,
         chains: &super::ChainSource,
+        member_keys: &MemberKeys,
     ) -> Result<Self, LendRefused> {
         let table = arena.lend(rows)?;
-        Ok(Self::filled(table, rows, chains))
+        Ok(Self::filled(table, rows, chains, member_keys))
     }
 
     /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies.
     /// Refused when the allocator has no room for them.
     #[cfg(wz_on_use)]
-    pub(super) fn counted(rows: usize, chains: &super::ChainSource) -> Result<Self, ArenaRefused> {
-        let table = Self::filled(BoundedVec::counted(rows), rows, chains);
+    pub(super) fn counted(
+        rows: usize,
+        chains: &super::ChainSource,
+        member_keys: &MemberKeys,
+    ) -> Result<Self, ArenaRefused> {
+        let table = Self::filled(BoundedVec::counted(rows), rows, chains, member_keys);
         if table.rows.len() < rows {
             return Err(ArenaRefused::NoMemory {
                 bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
@@ -475,15 +491,17 @@ impl<
     }
 
     /// `rows` rows made in `table`, as many as it takes and the build's groups count
-    /// (`GROUP_FACES`), its members' buffers claimed of `chains`.
+    /// (`GROUP_FACES`), its members' buffers claimed of `chains` and their tables hashing under
+    /// `member_keys`.
     fn filled(
         mut table: GroupSlots<K, C, G, Abi>,
         rows: usize,
         chains: &super::ChainSource,
+        member_keys: &MemberKeys,
     ) -> Self {
         for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             let made = |slot: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
-                GroupSlot::init_in(slot, chains);
+                GroupSlot::init_in(slot, chains, member_keys);
             };
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
@@ -5600,9 +5618,25 @@ mod place_tests {
     /// A place of a group's member table that holds none yet, left to the heap for as long as the
     /// tests run, as a row of the session's table of groups holds one.
     fn member_place() -> &'static MemberPlace {
-        MemberPlace::init_in(alloc::boxed::Box::leak(
-            alloc::boxed::Box::<MemberPlace>::new_uninit(),
-        ))
+        MemberPlace::init_in_keyed(
+            alloc::boxed::Box::leak(alloc::boxed::Box::<MemberPlace>::new_uninit()),
+            member_keys(),
+        )
+    }
+
+    /// The keys of a member table's index the tests make: what a session draws for it, of a
+    /// source of constant bytes.
+    fn member_keys() -> MemberKeys {
+        use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+        struct Constant;
+        impl EntropySource for Constant {
+            fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+                buf.fill(0x5e);
+                Ok(())
+            }
+        }
+        <crate::PeerGrowth as TableGrowth>::draw_index_keys(&mut Constant)
+            .expect("a source of constant bytes gives")
     }
 
     /// The member table `members` holds, as the group's face reads it.
@@ -6634,13 +6668,15 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            Table::lent_in(&mut arena, 2, &chains).expect("the arena holds both rows")
+            Table::lent_in(&mut arena, 2, &chains, &member_keys())
+                .expect("the arena holds both rows")
         };
         #[cfg(wz_on_use)]
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
-        let mut table = Table::counted(2, &chains).expect("the allocator holds both rows");
+        let mut table =
+            Table::counted(2, &chains, &member_keys()).expect("the allocator holds both rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");

@@ -390,15 +390,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The table of `rows` groups' rows, lent by the arena, each made where it lies and kept there
-    /// for the session's life.
+    /// for the session's life, their member tables hashing under `member_keys`.
     #[cfg(feature = "group")]
     pub(in crate::engine) fn group_table(
         &mut self,
         rows: usize,
+        member_keys: &group::MemberKeys,
     ) -> Result<group::GroupTable<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
         let (arena, chains) = self.arena_and_chains();
-        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(arena.arena_mut(), rows, chains)
-            .map_err(ArenaRefused::Lend)
+        group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(
+            arena.arena_mut(),
+            rows,
+            chains,
+            member_keys,
+        )
+        .map_err(ArenaRefused::Lend)
     }
 
     /// The rows of the ports the config lists, one for each port, lent by the arena as the plan

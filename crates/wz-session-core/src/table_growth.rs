@@ -23,6 +23,7 @@ use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
 
 use crate::bounded::{room, rows_of, rows_of_mut};
+use crate::entropy::{EntropySource, EntropyUnavailable};
 
 /// Whether a table grows past its fixed rows, as the types of what it holds for growth.
 pub trait TableGrowth {
@@ -33,12 +34,23 @@ pub trait TableGrowth {
     /// The rows past the fixed ones.
     type Rows<T>: GrownRows<T>;
 
+    /// What the index of the members hashes their keys under: nothing for a table that keeps no
+    /// index, the session's seeds for one that hashes ([`Self::draw_index_keys`]).
+    type IndexKeys: Clone;
+
     /// The rows of the members by a key, kept so a member is found without a scan.
-    type Index<K: Hash + Eq>: RowIndex<K>;
+    type Index<K: Hash + Eq>: RowIndex<K, Keys = Self::IndexKeys>;
 
     /// The rows up to the table's bound `N`: laid out with the table ([`InlineRows`]), or taken
     /// as a member first reaches them ([`OnUseTable`]).
     type Fixed<T, const N: usize>: FixedRows<T>;
+
+    /// The keys of the members' index, drawn from `entropy`, the session's one source, once for
+    /// the table: nothing is drawn for a table that keeps no index, so a session whose tables do
+    /// not grow draws what it drew before.
+    fn draw_index_keys<E: EntropySource + ?Sized>(
+        entropy: &mut E,
+    ) -> Result<Self::IndexKeys, EntropyUnavailable>;
 }
 
 /// A table of its fixed rows only: no row is added and no index is kept, so a member is found by a
@@ -50,14 +62,23 @@ pub struct FixedTable;
 impl TableGrowth for FixedTable {
     const GROWS: bool = false;
     type Rows<T> = [T; 0];
+    type IndexKeys = NoKeys;
     type Index<K: Hash + Eq> = NoIndex<K>;
     type Fixed<T, const N: usize> = InlineRows<T, N>;
+
+    #[inline]
+    fn draw_index_keys<E: EntropySource + ?Sized>(
+        _entropy: &mut E,
+    ) -> Result<NoKeys, EntropyUnavailable> {
+        Ok(NoKeys)
+    }
 }
 
 /// A table that adds rows past its fixed ones, up to a stated cap, and finds its members by an
 /// index of their addresses: a group may be as large as its configuration says (a thousand members
 /// by upstream's default), and the member a datagram came from is looked up for every datagram,
-/// which a scan of that many rows cannot answer.
+/// which a scan of that many rows cannot answer. The addresses are a remote's to choose, so the
+/// index hashes them under the session's seeds ([`TableHasher`](crate::table_hasher::TableHasher)).
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GrowingTable;
@@ -66,8 +87,15 @@ pub struct GrowingTable;
 impl TableGrowth for GrowingTable {
     const GROWS: bool = true;
     type Rows<T> = alloc::vec::Vec<T>;
-    type Index<K: Hash + Eq> = hashbrown::HashMap<K, usize>;
+    type IndexKeys = crate::table_hasher::TableHasher;
+    type Index<K: Hash + Eq> = crate::table_hasher::TableMap<K, usize>;
     type Fixed<T, const N: usize> = InlineRows<T, N>;
+
+    fn draw_index_keys<E: EntropySource + ?Sized>(
+        entropy: &mut E,
+    ) -> Result<Self::IndexKeys, EntropyUnavailable> {
+        crate::table_hasher::TableHasher::draw(entropy)
+    }
 }
 
 /// A table whose rows up to its bound are taken from the allocator as a member first reaches
@@ -83,8 +111,16 @@ pub struct OnUseTable<G = FixedTable>(PhantomData<G>);
 impl<G: TableGrowth> TableGrowth for OnUseTable<G> {
     const GROWS: bool = G::GROWS;
     type Rows<T> = G::Rows<T>;
+    type IndexKeys = G::IndexKeys;
     type Index<K: Hash + Eq> = G::Index<K>;
     type Fixed<T, const N: usize> = crate::on_use::PagedRows<T, N>;
+
+    #[inline]
+    fn draw_index_keys<E: EntropySource + ?Sized>(
+        entropy: &mut E,
+    ) -> Result<Self::IndexKeys, EntropyUnavailable> {
+        G::draw_index_keys(entropy)
+    }
 }
 
 /// The rows a table holds up to its bound ([`TableGrowth::Fixed`]), row `i` at index `i`, made
@@ -301,8 +337,11 @@ impl<T> GrownRows<T> for alloc::vec::Vec<T> {
 /// whole table is reset ([`Self::cleared`]), so [`Self::lookup`] answers what a scan of the rows
 /// would. A table that keeps none ([`NoIndex`]) answers that it must be scanned.
 pub trait RowIndex<K> {
-    /// An index that holds no member.
-    fn empty() -> Self;
+    /// What the index hashes its keys under ([`TableGrowth::IndexKeys`]).
+    type Keys;
+
+    /// An index that holds no member, hashing under `keys`.
+    fn empty(keys: Self::Keys) -> Self;
 
     /// Row `row` took the member keyed `key`.
     fn admitted(&mut self, key: K, row: usize);
@@ -321,13 +360,19 @@ pub trait RowIndex<K> {
     fn members(&self) -> Option<usize>;
 }
 
+/// The keys of an index that is not kept ([`NoIndex`]): an empty type, drawn of nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NoKeys;
+
 /// The index of a table that keeps none: an empty type, so a table of its fixed rows holds no
 /// map and allocates nothing for one.
 pub struct NoIndex<K>(PhantomData<K>);
 
 impl<K> RowIndex<K> for NoIndex<K> {
+    type Keys = NoKeys;
+
     #[inline]
-    fn empty() -> Self {
+    fn empty(_keys: NoKeys) -> Self {
         Self(PhantomData)
     }
 
@@ -352,9 +397,11 @@ impl<K> RowIndex<K> for NoIndex<K> {
 }
 
 #[cfg(feature = "alloc")]
-impl<K: Hash + Eq> RowIndex<K> for hashbrown::HashMap<K, usize> {
-    fn empty() -> Self {
-        hashbrown::HashMap::new()
+impl<K: Hash + Eq> RowIndex<K> for crate::table_hasher::TableMap<K, usize> {
+    type Keys = crate::table_hasher::TableHasher;
+
+    fn empty(keys: Self::Keys) -> Self {
+        hashbrown::HashMap::with_hasher(keys)
     }
 
     fn admitted(&mut self, key: K, row: usize) {
@@ -366,7 +413,7 @@ impl<K: Hash + Eq> RowIndex<K> for hashbrown::HashMap<K, usize> {
     }
 
     fn cleared(&mut self) {
-        *self = hashbrown::HashMap::new();
+        *self = hashbrown::HashMap::with_hasher(self.hasher().clone());
     }
 
     fn lookup(&self, key: &K) -> Option<Option<usize>> {
@@ -387,12 +434,13 @@ mod tests {
     /// key, through admission, departure and reset.
     #[test]
     fn an_index_answers_only_for_a_table_that_grows() {
-        let mut none: <FixedTable as TableGrowth>::Index<u16> = RowIndex::empty();
+        let mut none: <FixedTable as TableGrowth>::Index<u16> = RowIndex::empty(NoKeys);
         none.admitted(7, 0);
         assert_eq!(none.lookup(&7), None, "no index: the caller scans");
         assert_eq!(none.members(), None);
 
-        let mut index: <GrowingTable as TableGrowth>::Index<u16> = RowIndex::empty();
+        let keys = crate::table_hasher::TableHasher::from_seeds(1, 2);
+        let mut index: <GrowingTable as TableGrowth>::Index<u16> = RowIndex::empty(keys);
         index.admitted(7, 2);
         index.admitted(9, 3);
         assert_eq!(index.lookup(&7), Some(Some(2)));
@@ -403,5 +451,61 @@ mod tests {
         index.cleared();
         assert_eq!(index.lookup(&9), Some(None));
         assert_eq!(index.members(), Some(0));
+    }
+
+    /// A source that counts the bytes asked of it and gives a word of its count.
+    #[derive(Default)]
+    struct Counting {
+        asked: usize,
+    }
+
+    impl EntropySource for Counting {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            self.asked += buf.len();
+            buf.fill(self.asked as u8);
+            Ok(())
+        }
+    }
+
+    /// A source that gives nothing.
+    struct Dry;
+
+    impl EntropySource for Dry {
+        fn try_fill_bytes(&mut self, _buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            Err(EntropyUnavailable)
+        }
+    }
+
+    /// A table that keeps no index draws nothing for it, laid out with the table or on use, even
+    /// of a source that gives nothing, so a session whose tables do not grow draws its zid, its
+    /// keys and its nonces in the order it drew them before; a table that grows draws its two
+    /// words once, and a source that gives nothing makes it none. Turned red by a fixed table's
+    /// draw that asks the source anything (the session's later draws then move).
+    #[test]
+    fn only_a_table_that_grows_draws_the_keys_of_its_index() {
+        let mut source = Counting::default();
+        FixedTable::draw_index_keys(&mut source).expect("nothing to draw");
+        OnUseTable::<FixedTable>::draw_index_keys(&mut source).expect("nothing to draw");
+        assert_eq!(source.asked, 0, "a table that keeps no index asks nothing");
+        assert!(FixedTable::draw_index_keys(&mut Dry).is_ok());
+
+        GrowingTable::draw_index_keys(&mut source).expect("the source gives");
+        assert_eq!(source.asked, 16, "two words for the index");
+        OnUseTable::<GrowingTable>::draw_index_keys(&mut source).expect("the source gives");
+        assert_eq!(source.asked, 32);
+        assert!(GrowingTable::draw_index_keys(&mut Dry).is_err());
+    }
+
+    /// An index cleared with its table hashes under the keys it was made with: a reset does not
+    /// reseed it from anywhere else. Turned red by a reset that makes the map anew with a hasher
+    /// of its own.
+    #[test]
+    fn a_cleared_index_keeps_the_keys_it_was_made_with() {
+        use core::hash::BuildHasher;
+        let keys = crate::table_hasher::TableHasher::from_seeds(3, 4);
+        let mut index: <GrowingTable as TableGrowth>::Index<u16> = RowIndex::empty(keys.clone());
+        index.admitted(7, 1);
+        index.cleared();
+        assert_eq!(index.hasher().hash_one(7u16), keys.hash_one(7u16));
     }
 }

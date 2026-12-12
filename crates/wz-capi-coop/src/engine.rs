@@ -14811,6 +14811,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rooms_at = held.vacant::<LinkRooms<L::Waits>>()?;
             Ok((wire, entropy, rooms_at))
         })?;
+        // The keys every group's index of its members hashes under, drawn once of the session's
+        // one source, after its zid: a table that keeps no index draws nothing, so a session whose
+        // groups do not grow draws what it drew before.
+        #[cfg(feature = "group")]
+        let (member_keys, entropy) = {
+            let mut entropy = entropy;
+            let keys =
+                <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                    &mut entropy,
+                )
+                .map_err(|_| OpenError::EntropyUnavailable)?;
+            (keys, entropy)
+        };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
@@ -14841,7 +14854,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // each made where it lies and kept there for the session's life: the arena's, or, where the
         // tables take their memory on use, the allocator's, taken now.
         #[cfg(feature = "group")]
-        let group_rows = held.group_table(crate::arena::group_rows(config.groups.len()))?;
+        let group_rows =
+            held.group_table(crate::arena::group_rows(config.groups.len()), &member_keys)?;
         // The rows of the ports the config lists, kept there for the session's life: the arena's,
         // or, where the tables take their memory on use, the allocator's, taken at the first.
         #[cfg(feature = "listen")]
