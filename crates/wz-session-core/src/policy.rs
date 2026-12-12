@@ -120,18 +120,20 @@ impl LeaseExpiry {
     /// Whether a peer last heard in the millisecond `heard_ms` passes the judgment that follows
     /// the one due at `checked_ms`, which then moves on to a lease later instead of losing it.
     ///
-    /// Under `once-a-lease` when it was heard since that judgment, as zenoh-pico's lease task keeps
+    /// Under `once-a-lease` when it was heard after that judgment, as zenoh-pico's lease task keeps
     /// a peer whose receive marked it since its last turn
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
     /// `if (curr_peer->common._received) {`). A receipt in the judgment's own millisecond counts
-    /// as since: a stamp names the millisecond that has begun, the receipt may have followed the
-    /// judgment in it, and a peer is never let go on a receipt the judgment may not have seen.
-    /// Under `after-last-receipt` never: its judgment is the loss.
+    /// for that judgment and not the next, as one the task's turn found marked: whether it came
+    /// before or after the turn within that millisecond is the race zenoh-pico's own mark and turn
+    /// run. So a peer heard only at the judgment before the first, which the establishment stands
+    /// for, is lost at the first, as zenoh-pico's first turn right after the open clears the mark
+    /// its handshake left. Under `after-last-receipt` never: its judgment is the loss.
     #[inline]
     pub fn passes(self, heard_ms: u64, checked_ms: u64) -> bool {
         match self {
             Self::AfterLastReceipt => false,
-            Self::OnceALease => heard_ms >= checked_ms,
+            Self::OnceALease => heard_ms > checked_ms,
         }
     }
 }
@@ -1151,15 +1153,15 @@ mod tests {
     }
 
     /// Under `once-a-lease` the lease is judged a lease after the judgment before, from the first
-    /// at the open: a peer heard since a judgment passes the next, and the one after, finding
+    /// at the open: a peer heard after a judgment passes the next, and the one after, finding
     /// nothing since, loses it. So a peer heard in a lease is kept by the judgment that ends it
     /// and lost at the next, a receipt in the same lease moves nothing and one in the judgment's
-    /// own millisecond counts for the next, and the peer is never lost before zenoh's rule loses
-    /// it nor later than two leases after it was heard. A lease of zero is judged each
-    /// millisecond. The CONTROL is zenoh's rule over the same receipts, lost a lease after each.
-    /// Turned red by a judgment off a lease after the last (`judged_at`), by one that keeps a
-    /// peer heard before the last or loses one heard in its millisecond (`passes`), or by a zero
-    /// lease that never moves.
+    /// own millisecond counts for that judgment, and a peer that never spoke after the open is
+    /// lost a lease after it. The peer is lost at least a lease and less than two after it was
+    /// heard. A lease of zero is judged each millisecond. The CONTROL is zenoh's rule over the
+    /// same receipts, lost a lease after each. Turned red by a judgment off a lease after the last
+    /// (`judged_at`), by one that keeps a peer heard at or before the last (`passes`), or by a
+    /// zero lease that never moves.
     #[test]
     fn once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard() {
         const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
@@ -1173,8 +1175,8 @@ mod tests {
         );
         assert_eq!(
             lost_at(PICO, 0, 100, 100),
-            300,
-            "one at the judgment counts for the next"
+            200,
+            "one at the judgment counts for that judgment"
         );
         assert_eq!(lost_at(PICO, 0, 100, 40), 160, "the lease judged by");
         assert_eq!(
@@ -1182,18 +1184,23 @@ mod tests {
             21_000,
             "the judgments count from the open"
         );
-        assert_eq!(lost_at(PICO, 1_000, 1_000, 10_000), 21_000);
+        assert_eq!(
+            lost_at(PICO, 1_000, 1_000, 10_000),
+            11_000,
+            "a peer that never spoke after the open is lost a lease after it"
+        );
+        assert_eq!(lost_at(ZENOH, 1_000, 1_000, 10_000), 11_001, "CONTROL");
         for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
             let pico = lost_at(PICO, 1_000, heard_ms, 40);
             assert!(
-                pico >= lost_at(ZENOH, 1_000, heard_ms, 40) && pico <= heard_ms + 2 * 40,
-                "{pico}: between zenoh's loss and two leases after {heard_ms}"
+                pico >= heard_ms + 40 && pico < heard_ms + 2 * 40,
+                "{pico}: at least a lease and less than two after {heard_ms}"
             );
         }
         assert_eq!(lost_at(ZENOH, 7, 7, 0), 8, "CONTROL");
         assert_eq!(
             lost_at(PICO, 7, 7, 0),
-            9,
+            8,
             "no lease is judged each millisecond"
         );
     }
