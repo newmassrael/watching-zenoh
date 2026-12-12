@@ -1433,12 +1433,6 @@ pub enum FanoutError {
     /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
     /// drop is the publish's success, and this is never answered.
     HeldConduit,
-    /// A group the publish was for lost its link: its socket refused a send for good (the send
-    /// of this publish or one before it), or its session ended on such a loss and the group is
-    /// not joined again. Nothing of the publish left on that group, and nothing will until it
-    /// is joined again, so a caller told it sent is told what is not so. Where another face or
-    /// group took the publish it is answered as sent, as a held conduit's drop is.
-    LinkLost,
     /// The publish may not be dropped, a face's link took nothing of it within its deadline
     /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
     /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
@@ -1466,6 +1460,12 @@ pub enum FanoutError {
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
     /// link or to a subscriber of the session.
     NoPush,
+    /// A group the publish was for lost its link: its socket refused a send for good (the send
+    /// of this publish or one before it), or its session ended on such a loss and the group is
+    /// not joined again. Nothing of the publish left on that group, and nothing will until it
+    /// is joined again, so a caller told it sent is told what is not so. Where another face or
+    /// group took the publish it is answered as sent, as a held conduit's drop is.
+    LinkLost,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

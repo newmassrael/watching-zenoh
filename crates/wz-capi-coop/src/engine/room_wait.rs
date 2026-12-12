@@ -160,9 +160,13 @@ impl SendWait {
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        match outcome {
-            Err(FanoutError::HeldConduit | FanoutError::LinkLost) if self.took.get() => Ok(0),
-            outcome => outcome,
+        // Two equalities, not one pattern of both: the pattern decodes the error's niche first.
+        if self.took.get()
+            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
+        {
+            Ok(0)
+        } else {
+            outcome
         }
     }
 
@@ -244,9 +248,14 @@ impl GroupsSent {
         all(feature = "admission-retry", feature = "listen")
     ))]
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
-        match self.outcome {
-            Err(FanoutError::HeldConduit | FanoutError::LinkLost) if self.took => Ok(0),
-            outcome => outcome,
+        // As `SendWait::answer` reads it, by two equalities.
+        let outcome = self.outcome;
+        if self.took
+            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
+        {
+            Ok(0)
+        } else {
+            outcome
         }
     }
 }
