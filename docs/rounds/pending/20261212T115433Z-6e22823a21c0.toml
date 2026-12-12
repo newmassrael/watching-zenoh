@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Judge the fixtures, test sets and gate ledger by their seams, so a hosted run's red names the record it lacks.
+'''
+changes = '''
+- fix(census): Drop the declared row of the toolchain installer.
+- test(wz-verify): Reach the fixture program and its list through Tracer.
+- test(wz-verify): Make a hold's fixtures present before its runs.
+- build(fixtures): Key upstream's opaque size tables as a fixture.
+- test(wz-verify): Keep the hold finder generic over unwind-safe gates.
+- test(wz-verify): Hand three lane runs the inputs their lanes pass.
+- test(wz-verify): Hold no selftest form a port's command line refuses.
+- fix(capi-library-build): Place a fixture tree's target, not ours.
+- fix(test-sets): Judge kept logs apart from the store that gives them.
+- fix(ci): List the scripts that now run a guarded test leg.
+- fix(capi-pico): Spell the reopen period without an unwrap.
+- fix(wz-verify): Read the lock grader's door as a worktree command.
+'''
+verification = '''
+- fixtures --selftest and --check, test_sets --selftest, gate_ledger --selftest rc0 after main merged
+'''
+carry = '''
+- none
+'''
