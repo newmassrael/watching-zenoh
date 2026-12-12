@@ -584,11 +584,17 @@ impl RoomAnswer {
 /// A driver with no queue to fill (the MCU sockets) always has room, and its permit is the
 /// trivial one, which holds nothing. The permit is `Send`, so a registry can reserve on every
 /// link from one thread and send under each reservation from another.
+///
+/// A link whose promises are counted in its row's word (`crate::promise_word`) holds its room
+/// there, and its permit takes no memory of its own.
 #[must_use = "a permit that is dropped at once promises nothing: send under it, or do not ask"]
 pub struct RoomPermit {
     /// What gives the room back when it drops; `None` for a driver that has no queue.
     #[cfg(feature = "alloc")]
     held: Option<alloc::boxed::Box<dyn Send>>,
+    /// The room a promise holds in its row's word, given back as it drops.
+    #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+    counted: Option<crate::promise_word::Counted>,
 }
 
 impl RoomPermit {
@@ -597,6 +603,18 @@ impl RoomPermit {
         Self {
             #[cfg(feature = "alloc")]
             held: None,
+            #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+            counted: None,
+        }
+    }
+
+    /// The permit of a promise counted in its row's word (`crate::promise_word::PromiseSeat`).
+    #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+    pub(crate) fn counted(counted: crate::promise_word::Counted) -> Self {
+        Self {
+            #[cfg(feature = "alloc")]
+            held: None,
+            counted: Some(counted),
         }
     }
 
@@ -605,12 +623,18 @@ impl RoomPermit {
     pub fn held(guard: impl Send + 'static) -> Self {
         Self {
             held: Some(alloc::boxed::Box::new(guard)),
+            #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+            counted: None,
         }
     }
 
     /// Whether the permit holds room of a queue, and not the trivial promise of a driver that
     /// has none.
     pub fn is_held(&self) -> bool {
+        #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+        if self.counted.is_some() {
+            return true;
+        }
         #[cfg(feature = "alloc")]
         {
             self.held.is_some()
@@ -1021,6 +1045,16 @@ pub trait BoxedLinkDriver {
     fn try_reserve_room(&self, priority: crate::qos::Priority) -> Option<RoomPermit> {
         let _ = priority;
         Some(RoomPermit::trivial())
+    }
+
+    /// Count the room this link promises in `word`, its holder's row's, from now on
+    /// (`crate::promise_word`): a permit outlives the link it was promised on, and gives its room
+    /// back to the row. The default is a driver whose promises hold nothing of its own, or that
+    /// counts them itself. A driver that WRAPS another must forward this, or the link behind the
+    /// wrapper promises room that nothing holds.
+    #[cfg(all(feature = "room-promises", target_has_atomic = "ptr"))]
+    fn lend_promises(&self, word: crate::promise_word::PromiseLend) {
+        let _ = word;
     }
 
     /// [`Self::wait_for_room`] for a frame of one reliability class: the room of

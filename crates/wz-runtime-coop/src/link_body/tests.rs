@@ -356,15 +356,20 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
 /// a datagram link the trivial room of a socket that takes each datagram whole at its send: a
 /// promise past the stream's ring is refused, and while the promise holds a frame lent with none
 /// is refused its room, which the promise's own frame is lent; a datagram link lends either as
-/// any. Turned red by a body that leaves the promise to the trait's defaults, the trivial permit
-/// for either link, or a promise's frame lent through the stream's plain lend.
+/// any, each lent its row's word. Turned red by a body that leaves the promise or the lend of the
+/// word to the trait's defaults, the trivial permit for either link, or a promise's frame lent
+/// through the stream's plain lend.
 #[cfg(wz_room_promises)]
 #[test]
 fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivial_room() {
     let (class, priority) = (Reliability::Reliable, Priority::DEFAULT);
+    let word = wz_session_core::promise_word::PromiseWord::new();
+    // SAFETY: the word outlives both links and every permit of this test.
+    let lend = unsafe { wz_session_core::promise_word::PromiseLend::new(&word) };
     let wire = Rc::new(Wire::default());
     let mut place = MaybeUninit::<LinkBody>::uninit();
     let link = stream_in(&mut place, &wire);
+    BoxedLinkDriver::lend_promises(&*link, lend);
     assert!(
         BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 3).is_none(),
         "three frames past a ring of two"
@@ -392,6 +397,7 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
     unsafe { place.assume_init_drop() };
     let mut place = MaybeUninit::<LinkBody>::uninit();
     let link = datagram_in(&mut place, &wire);
+    BoxedLinkDriver::lend_promises(&*link, lend);
     assert!(
         BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 3)
             .is_some_and(|room| !room.is_held()),

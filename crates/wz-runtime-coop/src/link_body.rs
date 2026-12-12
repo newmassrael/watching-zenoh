@@ -402,6 +402,16 @@ impl<
         }
     }
 
+    // A stream counts its promises in the word its row lends; a datagram socket's are trivial.
+    #[cfg(wz_room_promises)]
+    fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.lend_promises(word),
+            LinkBody::Added(link) => link.lend_promises(word),
+        }
+    }
+
     #[cfg(wz_room_promises)]
     #[inline(never)]
     fn try_reserve_rooms_for(
