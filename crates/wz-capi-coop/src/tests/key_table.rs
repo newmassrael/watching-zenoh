@@ -55,6 +55,15 @@ fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
         "a key the table does not list goes whole"
     );
     let (key, id) = LISTED;
+    // The environment that names the table to the build is the run's own (the leg's), so a run
+    // that names one was built with it, and the leg given the fixture cannot pass on the branch
+    // of a build given none.
+    if std::env::var_os("WZ_STATIC_KEY_IDS").is_some() {
+        assert!(
+            NamedKey::by_key_table(key).is_some(),
+            "CONTROL: a run that names a table was built with it"
+        );
+    }
     let sent = put(&router, &engine, key);
     match NamedKey::by_key_table(key) {
         Some(listed) => {
