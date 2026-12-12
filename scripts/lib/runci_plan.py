@@ -679,6 +679,12 @@ def lane_asks(text: str, commands: dict[str, list[str]],
         packages: set[str] = set((packages_by_lane or {}).get(lane, []))
         tools: set[str] = set((tools_by_lane or {}).get(lane, []))
         for flag in census.armings(body):
+            if flag not in census.ROWS:
+                # A tree read beside this one (a base, an older commit's digest) may arm a flag
+                # this census has since dropped: what it asks is not this reader's to name, so the
+                # arming itself is the need, which no machine provides and no other unit holds.
+                needs.add(f"{flag} (armed, and no row of armed_oracle_census.py names its oracles)")
+                continue
             progs, pkgs = census.requirements(flag)
             needs.update(progs)
             packages.update(pkgs)
@@ -1270,6 +1276,13 @@ def selftest() -> int:
         f"a lane that runs the provisioner asks the packages {kc['K'].packages} and {kc['L'].packages}")
     assert kc["M"].packages == ["zlib1g-dev"] and kc["M"].tools == [], (
         f"a lane that names the provisioner in a comment asks {kc['M'].packages} and {kc['M'].tools}")
+    cases += 1
+    # Red if a tree that arms a flag this census no longer has cannot be read (an older commit's
+    # unit, read for a comparison), or reads as one that arms nothing.
+    gone = lane_asks("layer_g() {\n    WZ_GONE_PROBE_REQUIRE=1 cargo test -p x\n}\nrun_layer G layer_g || overall=1\n",
+                     {}, doors=())
+    assert "WZ_GONE_PROBE_REQUIRE" not in census.ROWS and any(
+        n.startswith("WZ_GONE_PROBE_REQUIRE ") for n in gone["G"].needs), gone
     cases += 1
     # Red if a lane that provisions by another way loses the tool its table row gives it.
     by_table = lane_asks(kc_table, {}, {}, {"M": [KCONFIG_TOOL]}, doors=())

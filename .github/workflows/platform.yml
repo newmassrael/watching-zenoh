@@ -1141,12 +1141,17 @@ jobs:
           cat "$heap_log"
           verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
-          for features in os-host,link-tcp os-host,link-tcp,app-transport; do
-            built=FAIL
-            (cd crates && cargo build -p wz-capi-pico --no-default-features --features "$features") && built=PASS
-            verdict "wz-capi-pico builds with ${features}:" "$built"
-            [ "$built" = PASS ] || overall=FAIL
-          done
+          # Each build is a call of its own, its features written in it, so a reader of the job's
+          # forms names each (scripts/lib/form_coverage_gate.py).
+          built=FAIL
+          (cd crates && cargo build -p wz-capi-pico --no-default-features --features os-host,link-tcp) && built=PASS
+          verdict "wz-capi-pico builds with os-host,link-tcp:" "$built"
+          [ "$built" = PASS ] || overall=FAIL
+          built=FAIL
+          (cd crates && cargo build -p wz-capi-pico --no-default-features \
+            --features os-host,link-tcp,app-transport) && built=PASS
+          verdict "wz-capi-pico builds with os-host,link-tcp,app-transport:" "$built"
+          [ "$built" = PASS ] || overall=FAIL
           [ "$overall" = PASS ]
 
       # `serial/` and `unixpipe/` of `wz-capi-c` on the cooperative engine (`os-host`), on each

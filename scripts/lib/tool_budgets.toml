@@ -629,6 +629,10 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."form_coverage_gate.py"]
+mem_mb = 4096
+where = "local"
+
 [tool."formal_tools.py"]
 mem_mb = 512
 where = "local"
@@ -1629,6 +1633,14 @@ where = "local"
 
 [tool."validate_once.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."verdict_ledger.py"]
+mem_mb = 2048
+where = "local"
+
+[tool."verdict_ledger.py --selftest"]
+mem_mb = 256
 where = "local"
 
 [tool."verdict_leg_mutation.py"]

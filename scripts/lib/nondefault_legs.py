@@ -351,9 +351,9 @@ def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
     """A leg's verdict, and what it prints on stdout and on stderr."""
     shown_out = reading.output.rstrip("\n") + "\n"
     if reading.status != 0:
-        return False, "", f"nondefault-tests: FAIL -- {leg.label} (exit {reading.status})\n" + shown_out
+        return False, "", f"nondefault-tests: FAIL -- {leg.label} [{leg.key}] (exit {reading.status})\n" + shown_out
     if reading.findings:
-        return False, "", (f"nondefault-tests: FAIL -- {leg.label}\n"
+        return False, "", (f"nondefault-tests: FAIL -- {leg.label} [{leg.key}]\n"
                            + "".join(f"  {f}\n" for f in reading.findings) + shown_out)
     # The leg's key and its own cost, so that the weights can be refreshed from a run log.
     return True, (f"  nondefault-tests: {leg.label} -> {len(reading.names)} test(s) "
@@ -389,6 +389,10 @@ def key_weights(keys: list[Key], leg_weights: dict[str, int], build_weights: dic
 #: What the gate prints after a leg and after a build, read back from a run log (a hosted log
 #: prefixes each line with its time).
 LEG_TIME = re.compile(r"nondefault-tests: (.*) -> \d+ test\(s\) \[(\S+), (\d+)s\]\s*$")
+#: What a run prints of each leg it planned before it builds (`run`), its label and its key: a leg
+#: a run planned and judged neither way was never reached, which a reader of the log tells apart
+#: from a leg another shard ran (scripts/lib/verdict_ledger.py).
+PLANNED = re.compile(r"nondefault-tests: planned (.*) \[(\S+)\]\s*$")
 BUILD_TIME = re.compile(r"nondefault-tests: build (\S+) -> (\d+)s\s*$")
 
 
@@ -1023,7 +1027,7 @@ class Slot:
         why = disagreement(reading, other) if other is not None else None
         if why is not None and other is not None:
             passed = False
-            err += (f"nondefault-tests: FAIL -- {leg.label}: {why}\n"
+            err += (f"nondefault-tests: FAIL -- {leg.label} [{leg.key}]: {why}\n"
                     + other.output.rstrip("\n") + "\n")
         self.say(out, err)
         if not passed:
@@ -1057,7 +1061,7 @@ class Slot:
         for key in self.order:
             for leg in key.legs:
                 if leg.idx not in self.ran:
-                    self.fail(f"nondefault-tests: FAIL -- {leg.label} was not run: the build "
+                    self.fail(f"nondefault-tests: FAIL -- {leg.label} [{leg.key}] was not run: the build "
                               "phase stopped before its key\n")
         return 1 if self.failed else 0
 
@@ -1075,6 +1079,9 @@ def run(order: list[Key], drive: Callable[[list[Key]], int]) -> int:
     """Says what this run planned before anything builds, so a shard that owns no key still says 0,
     then has `drive` (`drive_keys` for the command) build and run the keys; no key drives nothing."""
     reach(f"planned {sum(len(key.legs) for key in order)}")
+    for key in order:
+        for leg in key.legs:
+            print(f"  nondefault-tests: planned {leg.label} [{leg.key}]", flush=True)
     if not order:
         return 0
     return drive(order)
@@ -1102,7 +1109,7 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
             failed = True
             for key in engine_keys:
                 for leg in key.legs:
-                    print(f"nondefault-tests: FAIL -- {leg.label}: its build links the shared "
+                    print(f"nondefault-tests: FAIL -- {leg.label} [{leg.key}]: its build links the shared "
                           f"RocksDB engine, which could not be had: {why}", file=sys.stderr)
             order = [k for k in order if k not in engine_keys]
         else:
@@ -1284,7 +1291,7 @@ def selftest() -> int:
     both = read_leg([(0, "test result: ok. 0 passed; 0 failed\n", "", exe), (0, ran, listing, cargo)])
     assert both.findings == [] and len(both.names) == 2, both
     passed, out, err = judge(legs[0], Reading(101, "boom\n"), 1)
-    assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
+    assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 [a:*:1] (exit 101)\n"), err
     assert exit_status(-9) == 137 and exit_status(3) == 3
     # The exec driver runs what the build recorded, as cargo would.
     msgs = [json.dumps(m) for m in (
@@ -1357,8 +1364,17 @@ def selftest() -> int:
             reach(f"ran {legs[0].key}")
             assert said.read_text(encoding="utf-8") == f"planned 0\nran {legs[0].key}\n", said.read_text()
             said.unlink()
-            assert run([by_first[0]], drive) == 7, driven
+            import contextlib
+
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                assert run([by_first[0]], drive) == 7, driven
             assert driven == [([by_first[0]], "planned 2\n")], driven
+            # Each leg planned is printed by its key before anything builds, as a reader of the log
+            # reads it, so a leg a cancelled run never reached is told from one another shard ran.
+            assert [m.group(2) for m in map(PLANNED.search, printed.getvalue().splitlines()) if m] == [
+                leg.key for leg in by_first[0].legs], printed.getvalue()
+            assert not any(LEG_TIME.search(x) for x in printed.getvalue().splitlines()), printed.getvalue()
     finally:
         os.environ.pop(REACH_ENV, None)
         if held is not None:
