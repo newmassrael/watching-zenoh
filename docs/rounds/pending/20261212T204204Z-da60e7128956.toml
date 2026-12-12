@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the census rows numbered after numbering closed, run the derived driver's nested merge in a work tree of links, and declare the static key id tables as derived files.
+'''
+changes = '''
+- build(merge): Declare the static key id tables as derived files.
+- fix(merge): Run the driver's nested merge in a work tree of links.
+- docs(census): Name the rows numbered after numbering closed.
+'''
+verification = '''
+- doc_rows rows named with quotes repaired; logic_census_coverage rc 0; derived_merge selftest 94 and --check PASS; git_tree selftest 48; merge_keeps_parents_gate selftest and --check 20 merges 0 refused; static gates 16
+'''
+carry = '''
+- none
+'''
