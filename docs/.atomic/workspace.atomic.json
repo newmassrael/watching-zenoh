@@ -5166,6 +5166,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5531": {
+      "decision_summary": "Take a program transport's link queues from the session's arena, and refuse a link past the rows the session lent.",
+      "changes_bullets": [
+        "fix(app-transport): Refuse bytes on a link whose rows went back.",
+        "test(app-transport): A closed session's rows leave a shared transport.",
+        "feat(app-transport): Take link queues from the session's arena."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; named tests session-core 99, runtime-coop 58, capi-coop/pico/capi-c 1 each pass; clippy per crate; shared-transport lifetime test caught and fixed a write into a withdrawn ring"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
