@@ -342,7 +342,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // A read a callback makes reads nothing, as in the hand-out of every other record.
-        self.deliveries.within(|_| {
+        self.deliveries.hand(|| {
             // SAFETY: the call was begun on its row (`Self::begin_repeat`) and has not ended;
             // nothing writes a row's record after it is declared.
             let entity = unsafe { call.row() };

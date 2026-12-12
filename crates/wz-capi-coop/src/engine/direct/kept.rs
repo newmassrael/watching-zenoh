@@ -91,11 +91,11 @@ pub(super) struct KeptWaits {
     /// The run of read tasks whose read the passes are (`Session::reader_run`), the run that
     /// read's thread was made in, `None` for a read of no task: a stop ends them.
     pub(super) run: Option<usize>,
-    /// The row a pass of a team that leads and follows reaches its faces from, the one after the
-    /// face the last pass claimed: such a pass claims one face (`Session::leaves_to_follower`),
-    /// and one that always began at the first row would leave the faces after it to no read while
-    /// the first ones are owed a turn on and on.
-    #[cfg(all(wz_leaders, feature = "read-team"))]
+    /// The row a pass that leaves faces to the read that leads next reaches its faces from, the
+    /// one after the face the last pass claimed: such a pass claims one face
+    /// (`Session::leaves_to_follower`), and one that always began at the first row would leave the
+    /// faces after it to no read while the first ones are owed a turn on and on.
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     pub(super) from: usize,
 }
 
@@ -114,7 +114,7 @@ impl KeptWaits {
             #[cfg(wz_leaders)]
             passes: 0,
             run: None,
-            #[cfg(all(wz_leaders, feature = "read-team"))]
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             from: 0,
         }
     }

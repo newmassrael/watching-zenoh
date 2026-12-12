@@ -129,6 +129,17 @@ pub mod instance_key;
 #[cfg(feature = "message-catalog")]
 #[path = "../../wz-capi-pico/src/message_catalog.rs"]
 pub mod message_catalog;
+// Memory a program lends through a door: the core's file, compiled here as the core's crate compiles
+// it, since this library links no Rust crate of the core. Which of its parts a build uses is its
+// doors' choice, as the panic guard's.
+#[cfg(any(
+    feature = "message-payload",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
+#[allow(dead_code)]
+#[path = "../../wz-capi-port/src/lent.rs"]
+mod lent;
 #[cfg(feature = "message-payload")]
 #[path = "../../wz-capi-pico/src/message_payload.rs"]
 pub mod message_payload;

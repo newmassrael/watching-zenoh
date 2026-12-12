@@ -101,8 +101,9 @@ one workflow, and a row the bound left unread is said so.
 Every place of the tree at REV a red can be turned off or not run, by kind (`SWITCHES`): ignored
 tests, steps and jobs that may fail, quarantined and soft units, rows of known reds, acks, skip
 arguments, handed-off tests, lane declines, exits masked with `|| true`, skip switches of the
-environment, and test commands with no declared count of the tests they must run. It is an
-inventory: it judges nothing and exits 0.
+environment, and test runs judged by their exit alone (`test_sets.unjudged_runs`). It is an
+inventory: it judges nothing and exits 0. The tree is read through two seams, a reader of a path's
+text and a `git grep` (`tree_grep`), which a selftest gives a dict of fixtures.
 
 ## Exit codes
 
@@ -660,25 +661,10 @@ def read_receipts(records: Iterable[dict], on_main: Callable[[str], bool], since
 
 
 def store_records(root: Path) -> list[dict]:
-    """Every sound receipt of the clone's store (`gate_ledger.receipts`)."""
+    """Every sound receipt of the clone's store (`gate_ledger.all_receipts`)."""
     import gate_ledger
 
-    store = gate_ledger.store_root(root)
-    out: list[dict] = []
-    if not store.is_dir():
-        return out
-    skip = {gate_ledger.LOGS_DIR, gate_ledger.PLANS_DIR, gate_ledger.SHAPES_DIR}
-    for lane_dir in sorted(p for p in store.iterdir() if p.is_dir() and p.name not in skip):
-        for digest_dir in sorted(lane_dir.glob("*/*")):
-            ids: set[str] = set()
-            for path in digest_dir.glob("*.json"):
-                try:
-                    ids.add(str(json.loads(path.read_bytes()).get("lane_id") or ""))
-                except (OSError, ValueError, AttributeError):
-                    continue
-            for lane_id in sorted(i for i in ids if i):
-                out += gate_ledger.receipts(root, lane_id, digest_dir.name)
-    return out
+    return gate_ledger.all_receipts(root)
 
 
 # -- the ledger ------------------------------------------------------------------------------------
@@ -759,13 +745,20 @@ def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict
 
 
 def digest_unit(r: Row, d: Declared) -> str | None:
-    """The unit of lanes.toml whose digest (`lane_digest.digest`) holds what a row reads: a leg's
-    part of Layer C1bnl, a lane's id; None for a job that runs no lane step."""
+    """The unit whose digest (`lane_digest.digest`) holds what a row reads: a leg's part of Layer
+    C1bnl, a lane's id, and for a job that runs no lane step, the job itself
+    (`lane_digest.job_unit`); None for a row of neither."""
     if r.family == "legs":
         name = r.id[len("leg:"):]
         part = next((p for p, n in d.legs.by_part.items() if n == name), None)
         return f"{LEG_LANE}:{part}" if part else None
-    return r.lane or None
+    if r.lane:
+        return r.lane
+    if r.workflow and r.job:
+        import lane_digest
+
+        return lane_digest.job_unit(r.workflow, r.job)
+    return None
 
 
 def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str, str], str],
@@ -780,7 +773,8 @@ def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str
     reads at the tip (`reads_of`, None for a unit that reads the whole tree) are held to the paths
     that changed between the two (`changed`): every path that decides what a unit reads (the
     dispatch script, the declaration, a manifest) is one of them, so a unit none of whose paths
-    changed read the same there. A job that runs no lane step declares no reads, and is not judged."""
+    changed read the same there. A job that runs no lane step is read as its steps say
+    (`lane_digest.job_unit`); a row of no unit is not judged."""
     by_id = {r.id: r for r in d.rows}
     memo: dict[tuple[str, str], str] = {}
 
@@ -797,7 +791,7 @@ def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str
             continue
         unit = digest_unit(by_id[row["id"]], d)
         if unit is None:
-            row["moved"] = "cannot judge: a job that runs no lane step declares no paths it reads"
+            row["moved"] = "cannot judge: it is the row of no lane and no job"
             continue
         try:
             now = of(tip, unit)
@@ -828,8 +822,9 @@ def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str
 
 def unit_reads(root: Path, rev: str, unit: str) -> set[str] | None:
     """The paths a unit's record reads at `rev` (`lane_digest.record`), and those that decide its
-    key beside them: the dispatch script and the declaration, whose definitions it holds, the
-    toolchain pin, and every lock where it builds a locked package; None for an opaque record."""
+    key beside them: the dispatch script and the declaration, whose definitions it holds (for a
+    job, its workflow and the declaration of what jobs build), the toolchain pin, and every lock
+    where it builds a locked package; None for an opaque record."""
     import lane_digest
 
     rec = lane_digest.record(root, rev, unit)
@@ -838,7 +833,11 @@ def unit_reads(root: Path, rev: str, unit: str) -> set[str] | None:
     inputs = rec["inputs"]
     out = {str(row[0]) for row in inputs["files"]} | {str(p) for p, _ in inputs["gitlinks"]}
     out |= {str(p) for p, _ in rec["spec"]["scripts"]}
-    out |= {lane_digest.RUNCI, LANES_TOML, "rust-toolchain.toml"}
+    if unit.startswith(lane_digest.JOB_UNIT):
+        out |= {f"{lane_digest.WORKFLOW_DIR}/{unit[len(lane_digest.JOB_UNIT):].split(':', 1)[0]}",
+                lane_digest.JOB_DECL, "rust-toolchain.toml"}
+    else:
+        out |= {lane_digest.RUNCI, LANES_TOML, "rust-toolchain.toml"}
     if inputs["lock"]:
         out |= {p for p in lane_digest.context(root, rev).tree.paths() if p.endswith("Cargo.lock")}
     return out
@@ -1011,10 +1010,12 @@ SWITCHES = (
             ("scripts", ".github", ".githooks"), False)),
     Switch("env-skip", "an environment switch that skips or allows",
            (r"\bWZ_[A-Z0-9_]*(SKIP|ALLOW|NO_VERIFY|IGNORE)[A-Z0-9_]*", ("scripts", ".github", ".githooks"), False)),
-    Switch("uncounted-test", "a cargo test line of run-ci.sh not run through _runci_guarded_test (no listing "
-           "holds it to run what it selects), where no test command declares how many tests it must run",
-           (r"^[^#]*cargo (test|nextest)", ("scripts/run-ci.sh",), False)),
+    Switch("uncounted-test", "a cargo test a script or a workflow runs whose exit is its verdict, not through "
+           "_runci_guarded_test (no listing holds it to run what it selects; test_sets.unjudged_runs)", None),
 )
+
+#: The texts whose runs of `cargo test` the inventory reads, as `test_sets.py --check` reads them.
+_TEST_RUN_DIRS = ("scripts", ".github", ".githooks")
 
 
 def _grep(root: Path, rev: str, pattern: str, paths: tuple[str, ...], icase: bool) -> list[str]:
@@ -1033,18 +1034,57 @@ def _json_list(text: str | None, key: str) -> list:
     return list(got.get(key) or []) if isinstance(got, dict) else []
 
 
-def switches(root: Path, rev: str, show: Callable[[str, str], str | None]) -> dict[str, list[str]]:
-    """Each kind of SWITCHES with its sites (`path:line:text`, or an entry)."""
+#: `git grep -n -E` of the tree at the revision asked: (an extended regex, pathspecs, whether case is
+#: ignored) -> `path:line:text` sites.
+Grep = Callable[[str, tuple[str, ...], bool], list[str]]
+
+
+def tree_grep(root: Path, rev: str) -> Grep:
+    """`git grep` of `rev`'s tree in the clone at `root` (`_grep`)."""
+    return lambda pattern, paths, icase: _grep(root, rev, pattern, paths, icase)
+
+
+def texts_grep(texts: dict[str, str]) -> Grep:
+    """`git grep -n -E` read over `texts` (path -> text) in place of a tree: a pathspec with a glob
+    character matches as a glob whose `*` crosses `/`, as git's does by default, any other names
+    the path or a directory above it, and `:(exclude)` takes what it matches out; `[[:space:]]` is
+    the one POSIX class a pattern of SWITCHES spells."""
+    import fnmatch
+
+    def hit(path: str, spec: str) -> bool:
+        if any(c in spec for c in "*?["):
+            return fnmatch.fnmatchcase(path, spec)
+        return path == spec or path.startswith(spec.rstrip("/") + "/")
+
+    def grep(pattern: str, paths: tuple[str, ...], icase: bool) -> list[str]:
+        rx = re.compile(pattern.replace("[[:space:]]", r"\s"), re.IGNORECASE if icase else 0)
+        kept = [p for p in paths if not p.startswith(":(exclude)")]
+        dropped = [p[len(":(exclude)"):] for p in paths if p.startswith(":(exclude)")]
+        return [f"{path}:{n}:{line}" for path in sorted(texts)
+                if any(hit(path, s) for s in kept) and not any(hit(path, s) for s in dropped)
+                for n, line in enumerate(texts[path].splitlines(), 1) if rx.search(line)]
+
+    return grep
+
+
+def switches(rev: str, show: Callable[[str, str], str | None], grep: Grep) -> dict[str, list[str]]:
+    """Each kind of SWITCHES with its sites (`path:line:text`, or an entry), the tree of `rev` read
+    through `show` and searched through `grep`."""
+    import test_sets
+
     out: dict[str, list[str]] = {}
     for s in SWITCHES:
         if s.grep is not None:
             pattern, paths, icase = s.grep
-            sites = _grep(root, rev, pattern, paths, icase)
+            sites = grep(pattern, paths, icase)
             if s.kind == "decline":
                 sites = [x for x in sites if not re.search(r"_runci_skip\s*\(\)", x)]
-            if s.kind == "uncounted-test":
-                sites = [x for x in sites if "_runci_guarded_test" not in x]
             out[s.kind] = sites
+        elif s.kind == "uncounted-test":
+            shells = tuple(test_sets._glob(p) for p in test_sets.SHELL_FILES)
+            texts = sorted({site.split(":", 1)[0] for site in grep(r"cargo", _TEST_RUN_DIRS, False)})
+            out[s.kind] = [f"{path}:{n}:{command}" for path in texts if any(rx.match(path) for rx in shells)
+                           for n, command in test_sets.unjudged_runs(show(rev, path) or "")]
         elif s.kind == "ack-row":
             text = show(rev, "docs/hosted-red-acks.md") or ""
             out[s.kind] = [line for line in text.splitlines()
@@ -1155,12 +1195,26 @@ def check(root: Path) -> int:
     workflows = [w for w in HOSTED if w in names] + [w for w in names if w not in HOSTED]
     docs = {wf: commit_verdict.workflow_doc(show("", f"{commit_verdict.WORKFLOW_DIR}/{wf}")) for wf in workflows}
     d = declared(show, "", workflows, None)
-    found = check_declared(d, docs)
+    found = check_declared(d, docs) + job_reads(root, d)
     for line in found:
         print(line)
     print(f"verdict-ledger: {len(d.rows)} row(s) of {len(workflows)} workflow(s), lanes.toml and the legs table; "
           f"{len(found)} finding(s)")
     return EXIT_RED if found else EXIT_PASS
+
+
+def job_reads(root: Path, d: Declared) -> list[str]:
+    """What keeps a row's job from being judged by what it reads at HEAD (`lane_digest.job_findings`):
+    a failed row of a job the reader cannot read whole is `cannot judge` at every commit, so its
+    red would be one no change of the tree ever clears or moves."""
+    import lane_digest
+
+    units = sorted({u for r in d.rows if not r.lane and r.family != "legs"
+                    for u in [digest_unit(r, d)] if u and u.startswith(lane_digest.JOB_UNIT)})
+    try:
+        return lane_digest.job_findings(root, "HEAD", units)
+    except lane_digest.DigestError as err:
+        return [f"JOBREADS: the jobs could not be read at HEAD: {err}"]
 
 
 def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: bool, today: dt.date
@@ -1190,7 +1244,6 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
 
 
 def selftest() -> int:
-    import tempfile
 
     import row_table
 
@@ -1465,8 +1518,10 @@ def selftest() -> int:
           by.get("leg:b:t:::00000003") == "unmoved" and by.get("ci.yml:ci/C1") == "moved", by)
     check("a leg's digest is its part's", (("t" * 40), f"{LEG_LANE}:{row_table.leg_part('b:t:::00000003')}")
           in seen_units, seen_units)
-    check("a job with no lane step is not judged", all(v.startswith("cannot judge") for k, v in by.items()
-                                                        if k.startswith("ci.yml:other")), by)
+    job_row = [{"id": "ci.yml:other", "state": FAIL, "sha": "m1"}]
+    mark_moved(job_row, d, "t" * 40, fake_digest)
+    check("a job with no lane step is judged by the digest of its job",
+          job_row[0].get("moved") == "moved" and ("t" * 40, "job:ci.yml:other") in seen_units, (job_row, seen_units))
 
     # An old commit today's reader cannot read is judged by the paths the unit reads at the tip.
     def old_unread(at: str, unit: str) -> str:
@@ -1535,36 +1590,33 @@ def selftest() -> int:
     check("a unit owed by the push has the push window",
           all(r.window == WINDOW_H["push"] for r in d.rows if r.family == "ci.yml"), [r.window for r in d.rows])
 
-    # The switches, read from a tree of fixtures.
-    with tempfile.TemporaryDirectory(prefix="verdict-ledger-") as tmp:
-        repo = Path(tmp)
-        fixture = {
-            "crates/a/src/lib.rs": "#[test]\n#[ignore]\nfn t() {}\n#[cfg_attr(miri, ignore)]\nfn u() {}\n",
-            "vendor/x/lib.rs": "#[ignore]\n",
-            ".github/workflows/ci.yml": "jobs:\n  a:\n    continue-on-error: true\n",
-            "scripts/run-ci.sh": "_runci_skip() { :; }\n_runci_skip legs x\ncargo test -p a || true\n"
-                                 "_runci_guarded_test l cargo test -p b\n# cargo test -p c\n"
-                                 "cargo test -p d -- --skip slow\n",
-            "scripts/lib/x.py": "os.environ.get('WZ_ACK_RED')\nos.environ.get('WZ_SKIP_LINT')\n",
-            "deploy/quarantine.json": json.dumps({"entries": [{"lane": "C9"}]}),
-            "deploy/soft_jobs.json": json.dumps({"sites": [{"workflow": "w", "job": "j", "kind": "continue-on-error"}]}),
-            "deploy/red-lanes.json": json.dumps({"rows": [{"lane": "C7", "since": "2026-12-01"}]}),
-            "docs/hosted-red-acks.md": "| run | why |\n|---|---|\n| 1 | a |\n",
-            LEGS_TOML: table,
-        }
-        for path, text in fixture.items():
-            (repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (repo / path).write_text(text)
-        conf = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-                "-c", "core.hooksPath=/dev/null"]
-        for argv in (["init", "-q"], ["add", "-A"], [*conf, "commit", "-q", "-m", "t"]):
-            subprocess.run(["git", "-C", tmp, *argv], check=True, capture_output=True)
-        found = switches(repo, "HEAD", commit_verdict.git_show(repo))
-        n = {k: len(v) for k, v in found.items()}
-        want = {"ignored-test": 2, "may-fail": 1, "allow-fail": 0, "ack": 1, "ack-row": 1, "quarantine": 1, "soft": 1,
-                "red-row": 1, "skip-arg": 1, "handoff": 1, "decline": 1, "masked-exit": 1, "env-skip": 1,
-                "uncounted-test": 2}
-        check("each kind of switch is found where the fixture put it, and nowhere else", n == want, n)
+    # The switches, read from a tree of fixtures through the seams a run reads the clone by.
+    fixture = {
+        "crates/a/src/lib.rs": "#[test]\n#[ignore]\nfn t() {}\n#[cfg_attr(miri, ignore)]\nfn u() {}\n",
+        "vendor/x/lib.rs": "#[ignore]\n",
+        ".github/workflows/ci.yml": "jobs:\n  a:\n    continue-on-error: true\n    steps:\n"
+                                    "      - run: cargo test -p w\n",
+        "scripts/run-ci.sh": "_runci_skip() { :; }\n_runci_skip legs x\ncargo test -p a || true\n"
+                             "_runci_guarded_test l cargo test -p b\n# cargo test -p c\n"
+                             "cargo test -p d -- --skip slow\n_runci_guarded_test m \\\n    cargo test -p e\n",
+        "scripts/lib/x.py": "os.environ.get('WZ_ACK_RED')\nos.environ.get('WZ_SKIP_LINT')\n",
+        "deploy/quarantine.json": json.dumps({"entries": [{"lane": "C9"}]}),
+        "deploy/soft_jobs.json": json.dumps({"sites": [{"workflow": "w", "job": "j", "kind": "continue-on-error"}]}),
+        "deploy/red-lanes.json": json.dumps({"rows": [{"lane": "C7", "since": "2026-12-01"}]}),
+        "docs/hosted-red-acks.md": "| run | why |\n|---|---|\n| 1 | a |\n",
+        LEGS_TOML: table,
+    }
+    found = switches("HEAD", lambda rev, path: fixture.get(path), texts_grep(fixture))
+    n = {k: len(v) for k, v in found.items()}
+    want = {"ignored-test": 2, "may-fail": 1, "allow-fail": 0, "ack": 1, "ack-row": 1, "quarantine": 1, "soft": 1,
+            "red-row": 1, "skip-arg": 1, "handoff": 1, "decline": 1, "masked-exit": 1, "env-skip": 1,
+            "uncounted-test": 3}
+    check("each kind of switch is found where the fixture put it, and nowhere else", n == want, n)
+    check("a run judged by its listing on the line before it is no uncounted test, one a workflow runs is",
+          sorted(found["uncounted-test"]) == [".github/workflows/ci.yml:5:cargo test -p w",
+                                              "scripts/run-ci.sh:3:cargo test -p a",
+                                              "scripts/run-ci.sh:6:cargo test -p d -- --skip slow"],
+          found["uncounted-test"])
 
     for f in failures:
         print(f"verdict-ledger selftest FAIL: {f}", file=sys.stderr)
@@ -1607,7 +1659,7 @@ def main(argv: list[str]) -> int:
     try:
         rev = commit_verdict.commit_of(root, args.at)
         if args.switches:
-            found = switches(root, rev, commit_verdict.git_show(root))
+            found = switches(rev, commit_verdict.git_show(root), tree_grep(root, rev))
             for s in SWITCHES:
                 sites = found.get(s.kind) or []
                 print(f"{s.kind}: {len(sites)} -- {s.about}")

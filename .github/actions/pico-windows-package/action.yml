@@ -141,6 +141,14 @@ runs:
         named=()
         if [ -n "$WZ_PACKAGE_LIBRARY" ]; then
           IFS=, read -r lib_name lib_crate lib_manifest <<< "$WZ_PACKAGE_LIBRARY"
+          # A pinning repository's workspace holds wz under its root, which this tree does not carry
+          # (scripts/lib/pinning_layout.py): it is built from a layout outside the checkout.
+          lib_dir="$(dirname "$lib_manifest")"
+          if python scripts/lib/pinning_layout.py --needs "$lib_dir"; then
+            laid="$(cygpath -w "$RUNNER_TEMP/pinning-repository")"
+            python scripts/lib/pinning_layout.py --lay-out "$lib_dir" "$laid" >/dev/null
+            lib_manifest="$laid\Cargo.toml"
+          fi
           named=(--library "$lib_name" --crate "$lib_crate" --manifest-path "$lib_manifest")
         fi
         if [ -n "$WZ_PACKAGE_PRESET" ] && [ -n "$WZ_PACKAGE_PROFILE" ]; then

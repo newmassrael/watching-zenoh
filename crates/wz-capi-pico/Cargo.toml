@@ -2005,3 +2005,38 @@ wz-app-frame = { path = "../wz-app-frame", features = ["fixtures"] }
 # against (`tests/pico_abi_option_layout.rs`), through their one resolver, which grades each root's
 # provenance.
 wz-codegen-build = { path = "../wz-codegen-build" }
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+one-of = ["os-host", "os-zephyr"]
+says = "a build needs a system to run its sessions on"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["single-thread", "multi-thread"]
+says = "each name the threading arm the library is"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["transport-link-quic"]
+one-of = ["host-std"]
+says = "on the cooperative engine links `std`, and this host"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["link-tls"]
+one-of = ["transport-link-tls", "tls-mbedtls"]
+says = "is the tls/ link a secure channel provides"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["tls-material-at-link", "tls-empty-roots-refused"]
+one-of = ["transport-link-tls", "tls-mbedtls", "transport-link-quic"]
+says = "are what a TLS link provides"
+
+[[package.metadata.wz.each-feature.excludes]]
+together = ["transport-link-tls", "tls-mbedtls"]
+says = "each provide the tls/ link"
+
+[[package.metadata.wz.each-feature.refused]]
+features = ["os-zephyr"]
+says = "WZ_TICKS_PER_SEC is not set"

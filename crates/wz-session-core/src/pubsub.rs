@@ -333,8 +333,9 @@ pub struct SubscriberTable<C, P: Storage = Profile, I = OwnEntityIds> {
     /// built. A session that writes announcements from the subscription table
     /// (`SubscriberPeer::reconcile`) compares it with the epoch it last saw, so
     /// it learns that the table moved without the table having to know the
-    /// session: that is what lets one table serve many peers.
-    epoch: u64,
+    /// session: that is what lets one table serve many peers. It only rises, so a reader that sums
+    /// it with other such counts reads an equal sum as equal counts.
+    epoch: crate::rising_count::RisingCount,
     /// How many subscribers a publish from this process can reach (those whose locality
     /// allows a local origin), readable without the lock that guards this table. A publisher
     /// asks whether anything in its own process wants a message once per message, and the
@@ -1000,7 +1001,7 @@ impl<C, P: Storage, I> SubscriberTable<C, P, I> {
             quota: Default::default(),
             key_quota: Default::default(),
             ids,
-            epoch: 0,
+            epoch: crate::rising_count::RisingCount::default(),
             #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
             local_live: alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0)),
             memo: MatchMemo::new(
@@ -1229,7 +1230,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
             self.ids.give_back(id.0);
             return Err(RegisterError::TableFull);
         }
-        self.epoch = self.epoch.saturating_add(1);
+        self.epoch.wrote();
         #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
         if allowed_origin.allows_local() {
             self.local_live
@@ -1271,7 +1272,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     /// order; the epoch moves as [`Self::unregister`]'s does.
     pub fn take_at(&mut self, at: usize) -> Option<C> {
         let removed = self.subscribers.take(at)?;
-        self.epoch = self.epoch.saturating_add(1);
+        self.epoch.wrote();
         #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
         if removed.allowed_origin.allows_local() {
             self.local_live
@@ -1474,7 +1475,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
         fire_into_memoized(
             &mut self.subscribers,
             &mut self.memo,
-            self.epoch,
+            self.epoch.get(),
             view.keyexpr,
             HeardFrom::Session,
             false,
@@ -2011,7 +2012,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) {
         #[cfg(feature = "codec-declare")]
         if let Some(declare) = record.declare() {
-            self.absorb_declare_view(keys, &declare.body, subs.own_space(), record.sender());
+            self.absorb_declare_view(
+                keys,
+                &declare.body,
+                subs.own_space().as_ref(),
+                record.sender(),
+            );
         }
         // A build without declarations reads none.
         let _ = (&self, keys, &subs, &record);
@@ -2118,7 +2124,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match message {
             #[cfg(feature = "codec-declare")]
             NetworkMessage::Declare(decl) => {
-                self.absorb_declare(keys, &decl.body, subs.own_space())
+                self.absorb_declare(keys, &decl.body, subs.own_space().as_ref())
             }
             // R311y530 — a remote publisher's SUBSCRIBER Interest. Answered
             // from this session's OWN subscriptions; see
@@ -2232,7 +2238,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
                 naming.spaces(keys),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
@@ -2297,7 +2303,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
@@ -4317,7 +4323,7 @@ impl<P: Storage> SubscriberPeer<P> {
         &mut self,
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
-        own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
     ) {
         match body {
             DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
@@ -4445,7 +4451,7 @@ impl<P: Storage> SubscriberPeer<P> {
         &mut self,
         keys: &P::Keys,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
-        own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
@@ -5264,7 +5270,7 @@ impl<P: Storage> SubscriberPeer<P> {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(key)) => LinkKey::Key(key),
@@ -5559,7 +5565,7 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
     type OwnPolicy = P;
 
     fn epoch(&self) -> u64 {
-        self.epoch
+        self.epoch.get()
     }
 
     fn next_subscription_id(&self) -> u64 {
@@ -5637,7 +5643,7 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
         fire_into_memoized(
             &mut self.subscribers,
             &mut self.memo,
-            self.epoch,
+            self.epoch.get(),
             key,
             HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
@@ -5673,7 +5679,7 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
         fire_into_memoized(
             &mut self.subscribers,
             &mut self.memo,
-            self.epoch,
+            self.epoch.get(),
             key,
             heard,
             how.repeats_previous,
@@ -8365,7 +8371,7 @@ mod tests {
             registry.peer.absorb_declare(
                 &keys,
                 &body,
-                None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
             );
             assert!(
                 registry.mapping_spaces().peer().is_empty(),
@@ -10712,13 +10718,17 @@ mod entity_id_space_tests {
         assert_eq!(last.entity_id(), u32::MAX);
         assert_eq!(last.as_u64(), u64::from(u32::MAX));
 
-        let epoch = table.epoch;
+        let epoch = table.epoch.get();
         assert_eq!(
             table.register_sink("topic/b", Locality::Any, BoxedSink::new(|_| {})),
             Err(RegisterError::IdsExhausted)
         );
         assert_eq!(table.len(), 1, "the refused subscription is not stored");
-        assert_eq!(table.epoch, epoch, "a refusal does not move the table");
+        assert_eq!(
+            table.epoch.get(),
+            epoch,
+            "a refusal does not move the table"
+        );
 
         // Retiring a subscription frees its row, not its id: an id a peer may
         // still hold for the retired declaration is not handed out again.
@@ -10764,13 +10774,17 @@ mod entity_id_space_tests {
             Some(("topic/b", 2))
         );
         assert!(table.row_at(3).is_none());
-        let epoch = table.epoch;
+        let epoch = table.epoch.get();
         assert_eq!(table.take_at(1).map(|sink| sink.0), Some(2));
-        assert_eq!(table.epoch, epoch + 1, "a removal moves the table");
+        assert_eq!(table.epoch.get(), epoch + 1, "a removal moves the table");
         assert_eq!(table.len(), 2);
         assert_eq!(table.row_at(1).map(|(key, _)| key), Some("topic/c"));
         assert!(table.take_at(2).is_none(), "nothing past the end");
-        assert_eq!(table.epoch, epoch + 1, "a take of nothing moves nothing");
+        assert_eq!(
+            table.epoch.get(),
+            epoch + 1,
+            "a take of nothing moves nothing"
+        );
     }
 
     /// A subscription is found by what its sink holds, at its place in the table's order.

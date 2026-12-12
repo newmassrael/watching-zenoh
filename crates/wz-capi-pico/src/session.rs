@@ -254,26 +254,25 @@ fn pico_lease_ms(limits: &SessionLimits) -> u64 {
     limits.pico_lease_ms() as u64
 }
 
-/// How long a session of this ABI in `mode` waits to dial its endpoints again once its link was
-/// lost and a round of them failed, `None` for one that goes on without the node: a client
-/// reopens every 1000 ms, as pico's client reopen task does
-/// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`), and
-/// a peer or a router dials a lost node no more, as pico's lease task only drops an expired peer
-/// and its reopen task is the client's alone (`build_numbers` names each).
-#[cfg(feature = "peer")]
-fn pico_redial_ms(mode: WhatAmI) -> Option<u64> {
-    match mode {
-        WhatAmI::Client => Some(1000),
-        WhatAmI::Peer | WhatAmI::Router => None,
+/// How long a session of this ABI under `policy` waits to dial its endpoints again once its link
+/// was lost and a round of them failed, `None` for one that goes on without the node. A session
+/// reopens every 1000 ms, the period of pico's client reopen task
+/// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`),
+/// whatever its mode, as `zext/transport.h` promises a dialled session and as zenoh's peer and
+/// router dial a lost endpoint again; one under `no-redial` dials a lost node no more, as pico's
+/// lease task only drops an expired peer (`build_numbers` names each). The mode is not read: a
+/// config states the policy for a peer that is to behave as pico's.
+fn pico_redial_ms(policy: &SessionPolicy) -> Option<core::num::NonZeroU64> {
+    if policy.no_redial() {
+        None
+    } else {
+        Some(PICO_REOPEN_MS)
     }
 }
 
-/// [`pico_redial_ms`] of a build without `peer`, which opens clients alone (`OpenRefused::Role`
-/// refuses every other mode): the client's, a constant the open reads no mode for.
-#[cfg(not(feature = "peer"))]
-fn pico_redial_ms(_: WhatAmI) -> Option<u64> {
-    Some(1000)
-}
+/// The period of pico's client reopen task, in milliseconds, which a session of this ABI waits
+/// between rounds of dials after a loss.
+pub(crate) const PICO_REOPEN_MS: core::num::NonZeroU64 = core::num::NonZeroU64::new(1000).unwrap();
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
@@ -5048,7 +5047,7 @@ unsafe fn open_on_coop(
                 tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
-                redial_ms: pico_redial_ms(dial_whatami),
+                redial_ms: pico_redial_ms(&policy),
                 dial_from: request.dial_from,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
@@ -7026,26 +7025,36 @@ mod build_numbers {
         );
     }
 
-    /// A client whose link was lost reopens every second, as pico's lease task, on a failed
-    /// keepalive, spawns its client reopen task (`vendor/zenoh-pico/src/transport/unicast/lease.c`
-    /// @ `f._fut_fn = _z_client_reopen_task_fn;`), which wakes up again after 1000 ms while the
-    /// reopen fails. Turned red by `pico_redial_ms` giving a client another wait or none.
+    /// A session whose link was lost reopens every second with nothing stated, whatever its mode:
+    /// a client as pico's lease task, on a failed keepalive, spawns its client reopen task
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`),
+    /// which wakes up again after 1000 ms while the reopen fails, and a peer or a router as
+    /// `zext/transport.h` promises a dialled session and zenoh's peer re-dials a lost session's
+    /// endpoints (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). Turned red by
+    /// `pico_redial_ms` giving another wait or none by default.
     #[test]
-    fn a_client_redials_every_second_as_picos_client_reopen_task() {
-        assert_eq!(pico_redial_ms(WhatAmI::Client), Some(1000));
+    fn a_session_redials_every_second_with_nothing_stated() {
+        let defaults = SessionPolicy::defaults();
+        assert!(!defaults.no_redial(), "CONTROL: the build's default");
+        assert_eq!(
+            pico_redial_ms(&defaults).map(core::num::NonZeroU64::get),
+            Some(1000)
+        );
     }
 
-    /// A peer, and a router, whose link to a node was lost dials that node no more, as pico's lease
-    /// task only takes an expired peer out of its list and reports it
+    /// A session under `no-redial` dials a node it lost no more, as pico's peer, whose lease task
+    /// only takes an expired peer out of its list and reports it
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`) and its reopen task is the
-    /// client's alone. Turned red by `pico_redial_ms` giving a peer the client's redial. A build
-    /// without `peer` opens no peer.
-    #[cfg(feature = "peer")]
+    /// `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`). Turned red by
+    /// `pico_redial_ms` leaving the policy unread.
     #[test]
-    fn a_peer_dials_a_lost_node_no_more_as_picos_lease_task_drops_it() {
-        assert_eq!(pico_redial_ms(WhatAmI::Peer), None);
-        assert_eq!(pico_redial_ms(WhatAmI::Router), None);
+    fn a_session_under_no_redial_dials_a_lost_node_no_more() {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_no_redial(wz_session_core::policy::NoRedial::On)
+            .expect("a test build's domain holds no-redial on");
+        assert_eq!(pico_redial_ms(&policy), None);
     }
 
     /// `PICO_LEASE_MS` with nothing stated: an open advertises the build's lease, and so does a

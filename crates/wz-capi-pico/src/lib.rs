@@ -608,6 +608,26 @@ pub mod key_ids;
 pub mod key_set;
 pub mod keyexpr;
 mod last_timestamp;
+// Memory a program lends through a door, named `crate::lent` so a door compiled into the doors'
+// library too reads it by one path; that library compiles the same file for itself. Named where a
+// door that borrows the program's memory is built.
+#[cfg(any(
+    feature = "advanced",
+    feature = "memory-provider",
+    feature = "object-pool",
+    feature = "placed-channels",
+    feature = "scout",
+    feature = "scout-mcu",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "message-payload",
+            feature = "replay-cache",
+            feature = "transfer-receiver"
+        )
+    )
+))]
+pub(crate) use wz_capi_port::lent;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
 // Which end opened each link of a session and whether its declarations are synced: wz doors
@@ -820,6 +840,17 @@ pub mod transmit_hold;
     feature = "time-base"
 ))]
 mod sim_world;
+// Sessions of the simulated world whose stream the program's stack loses, and the dial again.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod redial_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(

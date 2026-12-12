@@ -857,6 +857,58 @@ read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P
 (`docs/design/sessions-remainder.md` 4b): D1-L2 does not write them, and is read again on the tree
 rem-P7 leaves.
 
+### 8.10 The read task stands: a hand-out counts no delivery in or out
+
+Ruled by the coordinator 2026-12-12 (lane E2), after a delivery held across a step's records (E1')
+was measured on pc5 at +40.6 Ir a message over main: the read hands out one record a step, so a
+delivery kept across the step pays its own entry and leave on top of each record's, and saves
+nothing. What a message pays is the delivery's entry and leave themselves: two calls out of line,
+the thread's word read, a count in and out and the owner's place taken and let go of. Of these the
+read needs the place alone, which says the thread delivers.
+
+**The structure.** The read task's thread stands for its run (`Deliveries::stand`, in
+`ReaderBody::run`; one thread at a time, a read team's next thread hands out as any other). Its
+hand-out of a record (`Deliveries::hand`, in `call_pinned` and in a run's repeat) takes the
+owner's place where it is free, uncounted, before the first callback (`Deliveries::unpark`), lets it
+go as the last returns, then reads what is owed and pays it where no delivery is in flight
+(`Deliveries::park`, `pay_owed`): no count, and no call out of line where nothing is owed. Whether a
+delivery is in flight reads the owner's place beside `active` (`none_in_flight`), in a deferral and
+in the last delivery's leave alike; a counted delivery holds the place only while it is counted, so
+the place read held with none counted is the standing hand-out. Whether a thread delivers reads the
+owner's word as before, so no other site reads more. A hand-out that finds the place held, by
+another thread's delivery or by the standing thread's own (a callback's put to the session's own
+subscribers), is entered as any delivery is, and inside one of its own is none. Every other thread,
+and the standing thread outside a hand-out (a periodic job's run), delivers as before
+(`Deliveries::within`).
+
+**The order, and the bound.** A deferral counts its let-go owed, then reads under the list's lock
+whether a delivery is in flight; the park lets the owner's place go, then reads what is owed; every
+access of the three words is `SeqCst`. Either the deferral reads the hand-out in flight and links the
+let-go, which the park then reads owed and pays, or it reads the place free and runs the let-go
+itself, on its own thread: the waiter pays for the parked delivery, and no wait stands behind a read
+that blocks. The rows a hand-out calls are pinned before it takes the place. A wait for what is
+owed lasts the calls in flight when its let-go was counted owed, one hand-out on the standing thread, as zenoh-pico's undeclaration waits on the copy of the
+subscriptions one message's hand-out took (`vendor/zenoh-pico/src/net/primitives.c` @
+`_z_undeclare_subscriber`, `vendor/zenoh-pico/src/session/subscription.c` @
+`_z_trigger_subscriptions_impl`). The rows are held by their own count of calls (8.7), which this
+does not touch. A let-go is taken out of the list under its lock and run with none held.
+
+**The model.** `docs/formal/deliveries/StandingDeliveries.tla`: the standing thread parked, handing
+in the owner's place, or counted where it is held; a thread counted in and out that takes the place
+where it is free; a thread that defers and waits; `Protected` (no let-go runs while a call in
+flight at its deferral runs), `RunOnce`, `NoPayUnderLock`, `Bounded` (a let-go
+linked has a call in flight or a payer on its way) and the progress `Paid`, each part with a run
+that takes it out.
+
+**Tests** (`deliveries::tests`, each with the line it turns red on in its comment).
+`a_let_go_deferred_while_the_standing_thread_is_parked_runs_at_once_on_the_deferrer` (CONTROL: a
+delivery entered links it); `a_wait_for_a_let_go_deferred_in_a_standing_hand_out_lasts_that_call`,
+ordered by the waiter's count of itself, no sleep;
+`a_delivery_ending_beside_a_standing_hand_out_leaves_its_let_go_to_the_park`;
+`a_hand_out_inside_a_standing_hand_out_parks_nothing`;
+`one_thread_stands_at_a_time_and_stands_down_as_its_stand_drops`. The seat's count of calls
+(`seat_calls`) counts a standing hand-out as it counted an entry.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced

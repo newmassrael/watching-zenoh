@@ -19,6 +19,7 @@
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
+use crate::lent::Lent;
 use wz_app_frame::e2e_frame;
 use wz_app_frame::e2e_receiver::{Receiver, Status};
 use wz_app_frame::segment_profile::{roles, SegmentProfile};
@@ -26,7 +27,6 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
-use wz_capi_port::lent::Lent;
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;

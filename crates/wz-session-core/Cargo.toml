@@ -2185,3 +2185,17 @@ sha3 = { version = "0.10", default-features = false }
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["storage-profile"]
+one-of = ["alloc", "session-slot"]
+says = "selects no storage profile by itself"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-close-ingress"]
+one-of = ["secure-channel"]
+says = "(the session lifecycle verbs) needs"
