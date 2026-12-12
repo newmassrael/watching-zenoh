@@ -4930,6 +4930,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5518": {
+      "decision_summary": "Lend our own space by reference in the resolver's and the peer tables' tests, as their callers now do.",
+      "changes_bullets": [
+        "test(session-core): Lend our own space to the resolver in its tests."
+      ],
+      "verification_bullets": [
+        "main red: the codec-push and declare test builds did not compile (E0308); now clippy session-core codec-push and codec-declare,declare-subscriber,declare-queryable,liveliness-token rc0, the named tests ran=1 and ran=2 pass"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
