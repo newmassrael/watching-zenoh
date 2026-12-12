@@ -24,7 +24,8 @@ targets the leg selects (all of the package's when its words select none this re
 module its `mod` items load, and in each the functions a test attribute marks. A filter selects
 a test when libtest would: the test's path holds it (equals it under `--exact`). An identifier a macro invoked where an item
 stands is given, and a module path where such a macro stands, so a test a macro defines is not read
-as missing; a module that holds no test and invokes no macro names nothing.
+as missing; an identifier so given may name a module the macro makes, so a filter that ends at it
+with `::` selects too; a module that holds no test and invokes no macro names nothing.
 
 A filter that names nothing of the targets its leg selects is a finding, with the leg and the
 filter. What this does not see: a cfg that leaves the named test out of the leg's build (the judge
@@ -188,8 +189,9 @@ class Names(NamedTuple):
     def selects(self, filt: str, exact: bool) -> bool:
         if exact:
             return filt in self.tests or filt in self.made
-        # A macro's tests are under its module, by names its text may not spell.
-        return (any(filt in t for t in self.tests) or any(filt in m for m in self.made)
+        # A macro's tests are under its module, by names its text may not spell, and under a module
+        # it makes of an identifier it is given (a closure family's `tests: <name>`).
+        return (any(filt in t for t in self.tests) or any(filt in m + "::" for m in self.made)
                 or any(filt in (m + "::" if m else "") for m in self.macros))
 
 
@@ -479,10 +481,13 @@ def selftest() -> int:
              '    _runci_guarded_test "X computed" cargo test -p core --features "$f" -- "$name"\n'
              '    _runci_guarded_test "X gone" cargo test -p core -- removed_test\n'
              '    _runci_guarded_test "X bin" cargo test -p core --bin core tool::tests::c >"$log" 2>&1 && return 0\n'
-             '    _runci_guarded_test "X exact" cargo test -p core --test it -- files::t --exact\n}\n')
+             '    _runci_guarded_test "X exact" cargo test -p core --test it -- files::t --exact\n'
+             '    _runci_guarded_test "X made module" cargo test -p core --lib -- family_tests::\n}\n')
     files = {
         "crates/core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
-        "crates/core/src/lib.rs": "mod unit;\nmacro_rules! case { ($n:ident) => { #[test] fn $n() {} } }\ncase!(case_c);\n",
+        "crates/core/src/lib.rs": ("mod unit;\nmacro_rules! case { ($n:ident) => { #[test] fn $n() {} } }\ncase!(case_c);\n"
+                                   "macro_rules! family { (tests: $t:ident) => { mod $t { #[test] fn one() {} } } }\n"
+                                   "family!(tests: family_tests);\n"),
         "crates/core/src/main.rs": "mod tool;\n",
         "crates/core/src/tool.rs": "#[cfg(all(test, feature = \"x\"))]\nmod tests {\n    #[test]\n    fn c() {}\n}\n",
         # An expression macro's words name no test: `removed_test` stays gone.
@@ -508,7 +513,10 @@ def selftest() -> int:
         f"{RUNCI}:10 (X exact): the filter 'files::t' exactly names no test or module of core (test:it): the "
         "leg would list no test",
     ]), found)
-    expect("a computed filter is counted and not read", (read, unread) == (9, 1), (read, unread))
+    expect("a computed filter is counted and not read", (read, unread) == (10, 1), (read, unread))
+    # Red if a module a macro makes of an identifier it is given reads as missing under its `::`.
+    expect("a filter that ends at a module a macro makes selects its tests",
+           not any("family_tests" in f for f in found), found)
     expect("a test the tree still defines selects its filter",
            not any("files::t::'" in f and "leg core:files" in f for f in found), found)
     # Red if a test removed from the tree is still read as there: the fixture without it.
