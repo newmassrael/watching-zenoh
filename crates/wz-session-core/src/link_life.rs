@@ -1395,6 +1395,12 @@ impl FaceLife {
     pub fn hold_dial_until(&mut self, deadline_us: u64) {
         self.0.hold_dial_until(deadline_us);
     }
+
+    /// [`UnicastLink::bound_dial`].
+    #[cfg(feature = "link-settings")]
+    pub fn bound_dial(&mut self, open_ms: Option<u64>) {
+        self.0.bound_dial(open_ms);
+    }
 }
 
 /// The life asked for no link further: the session ends ([`Effects::ends_session`]).
@@ -1421,6 +1427,11 @@ pub trait FaceLives: SessionParts {
         input: LinkInput,
         now_us: u64,
     ) -> Option<Effects>;
+
+    /// Give the life of the face at place `at` of `faces` the bound `open_ms` the endpoint of
+    /// its dial states (`FaceLife::bound_dial`): a bound and not a move, so no count moves with it.
+    #[cfg(feature = "link-settings")]
+    fn bound_dial(faces: &mut Self::Faces, at: usize, open_ms: Option<u64>);
 
     /// What the life of the face at place `at` of `faces` left of its link; `None` where no face
     /// holds the place.
@@ -1554,7 +1565,14 @@ impl<P: FaceLives> SessionState<P> {
         io: &mut I,
     ) -> Result<Option<u64>, SessionEnded> {
         let (mut input, mut now_us) = (input, now_us);
+        // The bound a dial's endpoint states is the life's before the dial's report reaches it.
+        #[cfg(feature = "link-settings")]
+        let mut bound = None;
         loop {
+            #[cfg(feature = "link-settings")]
+            if let Some(bound) = bound.take() {
+                P::bound_dial(&mut self.faces, at, bound);
+            }
             let Some(effects) = P::tell(&mut self.faces, &mut self.engine, at, input, now_us)
             else {
                 return Ok(None);
@@ -1603,9 +1621,6 @@ impl<P: FaceLives> SessionState<P> {
                 input = io.departure(self, at);
                 continue;
             }
-            // The bound a dial's endpoint states is the life's before the dial's report reaches it.
-            #[cfg(feature = "link-settings")]
-            let mut bound = None;
             input = if effects.begin_handshake() {
                 io.begin_handshake(self, at)
             } else if let Some(row) = effects.dial() {
@@ -1701,6 +1716,13 @@ mod state_look_tests {
             now_us: u64,
         ) -> Option<Effects> {
             faces.life_mut(at).map(|life| life.input(input, now_us))
+        }
+
+        #[cfg(feature = "link-settings")]
+        fn bound_dial(faces: &mut Lives, at: usize, open_ms: Option<u64>) {
+            if let Some(life) = faces.life_mut(at) {
+                life.bound_dial(open_ms);
+            }
         }
 
         fn up_mut(faces: &mut Lives, at: usize) -> Option<&mut FaceUp> {

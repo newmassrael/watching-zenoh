@@ -10971,6 +10971,13 @@ impl<
         Some(place.row.life.input(input, now_us, &mut engine.lives))
     }
 
+    #[cfg(feature = "link-settings")]
+    fn bound_dial(faces: &mut FaceTable<Rec>, at: usize, open_ms: Option<u64>) {
+        if let Some(place) = faces.get_mut(at) {
+            place.row.life.bound_dial(open_ms);
+        }
+    }
+
     fn up_mut(faces: &mut FaceTable<Rec>, at: usize) -> Option<&mut CoreFaceUp> {
         faces.get_mut(at).map(|place| &mut place.up)
     }

@@ -365,6 +365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the retry's pace, the read looking at the life once it is due.
             let lives = &mut self.engine.lives;
             let _ = place.row.life.input(LinkInput::Open, now_us, lives);
+            #[cfg(feature = "link-settings")]
+            place.row.life.bound_dial(bound);
             let _ = place.row.life.input(answer, now_us, lives);
         }
         Ok(id)
