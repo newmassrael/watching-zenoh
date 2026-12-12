@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Compare a let-go memo part by part in place and read it whole only when a part moved.
+'''
+changes = '''
+- refactor(capi-coop): Compare a let-go's memo part by part in place.
+'''
+verification = '''
+- size-verdict vs c70e814cdd: nostd -96, pdef -131, api -245; let_go tests 6/6; clippy wz-capi-coop rc0; gates 16/16
+'''
+carry = '''
+- E1 prime next on the receive lane.
+'''
