@@ -65,7 +65,10 @@ and `--file-landed` refuses to run outside that action. The filing reads the rec
 it writes alone, no history, so it is a function of the candidate's tree as every derive is; the
 history judges what was filed: a landed row's change is in the checked tree's history, and a
 record whose change main already holds is one the landing did not file. A step with a landed row
-is landed whatever status it states, the status its lane gave it before it landed.
+is landed whatever status it states, the status its lane gave it before it landed. A landed step
+has a measurement, but for a row filed when the register moved to landed rows
+(`FILED_BEFORE_DERIVE`), which may say why none was recorded (`unmeasured`); only those rows
+name the commit that landed them.
 
 ## The checks
 
@@ -261,7 +264,19 @@ def parse(text: str) -> tuple[Register | None, list[str]]:
     return (Register(tables) if not found else None), found
 
 
-LANDED_KEYS = {"step": str, "change": str, "commit": str}
+LANDED_KEYS = {"step": str, "change": str, "commit": str, "unmeasured": str}
+#: The steps filed when the register moved to landed rows (2026-12-12), from the commits that had
+#: landed them: only their rows name that commit, and only they may say why nothing was measured
+#: (`unmeasured`) where no measurement was recorded before they landed. Every landing after
+#: measures; the list is closed.
+FILED_BEFORE_DERIVE = frozenset({
+    "get-G1", "rem-P1", "rem-P2", "D1.5c", "D7-G1a", "D7-G1c", "D7-G1b", "D7-R1", "get-G2",
+    "get-G3", "codec-C10", "codec-C11", "S3-1e", "e2d-T2-3", "e2d-T2-5", "pp-F2", "GK4", "GK2",
+    "GK3", "D7-G3", "heap-J1", "heap-J2", "heap-J3", "AX-2a", "rem-P1r", "rem-fold", "rem-U1",
+    "close-D1", "site-W1", "S1R-4", "S1R-5", "GK2c", "GK3c", "GKN-3", "D8-left", "abi-6a-1",
+    "rem-U2", "S1-4", "irb-R1", "S1R-2", "S1R-3", "S1R-7", "S3-5", "edge-LK3", "drv-F1", "GKN-1",
+    "GKN-2", "heap-H4", "heap-H5", "heap-P1",
+})
 PENDING_KEYS = {"step": str, "change": str}
 
 
@@ -274,6 +289,8 @@ def render_landed(rows: list[dict]) -> str:
                 f"change = {toml_string(row['change'])}"]
         if "commit" in row:
             out.append(f"commit = {toml_string(row['commit'])}")
+        if "unmeasured" in row:
+            out.append(f"unmeasured = {toml_string(row['unmeasured'])}")
     return "\n".join(out) + "\n"
 
 
@@ -450,7 +467,8 @@ def state_of(step: dict, landed: set[str]) -> str | None:
 
 
 def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]], step_ids: list[str],
-                     git: Git, shallow: bool, notes: list[str]) -> list[str]:
+                     git: Git, shallow: bool, notes: list[str],
+                     before_derive: frozenset[str] = FILED_BEFORE_DERIVE) -> list[str]:
     """What the landed rows and the pending records break ("Landing" of the module doc): each names a
     step of the register, a step lands once, and the history holds what was filed and nothing main
     holds unfiled."""
@@ -463,6 +481,12 @@ def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]],
         if row["step"] in landed:
             found.append(f"{label}: landed twice")
         landed.add(row["step"])
+        for key in ("commit", "unmeasured"):
+            if key in row and row["step"] not in before_derive:
+                found.append(f"{label}: names `{key}`, which only a row filed before the derive does "
+                             "(FILED_BEFORE_DERIVE): a landing is filed by its change and measured")
+        if row.get("unmeasured") == "":
+            found.append(f"{label}: `unmeasured` says no reason")
     for path, record in records:
         label = f"{PENDING.as_posix()}/{path.name}"
         if record["step"] not in step_ids:
@@ -499,7 +523,8 @@ def landing_problems(rows: list[dict], records: list[tuple[pathlib.Path, dict]],
 
 def check(text: str, root: pathlib.Path, git: Git,
           reports: dict[str, dict] | None = None,
-          branches_held: bool = False) -> tuple[list[str], list[str]]:
+          branches_held: bool = False,
+          before_derive: frozenset[str] = FILED_BEFORE_DERIVE) -> tuple[list[str], list[str]]:
     """Every rule of the module doc on a register's text: what is refused, and what could not be
     asked of this clone."""
     import size_ledger_gate as ledger  # noqa: PLC0415 -- the view's derive reads no ledger module
@@ -572,7 +597,8 @@ def check(text: str, root: pathlib.Path, git: Git,
     records, problems = read_pending(root)
     found += problems
     landed = landed_steps(rows)
-    found += landing_problems(rows, records, step_ids, git, shallow, notes)
+    unmeasured = {row["step"] for row in rows if "unmeasured" in row}
+    found += landing_problems(rows, records, step_ids, git, shallow, notes, before_derive)
     for step in steps:
         label = f"step `{step['id']}`"
         stated = step.get("status")
@@ -620,8 +646,10 @@ def check(text: str, root: pathlib.Path, git: Git,
         if estimate is not None and (len(estimate) != 2 or not all(isinstance(x, int) for x in estimate)
                                      or estimate[0] > estimate[1]):
             found.append(f"{label}: an estimate is two integers, the low first")
-        if step["id"] in landed and not step.get("measured"):
+        if step["id"] in landed and not step.get("measured") and step["id"] not in unmeasured:
             found.append(f"{label}: landed with nothing measured")
+        if step.get("measured") and step["id"] in unmeasured:
+            found.append(f"{label}: measured, and its landed row says nothing was")
         if stated == "branch" and step["id"] not in landed:
             if "branch" not in step:
                 found.append(f"{label}: on a branch it does not name")
@@ -1049,13 +1077,38 @@ def selftest() -> int:
         landed_file([{"step": "S1", "change": other}])
         refused("a landed row whose change the history lacks is refused", filed, "is in no commit")
         landed_file([{"step": "S1", "change": change, "commit": "aaa111"}])
-        found_now, _ = check(filed, root, git)
+        before = frozenset({"S1"})
+        found_now, _ = check(filed, root, git, before_derive=before)
         expect("a row filed before the derive passes where its commit carries its change",
                found_now == [], found_now)
+        # Red if a row of a later landing may name a commit: the filing writes the change alone.
+        refused("a row that names a commit and was not filed before the derive is refused", filed,
+                "names `commit`, which only a row filed before the derive does")
         found_now, _ = check(filed, root, NoGit(landed={"aaa111"}, branches={"main", "lane-x"},
-                                                head={change: "aaa111"}, main={}, carried={"aaa111": other}))
+                                                head={change: "aaa111"}, main={}, carried={"aaa111": other}),
+                             before_derive=before)
         expect("a row filed before the derive whose commit carries another change is refused",
                any("carries another change" in f for f in found_now), found_now)
+        # A row filed before the derive may say why nothing was measured; no later landing may.
+        unmeasured_row = {"step": "S1", "change": change, "unmeasured": "landed before the filing"}
+        bare = filed.replace('measured = ["peer=-120"]\n', '')
+        landed_file([unmeasured_row])
+        found_now, _ = check(bare, root, git, before_derive=before)
+        expect("a row filed before the derive that says why nothing was measured passes", found_now == [],
+               found_now)
+        # Red if a new landing may stand without a measurement by saying why.
+        refused("a later landing that says why nothing was measured is refused", bare,
+                "names `unmeasured`, which only a row filed before the derive does")
+        found_now, _ = check(filed, root, git, before_derive=before)
+        expect("a step measured whose landed row says nothing was is refused",
+               any("its landed row says nothing was" in f for f in found_now), found_now)
+        landed_file([{**unmeasured_row, "unmeasured": ""}])
+        found_now, _ = check(bare, root, git, before_derive=before)
+        expect("an unmeasured row with no reason is refused",
+               any("says no reason" in f for f in found_now), found_now)
+        live_ids = {s["id"] for s in parse((ROOT / REGISTER).read_text(encoding="utf-8"))[0].all("step")}
+        expect("the filed list names no step the register lacks", FILED_BEFORE_DERIVE <= live_ids,
+               sorted(FILED_BEFORE_DERIVE - live_ids))
         landed_file([{"step": "S1", "change": change}, {"step": "S1", "change": change}])
         refused("a step landed twice is refused", filed, "landed twice")
         landed_file([{"step": "S1", "change": change}], "# an edit\n")
