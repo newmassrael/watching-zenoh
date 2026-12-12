@@ -971,6 +971,29 @@ pub(crate) unsafe fn open_over_shaped(
     session
 }
 
+/// What `z_open` answers a session of `side` over a pipe of its own whose config was handed
+/// `shape` first, the session closed where it opened and the pipe let go: an open a test reads the
+/// answer of and does not use.
+#[cfg(feature = "link-tcp")]
+pub(crate) unsafe fn open_answer(side: Side, shape: Shape) -> ZResult {
+    let (pipe, teller) = Pipe::start();
+    let transport = make_transport(&pipe, side);
+    let key = match side {
+        Side::Listening => Z_CONFIG_LISTEN_KEY,
+        Side::Dialling => Z_CONFIG_CONNECT_KEY,
+    };
+    let mut cfg = config_over(key, transport);
+    shape(&mut cfg);
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    let answer = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+    if answer == Z_OK {
+        close(session);
+    }
+    pipe.stop(teller);
+    drop_transport(&pipe, side);
+    answer
+}
+
 pub(crate) unsafe fn close(mut session: z_owned_session_t) {
     let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null());
     z_session_drop(z_session_move(&mut session));
