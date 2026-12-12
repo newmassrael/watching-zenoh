@@ -6975,6 +6975,9 @@ mod owed_placement;
 // What a hold's let-go writes, counted through the engine's test seam.
 #[cfg(feature = "std")]
 mod let_go;
+// A put's key named by the id of the build's key table, where the link agreed the table.
+#[cfg(feature = "static-key-ids")]
+mod key_table;
 mod plain_put;
 // The Pushes of one publisher a link's read hands as a run.
 mod program_clock;
