@@ -747,6 +747,7 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     }
 
     /// The key the shared dictionary names `id`, when the pair holds one that does.
+    #[cfg(feature = "alloc")]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.0.half.shared_literal(id)
     }
