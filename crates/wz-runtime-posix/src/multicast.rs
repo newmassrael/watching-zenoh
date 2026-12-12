@@ -2045,8 +2045,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// A receive of the joined socket failed with `error`: the group's link ends.
     fn failed_receive(&self, error: &S::Error) {
         wz_session_core::diag_warn!(
-            "group {}: its socket failed a receive: {error:?}",
-            AddrText(self.group)
+            "group {}: its socket failed a receive: {}",
+            AddrText(self.group),
+            CallText(*error)
         );
         self.carrier.fail();
     }
