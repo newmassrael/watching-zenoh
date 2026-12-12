@@ -3410,9 +3410,7 @@ mod tests {
         let held = unsafe {
             crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
         };
-        let Some(crate::publisher::PublisherHandle::Registry(state)) = held else {
-            panic!("a publisher of the engine");
-        };
+        let state = held.expect("a declared publisher");
         match state.put_plain(b"v") {
             Some(sent) => {
                 sent.expect("a put to no one is sent");
