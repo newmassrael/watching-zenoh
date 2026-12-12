@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Describe the group link life on the landed one-look close.
+'''
+changes = '''
+- docs(size): Close a group row by the life's Close look in GK5.
+'''
+verification = '''
+- docs only: sections 7 and 8 read against the landed close_row, look(Close) and LetGoIo::let_go
+'''
+carry = '''
+- GK5a, GK5b and GK5c land as three items.
+'''
