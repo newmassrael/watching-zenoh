@@ -48,6 +48,8 @@ write_variant() {
 write_variant TransportChart "${features[@]}"
 write_variant TransportChartLeaseClose "${features[@]}" lease-expiry-close
 
-# Every module is written before any replaces the tree's, so a refusal leaves none half moved.
+# Every module is written before any replaces the tree's, so a refusal leaves none half moved. bx
+# runs the action in a copy of its inputs alone, which holds no directory of its outputs.
+mkdir -p "$out"
 mv "$tmp"/*.tla "$out"/
 echo "regen-transport-models: wrote $(cd "$out" && echo TransportChart*.tla)"
