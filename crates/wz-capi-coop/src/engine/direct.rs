@@ -14414,8 +14414,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
     /// (`core`): the row's send place lent by a try, as each face's link is
     /// (`super::send_through`), and the publish marked at the row's place. Nothing is sent to a
-    /// group whose session ended, nor to one `reached` leaves out (`Groups::groups_reached`), nor to
-    /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
+    /// group whose session ended (its send part answers whether its link was lost,
+    /// `group::GroupTx::publish`), nor to one `reached` leaves out (`Groups::groups_reached`), nor
+    /// to one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
     /// the send came to; the group took the put where its link was open and the send did not
     /// fail.
     #[cfg(all(
@@ -14439,7 +14440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: Option<super::filter_scope::GroupPlaces>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
-        if group_at(&core.faces, &core.engine.groups, at).is_none_or(|joined| joined.has_ended())
+        if group_at(&core.faces, &core.engine.groups, at).is_none()
             || reached.is_some_and(|reached| !reached.contains(at))
         {
             return GroupsSent::NONE;

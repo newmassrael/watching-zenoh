@@ -1460,6 +1460,12 @@ pub enum FanoutError {
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
     /// link or to a subscriber of the session.
     NoPush,
+    /// A group the publish was for lost its link: its socket refused a send for good (the send
+    /// of this publish or one before it), or its session ended on such a loss and the group is
+    /// not joined again yet. Nothing of the publish left on that group, and nothing will until it
+    /// is joined again, so a caller told it sent is told what is not so. Where another face or
+    /// group took the publish it is answered as sent, as a held conduit's drop is.
+    LinkLost,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
