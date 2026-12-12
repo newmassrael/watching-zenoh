@@ -76,15 +76,21 @@ if [ -z "$head_rev" ]; then
     fi
 fi
 
-# The form of a receipt, in its file name: a receipt of another form is never read.
-RECEIPT_FORM=r2
+# The form of a receipt, in its file name: a receipt of another form is never read. r3: the
+# sections, the symbols and the fingerprint of the machine that built the image.
+RECEIPT_FORM=r3
 
 # receipt_path <tree> <image>: where the receipt of <tree> for <image> lies.
 receipt_path() { printf '%s/%s/%s.%s' "$RECEIPTS" "$1" "$2" "$RECEIPT_FORM"; }
 
 # The program bx runs for one image: build it and print each line of its section headers as an
-# RSEC line and each defined symbol as a SYM line. It is the measured tree's, so it reads nothing of
-# the tree's but the build: scripts/lib/size_verdict.py, the caller's, reads the lines.
+# RSEC line, each defined symbol as a SYM line and the fingerprint of the machine's tools as FP
+# lines: the compiler (rustc -vV), the linkers and the C driver, the C library, the digest of each
+# start file and static library the C driver links into a shared library, the linker cargo was
+# pointed at, and the digest of the library's .comment, which names what wrote it. Two images are
+# compared only when their fingerprints agree (scripts/lib/size_verdict.py). It is the measured
+# tree's, so it reads nothing of the tree's but the build: size_verdict.py, the caller's, reads the
+# lines.
 image_program() {
     cat <<EOF
 import subprocess, sys
@@ -104,6 +110,29 @@ for line in out.splitlines():
     p = line.split(None, 3)
     if len(p) == 4 and p[2] in 'tTrRdDbB':
         print('SYM', int(p[1]), p[2], p[3])
+import hashlib, os
+def said(cmd, cwd=None):
+    try:
+        got = subprocess.run(cmd, capture_output=True, text=True, env=plan.env, cwd=cwd, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return ['absent']
+    return [line.strip() for line in got.stdout.splitlines() if line.strip()] or ['absent']
+def digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+for line in said(['rustc', '-vV'], cwd='crates'):
+    print('FP rustc', line)
+for tool in ('ld.bfd', 'ld', 'cc'):
+    print('FP', tool, said([tool, '--version'])[0])
+print('FP glibc', said(['getconf', 'GNU_LIBC_VERSION'])[0])
+for name in ('crti.o', 'crtn.o', 'crtbeginS.o', 'crtendS.o', 'libgcc.a', 'libgcc_s.so', 'libc_nonshared.a'):
+    path = said(['cc', '-print-file-name=' + name])[0]
+    print('FP crt', name, digest(path) if os.path.isabs(path) and os.path.isfile(path) else 'absent')
+linkers = sorted(k + '=' + os.path.basename(v) for k, v in plan.env.items()
+                 if k.startswith('CARGO_TARGET_') and k.endswith('_LINKER'))
+print('FP linker', ' '.join(linkers) or 'default')
+comment = subprocess.run(['readelf', '-p', '.comment', str(lib)], capture_output=True, text=True).stdout
+print('FP comment', hashlib.sha256(comment.encode()).hexdigest()[:16])
 EOF
 }
 
@@ -128,10 +157,10 @@ receipt() {
     full="$(sed -nE 's/.*full log: ([^[:space:]]+).*/\1/p' "$log" | tail -n 1)"
     rm -f "$log"
     [ -n "$full" ] && [ -f "$full" ] || { echo "size-verdict: bx named no log for $c" >&2; return 1; }
-    grep -E '^(SYM [0-9]+|RSEC) ' "$full" >"$out.$$" || true
-    if ! grep -q '^SYM ' "$out.$$" || ! grep -q '^RSEC ' "$out.$$"; then
+    grep -E '^(SYM [0-9]+|RSEC|FP) ' "$full" >"$out.$$" || true
+    if ! grep -q '^SYM ' "$out.$$" || ! grep -q '^RSEC ' "$out.$$" || ! grep -q '^FP ' "$out.$$"; then
         rm -f "$out.$$"
-        echo "size-verdict: no sections or no symbols in $full" >&2
+        echo "size-verdict: no sections, no symbols or no fingerprint in $full" >&2
         return 1
     fi
     mv "$out.$$" "$out"
@@ -190,7 +219,7 @@ for c in "${cases[@]}"; do
     case "$rc" in
         0) ;;
         1) grew=1 ;;
-        *) die "the $c receipts could not be read" ;;
+        *) die "the $c receipts could not be read or were built by different tools" ;;
     esac
     echo "      every symbol: $diff_file"
 done

@@ -35,15 +35,29 @@ loader and its unwinder, which the device images these libraries stand for do no
 ## The receipt
 
 What one build of an image prints and `scripts/size-verdict.sh` keeps: one `RSEC <line>` for each
-line of `readelf -SW` of the library, and one `SYM <size> <kind> <name>` for each defined symbol of
-`nm -S -C --defined-only` (kinds tTrRdDbB). The section lines are kept as readelf writes them and
-read here, so the program a build runs, which is the measured tree's, holds no reader of its own.
+line of `readelf -SW` of the library, one `SYM <size> <kind> <name>` for each defined symbol of
+`nm -S -C --defined-only` (kinds tTrRdDbB), and `FP <key> <value>` lines, the fingerprint of the
+machine that built it. The section lines are kept as readelf writes them and read here, so the
+program a build runs, which is the measured tree's, holds no reader of its own.
+
+## Only images of one fingerprint compare
+
+The same tree built on two machines is not always the same image: one pair of builds of one
+source, one on a workstation and one on a build machine, read `.text` +16 and `.rodata` -8 with
+every symbol the same size. A difference of where it was built is no change of the tree, and
+judging it as one is wrong both ways. So a receipt names what wrote the image: the compiler
+(`rustc -vV`), the linkers and the C driver (`ld.bfd`, `ld`, `cc`, each `--version`), the C
+library (`getconf GNU_LIBC_VERSION`), the digest of each start file and static library the C
+driver links into a shared library (`crt`), the linker cargo was pointed at (`linker`), and the
+digest of the library's `.comment`, where its compiler and linker name themselves. Two receipts
+whose fingerprints differ in any line are not compared: exit 2, with the lines that differ.
 
 ## Modes
 
 - `compare --label L --diff FILE BASE HEAD`: print the verdict of one image from two receipts,
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
-  neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read.
+  neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
+  built by machines of different fingerprints.
 - `--selftest`: the verdict of synthetic receipts, a literal moved into a named table among them.
 """
 
@@ -114,8 +128,13 @@ class Receipt:
     def __init__(self, text: str, what: str) -> None:
         self.parts: dict[str, int] = {p: 0 for p in PARTS}
         self.symbols: dict[str, int] = defaultdict(int)
+        self.fingerprint: dict[str, list[str]] = defaultdict(list)
         sections = symbols = 0
         for line in text.splitlines():
+            if line.startswith("FP "):
+                key, _, value = line[3:].partition(" ")
+                self.fingerprint[key].append(value)
+                continue
             if line.startswith("RSEC "):
                 got = section_line(line[5:])
                 if got is None:
@@ -137,6 +156,9 @@ class Receipt:
                              "one, which the verdict no longer reads)")
         if not symbols:
             raise Unreadable(f"{what}: no symbol")
+        if not self.fingerprint:
+            raise Unreadable(f"{what}: no fingerprint of the machine that built it (a receipt of an "
+                             "older form, which the verdict no longer reads)")
 
     def flash(self) -> int:
         return sum(self.parts[p] for p in FLASH)
@@ -154,6 +176,13 @@ def moved_symbols(base: Receipt, head: Receipt) -> list[tuple[int, str]]:
              if head.symbols.get(k, 0) != v]
     moved += [(v, k) for k, v in head.symbols.items() if k not in base.symbols]
     return sorted(moved, key=lambda m: (-m[0], m[1]))
+
+
+def unlike(base: Receipt, head: Receipt) -> list[str]:
+    """Each line of the fingerprint the two receipts do not share, `<key>: <base> | <head>`."""
+    keys = list(base.fingerprint) + [k for k in head.fingerprint if k not in base.fingerprint]
+    return [f"{k}: {'; '.join(base.fingerprint.get(k, ['-']))} | {'; '.join(head.fingerprint.get(k, ['-']))}"
+            for k in keys if base.fingerprint.get(k) != head.fingerprint.get(k)]
 
 
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
@@ -178,6 +207,13 @@ def compare(label: str, base_path: Path, head_path: Path, diff: Path) -> int:
     except (OSError, Unreadable) as err:
         print(f"size-verdict: {err}", file=sys.stderr)
         return 2
+    differ = unlike(base, head)
+    if differ:
+        print(f"size-verdict: {label}: the base and the head were built by different tools, so their "
+              "sizes do not compare; build both on machines of one fingerprint:", file=sys.stderr)
+        for line in differ:
+            print(f"      {line}"[:200], file=sys.stderr)
+        return 2
     grew, lines = verdict(label, base, head)
     moved = moved_symbols(base, head)
     diff.write_text("".join(f"{d}\t{k}\n" for d, k in moved))
@@ -196,7 +232,13 @@ _HEADER = ("RSEC Section Headers:\n"
            "RSEC   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0\n")
 
 
-def _receipt(sections: dict[str, int], symbols: dict[str, int]) -> str:
+FINGERPRINT = ("FP rustc rustc 1.100.0 (0ef1bc386 2026-11-27)\nFP rustc host: x86_64-unknown-linux-gnu\n"
+               "FP ld.bfd GNU ld (GNU Binutils for Ubuntu) 2.42\nFP cc cc (Ubuntu 13.3.0) 13.3.0\n"
+               "FP glibc glibc 2.39\nFP crt crti.o 0123456789abcdef\nFP crt crtn.o fedcba9876543210\n"
+               "FP linker default\nFP comment aaaaaaaaaaaaaaaa\n")
+
+
+def _receipt(sections: dict[str, int], symbols: dict[str, int], fingerprint: str = FINGERPRINT) -> str:
     kinds = {".text": ("PROGBITS", "AX"), ".rodata": ("PROGBITS", "A"),
              ".eh_frame": ("PROGBITS", "A"), ".rela.dyn": ("RELA", "A"),
              ".data.rel.ro": ("PROGBITS", "WA"), ".data": ("PROGBITS", "WA"),
@@ -206,7 +248,7 @@ def _receipt(sections: dict[str, int], symbols: dict[str, int]) -> str:
         kind, flags = kinds[name]
         out.append(f"RSEC   [{i:2}] {name:<17} {kind:<15} {0:016x} {0:06x} {size:06x} 00 {flags:>3}  0   0  8\n")
     out += [f"SYM {size} {k}\n" for k, size in symbols.items()]
-    return "".join(out)
+    return "".join(out) + fingerprint
 
 
 BASE_SECTIONS = {".text": 4096, ".rodata": 2048, ".eh_frame": 512, ".rela.dyn": 240,
@@ -275,7 +317,26 @@ def selftest() -> int:
     expect("a name readelf runs into its type is read",
            section_line("  [ 1] .note.gnu.property NOTE            00000000000002a8 0002a8 000020 00   A  0   0  8")
            == (".note.gnu.property", "NOTE", 0x20, "A"))
+    expect("the fingerprint is read line by line, a key's lines in order",
+           base.fingerprint["crt"] == ["crti.o 0123456789abcdef", "crtn.o fedcba9876543210"]
+           and base.fingerprint["ld.bfd"] == ["GNU ld (GNU Binutils for Ubuntu) 2.42"], base.fingerprint)
+    other_ld = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS,
+                                FINGERPRINT.replace("Ubuntu) 2.42", "Ubuntu) 2.44")), "head")
+    expect("another linker's version is a difference of the fingerprint",
+           unlike(base, other_ld) == ["ld.bfd: GNU ld (GNU Binutils for Ubuntu) 2.42 | "
+                                      "GNU ld (GNU Binutils for Ubuntu) 2.44"], unlike(base, other_ld))
+    other_crt = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS,
+                                 FINGERPRINT.replace("crtn.o fedcba9876543210", "crtn.o 0000000000000000")),
+                        "head")
+    expect("another start file is a difference of the fingerprint",
+           [line.split(":")[0] for line in unlike(base, other_crt)] == ["crt"], unlike(base, other_crt))
+    more = Receipt(_receipt(BASE_SECTIONS, BASE_SYMBOLS, FINGERPRINT + "FP linker2 bx-link\n"), "head")
+    expect("a line only one side has is a difference", unlike(base, more) == ["linker2: - | bx-link"],
+           unlike(base, more))
+    expect("one fingerprint is no difference", unlike(base, Receipt(_receipt(BASE_SECTIONS, {
+        **BASE_SYMBOLS, "T wz::step": 1}), "head")) == [])
     for what, text in (("a receipt of the symbols alone", "SYM 4 T f\n"),
+                       ("a receipt of no fingerprint", _receipt(BASE_SECTIONS, BASE_SYMBOLS, "")),
                        ("a receipt of no symbol", _receipt(BASE_SECTIONS, {})),
                        ("a symbol line of no size", _receipt(BASE_SECTIONS, BASE_SYMBOLS) + "SYM x T f\n")):
         try:
@@ -289,16 +350,21 @@ def selftest() -> int:
         (d / "b").write_text(_receipt(BASE_SECTIONS, BASE_SYMBOLS))
         (d / "h").write_text(_receipt({**BASE_SECTIONS, ".text": 4112}, {**BASE_SYMBOLS, "T wz::new": 16}))
         (d / "old").write_text("SYM 4 T f\n")
+        (d / "elsewhere").write_text(_receipt({**BASE_SECTIONS, ".text": 4112}, BASE_SYMBOLS,
+                                              FINGERPRINT.replace("Ubuntu) 2.42", "Ubuntu) 2.44")))
         quiet = io.StringIO()
         with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
             grew_rc = compare("x", d / "b", d / "h", d / "diff")
             same_rc = compare("x", d / "b", d / "b", d / "diff2")
             old_rc = compare("x", d / "old", d / "h", d / "diff3")
+            elsewhere_rc = compare("x", d / "b", d / "elsewhere", d / "diff4")
         expect("an image that grew exits 1", grew_rc == 1, grew_rc)
         expect("... and its diff names the symbol", (d / "diff").read_text() == "16\tT wz::new\n",
                (d / "diff").read_text())
         expect("an image that did not grow exits 0", same_rc == 0, same_rc)
         expect("an old receipt is unreadable, exit 2", old_rc == 2, old_rc)
+        expect("an image built by other tools is not compared, exit 2, even where it grew",
+               elsewhere_rc == 2 and not (d / "diff4").exists(), elsewhere_rc)
 
     for failure in failures:
         print(f"size_verdict selftest: FAIL {failure}")
