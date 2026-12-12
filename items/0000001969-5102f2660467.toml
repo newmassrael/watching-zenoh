@@ -6,3 +6,9 @@ commit = "f5fd17ba613ae625f52e44568220cbd53772474e"
 base = "4d4e1e1afbffc408a8fc08dc2bab987d54651b40"
 machine = "mf977c53d872e"
 at = 1797106756
+
+[return]
+reason = "conflict"
+detail = "crates/wz-conformance-build/src/items_generated.rs: the repository's merge `derived` refused it (status 1): derived_merge: FAIL crates/wz-conformance-build/src/items_generated.rs: the merged tree's scripts/lib/wz_config.py --write failed (status 1): wz_package.Refusal: the build of capi-pico does not resolve: kconfiglib is not installed: run scripts/provision-kconfiglib.sh; git's text merge is left in it; crates/wz-conformance-build/statement_vectors.json: the repository's merge `derived` refused it (status 1): derived_merge: FAIL crates/wz-conformance-build/statement_vectors.json: the merged tree's scripts/lib/wz_config.py --write failed (status 1): wz_package.Refusal: the build of capi-pico does not resolve: kconfiglib is not installed: run scripts/provision-kconfiglib.sh; git's text merge is left in it; deploy/Kconfig.capabilities: the repository's merge `derived` refused it (status 1): derived_merge: FAIL deploy/Kconfig.capabilities: the merged tree's scripts/lib/wz_config.py --write failed (status 1): wz_package.Refusal: the build of capi-pico does not resolve: kconfiglib is not installed: run scripts/provision-kconfiglib.sh; git's text merge is left in it"
+report = "m4ebcafa55b94:0000001969-5102f2660467/attempt-1.log"
+at = 1797106786
