@@ -111,8 +111,8 @@ pub(in crate::engine) fn lend_session<
     // none of them in the state.
     #[cfg(feature = "queryable")]
     let tables = PlacedTables::counted(plan.session());
-    // A row for each set the plan counts, each face's place made at its first hold of a wait
-    // (`LinkRooms::hold`).
+    // A row for each set the plan counts, each face's place made as its first link that names a
+    // wait is placed (`LinkRooms::make`).
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(feature = "queryable")]

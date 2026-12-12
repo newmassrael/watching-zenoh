@@ -4407,7 +4407,7 @@ struct RoomTable {
 
 impl RoomTable {
     /// The table over `places`, every place free: each one written now where the open laid the
-    /// places out, none until its face's first hold where each is made on use.
+    /// places out, none until its face's first link that names a wait where each is made on use.
     #[cfg(not(wz_on_use))]
     fn over(mut places: RoomPlaces) -> Self {
         while places.push(None).is_ok() {}
@@ -4420,10 +4420,10 @@ impl RoomTable {
         Self { places, mark: 0 }
     }
 
-    /// The place `at`, for a face that holds a wait there: made at the place's first such face
-    /// where the places are made on use, and kept for every face of the place after. `None` past
-    /// the table, or where the allocator has no room for the place: the face then names no wait,
-    /// as a face whose link gives none, and the table answers for it as for one.
+    /// The place `at`, for a face whose link names a wait there: made at the place's first such
+    /// link where the places are made on use, and kept for every face of the place after. `None`
+    /// past the table, or where the allocator has no room for the place: the face then names no
+    /// wait, as a face whose link gives none, and the table answers for it as for one.
     fn taken(&mut self, at: usize) -> Option<&mut Option<RoomPlace>> {
         #[cfg(not(wz_on_use))]
         {
@@ -4571,10 +4571,10 @@ pub(crate) type RoomPlaces = wz_session_core::bounded::BoundedVec<
 >;
 
 /// The places of the table of rooms where the tables take their memory on use: a row for each set
-/// of face tables the plan counts, taken at the open, and each face's place made at its first
-/// hold of a wait (`LinkRooms::hold`) in an allocation of its own, kept for the session's life
-/// and the next face of its place, as the place's set of tables is. A session holds as many
-/// places as faces it ever held at once, not the build's bound of them.
+/// of face tables the plan counts, taken at the open, and each face's place made as its first
+/// link that names a wait is placed (`LinkRooms::make`) in an allocation of its own, kept for the
+/// session's life and the next face of its place, as the place's set of tables is. A session
+/// holds as many places as faces it ever held at once, not the build's bound of them.
 #[cfg(wz_on_use)]
 pub(crate) type RoomPlaces =
     wz_runtime_coop::once_rows::OnceRows<Option<RoomPlace>, { crate::arena::MAX_FACE_SETS }>;
@@ -5027,8 +5027,8 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
-    /// How many places of the table are made, each at its face's first hold of a wait where the
-    /// tables take their memory on use, and how many rows the table counts.
+    /// How many places of the table are made, each as its face's first link that names a wait is
+    /// placed where the tables take their memory on use, and how many rows the table counts.
     #[cfg(all(test, feature = "std", wz_on_use))]
     pub(crate) fn places_made(&self) -> (usize, usize) {
         let rooms = lock(&self.rooms);
@@ -5038,14 +5038,33 @@ impl<W: LinkWaits> LinkRooms<W> {
         (made, rows)
     }
 
+    /// Make the place `at` for a face whose link names a wait for room, where the places are made
+    /// on use: as the link is placed, before its handshake, so a face's memory is taken before its
+    /// peer is answered and never once the open it answered has returned. A place the allocator has
+    /// no room for is not made, and the face's hold makes it then if it can (`RoomTable::taken`).
+    #[cfg(wz_on_use)]
+    pub(crate) fn make(&self, at: usize) {
+        self.take_place(at, None);
+    }
+
     /// Hold `on`, what a wait for room on the face at place `at` waits on, in place of what the
     /// face named before (a group joined again keeps the mark it took the place at), or as the
-    /// face that takes the place now.
+    /// face that takes the place now. Where the places are made on use, the link's placing made it
+    /// (`Self::make`), and a hold makes it only where the allocator had no room for it then.
     pub(crate) fn hold(&self, at: usize, on: WaitOn) {
+        self.take_place(at, Some(on));
+    }
+
+    /// The place `at` taken, and held for `on` when it is named: one body for the make and the
+    /// hold.
+    fn take_place(&self, at: usize, on: Option<WaitOn>) {
         let mut guard = lock(&self.rooms);
         let rooms = &mut *guard;
         let mark = rooms.mark.wrapping_add(1);
         let Some(place) = rooms.taken(at) else {
+            return;
+        };
+        let Some(on) = on else {
             return;
         };
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]

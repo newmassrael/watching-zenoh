@@ -13021,6 +13021,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = link_cell.as_ref().map(RowCell::place);
+        // The face's place among the rooms is made with its link, not as the face comes up: an
+        // accepting face comes up after its last answer, which its peer's open may return on.
+        #[cfg(wz_on_use)]
+        if room.is_some() {
+            state.engine.rooms.make(face.at());
+        }
         #[cfg(feature = "shared-key-ids")]
         let reads_key_ids = calls.reads_key_ids;
         #[cfg(not(feature = "shared-key-ids"))]
