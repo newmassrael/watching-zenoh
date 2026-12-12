@@ -232,7 +232,7 @@ impl Unheld {
     }
 
     /// The rows miss a declaration, if `missed`. Without a branch, so the refusing paths of an
-    /// inlined bind join at one mark rather than each carry its own.
+    /// inlined table's bind join at one mark rather than each carry its own.
     #[cfg(feature = "codec-declare")]
     fn miss_if(&mut self, missed: bool) {
         self.0 |= u32::from(missed) << 31;
@@ -993,29 +993,29 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 .kind_mut::<kinds::Token>()
                 .bound_as(keys, id, resolved)?,
         };
-        let held = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
-            Ok(text) => {
-                let quota = *self.quota.of(kind);
-                Self::declared_mut(&mut self.declared, keys, kind)
-                    .bind_within(
-                        id,
-                        PeerDeclaration {
-                            keyexpr: text,
-                            complete,
-                        },
-                        |count| quota.admits(count),
-                    )
-                    .is_ok()
-            }
+        let text = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
+            Ok(text) => text,
             Err(KeyUnkept::TooLong) => {
                 self.count_oversize(kind);
                 return None;
             }
             Err(KeyUnkept::NoRoom) => {
                 Self::declared_mut(&mut self.declared, keys, kind).count_refused();
-                false
+                self.miss(kind);
+                return None;
             }
         };
+        let quota = *self.quota.of(kind);
+        let held = Self::declared_mut(&mut self.declared, keys, kind)
+            .bind_within(
+                id,
+                PeerDeclaration {
+                    keyexpr: text,
+                    complete,
+                },
+                |count| quota.admits(count),
+            )
+            .is_ok();
         self.unheld.of_mut(kind).miss_if(!held);
         if !held {
             self.changed(kind);
@@ -2210,7 +2210,13 @@ mod tests {
     fn the_miss_rides_the_oversize_count_without_moving_it() {
         let mut unheld = Unheld(0);
         assert_eq!((unheld.missing(), unheld.oversize()), (false, 0), "CONTROL");
-        unheld.miss();
+        unheld.miss_if(false);
+        assert_eq!(
+            (unheld.missing(), unheld.oversize()),
+            (false, 0),
+            "CONTROL: no miss"
+        );
+        unheld.miss_if(true);
         assert_eq!((unheld.missing(), unheld.oversize()), (true, 0));
         unheld.found_all();
         unheld.count_oversize();
