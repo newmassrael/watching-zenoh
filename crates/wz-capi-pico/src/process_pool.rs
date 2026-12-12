@@ -1322,16 +1322,46 @@ impl Reserved {
         true
     }
 
-    /// Stop the threads reaching the log of the context held, as its context is about to be let
-    /// go of (`crate::log_sink::Attached::detach`): `Some` with whether it was reached, `None`
-    /// while a sink is set on it or a thread holds or reaches it, which keeps the context.
-    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
-    fn detach_log(&self) -> Option<bool> {
-        let Some(context) = self.context else {
-            return Some(false);
-        };
-        // SAFETY: the context held is laid, and the caller holds the lock it is held behind.
-        unsafe { self.attached().detach(Context::log(context)) }
+    /// Whether the context held is let go of, under its lock: kept while an object is held in its
+    /// pools or `rows` keeps the count of sessions, else taken, its log taken away first
+    /// (`log-sink`) and reached again when `rows` keeps it. `held` is the log held still
+    /// (`crate::log_sink::Attached::still`), which must be the one reached.
+    #[cfg(feature = "object-pool")]
+    fn decide_release(
+        &mut self,
+        #[cfg(feature = "log-sink")] held: Option<NonNull<crate::log_sink::Log>>,
+        rows: &mut Option<impl FnOnce() -> bool>,
+    ) -> Decided {
+        #[cfg(feature = "log-sink")]
+        if self.attached().reached() != held {
+            return Decided::Moved;
+        }
+        if self.pools().is_some_and(|pools| pools.held() > 0) {
+            return Decided::Kept;
+        }
+        if self.context.is_none() {
+            return Decided::Released(None, false);
+        }
+        #[cfg(feature = "log-sink")]
+        let taken = self.attached().take();
+        if !rows.take().is_some_and(|rows| rows()) {
+            #[cfg(feature = "log-sink")]
+            if let Some(log) = taken {
+                self.attached().publish(log);
+            }
+            return Decided::Kept;
+        }
+        // Under the lock: an object that reserves the next region after it finds the instruments
+        // released, and opens them over its own tail.
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+        if let Some(pools) = self.pools_mut() {
+            pools.let_go_of_instruments();
+        }
+        #[cfg(feature = "log-sink")]
+        let reached = taken.is_some();
+        #[cfg(not(feature = "log-sink"))]
+        let reached = false;
+        Decided::Released(self.context.take(), reached)
     }
 
     /// The instruments a region opens over its tail: the process's, or a test's own.
@@ -2241,49 +2271,65 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
 }
 
 /// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
-/// or a session is open, or a sink is set on the library's log or a thread reaches it
-/// (`log-sink`): `false` then, and all are kept. A session holds a row of its engine's
-/// table and no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`).
+/// or a session is open, or a sink is set on the library's log or its `write` or `drop` runs
+/// (`log-sink`): `false` then, and all are kept. A session holds a row of its engine's table and
+/// no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`). A thread
+/// writing a record into the log is waited for, not refused for.
 #[cfg(feature = "object-pool")]
 pub(crate) fn release() -> bool {
     release_in(&RESERVED, wz_capi_coop::RowClaim::let_go_of_count)
+}
+
+/// What a release found under the lock of the context.
+#[cfg(feature = "object-pool")]
+enum Decided {
+    /// An object is held or a session is open: everything is kept.
+    Kept,
+    /// The log reached is not the one held still when the lock was taken: asked again.
+    #[cfg(feature = "log-sink")]
+    Moved,
+    /// The context taken, to be let go of, and whether its log was reached until now.
+    Released(Option<NonNull<Context>>, bool),
 }
 
 /// [`release`] of the context `reserved` holds, the count of sessions let go of by `rows`, which
 /// answers whether it was: the process's, or a test's own.
 #[cfg(feature = "object-pool")]
 fn release_in(reserved: &impl Holder, rows: impl FnOnce() -> bool) -> bool {
-    let (released, kept) = reserved.hold(|reserved| {
-        let holds = reserved.pools().is_some_and(|pools| pools.held() > 0);
-        // The log is detached before the rows are asked, as a thread may reach it until then, and
-        // reached again when the rows keep the context.
-        #[cfg(feature = "log-sink")]
-        let detached = if holds { None } else { reserved.detach_log() };
-        #[cfg(feature = "log-sink")]
-        let holds = holds || detached.is_none();
-        let holds = holds || (reserved.context.is_some() && !rows());
-        if holds {
-            #[cfg(feature = "log-sink")]
-            if let (Some(true), Some(context)) = (detached, reserved.context) {
-                reserved.attached().publish(Context::log(context));
-            }
-            (None, true)
-        } else {
-            // Under the lock: an object that reserves the next region after it finds the
-            // instruments released, and opens them over its own tail.
-            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-            if let Some(pools) = reserved.pools_mut() {
-                pools.let_go_of_instruments();
-            }
-            (reserved.context.take(), false)
+    let mut rows = Some(rows);
+    #[cfg(feature = "log-sink")]
+    let attached = reserved.hold(|reserved| reserved.attached());
+    // The log is held still (its turn) before the lock is taken, as a delivery holds the turn
+    // and may take the lock inside the program's sink: one order, turn then lock.
+    #[cfg(feature = "log-sink")]
+    let decided = loop {
+        let decided = attached
+            .still(|held| reserved.hold(|reserved| reserved.decide_release(held, &mut rows)))
+            .unwrap_or(Decided::Kept);
+        if !matches!(decided, Decided::Moved) {
+            break decided;
         }
-    });
+    };
+    #[cfg(not(feature = "log-sink"))]
+    let decided = reserved.hold(|reserved| reserved.decide_release(&mut rows));
+    let Decided::Released(context, reached) = decided else {
+        return false;
+    };
+    // After the lock, holding nothing, as a thread that reached the log may take the lock before
+    // it lets go of the log.
+    #[cfg(feature = "log-sink")]
+    if reached {
+        attached.wait_for_pins();
+    }
+    #[cfg(not(feature = "log-sink"))]
+    let _ = reached;
     // Freed after the lock, as nothing let go under it may take it again.
-    if let Some(context) = released {
-        // SAFETY: the context was held, so laid, and no reservation holds it after the take.
+    if let Some(context) = context {
+        // SAFETY: the context was held, so laid, no reservation holds it after the take, and no
+        // thread reaches its log any longer.
         unsafe { Context::let_go(context) }
     }
-    !kept
+    true
 }
 
 #[cfg(test)]
@@ -3473,14 +3519,13 @@ mod tests {
         assert_eq!(attached.reached(), Some(log));
     }
 
-    /// A release keeps a context whose log a sink is set on or a thread reaches, its log reached as
-    /// before; one the sessions keep has its log reached again after it was detached; with none of
-    /// them the context is let go of and its log reached no more. Turned red by a release that lets
-    /// a context go under a sink or a writer, or one that leaves the log unreached when the
-    /// sessions keep the context.
+    /// A release keeps a context whose log a sink is set on, its log reached as before; one the
+    /// sessions keep has its log reached again after it was taken away; with neither the context
+    /// is let go of and its log reached no more. Turned red by a release that lets a context go
+    /// under a sink, or one that leaves the log unreached when the sessions keep the context.
     #[cfg(all(feature = "log-sink", feature = "object-pool"))]
     #[test]
-    fn a_release_keeps_a_context_whose_log_is_set_or_reached() {
+    fn a_release_keeps_a_context_whose_log_has_a_sink() {
         use core::cell::RefCell;
 
         let holder = RefCell::new(Reserved::apart());
@@ -3494,15 +3539,83 @@ mod tests {
         assert!(holder.borrow().context.is_some());
         assert_eq!(attached.reached(), Some(log));
         laid.set_test_sink(false);
-        let pin = attached.pin();
-        assert!(!release_in(&holder, || true), "a thread reaches the log");
-        assert_eq!(attached.reached(), Some(log));
-        drop(pin);
         assert!(!release_in(&holder, || false), "the sessions keep it");
         assert_eq!(attached.reached(), Some(log), "reached again");
         assert!(release_in(&holder, || true));
         assert!(holder.borrow().context.is_none());
         assert!(attached.reached().is_none(), "reached no more");
+    }
+
+    /// A release that finds a writer holding the log waits for it rather than refusing: the log is
+    /// taken away first, the release ends once the writer lets go, and the block goes after that,
+    /// never while the writer holds it. The writer is stopped with its pin held, and lets go at a
+    /// step of the release's own wait, so nothing is left to a schedule. Turned red by a release
+    /// refused for a writer, one that gives the block back before the writer let go, or one that
+    /// does not wait.
+    #[cfg(all(feature = "log-sink", feature = "object-pool"))]
+    #[test]
+    fn a_release_waits_for_a_writers_pin_and_gives_the_block_back_after_it() {
+        use crate::log_sink::{Attached, Pin};
+        use core::cell::{Cell, RefCell};
+
+        std::thread_local! {
+            static WRITER: RefCell<Option<Pin<'static>>> = const { RefCell::new(None) };
+            static STEPS: Cell<usize> = const { Cell::new(0) };
+            static GIVEN_BACK: Cell<bool> = const { Cell::new(false) };
+            static GIVEN_BACK_WHILE_HELD: Cell<bool> = const { Cell::new(false) };
+        }
+
+        /// The allocator's memory, saying when the block is given back.
+        struct Watched;
+
+        impl ArenaMemory for Watched {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                wz_capi_coop::arena::AllocatorMemory.reserve(layout)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                GIVEN_BACK.set(true);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        fn watched(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+            arena_memory(&Watched, bytes)
+        }
+
+        /// A step of the release's wait: the writer lets go at the third.
+        fn step() {
+            STEPS.set(STEPS.get() + 1);
+            if GIVEN_BACK.get() {
+                GIVEN_BACK_WHILE_HELD.set(true);
+            }
+            if STEPS.get() == 3 {
+                WRITER.with(|writer| drop(writer.borrow_mut().take()));
+            }
+            assert!(STEPS.get() < 10, "the wait outlived the writer's pin");
+        }
+
+        static WATCHED_LOG: Attached = Attached::waiting_with(step);
+
+        let holder = RefCell::new(Reserved::apart_from(watched));
+        holder.borrow_mut().attached = &WATCHED_LOG;
+        assert!(holder.hold(Reserved::attach_log));
+        let writer = WATCHED_LOG.pin();
+        assert!(writer.reaches(), "CONTROL: the writer reaches the log");
+        WRITER.with(|held| *held.borrow_mut() = Some(writer));
+        assert!(
+            release_in(&holder, || true),
+            "a writer is waited for, not refused for"
+        );
+        assert_eq!(STEPS.get(), 3, "the release ended once the writer let go");
+        assert!(
+            !GIVEN_BACK_WHILE_HELD.get(),
+            "the block stays while the writer holds the log"
+        );
+        assert!(GIVEN_BACK.get(), "the block is given back after");
+        assert!(holder.borrow().context.is_none());
+        assert!(WATCHED_LOG.reached().is_none());
     }
 
     /// A test's own holder of a reservation, which says whether it is held (`try_borrow_mut`).
