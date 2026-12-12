@@ -978,15 +978,15 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
     });
 }
 
-/// A write and a put inside one hold: the put's plan is checked against the counts read now, under
-/// the lock, so a write made earlier in the same hold leaves it, and the version the prepared puts
-/// stand on moves as that hold lets go, so the next bare put is not sent as prepared. Turned red by
-/// a plan checked against a word read before the write (`Declarations::plan_word`), or by a
-/// let-go of a hold that wrote that leaves the version where it was
-/// (`Declarations::publish_verdicts_at`).
+/// A hold that writes what a plan stands on leaves no plan for the put after it: the plan is
+/// forgotten and the version the prepared puts stand on moves as that hold lets go, so the next
+/// bare put is neither sent as prepared nor from the plan. A put decided under the same hold after
+/// the write does not compile: a decision reads only a take that has read and written nothing
+/// (`Fresh`). Turned red by a let-go of a hold that wrote that leaves the plan
+/// (`Declarations::publish_verdicts_at`'s `forget`) or the version where it was.
 #[cfg(wz_prepared_puts)]
 #[test]
-fn a_write_and_a_put_inside_one_hold_read_the_write() {
+fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1008,11 +1008,11 @@ fn a_write_and_a_put_inside_one_hold_read_the_write() {
             1,
             "CONTROL: a put before the hold is sent as prepared"
         );
-        let (before, after, at) = engine.plan_across_a_write_in_one_hold(filter);
-        assert!(before, "CONTROL: the plan stands before the write");
+        let (stood, at) = engine.write_a_plan_stands_on(filter);
+        assert!(stood, "CONTROL: the plan stands before the write");
         assert!(
-            !after,
-            "the plan does not stand after a write of the same hold"
+            !engine.plan_state(filter).1,
+            "the hold that wrote forgot the plan as it let go"
         );
         assert!(
             !engine.lane_stands(at),

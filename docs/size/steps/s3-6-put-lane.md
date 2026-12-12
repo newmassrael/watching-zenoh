@@ -61,34 +61,34 @@ stack: one type, so one write body.
 The MCU form keeps the same lane with one face (`WORDS` of its face count), in the same fixed
 row table of the session's region.
 
-### 2.2 What a lane is checked against: counts under the lock, a version without it
+### 2.2 What a lane stands on: inputs checked where they move
 
-Built (`crates/wz-session-core/src/lane_epoch.rs`), the check is the reader's, in two forms by
-where the reader stands:
+Built (`crates/wz-session-core/src/lane_epoch.rs`, `crates/wz-capi-coop/src/engine/deciding.rs`):
+a lane is invalidated where what it stands on moves, once, by the hold that moved it, and not
+checked at each put.
 
-| reader | checks | against |
+| lane | stands on | made stale by |
 |---|---|---|
-| a take, under the session's lock (`decide_put`'s plan) | the sum of three counts read now | the faces' links (`LinkSupervisor::generation`), their peers' declarations (`MatchingRead::written`), the session's own subscribers (`LocalSubscribers::epoch`) |
-| a bare put with nothing held (`Session::put_prepared`) | one version (`LaneEpoch`) | the version the take that kept the put read |
+| a write filter's plan, read under the session's lock (`decide_put`) | the faces' links (`LinkSupervisor::generation`), their peers' declarations (`MatchingRead::written`), the session's own subscribers (`LocalSubscribers::epoch`) | the let-go of a hold that moved one of them, which forgets every plan in the verdicts' walk (`publish_verdicts_at`) |
+| a prepared put, read with nothing held (`Session::put_prepared`) | one version (`LaneEpoch`) | the same let-go, which moves the version with release before the lock is let go of |
 
 Each count is a `RisingCount`: made at zero, moved only by `wrote`, which adds one (a `u64` that
-does not come back to zero in a session's life; a debug build asserts it), so an equal sum of the three is three equal counts and no write of one hides behind another.
-The take reads the sum at its start, under the lock, so a write made earlier in the same hold leaves
-the plan.
+does not come back to zero in a session's life; a debug build asserts it), so a count read equal
+is no write since. The let-go reads them already, to know whether to publish the verdicts, so the
+check costs a put nothing.
 
-The version lies apart from the state, where a put reads it while another thread holds the state
-mutably. A hold that moved anything a prepared put stands on (the three counts, the declarations'
-epoch, the filters left unasked, the router speaking: `VerdictInputs`) moves it once as it lets
-go, with release, before the lock is let go of (`publish_verdicts_at`); a put loads it with
-acquire after the slot it reads. A put kept at a version stands until a let-go after it moves it,
-so a put that finds its version is ordered before every hold that moved what it stands on: the
-linearization point of the lane is the release of the hold that built it. The lock is not
-reentrant and no callback runs under it, so no put reads the version on a thread that holds the
-session (a debug assertion says so).
+A plan is read at the start of its take, before anything of the session is read or written under
+it, so no write of the same hold falls between the plan's last forgetting and its read. The types
+hold this: the decision reads only a `Fresh` take, which only a take of its own makes and which
+hands nothing of the session out until the put is decided, so a write and then a decision under
+one hold does not compile.
 
-This replaces the forgetting of every prepared put at each let-go (`forget_all`) and the plans'
-own copy of the inputs (`plans_at`).
+A put kept at a version stands until a let-go after it moves it, so a put that finds its version
+is ordered before every hold that moved what it stands on: the linearization point of the lane is
+the release of the hold that built it. The lock is not reentrant and no callback runs under it, so
+no put reads the version on a thread that holds the session (a debug assertion says so).
 
+This replaces the forgetting of every prepared put at each let-go (`forget_all`).
 
 ### 2.3 One write body
 
@@ -138,9 +138,10 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
 - **The table.** One test makes each kind of write a prepared put stands on through the engine
   and asserts the put kept before it is not sent as prepared after the hold that wrote lets go
   (`every_write_of_a_table_a_prepared_put_reads_makes_it_stale`).
-- **The two schedules.** A write and a plan's read inside one hold
-  (`a_write_and_a_put_inside_one_hold_read_the_write`), and a put after another thread's hold
-  that wrote (`a_put_after_another_threads_hold_that_wrote_takes_the_session`).
+- **The two schedules.** A hold that writes what a plan stands on leaves none for the put after
+  it (`a_write_in_a_hold_leaves_no_plan_for_the_put_after_it`; a decision after a write in the
+  same hold does not compile), and a put after another thread's hold that wrote
+  (`a_put_after_another_threads_hold_that_wrote_takes_the_session`).
 - **The interpreter.** The version read by a thread that holds nothing while another holds the
   state whose counts move it, under Miri (`scripts/lib/verify_plan.py`, the unit `lane-word`).
 - **The kinds of write.** On that, one test a kind: a face up, down and let go; a link given to a
@@ -172,8 +173,10 @@ and encoding from 1,270 toward 800 (2), the link from 288 toward 190 (3): a put 
 - **A list of reasons a lane goes stale**, each called where its write is: a new writer forgets
   it, and nothing refuses that. The let-go compares what a lane stands on instead.
 - **A word every write moves as it writes** (a generation over the writes under way, told to each
-  table): a cost at every write of every table, paid in each image for a check only the reader
-  needs; the reader compares counts under the lock and one version without it.
+  table): a cost at every write of every table, paid in each image for a check the let-go already
+  makes.
+- **A check of the counts at each put under the lock**: three loads and a compare at every put
+  (+12 Ir a put measured on pc5) for what the let-go already compares once.
 - **A lane laid beside the walk**, a fast body and the general one: two write bodies, and an image
   that grows by the second; refused in S3-5 too.
 - **Diets of the checks one at a time**: each put would still decide again; the gap is the

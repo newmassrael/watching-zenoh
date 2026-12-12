@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a put's lane is checked against (`docs/size/steps/s3-6-put-lane.md` 2.2), by the reader:
-//! a reader that holds the session's lock compares the counts of the writes of the tables the lane
-//! reads ([`RisingCount`]) with the ones it was built at, and a reader that holds nothing compares
-//! one version the lock's holders publish as they let go ([`LaneEpoch`]).
+//! What a put's lane stands on (`docs/size/steps/s3-6-put-lane.md` 2.2): the counts of the writes
+//! of the tables it reads ([`RisingCount`]), which the holder that lets the session go compares
+//! with the ones the last publication read, and one version that holder moves where they moved
+//! ([`LaneEpoch`]), which a reader that holds nothing compares with the one its lane was kept at.
+//! Where they moved, the holder also forgets the plans made under the lock, so the lane is checked
+//! once, where its inputs move, and not at each put.
 //!
 //! A count lies inside what the lock keeps, written by the holder and read under the lock alone. A
-//! count only rises ([`RisingCount::wrote`]), so where several are summed, an equal sum is equal
-//! counts: no write of one is hidden by another's. A count is made at zero and moved only by
-//! [`RisingCount::wrote`]:
+//! count only rises ([`RisingCount::wrote`]), so a count read equal is no write since. A count is
+//! made at zero and moved only by [`RisingCount::wrote`]:
 //!
 //! ```compile_fail,E0451
 //! use wz_session_core::lane_epoch::RisingCount;
@@ -72,8 +73,8 @@ impl LaneEpoch {
 }
 
 /// The count of the writes of a table a lane reads, read under the session's lock: made at zero,
-/// it only rises, one at each write counted ([`Self::wrote`]), so an equal count is no write since
-/// and an equal sum of counts is equal counts. A `u64` counted one write at a time does not come
+/// it only rises, one at each write counted ([`Self::wrote`]), so an equal count is no write since.
+/// A `u64` counted one write at a time does not come
 /// back to zero in any session's life; a debug build says so where it would.
 #[derive(Debug, Default, Clone)]
 pub struct RisingCount {
@@ -148,8 +149,8 @@ mod tests {
         assert!(epoch.stands(second));
     }
 
-    /// A count starts at zero and rises by one at each write, and never back: an equal sum of
-    /// counts is equal counts. Turned red by a write that moves a count down or not at all.
+    /// A count starts at zero and rises by one at each write, and never back: a count read equal
+    /// is no write since. Turned red by a write that moves a count down or not at all.
     #[test]
     fn a_count_rises_by_one_at_each_write() {
         let (links, written) = (RisingCount::default(), RisingCount::default());

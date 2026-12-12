@@ -13034,7 +13034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its place is taken (`BehindWaiters`): the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
-        let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us, &self.rooms);
+        let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us);
         for (at, face) in self.direct.walked_at() {
             if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
@@ -13073,9 +13073,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it is dropped, on every face, counted once; `None` where every face takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_anywhere(&self, reached: &DroppedOn) -> Option<bool> {
-        let mut behind = BehindWaiters::new(true, self.wait_before_drop_us, &self.rooms);
+        let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        let walked = if behind.judges_whole() {
+        let walked = if behind.judges_whole(&self.rooms) {
             None
         } else {
             Some(self.direct.walked_at())
@@ -13714,8 +13714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
                     #[cfg(wz_behind_waiters)]
                     {
-                        let mut behind =
-                            BehindWaiters::new(true, self.wait_before_drop_us, &self.rooms);
+                        let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
                         if behind.drops(&self.rooms, self.held_drop, 0) {
                             let told = behind.dropped().unwrap_or(false);
                             return dropped.take().map_or(Ok(0), |dropped| dropped(told));
