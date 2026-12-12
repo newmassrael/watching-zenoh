@@ -1458,7 +1458,7 @@ mod tests {
                     tables.subscribers.absorb_declare(
                         &tables.keys,
                         &declare.body,
-                        None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                        None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                     );
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
