@@ -833,6 +833,13 @@ def rustc_facts(cwd: pathlib.Path) -> tuple[str | None, str | None]:
     return sysroot, commit if commit and commit != "unknown" else None
 
 
+def metadata_command(manifest: pathlib.Path, target: str) -> list[str]:
+    """The `cargo metadata` the ship rule reads the workspace of `manifest` by for `target`: held to
+    the workspace's lock, so a stale lock fails the reading and is not written into the tree."""
+    return ["cargo", "metadata", "--format-version", "1", "--all-features", "--locked",
+            "--filter-platform", target, "--manifest-path", str(manifest)]
+
+
 def ship_config_dir(metadata: Mapping, env: Mapping[str, str], checkout: pathlib.Path = CHECKOUT) -> pathlib.Path:
     """Where `ship_remap` writes the rule's files when its caller names no directory: `wz-ship` in
     the workspace's target directory at that directory's product location (`artifact_root`), so
@@ -851,8 +858,7 @@ def ship_remap(manifest: pathlib.Path, package: str, target: str,
     `--config` (written into `directory`, `ship_config_dir` when not given), the mappings it
     gives, and the metadata they were read from."""
     env = os.environ if env is None else env
-    proc = subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                           "--filter-platform", target, "--manifest-path", str(manifest)],
+    proc = subprocess.run(metadata_command(manifest, target),
                           cwd=manifest.parent, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise NormalizationError(f"cargo metadata of {manifest} failed ({proc.returncode}): "
@@ -1291,6 +1297,8 @@ def selftest() -> int:
         expect("a build made in a target directory of its own names that one as the target's",
                own_target.get("target") == str(crates / "target" / "case")
                and str(crates / "target") not in own_target.values())
+        expect("the workspace is read held to its lock",
+               "--locked" in metadata_command(pathlib.Path("/w/Cargo.toml"), "x86_64-unknown-linux-gnu"))
         # A tree under an artifact root writes the rule's files under the root, and only there.
         fake = top / "checkout"
         fake_meta = {"target_directory": str(fake / "crates" / "target")}
