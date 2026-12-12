@@ -55,9 +55,9 @@ pub struct PinnedQuery<'q> {
     pub(super) requester: Option<[u8; 16]>,
     /// The key, where it lies: the frame, the peer's literal, or the walk's buffer.
     pub(super) keyexpr: &'q str,
-    /// The plan of the key the walk reads, once its first pin found or compiled it
-    /// (`SessionTables::plan_for`).
-    pub(super) plan: Option<crate::session_tables::PlanHandle>,
+    /// What the walk read off its key's plan, once its first pin compiled it
+    /// (`SessionTables::pin`), with the count of moves it was read under.
+    pub(super) plan: Option<crate::session_tables::Planned>,
     pub(super) parameters: Option<&'q [u8]>,
     pub(super) attachment: Option<&'q [u8]>,
     pub(super) source_info: Option<SourceInfo>,
@@ -107,7 +107,7 @@ impl<'q> PinnedQuery<'q> {
     }
 
     /// The query's key, and the plan of it the walk reads.
-    pub(crate) fn planned(&mut self) -> (&'q str, &mut Option<crate::session_tables::PlanHandle>) {
+    pub(crate) fn planned(&mut self) -> (&'q str, &mut Option<crate::session_tables::Planned>) {
         (self.keyexpr, &mut self.plan)
     }
 

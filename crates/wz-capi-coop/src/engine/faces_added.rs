@@ -437,7 +437,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             faces.take(at, FaceKind::Taken, |row, sets| {
                 registry::make_place(
                     row,
-                    at,
                     held.id(),
                     life,
                     slot,
@@ -499,6 +498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .links
             .put_link(&mut self.faces, at, Link::Idle);
         self.departed.remove_face(
+            #[cfg(feature = "query")]
             tables_mut(&mut self.app),
             &self.matching,
             HeldFace::new(at, id),

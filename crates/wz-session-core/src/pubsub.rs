@@ -115,7 +115,7 @@ use crate::held_list::HeldList;
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
-use crate::id_map::{AliasRow, IdMap, IdRead, KeyText, PeerAliases, PeerIds};
+use crate::id_map::{IdMap, IdRead, PeerAliasRow, PeerAliases, PeerIds};
 use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
@@ -126,7 +126,6 @@ use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 use crate::row_pool::{PeerSeq, RowList, RowRead};
-use crate::session_tables::PlanDoor;
 
 // R311gb (Track 2) — `resolve_wireexpr` lives in the `alloc`-gated
 // `wireexpr_resolve` module and is reached only from the `alloc`
@@ -415,10 +414,6 @@ pub struct SubscriberPeer<P: Storage = Profile> {
     /// The link of the face this side is, which the rows of an application half that several
     /// faces share admit a message from or not (`RowLinks::admits`). Zero-sized without that half.
     face: FaceLink,
-    /// The place of this side's face in the session's table of faces, which the keys its peer
-    /// declares are planned as ([`Self::plan_as_face`]).
-    #[cfg(feature = "storage-profile")]
-    plan_owner: u32,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
     _policy: core::marker::PhantomData<P>,
@@ -1865,7 +1860,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
 
     /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
-    /// rule over the borrowed view (`SubscriberPeer::declared_alias_view`), which the planes after
+    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. A record of another kind binds nothing.
     #[cfg(feature = "storage-profile")]
     pub fn take_declare_of_record<L: LocalSubscribers>(
@@ -1998,7 +1993,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
 
     /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
-    /// rule over the borrowed view (`SubscriberPeer::declared_alias_view`), which the planes after
+    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. A record of another kind binds nothing.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn take_declare_of_record<L: LocalSubscribers>(
@@ -2009,13 +2004,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) {
         #[cfg(feature = "codec-declare")]
         if let Some(declare) = record.declare() {
-            let change = self.declared_alias_view(
+            self.absorb_declare_view(
                 keys,
                 &declare.body,
                 subs.own_space().as_ref(),
                 record.sender(),
             );
-            self.change_alias(keys, change, subs);
         }
         // A build without declarations reads none.
         let _ = (&self, keys, &subs, &record);
@@ -2122,8 +2116,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match message {
             #[cfg(feature = "codec-declare")]
             NetworkMessage::Declare(decl) => {
-                let change = self.declared_alias(keys, &decl.body, subs.own_space().as_ref());
-                self.change_alias(keys, change, subs);
+                self.absorb_declare(keys, &decl.body, subs.own_space().as_ref())
             }
             // R311y530 — a remote publisher's SUBSCRIBER Interest. Answered
             // from this session's OWN subscriptions; see
@@ -2832,7 +2825,7 @@ where
 }
 
 /// Deliver a peer's message to the rows at `places`, the places a key's delivery plan names
-/// ([`crate::session_tables::Planned::Reaches`]), over a table's rows alone: in the table's order,
+/// ([`crate::session_tables::PlannedRows`]), over a table's rows alone: in the table's order,
 /// with nothing matched and the key gate not asked.
 pub(crate) fn fire_into_planned<R: SubscriberRows, const W: usize>(
     rows: &mut R,
@@ -3174,8 +3167,6 @@ impl<P: Storage> Default for SubscriberPeer<P> {
             compose: Default::default(),
             class: None,
             face: FaceLink::UNNAMED,
-            #[cfg(feature = "storage-profile")]
-            plan_owner: 0,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3219,8 +3210,6 @@ impl SubscriberPeer<crate::bounded::Static> {
             compose: (),
             class: None,
             face: FaceLink::UNNAMED,
-            #[cfg(feature = "storage-profile")]
-            plan_owner: 0,
             _policy: core::marker::PhantomData,
         }
     }
@@ -3230,8 +3219,7 @@ impl SubscriberPeer<crate::bounded::Static> {
 // the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
-// the face's link is unnamed (`FaceLink`'s zero byte), the face its keys are planned for the
-// one at place 0 (`plan_owner` zero);
+// the face's link is unnamed (`FaceLink`'s zero byte);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero; the composing row is
 // its room to compose in (`ZeroEmpty`). Nothing drops a value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
@@ -4108,15 +4096,15 @@ impl<P: Storage> SubscriberPeer<P> {
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
-    pub(crate) fn alias_plan(
-        &self,
-        keys: &P::Keys,
+    pub(crate) fn alias_plan<'a>(
+        &'a self,
+        keys: &'a P::Keys,
         id: crate::wire_id::ExprId,
-    ) -> Option<crate::session_tables::PlanHandle> {
+    ) -> Option<&'a crate::session_tables::KeyPlan> {
         self.naming
             .aliases_ref(keys)
             .find(crate::wire_id::peer_key(id))
-            .and_then(AliasRow::plan)
+            .and_then(crate::id_map::AliasRow::plan)
     }
 
     /// How many keyexpr aliases the peer has declared and not retracted.
@@ -4139,8 +4127,8 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.alias_quota = quota;
         let aliases = &mut self.naming.aliases;
         match quota.get().most() {
-            Some(rows) => PeerIds::<AliasRow<KeyText<P>>, P::Keys>::recount(aliases, rows),
-            None => PeerIds::<AliasRow<KeyText<P>>, P::Keys>::recount_as_made(aliases),
+            Some(rows) => PeerIds::<PeerAliasRow<P>, P::Keys>::recount(aliases, rows),
+            None => PeerIds::<PeerAliasRow<P>, P::Keys>::recount_as_made(aliases),
         };
     }
 
@@ -4158,9 +4146,9 @@ impl<P: Storage> SubscriberPeer<P> {
         if !self.naming.alias_quota.get().admits(rows) {
             self.naming.alias_quota = quota;
         }
-        let counted = PeerIds::<AliasRow<KeyText<P>>, P::Keys>::counted_rows(&self.naming.aliases);
+        let counted = PeerIds::<PeerAliasRow<P>, P::Keys>::counted_rows(&self.naming.aliases);
         if counted.is_some_and(|held| held < rows) {
-            PeerIds::<AliasRow<KeyText<P>>, P::Keys>::recount(&mut self.naming.aliases, rows);
+            PeerIds::<PeerAliasRow<P>, P::Keys>::recount(&mut self.naming.aliases, rows);
         }
     }
 
@@ -4279,12 +4267,12 @@ impl<P: Storage> SubscriberPeer<P> {
     /// has always been. A peer that re-declares an id it holds is replacing, and
     /// needs no room.
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
-    fn declared_alias<O: Storage>(
+    pub(crate) fn absorb_declare<O: Storage>(
         &mut self,
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
-    ) -> AliasChange<P> {
+    ) {
         match body {
             DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
                 // Resolve the declared keyexpr to a literal string,
@@ -4318,71 +4306,64 @@ impl<P: Storage> SubscriberPeer<P> {
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return AliasChange::Kept,
+                    Ok(None) | Err(_) => return,
                 };
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
                 let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
-                    Err(crate::bounded::KeyUnkept::TooLong) => return AliasChange::Kept,
+                    Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
                         self.naming.aliases_mut(keys).count_refused();
-                        return AliasChange::Kept;
+                        return;
                     }
                 };
                 // A refusal, for want of room or past the quota, is counted by the
-                // table itself; the declaration that did not fit is dropped there, with
+                // table itself; the declaration that did not fit is dropped here, with
                 // the peer none the wiser.
-                AliasChange::Bind(crate::wire_id::declared_peer_key(d.id), text)
+                let quota = self.naming.alias_quota;
+                let _ = self.naming.aliases_mut(keys).bind_within(
+                    crate::wire_id::declared_peer_key(d.id),
+                    crate::id_map::AliasRow::new(text),
+                    |count| quota.admits(count),
+                );
             }
             DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
-                AliasChange::Unbind(crate::wire_id::declared_peer_key(u.id))
+                self.naming
+                    .aliases_mut(keys)
+                    .unbind(crate::wire_id::declared_peer_key(u.id));
             }
             // DeclSubscriber / UndeclSubscriber are observed by
             // `crate::declare::subscriber::DeclSubscriberRegistry`
             // so the runtime can fire user callbacks on peer
             // subscriber lifecycle — not a keyexpr-table concern.
             DeclareOwnedVariant::CodecZenohDeclSubscriber(_)
-            | DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => AliasChange::Kept,
+            | DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => {}
             // DeclQueryable / UndeclQueryable are observed by
             // `crate::declare::queryable::QueryableRegistry` so
             // the runtime can fire user callbacks on peer
             // queryable lifecycle — not a keyexpr-table concern.
             DeclareOwnedVariant::CodecZenohDeclQueryable(_)
-            | DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => AliasChange::Kept,
+            | DeclareOwnedVariant::CodecZenohUndeclQueryable(_) => {}
             // DeclToken / UndeclToken are observed by
             // `crate::declare::liveliness::TokenRegistry` for the
             // peer liveliness layer — not a keyexpr-table concern.
             DeclareOwnedVariant::CodecZenohDeclToken(_)
-            | DeclareOwnedVariant::CodecZenohUndeclToken(_) => AliasChange::Kept,
+            | DeclareOwnedVariant::CodecZenohUndeclToken(_) => {}
             // DeclFinal is the terminator marker zenoh emits after
             // an initial declaration burst. No side effects in
             // this registry — the runtime's session glue tracks
             // the marker separately if it cares about burst
             // completion.
-            DeclareOwnedVariant::CodecZenohDeclFinal(_) => AliasChange::Kept,
+            DeclareOwnedVariant::CodecZenohDeclFinal(_) => {}
             // Default arm preserves an unknown wire tag for
             // forward compatibility (codegen generates this for
             // every variant-dispatch enum). The peer keyexpr
             // table is by definition not affected by an unknown
             // Declare sub-type.
-            DeclareOwnedVariant::Default { .. } => AliasChange::Kept,
+            DeclareOwnedVariant::Default { .. } => {}
         }
-    }
-
-    /// [`Self::declared_alias`] of `body`, the alias it declares bound or unbound through
-    /// `plans` ([`Self::change_alias`]): a caller whose own space is no part of `plans`.
-    #[cfg(all(test, feature = "codec-declare", feature = "alloc"))]
-    pub(crate) fn absorb_declare<O: Storage>(
-        &mut self,
-        keys: &P::Keys,
-        body: &DeclareOwnedVariant,
-        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
-        plans: &mut impl PlanDoor,
-    ) {
-        let change = self.declared_alias(keys, body, own);
-        self.change_alias(keys, change, plans);
     }
 
     /// The key of every alias the peer declared ([`crate::wire_id::sender_peer_key`]), in no
@@ -4459,13 +4440,13 @@ impl<P: Storage> SubscriberPeer<P> {
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn declared_alias_view<O: Storage>(
+    pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
         keys: &P::Keys,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
-    ) -> AliasChange<P> {
+    ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
@@ -4481,7 +4462,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 ))]
                 if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
                     self.naming.aliases_mut(keys).count_refused();
-                    return AliasChange::Kept;
+                    return;
                 }
                 let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
@@ -4492,24 +4473,31 @@ impl<P: Storage> SubscriberPeer<P> {
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return AliasChange::Kept,
+                    Ok(None) | Err(_) => return,
                 };
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
                 let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
-                    Err(crate::bounded::KeyUnkept::TooLong) => return AliasChange::Kept,
+                    Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
                         self.naming.aliases_mut(keys).count_refused();
-                        return AliasChange::Kept;
+                        return;
                     }
                 };
                 // A refusal is counted by the table itself, as for the owned form.
-                AliasChange::Bind(key, text)
+                let quota = self.naming.alias_quota;
+                let _ = self.naming.aliases_mut(keys).bind_within(
+                    key,
+                    crate::id_map::AliasRow::new(text),
+                    |count| quota.admits(count),
+                );
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
-                AliasChange::Unbind(crate::wire_id::declared_sender_peer_key(sender, u.id))
+                self.naming
+                    .aliases_mut(keys)
+                    .unbind(crate::wire_id::declared_sender_peer_key(sender, u.id));
             }
             // The other arms are the dedicated registries', as in the owned form.
             DeclareVariant::CodecZenohDeclSubscriber(_)
@@ -4519,79 +4507,15 @@ impl<P: Storage> SubscriberPeer<P> {
             | DeclareVariant::CodecZenohDeclToken(_)
             | DeclareVariant::CodecZenohUndeclToken(_)
             | DeclareVariant::CodecZenohDeclFinal(_)
-            | DeclareVariant::Default { .. } => AliasChange::Kept,
+            | DeclareVariant::Default { .. } => {}
         }
     }
-
-    /// Bind or unbind the alias `change` says, through `plans`: a key bound is planned for this
-    /// side's face as its alias is bound, and a key's plan goes with its alias, whether the alias
-    /// is unbound, bound again, or refused. The one door the alias table takes a key through.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn change_alias(&mut self, keys: &P::Keys, change: AliasChange<P>, plans: &mut impl PlanDoor) {
-        match change {
-            AliasChange::Kept => {}
-            AliasChange::Bind(id, text) => {
-                let quota = self.naming.alias_quota;
-                let owner = self.plan_owner;
-                let mut aliases = self.naming.aliases_mut(keys);
-                // A refused alias is counted by the table and takes no plan's row.
-                let Ok(replaced) =
-                    aliases.bind_within(id, AliasRow::unplanned(text), |count| quota.admits(count))
-                else {
-                    return;
-                };
-                // The plan of the key the id named before goes first, so the row it held is free
-                // for the key the id names now.
-                if let Some(plan) = replaced.and_then(|row| row.plan()) {
-                    plans.unbind_plan(plan);
-                }
-                let Some(row) = aliases.find_mut(id) else {
-                    return;
-                };
-                // A key the plans' table has no row for is refused as the alias is: a key bound
-                // is never left without its plan. Its alias goes as an undeclared one does, by
-                // the one door that lets an alias go.
-                let planned = plans.bind_plan(owner, row.key());
-                match planned {
-                    Ok(plan) => row.plan_by(plan),
-                    Err(crate::session_tables::PlansExhausted) => {
-                        drop(aliases);
-                        self.change_alias(keys, AliasChange::Unbind(id), plans);
-                    }
-                }
-            }
-            AliasChange::Unbind(id) => {
-                let gone = self.naming.aliases_mut(keys).unbind(id);
-                if let Some(plan) = gone.and_then(|row| row.plan()) {
-                    plans.unbind_plan(plan);
-                }
-            }
-        }
-    }
-
-    /// Say that this side is the face at `at` of the session's table of faces: the keys its peer
-    /// declares are planned as that face's, and go with it
-    /// ([`crate::session_tables::SessionTables::forget_face_plans`]). The face at place 0 until
-    /// said.
-    #[cfg(feature = "storage-profile")]
-    pub fn plan_as_face(&mut self, at: usize) {
-        self.plan_owner = u32::try_from(at).unwrap_or(u32::MAX);
-    }
-}
-
-/// What a peer's declaration does to its alias table: binds an id to a key, unbinds one, or
-/// leaves the table as it was (a declaration of another kind, or one refused and counted).
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-enum AliasChange<P: Storage> {
-    Kept,
-    Bind(u64, KeyText<P>),
-    Unbind(u64),
 }
 
 /// The peer's alias table lent its side's keys, to bind and unbind ([`PeerIds::lend`]).
 #[cfg(feature = "storage-profile")]
 type AliasesMut<'a, P> =
-    <PeerAliases<P> as PeerIds<AliasRow<KeyText<P>>, <P as Storage>::Keys>>::Mut<'a>;
+    <PeerAliases<P> as PeerIds<PeerAliasRow<P>, <P as Storage>::Keys>>::Mut<'a>;
 
 /// The peer's alias table beside its side's keys, lent them at each read
 /// ([`crate::id_map::PairedIds`]): the form a [`MappingSpaces`] holds, covariant in `'a`.
@@ -4614,7 +4538,7 @@ impl<P: Storage> PeerNaming<P> {
         // slot, and `PeerTables::keep_keys_in` gives every row back through the old handle before
         // it changes it, so the keys lend the table the space its rows lie in.
         unsafe {
-            <PeerAliases<P> as PeerIds<AliasRow<KeyText<P>>, P::Keys>>::lend(
+            <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::lend(
                 &mut self.aliases,
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
@@ -4647,7 +4571,7 @@ impl<P: Storage> PeerNaming<P> {
         self.names_changed();
         // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to.
         unsafe {
-            <PeerAliases<P> as PeerIds<AliasRow<KeyText<P>>, P::Keys>>::release(
+            <PeerAliases<P> as PeerIds<PeerAliasRow<P>, P::Keys>>::release(
                 &mut self.aliases,
                 keys,
                 crate::row_pool::PeerSlot::Aliases,
@@ -5455,7 +5379,7 @@ impl<P: Storage> SubscriberPeer<P> {
 /// the sinks a sample on a key reaches (`docs/c-abi-l3-tables.md`, section 6). Implemented by the
 /// subscriber table of both storage profiles ([`SubscriberTable`]) and by the session's one table
 /// set ([`crate::session_tables::SessionTables`]), so a path written over it serves either.
-pub trait LocalSubscribers: PlanDoor {
+pub trait LocalSubscribers {
     /// What a matching subscription is delivered through, with the context the dispatch is
     /// handed ([`SampleDelivery`]): the row's own record of its subscriber.
     type Sink;
@@ -5556,18 +5480,28 @@ pub trait LocalSubscribers: PlanDoor {
     where
         Self: Sized;
 
+    /// What the delivery plan `plan` of `key`, kept in the row of the peer's alias of the key,
+    /// names in these tables ([`crate::session_tables::SessionTables::read_plan`]): `None` from
+    /// tables that plan nothing, a table of subscriptions alone, whose peers' messages walk it.
+    fn read_plan(
+        &self,
+        _key: &str,
+        _plan: &crate::session_tables::KeyPlan,
+    ) -> Option<crate::session_tables::Planned> {
+        None
+    }
+
     /// [`Self::deliver_from_peer`] of a message read in place, on a key the peer declared and
-    /// named by its id with no suffix, whose delivery plan the tables compiled as `plan`
-    /// ([`PlanDoor::bind_plan`]): handed to the rows the plan names with no pattern matched and
-    /// no key gate asked, or counted refused where the plan holds the gate's refusal. A plan that
-    /// does not name its rows, or one of another face's class or link, delivers as
-    /// `deliver_from_peer` delivers a message read in place; so do tables that plan nothing.
+    /// named by its id with no suffix, over what its delivery plan named as the message was read,
+    /// `plan` ([`Self::read_plan`]): put to the key gate, then handed to the rows the plan names
+    /// that hear it, with no pattern matched. Tables that plan nothing deliver as
+    /// `deliver_from_peer` delivers a message read in place.
     fn deliver_from_peer_planned<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
         &mut self,
         key: &str,
         class: Option<ClassId>,
         face: FaceLink,
-        _plan: crate::session_tables::PlanHandle,
+        _plan: crate::session_tables::Planned,
         deliver: D,
     ) -> usize
     where
@@ -5626,22 +5560,6 @@ pub struct PeerDelivery {
     /// The link of the face the message came in on: a row of an application half that several
     /// faces share hears it only when its links admit this one.
     pub face: FaceLink,
-}
-
-// A table of subscriptions alone plans no key: its peers' messages walk it.
-impl<C, P: Storage, I: EntityIdSource> PlanDoor for SubscriberTable<C, P, I> {
-    fn bind_plan(
-        &mut self,
-        owner: u32,
-        key: &str,
-    ) -> Result<Option<crate::session_tables::PlanHandle>, crate::session_tables::PlansExhausted>
-    {
-        crate::session_tables::NoPlans.bind_plan(owner, key)
-    }
-
-    fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {
-        crate::session_tables::NoPlans.unbind_plan(plan);
-    }
 }
 
 impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P, I> {
@@ -8457,7 +8375,6 @@ mod tests {
                 &keys,
                 &body,
                 None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-                &mut crate::session_tables::NoPlans,
             );
             assert!(
                 registry.mapping_spaces().peer().is_empty(),

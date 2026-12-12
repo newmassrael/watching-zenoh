@@ -1030,7 +1030,7 @@
               "x-zext-wire": "none"
             },
             "MATCH_MEMO_SLOTS": {
-              "description": "How many keys no declaration named the receive path keeps a compiled plan for at once: the keys whose subscribers a message reaches without matching again.",
+              "description": "How many distinct keys the receive match cache remembers at once: the keys whose matching subscriptions it can answer without matching again.",
               "type": "integer",
               "minimum": 0,
               "maximum": 4294967295,

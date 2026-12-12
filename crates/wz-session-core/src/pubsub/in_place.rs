@@ -451,16 +451,16 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// the frame: the sample borrows the frame, `room` and `key` alone, so whoever hands it out
     /// with the tables let go holds nothing of this side, which a holder of the tables may reach
     /// exclusively meanwhile. A key read out of a row of the key arena is copied too: the sample
-    /// names no such key ([`SampleRef::held`]). `plan` is written the delivery plan of a key the
-    /// peer declared and the Push names by its id alone, read off the key's row
-    /// ([`crate::session_tables::SessionTables::bind_plan`]), and `None` for any other.
+    /// names no such key ([`SampleRef::held`]). `plan` is written what the delivery plan of a key the
+    /// peer declared and the Push names by its id alone named as the Push was read
+    /// ([`LocalSubscribers::read_plan`]), and `None` for any other.
     pub fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
-        plan: &mut Option<crate::session_tables::PlanHandle>,
+        plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
@@ -476,7 +476,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
-        plan: &mut Option<crate::session_tables::PlanHandle>,
+        plan: &mut Option<crate::session_tables::Planned>,
         kept: &mut KeptNaming,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
@@ -609,7 +609,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
-        plan: &mut Option<crate::session_tables::PlanHandle>,
+        plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         // A lent Request or Response is the queryables' or the pending gets'.
         let Some(push) = record.push_read() else {
@@ -747,7 +747,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         parts: &ViewedParts<'s>,
         origin: PushOrigin,
         room: &'s mut LentRoom<Q>,
-    ) -> Result<Option<(SampleRef<'s>, Option<crate::session_tables::PlanHandle>)>, Fallback> {
+    ) -> Result<Option<(SampleRef<'s>, Option<crate::session_tables::Planned>)>, Fallback> {
         let (naming, keys) = naming.parts();
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
@@ -772,6 +772,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
+        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
         Ok(sample_of(
             body,
             keyexpr,
@@ -798,7 +799,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         origin: PushOrigin,
         room: &'r mut LentRoom<Q>,
         key: &'r mut KeyexprRow,
-    ) -> Result<Option<(SampleRef<'r>, Option<crate::session_tables::PlanHandle>)>, Fallback> {
+    ) -> Result<Option<(SampleRef<'r>, Option<crate::session_tables::Planned>)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
@@ -818,6 +819,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
+        let plan = plan.and_then(|plan| subs.read_plan(keyexpr, plan));
         Ok(sample_of(
             body,
             keyexpr,
@@ -1281,7 +1283,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut r.peer.naming.aliases_mut(&r.keys),
                 5,
-                crate::id_map::AliasRow::unplanned(literal),
+                crate::id_map::AliasRow::new(literal),
             );
         };
         for (suffix, key) in [(None, "demo/a"), (Some("/b"), "demo/a/b")] {
@@ -1434,7 +1436,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut r.peer.naming.aliases_mut(&r.keys),
                 9,
-                crate::id_map::AliasRow::unplanned(literal),
+                crate::id_map::AliasRow::new(literal),
             );
         };
         let built = crate::push_build::build_push_aliased(9, Some("tail"), b"v").expect("build");
@@ -1734,7 +1736,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut registry.peer.naming.aliases_mut(&registry.keys),
                 5,
-                crate::id_map::AliasRow::unplanned(text),
+                crate::id_map::AliasRow::new(text),
             );
             with_own_space(&mut registry);
             let over_side = {
@@ -1794,7 +1796,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut registry.peer.naming.aliases_mut(&registry.keys),
                 id,
-                crate::id_map::AliasRow::unplanned(text),
+                crate::id_map::AliasRow::new(text),
             );
         }
         with_own_space(&mut registry);
@@ -1873,7 +1875,7 @@ mod tests {
         let _ = crate::id_map::IdMap::bind(
             &mut r.peer.naming.aliases_mut(&r.keys),
             5,
-            crate::id_map::AliasRow::unplanned(literal),
+            crate::id_map::AliasRow::new(literal),
         );
         assert_ne!(r.peer.naming.names, names, "a binding is a change");
     }
@@ -1970,7 +1972,7 @@ mod tests {
             let _ = crate::id_map::IdMap::bind(
                 &mut peer.naming.aliases_mut(&crate::bounded::InlineKeys),
                 5,
-                crate::id_map::AliasRow::unplanned(literal),
+                crate::id_map::AliasRow::new(literal),
             );
         };
         bind(&mut peer, "demo/a");

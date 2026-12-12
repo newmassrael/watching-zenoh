@@ -1782,9 +1782,6 @@ pub struct SessionRows {
     /// of the session (`MAX_PENDING_REPLIES`).
     #[cfg(feature = "query")]
     held_replies: usize,
-    /// The delivery plans of the keys the session's peers declare to it, one for each alias the
-    /// faces may hold together (`SESSION_MAX_PEER_KEYEXPR_ALIASES`).
-    plans: usize,
 }
 
 impl SessionRows {
@@ -1814,7 +1811,6 @@ impl SessionRows {
         gossip: GossipRowCounts::NONE,
         #[cfg(feature = "query")]
         held_replies: 0,
-        plans: 0,
     };
 
     /// How many rows each table of the engine's record of the session's declarations is lent.
@@ -2382,15 +2378,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_PEER_ROWS
             }
         };
-        // A plan for each key the faces' peers may hold declared at once, whether the faces keep
-        // their aliases in a pool or inline.
-        self.session.plans = match alias_rows(limits, faces, member_alias_groups(shape.groups)) {
-            Ok(plans) => plans,
-            Err(refused) => {
-                self.refuse(refused);
-                0
-            }
-        };
         let pools = match pool_rows(limits, faces, member_alias_groups(shape.groups)) {
             Ok(pools) => pools,
             Err(refused) => {
@@ -2571,7 +2558,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             pending_queries,
             pending_snapshots,
             held_replies,
-            plans: self.session.plans,
         }
     }
 
@@ -3348,8 +3334,20 @@ const fn pool_rows(
         // A build whose faces keep what their peers write inline lends no pool and no span.
         return Ok(NO_POOL_ROWS);
     }
+    let face_aliases = tried!(limit_rows::<{ caps::MAX_PEER_KEYEXPR_ALIASES }>(
+        ALIAS_LIMITS.face,
+        limits.max_peer_keyexpr_aliases(),
+    ));
     Ok(PeerPoolRows {
-        aliases: tried!(alias_rows(limits, faces, groups)),
+        aliases: tried!(rows_within(
+            faces_aliases(faces, groups, face_aliases.1),
+            faces,
+            face_aliases,
+            tried!(limit_rows::<{ caps::SESSION_MAX_PEER_KEYEXPR_ALIASES }>(
+                ALIAS_LIMITS.session,
+                limits.session_max_peer_keyexpr_aliases(),
+            )),
+        )),
         remote_decls: tried!(kind_rows(
             faces,
             tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
@@ -3373,30 +3371,6 @@ const fn pool_rows(
             )),
         )),
     })
-}
-
-/// The keyexpr aliases `faces` faces hold together at most, `groups` of them a group's, each
-/// face held to the session's value of `MAX_PEER_KEYEXPR_ALIASES` and all of them to its value of
-/// `SESSION_MAX_PEER_KEYEXPR_ALIASES`: the rows of the aliases' pool, and of the session's delivery
-/// plans, one for each alias. Refused as [`pool_rows`] refuses.
-const fn alias_rows(
-    limits: &SessionLimits,
-    faces: usize,
-    groups: usize,
-) -> Result<usize, ArenaRefused> {
-    let face_aliases = tried!(limit_rows::<{ caps::MAX_PEER_KEYEXPR_ALIASES }>(
-        ALIAS_LIMITS.face,
-        limits.max_peer_keyexpr_aliases(),
-    ));
-    rows_within(
-        faces_aliases(faces, groups, face_aliases.1),
-        faces,
-        face_aliases,
-        tried!(limit_rows::<{ caps::SESSION_MAX_PEER_KEYEXPR_ALIASES }>(
-            ALIAS_LIMITS.session,
-            limits.session_max_peer_keyexpr_aliases(),
-        )),
-    )
 }
 
 /// The limit `limit` and the rows [`lent`] gives its value under `CEILING`, as [`kind_rows`]

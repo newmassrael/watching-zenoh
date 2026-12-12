@@ -364,15 +364,6 @@ impl<P: Storage> PeerTables<P> {
     }
 }
 
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> PeerTables<P> {
-    /// Say that this face is the one at `at` of the session's table of faces, which the keys its
-    /// peer declares are planned as (`crate::pubsub::SubscriberPeer::plan_as_face`).
-    pub fn plan_as_face(&mut self, at: usize) {
-        self.subscribers.plan_as_face(at);
-    }
-}
-
 impl<P: Storage> PeerTables<P> {
     /// The link this face came in on, as its peer's sides were told it
     /// (`Self::set_face_link`): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
@@ -617,9 +608,10 @@ pub struct PeerPoolRows {
     pub interests: usize,
 }
 
-/// The kind of row of the peer's keyexpr aliases: a key's place and the key's delivery plan.
+/// The kind of row of the peer's keyexpr aliases: a key's place and, where the region policy keeps
+/// one, the key's delivery plan.
 #[cfg(feature = "peer-row-pools")]
-type AliasKind = Keyed<crate::id_map::AliasRow<crate::key_arena::KeyRef>>;
+type AliasKind = Keyed<crate::id_map::PeerAliasRow<crate::bounded::Region>>;
 
 /// The kind of row of the peer's subscribers, of its queryables and of its tokens.
 #[cfg(feature = "peer-row-pools")]
@@ -1222,7 +1214,6 @@ mod tests {
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, &key)),
                     None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-                    &mut crate::session_tables::NoPlans,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1248,136 +1239,57 @@ mod tests {
         }
     }
 
-    /// The keys the peer declares are planned through the session's tables as their aliases stand:
-    /// a declaration plans its key once the alias table admits it, one of the same id again plans
-    /// the new key in the row the old one let go, an undeclaration lets its plan go, and a
-    /// declaration the alias table refuses takes no plan's row and counts no key unplanned, and one
-    /// the plans' table has no row for is refused with its alias. On a policy that keeps no plan
-    /// nothing is planned. Turned red by a plan bound before its alias is admitted, one left
-    /// standing when its alias goes, or an alias left standing with no plan
-    /// (`SubscriberPeer::change_alias`).
+    /// A key the peer declares has its delivery plan in its alias's row on a policy that keeps
+    /// plans, none on one that keeps none: the plan comes with the alias, a new one for a key
+    /// declared again under the same id, which names no row until it is read, and goes with the
+    /// alias when it is undeclared. Turned red by an alias row that carries no plan where the
+    /// policy keeps one, or a plan that outlives its alias.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
     #[test]
-    fn a_peers_aliases_bind_and_let_go_their_keys_plans() {
-        use crate::limit_binding::{LimitSpec, Quota};
-        use crate::limits::{MaxPeerKeyexprAliases, SessionLimits};
-        use crate::session_tables::{Absent, PlanDoor, Presence, RowCallbacks};
+    fn a_peers_alias_carries_its_keys_plan_and_takes_it_away() {
+        use crate::session_tables::Presence;
         use crate::transport_profile::owned::DeclareOwnedVariant;
         use wz_session_core_test_support as fx;
 
-        /// Rows that hold no callback, of no optional kind.
-        enum NoCallbacks {}
-
-        impl RowCallbacks for NoCallbacks {
-            type Subscriber = ();
-            type Queryable = ();
-            type LivelinessSubscriber = ();
-            type Matching = ();
-            type Reply = ();
-            type Latch = crate::row_callback::NoCalls;
-            type QueryablePresence = Absent;
-            type LivelinessPresence = Absent;
-            type FilterPresence = Absent;
-            type GetPresence = Absent;
-            type Told<K> = crate::session_tables::told::Untold<K>;
-            type GetLegs = crate::get_legs::OwedLegs<0, 0>;
-            type Published<Row> = crate::session_tables::Unpublished;
-        }
-
-        fn declare<P: Storage>(
-            tables: &mut PeerTables<P>,
-            plans: &mut impl PlanDoor,
-            body: DeclareOwnedVariant,
-        ) {
+        fn declare(tables: &mut PeerTables, body: DeclareOwnedVariant) {
             tables.subscribers.absorb_declare(
                 &tables.keys,
                 &body,
                 None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-                plans,
             );
         }
 
-        let mut limits = SessionLimits::defaults();
-        if MaxPeerKeyexprAliases::DOMAIN.is_singleton() {
-            assert!(
-                limits
-                    .select_max_peer_keyexpr_aliases(Quota::at_most(2))
-                    .is_err(),
-                "a build of one value refuses two"
-            );
-            return;
-        }
-        limits
-            .select_max_peer_keyexpr_aliases(Quota::at_most(2))
-            .expect("two is inside the domain");
+        let kept = <<crate::bounded::Profile as Storage>::PlanPresence as Presence>::KEPT;
         let mut tables = PeerTables::new();
-        tables.limit_to(&limits);
-        let mut session = crate::built_tables::of_build::<NoCallbacks>();
-        let kept = <<crate::built_tables::Built as Storage>::PlanPresence as Presence>::KEPT;
-        let planned = |n: usize| if kept { n } else { 0 };
-        let kexpr =
-            |id: u64, key: &str| DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key));
-
-        declare(&mut tables, &mut session, kexpr(1, "k/1"));
-        declare(&mut tables, &mut session, kexpr(2, "k/2"));
-        assert_eq!(session.plan_count(), planned(2));
-        let first = tables.subscribers.alias_plan(&tables.keys, 1);
-        assert_eq!(first.is_some(), kept, "the alias names its key's plan");
-        if let Some(plan) = first {
-            assert!(session.plan_holds(plan));
-        }
-
-        // Past the alias quota: refused by the alias table, which takes no plan's row.
-        declare(&mut tables, &mut session, kexpr(3, "k/3"));
-        assert_eq!(tables.subscribers.alias_count(&tables.keys), 2);
-        assert_eq!(session.plan_count(), planned(2));
-        assert_eq!(
-            session.unplanned_keys(),
-            0,
-            "a refused alias is no unplanned key"
-        );
-
-        // The same id again names another key: the plan of the key before went, and the alias
-        // names a plan of its own.
-        declare(&mut tables, &mut session, kexpr(1, "k/one"));
-        assert_eq!(session.plan_count(), planned(2));
-        if let (Some(before), Some(now)) = (first, tables.subscribers.alias_plan(&tables.keys, 1)) {
-            assert!(
-                !session.plan_holds(before),
-                "the plan of the key before went"
-            );
-            assert!(session.plan_holds(now));
-        }
-
-        // Undeclared, its plan goes with it.
         declare(
             &mut tables,
-            &mut session,
-            DeclareOwnedVariant::CodecZenohUndeclKexpr(fx::undecl_kexpr(2)),
+            DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(1, "k/1")),
         );
-        assert_eq!(session.plan_count(), planned(1));
-        assert_eq!(tables.subscribers.alias_plan(&tables.keys, 2), None);
-        if let Some(gone) = first {
-            assert!(!session.plan_holds(gone), "the first key's plan went");
-        }
-
-        // A key the plans' table has no row for is refused with its alias, and counted: no alias
-        // stands without its plan.
-        if kept {
-            session.limit_to(&crate::session_tables::TableRows {
-                plans: 1,
-                ..crate::built_tables::rows()
-            });
-            declare(&mut tables, &mut session, kexpr(4, "k/4"));
-            assert_eq!(tables.subscribers.alias_count(&tables.keys), 1);
-            assert_eq!(tables.subscribers.alias_plan(&tables.keys, 4), None);
-            assert_eq!(session.plan_count(), 1);
-            assert_eq!(session.unplanned_keys(), 1, "the refused key is counted");
-        }
+        assert_eq!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_some(),
+            kept,
+            "the alias's row carries its key's plan where the policy keeps one"
+        );
+        declare(
+            &mut tables,
+            DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(1, "k/one")),
+        );
+        assert_eq!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_some(),
+            kept
+        );
+        declare(
+            &mut tables,
+            DeclareOwnedVariant::CodecZenohUndeclKexpr(fx::undecl_kexpr(1)),
+        );
+        assert!(
+            tables.subscribers.alias_plan(&tables.keys, 1).is_none(),
+            "the plan goes with its alias"
+        );
     }
 
     /// Each kind the peer declares is held to its own quota, as each preset bounds each kind's
@@ -1485,7 +1397,6 @@ mod tests {
                     &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
                     None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-                    &mut crate::session_tables::NoPlans,
                 );
                 subscribers.dispatch_declare(
                     tables.remote_subscribers_mut(),
@@ -1602,7 +1513,6 @@ mod tests {
                         &tables.keys,
                         &declare.body,
                         None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-                        &mut crate::session_tables::NoPlans,
                     );
                 }
                 DeclareOwnedVariant::CodecZenohDeclQueryable(_) => {
@@ -2299,7 +2209,6 @@ mod lent_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-            &mut crate::session_tables::NoPlans,
         );
     }
 
@@ -2927,7 +2836,6 @@ mod on_use_tests {
             &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
-            &mut crate::session_tables::NoPlans,
         );
         let mut table = crate::declare::subscriber::RemoteSubscriberTable::<
             crate::decl_sink::BoxedDeclSink,

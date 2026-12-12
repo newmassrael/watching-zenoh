@@ -166,7 +166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         sample: SampleRef<'_>,
-        plan: Option<wz_session_core::session_tables::PlanHandle>,
+        plan: Option<wz_session_core::session_tables::Planned>,
         #[cfg(test)] lent: bool,
         #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
         #[cfg(wz_push_runs)] repeats: Option<(

@@ -1015,25 +1015,6 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone>
     }
 }
 
-/// A table of subscriptions alone plans no key, as the subscriber table plans none: its peers'
-/// messages walk it.
-impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> crate::session_tables::PlanDoor
-    for RegistryTables<S, Q, L, P, I>
-{
-    fn bind_plan(
-        &mut self,
-        owner: u32,
-        key: &str,
-    ) -> Result<Option<crate::session_tables::PlanHandle>, crate::session_tables::PlansExhausted>
-    {
-        crate::session_tables::NoPlans.bind_plan(owner, key)
-    }
-
-    fn unbind_plan(&mut self, plan: crate::session_tables::PlanHandle) {
-        crate::session_tables::NoPlans.unbind_plan(plan);
-    }
-}
-
 /// The subscriptions are the subscriber table's: every read is its own.
 impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscribers
     for RegistryTables<S, Q, L, P, I>
@@ -1274,7 +1255,8 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LivelinessTab
 
 /// The session's one table set keeps no quota of its own: each table's bound is the rows its
 /// creator gave it ([`SessionTables::limit_to`]), and a key it cannot
-/// keep is refused by the key arena. Of the session's limits it reads the match cache's size.
+/// keep is refused by the key arena. It reads none of the session's limits: the rows a peer's key
+/// reaches are read off the key's plan, kept with the peer's alias ([`SessionTables::read_plan`]).
 impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
     unsafe fn init_empty_at(at: *mut Self) {
         // SAFETY: the caller's.
@@ -1287,9 +1269,7 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
         self
     }
 
-    fn hold_to(&mut self, limits: &crate::limits::SessionLimits) {
-        self.limit_memo_to(limits.match_memo_slots());
-    }
+    fn hold_to(&mut self, _limits: &crate::limits::SessionLimits) {}
 
     fn watches_declared(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
         self.write_filters_meet(kind, key)

@@ -3952,17 +3952,15 @@ binding_fixed = "none"
 read = "snapshot"
 wire = "none"
 help = '''
-How many keys no declaration named the receive path keeps a compiled plan
-for at once: the keys whose subscribers a message reaches without matching
-again. A key past them takes the row of the plan the clock's hand finds
-unread since it last passed (CLOCK), so a key read often stays; the
-subscriber registry's cache of the same size is direct-mapped. More rows
-keep more keys at the cost of memory. 0 keeps none: every such message is
-matched against the subscriptions, which reaches the same subscribers in
-the same order, as zenoh-pico does where its Z_FEATURE_RX_CACHE is off (its
-default). A build whose tables are fixed in size reads
-MATCH_MEMO_FIXED_SLOTS instead: its rows are paid for in RAM whether used or
-not, a heap's only as they fill.
+How many distinct keys the receive match cache remembers at once: the keys
+whose matching subscriptions it can answer without matching again. It is a
+direct-mapped table, so a key that maps to a used slot replaces what was
+there. More slots keep more keys at the cost of memory. 0 leaves the cache
+out: every message is matched against the subscriptions, which reaches the
+same subscribers in the same order, as zenoh-pico does where its
+Z_FEATURE_RX_CACHE is off (its default). A build whose tables are fixed in
+size reads MATCH_MEMO_FIXED_SLOTS instead: its cache is paid for in RAM
+whether used or not, a heap's only as it fills.
 '''
 
 [limit.upstream]
@@ -3982,8 +3980,8 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 MATCH_MEMO_SLOTS for a build whose tables are fixed in size (no allocator,
-or the fixed storage policy): how many keys no declaration named the receive
-path keeps a plan for, each held in RAM for good, a key's text of up to
+or the fixed storage policy): how many distinct keys the receive match cache
+remembers, each held in RAM for good, a key's text of up to
 MATCH_MEMO_KEY_BYTES bytes plus the subscriptions it matched. 0 (the
 default) leaves the cache out, so a build that does not ask for it pays
 nothing; every message is then matched against the subscriptions, which

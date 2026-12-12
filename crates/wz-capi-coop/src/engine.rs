@@ -11754,7 +11754,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             self.faces.take(at_place, FaceKind::Group, |place, sets| {
                 registry::make_place(
                     place,
-                    at_place,
                     face.id(),
                     (times, LinkRole::Taken, 0),
                     link_sets::group(at),
@@ -13609,8 +13608,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
     {
         while let Some(at) = self.engine.groups.let_go_next() {
             self.engine.rooms.forget(at);
-            self.departed
-                .group_ended(tables_mut(&mut self.app), at, &self.matching);
+            self.departed.group_ended(
+                #[cfg(feature = "query")]
+                tables_mut(&mut self.app),
+                #[cfg(feature = "query")]
+                at,
+                &self.matching,
+            );
         }
     }
 
@@ -14129,6 +14133,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = self.faces.get(at).map(|place| place.row.id) {
             self.departed.remove_face(
+                #[cfg(feature = "query")]
                 tables_mut(&mut self.app),
                 &self.matching,
                 HeldFace::new(at, id),
@@ -15125,7 +15130,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                  sets: &mut registry::Sets| {
                     registry::make_place(
                         place,
-                        0,
                         DIAL_FACE,
                         dial_life,
                         link_sets::dialled(),
@@ -16133,16 +16137,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().map_or_else(Default::default, |core| {
             registry::in_place_fallbacks(&core.0.faces)
         })
-    }
-
-    /// The keys the peers of the session's faces declared that were refused for want of a row of
-    /// the plans' table (`SESSION_MAX_PEER_KEYEXPR_ALIASES`), over the session's life
-    /// ([`SessionTables::unplanned_keys`](wz_session_core::session_tables::SessionTables::unplanned_keys)):
-    /// each declaration is refused with its alias, so no key a peer names is left without its
-    /// plan. A closed session reports none.
-    pub fn unplanned_keys(&self) -> u32 {
-        self.live()
-            .map_or(0, |core| tables(&core.0.app).unplanned_keys())
     }
 
     /// The waits for room a publish that finds the session held asks. Compiled where its

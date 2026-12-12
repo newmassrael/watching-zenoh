@@ -55,6 +55,8 @@ use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
 #[cfg(feature = "alloc")]
 use crate::row_pool::RowList;
+use crate::session_tables::{Presence, Present};
+use core::fmt;
 
 /// A table of values by the id the peer gave them.
 ///
@@ -1224,22 +1226,28 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
 /// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
 pub type PeerAliases<P = Profile> =
-    <P as Storage>::Ids<AliasRow<KeyText<P>>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    <P as Storage>::Ids<PeerAliasRow<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+
+/// A row of the peer's keyexpr aliases of the policy `P`: its key's text in the policy's form, and
+/// the key's plan where the policy keeps one.
+pub type PeerAliasRow<P = Profile> = AliasRow<KeyText<P>, <P as Storage>::PlanPresence>;
 
 /// A key the peer declared, as its alias table holds it: the key's text in the policy's form, and
-/// the delivery plan the session's tables compiled for a message on it
-/// ([`crate::session_tables::SessionTables::bind_plan`]), none where they planned none. The id
-/// names both, so a message that names the id finds its plan where it finds its key.
-#[derive(Debug)]
-pub struct AliasRow<Key> {
+/// the key's delivery plan ([`crate::session_tables::KeyPlan`]) where the policy keeps one
+/// ([`Storage::PlanPresence`]), which comes and goes with the alias. The id names both, so a
+/// message that names the id finds its plan where it finds its key.
+pub struct AliasRow<Key, Plans: Presence = Present> {
     key: Key,
-    plan: Option<crate::session_tables::PlanHandle>,
+    plan: Plans::Table<crate::session_tables::KeyPlan>,
 }
 
-impl<Key> AliasRow<Key> {
-    /// `key`, planned by none.
-    pub const fn unplanned(key: Key) -> Self {
-        Self { key, plan: None }
+impl<Key, Plans: Presence> AliasRow<Key, Plans> {
+    /// `key`, its plan not compiled yet.
+    pub fn new(key: Key) -> Self {
+        Self {
+            key,
+            plan: Plans::empty(),
+        }
     }
 
     /// The key.
@@ -1247,15 +1255,18 @@ impl<Key> AliasRow<Key> {
         &self.key
     }
 
-    /// The key's delivery plan, none where the tables planned none.
-    pub const fn plan(&self) -> Option<crate::session_tables::PlanHandle> {
-        self.plan
+    /// The key's delivery plan, none where the policy keeps none.
+    pub fn plan(&self) -> Option<&crate::session_tables::KeyPlan> {
+        Plans::get(&self.plan)
     }
+}
 
-    /// Say that the key is planned by `plan`, none where the tables planned none: what its
-    /// alias table binds it with is planned once the binding stands.
-    pub fn plan_by(&mut self, plan: Option<crate::session_tables::PlanHandle>) {
-        self.plan = plan;
+impl<Key: fmt::Debug, Plans: Presence> fmt::Debug for AliasRow<Key, Plans> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AliasRow")
+            .field("key", &self.key)
+            .field("plan", &self.plan())
+            .finish()
     }
 }
 

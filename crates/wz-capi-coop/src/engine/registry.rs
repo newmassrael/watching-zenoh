@@ -861,9 +861,8 @@ const GROUP_PEERS: usize = crate::arena::GROUP_FACES * wz_session_core::caps::MA
 /// then the face's number and its life of `role` over `endpoints` endpoints counted in `times`,
 /// which make the row whole, and the link `link` it is numbered by (`link_sets`), which its peer's
 /// messages are heard through for as long as the face stands; nothing told of the face yet, and the
-/// engine's record of the face's link by `make_record`, and `at`, the place, as the face the keys
-/// its peer declares are planned for (`PeerTables::plan_as_face`). Each column is written where the
-/// place lies, so no frame holds the row.
+/// engine's record of the face's link by `make_record`. Each column is written where the place
+/// lies, so no frame holds the row.
 ///
 /// # Safety
 /// `make_row` writes the set columns of the row it is handed whole, or they lie written there
@@ -871,7 +870,6 @@ const GROUP_PEERS: usize = crate::arena::GROUP_FACES * wz_session_core::caps::MA
 /// nothing else reaches the place.
 pub(super) unsafe fn make_place<Rec>(
     place: &mut MaybeUninit<FacePlace<Rec>>,
-    at: usize,
     id: FaceId,
     life: (LinkTimes, LinkRole, usize),
     link: wz_session_core::link_restriction::FaceLink,
@@ -879,7 +877,7 @@ pub(super) unsafe fn make_place<Rec>(
     make_record: impl FnOnce(&mut MaybeUninit<Rec>),
 ) {
     let (times, role, endpoints) = life;
-    let made = place.as_mut_ptr();
+    let at = place.as_mut_ptr();
     // A column added to the place and not written below would be read uninitialised. This names
     // every column with no `..`, so adding one without naming it here does not compile.
     let _every_column_is_written = |place: &FacePlace<Rec>| {
@@ -894,14 +892,13 @@ pub(super) unsafe fn make_place<Rec>(
     // row's set columns by `make_row` (a `MaybeUninit<T>` has the layout of `T`), then its number
     // and life by `write_face`, which make it whole.
     unsafe {
-        let row = core::ptr::addr_of_mut!((*made).row);
+        let row = core::ptr::addr_of_mut!((*at).row);
         make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
         FaceRow::write_face(RowHold::row_at(row), id, times, role, endpoints);
         super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
-        (*RowHold::row_at(row)).peer.plan_as_face(at);
-        core::ptr::addr_of_mut!((*made).told).write(Told::default());
-        core::ptr::addr_of_mut!((*made).up).write(wz_session_core::face_table::FaceUp::default());
-        make_record(&mut *core::ptr::addr_of_mut!((*made).record).cast::<MaybeUninit<Rec>>());
+        core::ptr::addr_of_mut!((*at).told).write(Told::default());
+        core::ptr::addr_of_mut!((*at).up).write(wz_session_core::face_table::FaceUp::default());
+        make_record(&mut *core::ptr::addr_of_mut!((*at).record).cast::<MaybeUninit<Rec>>());
     }
 }
 
@@ -2016,19 +2013,18 @@ fn face_set<'f>(
 
 impl Departed {
     /// Face `face` goes: its loss ended its legs on their gets' rows, and no get's column keeps
-    /// its place after (`SessionTables::forget_face_legs`), nor do the session's tables keep a
-    /// delivery plan of a key its peer declared (`SessionTables::forget_face_plans`); what its set
-    /// holds is read by no walk of the faces from here, and goes with the face's record, which its
-    /// caller drops or keeps with its place while it still owes its departure or its lost link's
-    /// tokens. The dial role's face never goes. A group's face does not go either: a join its first
-    /// step would end is refused before its face is made.
+    /// its place after (`SessionTables::forget_face_legs`); what its set holds is read by no walk
+    /// of the faces from here, and goes with the face's record, which its caller drops or keeps
+    /// with its place while it still owes its departure or its lost link's tokens. The dial role's
+    /// face never goes. A group's face does not go either: a join its first step would end is
+    /// refused before its face is made.
     #[cfg(any(
         feature = "listen",
         all(test, feature = "group", any(wz_face_spans, wz_on_use))
     ))]
-    pub(super) fn remove_face<Abi: EngineCallbacks>(
+    pub(super) fn remove_face<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
-        tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
         matching: &MatchingRead,
         face: HeldFace,
     ) {
@@ -2038,24 +2034,21 @@ impl Departed {
         matching.wrote();
         #[cfg(feature = "query")]
         tables.forget_face_legs(face.at());
-        tables.forget_face_plans(face.at());
     }
 
     /// A group's face went with its group at the close, its tables with it: nothing they owed is
-    /// owed any more, no get's column keeps its place `at`, nor do the session's tables keep a
-    /// delivery plan of a key its peers declared (`SessionTables::forget_face_plans`). A unicast
-    /// face's went with the loss of its link (`Self::lose_face`).
+    /// owed any more, and no get's column keeps its place `at`. A unicast face's went with the
+    /// loss of its link (`Self::lose_face`).
     #[cfg(feature = "group")]
-    pub(super) fn group_ended<Abi: EngineCallbacks>(
+    pub(super) fn group_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
-        tables: &mut super::CoopTables<Abi>,
-        at: usize,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "query")] at: usize,
         matching: &MatchingRead,
     ) {
         matching.wrote();
         #[cfg(feature = "query")]
         tables.forget_face_legs(at);
-        tables.forget_face_plans(at);
     }
 }
 
@@ -2382,15 +2375,16 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`). `plan` is written the delivery plan of the Push's key
-    /// where the lookup that found the key found one (`SessionTables::bind_plan`).
+    /// the session held (`KeptNaming::lend`). `plan` is written what the delivery plan of the Push's
+    /// key named, where the Push names a key its peer declared by its id alone
+    /// (`SessionTables::read_plan`).
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        plan: &mut Option<wz_session_core::session_tables::PlanHandle>,
+        plan: &mut Option<wz_session_core::session_tables::Planned>,
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
         match face_set(
@@ -3198,7 +3192,6 @@ pub(super) mod test_faces {
             state.faces.take(at, kind, |place, sets| {
                 make_place(
                     place,
-                    at,
                     id,
                     (TIMES, role, 0),
                     if id == DIAL_FACE {
@@ -3237,9 +3230,12 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state
-            .departed
-            .remove_face(&mut state.app.tables, &MatchingRead::default(), face);
+        state.departed.remove_face(
+            #[cfg(feature = "query")]
+            &mut state.app.tables,
+            &MatchingRead::default(),
+            face,
+        );
         // The dial role's place is kept by the table itself (`FaceTable::let_go`).
         state.faces.let_go(face.at());
     }
@@ -3253,9 +3249,12 @@ pub(super) mod test_faces {
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        state
-            .departed
-            .remove_face(&mut state.app.tables, &MatchingRead::default(), face);
+        state.departed.remove_face(
+            #[cfg(feature = "query")]
+            &mut state.app.tables,
+            &MatchingRead::default(),
+            face,
+        );
         if let Some(place) = state.faces.get_mut(face.at()) {
             place.told.departed = true;
         }
@@ -3341,6 +3340,7 @@ pub(super) mod test_faces {
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
             // A test's gets are rows of tables of its own, apart from what its faces hold.
             departed.remove_face(
+                #[cfg(feature = "query")]
                 &mut super::super::CoopTables::<wz_capi_port::PortCallbacks>::new(),
                 &MatchingRead::default(),
                 face,

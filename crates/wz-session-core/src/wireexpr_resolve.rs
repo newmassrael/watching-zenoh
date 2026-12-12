@@ -583,9 +583,9 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
         self.declared_row(id).map(|(text, held, _)| (text, held))
     }
 
-    /// [`Self::declared`], and the delivery plan the session's tables compiled for the key
-    /// (`crate::id_map::AliasRow::plan`), read off the row the one lookup found. A plain map and
-    /// our own table plan no key.
+    /// [`Self::declared`], and the delivery plan kept for the key in its row
+    /// (`crate::id_map::AliasRow::plan`), read off the row the one lookup found. A plain map, our
+    /// own table and a policy that keeps no plan hold none.
     #[inline(always)]
     fn declared_row(&self, id: crate::wire_id::ExprId) -> Option<HeldPlanned<'a>> {
         let key = crate::wire_id::sender_peer_key(self.sender, id);
@@ -1397,17 +1397,25 @@ pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Sto
 }
 
 /// A key a sender declared, as the receive finds it by its id alone: its text, the row's
-/// own key where the key arena keeps it, and the plan the session's tables compiled for it.
+/// own key where the key arena keeps it, and the delivery plan kept for it in its row.
 pub type HeldPlanned<'k> = (
     &'k str,
     Option<&'k crate::key_arena::KeyRef>,
-    Option<crate::session_tables::PlanHandle>,
+    Option<&'k crate::session_tables::KeyPlan>,
 );
 
-/// [`resolve_viewed_parts_held_over`], and the delivery plan the session's tables compiled for the
-/// key where the parts name a key the sender declared by its id alone
-/// ([`crate::session_tables::SessionTables::bind_plan`]), read off the row the key is in the one
-/// lookup of the sender's table that finds it. No plan for any other form.
+/// Where [`resolve_viewed_parts_planned`] left the key it resolved, and the delivery plan kept
+/// for it in its row, lent for as long as the sender's table is (`'s`).
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+pub type KeyAtPlanned<'f, 's> = (KeyAt<'f>, Option<&'s crate::session_tables::KeyPlan>);
+
+/// [`resolve_viewed_parts_held_over`], and the delivery plan kept for the key where the parts name a
+/// key the sender declared by its id alone ([`crate::session_tables::KeyPlan`]), read off the row
+/// the key is in the one lookup of the sender's table that finds it. No plan for any other form.
 #[cfg(any(
     feature = "codec-request",
     feature = "codec-response",
@@ -1470,22 +1478,22 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     Ok(found.map(|_| KeyAt::Out))
 }
 
-/// [`resolve_viewed_parts_copied`], and the delivery plan the session's tables compiled for the
-/// key where the parts name a key the sender declared by its id alone
-/// ([`crate::session_tables::SessionTables::bind_plan`]): the plan is read off the row the key is,
-/// in the one lookup of the sender's table that finds the key. No plan for any other form.
+/// [`resolve_viewed_parts_copied`], and the delivery plan kept for the key where the parts name a
+/// key the sender declared by its id alone ([`crate::session_tables::KeyPlan`]): the plan is read
+/// off the row the key is, in the one lookup of the sender's table that finds the key. No plan for
+/// any other form.
 #[cfg(any(
     feature = "codec-request",
     feature = "codec-response",
     feature = "codec-push"
 ))]
 #[inline(always)]
-pub fn resolve_viewed_parts_planned<'f, P: Storage, O: Storage, T: Storage>(
+pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
-    spaces: MappingSpaces<'_, P, O>,
+    spaces: MappingSpaces<'s, P, O>,
     own: Option<&OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
-) -> Result<Option<(KeyAt<'f>, Option<crate::session_tables::PlanHandle>)>, KeyexprPastBound> {
+) -> Result<Option<KeyAtPlanned<'f, 's>>, KeyexprPastBound> {
     if parts.senders && parts.id != 0 && parts.suffix.is_none() {
         if let Some((text, _, plan)) = spaces.0.half.peer.declared_row(parts.id) {
             out.clear();
@@ -1998,7 +2006,7 @@ mod bounded_space_tests {
         table
             .bind(
                 crate::wire_id::peer_key(7),
-                crate::id_map::AliasRow::unplanned(key),
+                crate::id_map::AliasRow::new(key),
             )
             .expect("the table has room");
         table

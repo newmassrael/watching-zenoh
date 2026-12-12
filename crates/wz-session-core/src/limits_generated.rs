@@ -116,8 +116,8 @@ const _: LimitDomain = MaxSubscriptions::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxSubscriptionsHeld = Limited<MaxSubscriptions, { MaxSubscriptions::HELD }>;
 
-/// `MATCH_MEMO_SLOTS`: How many keys no declaration named the receive path keeps a compiled
-/// plan for at once: the keys whose subscribers a message reaches without matching again.
+/// `MATCH_MEMO_SLOTS`: How many distinct keys the receive match cache remembers at once:
+/// the keys whose matching subscriptions it can answer without matching again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatchMemoSlots;
 
