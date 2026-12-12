@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read a workspace carried without its wz laid out by this tree's own paths, as the fixture's layout lays them out before cargo reads them.
+'''
+changes = '''
+- fix(lane-graph): Read a workspace carried without wz laid out.
+'''
+verification = '''
+- origin/main red: lane_graph --check FAIL on examples/pinned-library since 522c109771; now --check rc0 (26 workspaces), --selftest 170 cases, pinning_layout --selftest rc0; the lock reads equal to cargo metadata --locked with wz laid out
+'''
+carry = '''
+- none
+'''
