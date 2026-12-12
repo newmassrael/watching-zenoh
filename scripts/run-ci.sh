@@ -11640,20 +11640,27 @@ layer_c1bm_cargo_test_pico_failfast() {
     _c1bm_cargo() {
         (cd crates && cargo "$@")
     }
+    # A link of the table no suite of this lane listens on is a red listen leg of its own, so the
+    # other links' legs and its clippy still run.
+    _c1bm_no_suite() {
+        echo "  C1bm FAIL: no suite of this lane listens on $1 (scripts/lib/lane_forms.toml)" >&2
+        return 1
+    }
     _runci_forms_into links link_features pico-listen-links || return 1
     _runci_legs_open C1bm || return 1
     for i in "${!link_features[@]}"; do
+        suite=""
         case "${links[i]}" in
             unixpipe) suite=unixpipe_listen_multiclient ;;
             quic) suite=quic_listen_cert ;;
-            *)
-                echo "  C1bm FAIL: no suite of this lane listens on ${links[i]} (scripts/lib/lane_forms.toml)" >&2
-                _runci_legs_close
-                return 1 ;;
         esac
-        wz_test_args wz-capi-pico "$suite"
-        _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
-            --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        if [[ -n "$suite" ]]; then
+            wz_test_args wz-capi-pico "$suite"
+            _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
+                --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        else
+            _runci_leg "listen-${links[i]}" -- _c1bm_no_suite "${links[i]}"
+        fi
         _runci_leg "clippy-capi-pico-alltargets.${links[i]}" -- \
             _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "${link_features[i]}" --quiet -- -D warnings
     done
