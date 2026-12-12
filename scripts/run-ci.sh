@@ -6503,9 +6503,10 @@ layer_c1mc_model_checked_sessions() {
 # Java it runs on, held to its pin, and fetched only when the pinned one is not in place), so a
 # missing tool is one that could not be had, never a reason to skip.
 #
-# ONE UNIT A CALL. A unit is one run the judge makes of a model (scripts/lib/formal_units.py): its
-# plan (`formal models --manifest M --plan`) names each unit, its weight and the files it reads,
-# and the lane runs each unit by its own call (`--unit`), printing what each cost. The judge prints
+# ONE UNIT A CALL. A unit is the declaration of a manifest or one run the judge makes of a model
+# (scripts/lib/formal_units.py): its list (`formal models --manifest M --list`, SCE docs/adr/0226)
+# names each unit, its weight and the files it reads, and the lane runs each unit by its own call
+# (`--unit`), printing what each cost. The judge prints
 # its report when it has judged every run it took, so a call that took many said nothing of what
 # each cost, and one that was cancelled named no run it was in.
 #
@@ -6559,9 +6560,9 @@ layer_fm_formal_models() {
         echo "Layer FM FAIL: the cores of the run could not be read (scripts/lib/jobs.py --cores)" >&2
         return 1
     fi
-    # The units this run takes, as the pinned judge plans this tree: `<part> TAB <manifest> TAB <unit>`.
+    # The units this run takes, as the pinned judge lists this tree's: `<part> TAB <manifest> TAB <unit>`.
     if ! fm_units="$(python3 scripts/lib/formal_units.py units --bin "$bin" "${fm_args[@]}")"; then
-        echo "Layer FM FAIL: the judge's plan of this tree could not be read (formal_units.py units," \
+        echo "Layer FM FAIL: the judge's list of this tree's units could not be read (formal_units.py units," \
             "above)" >&2
         return 1
     fi
