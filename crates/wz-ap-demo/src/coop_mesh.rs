@@ -705,20 +705,18 @@ mod tests {
         assert!(declared.is_empty());
         let mut publisher_lines = Vec::new();
         let mut subscriber_lines = Vec::new();
-        let mut step = || {
+        let ended = within_reach(|| {
             publisher_lines.extend(publishing.tick());
             subscriber_lines.extend(subscribing.tick());
-        };
-        assert!(
-            within_reach(|| {
-                step();
-                subscriber_lines
+            subscriber_lines
+                .iter()
+                .any(|l| l == "wz-ap-demo peer: undeclared subscriber demo/mesh")
+                && publisher_lines
                     .iter()
-                    .any(|l| l == "wz-ap-demo peer: undeclared subscriber demo/mesh")
-                    && publisher_lines
-                        .iter()
-                        .any(|l| l == "wz-ap-demo peer: publisher subscriber interest withdrawn")
-            }),
+                    .any(|l| l == "wz-ap-demo peer: publisher subscriber interest withdrawn")
+        });
+        assert!(
+            ended,
             "publisher: {publisher_lines:?}; subscriber: {subscriber_lines:?}"
         );
         assert!(publisher_lines
