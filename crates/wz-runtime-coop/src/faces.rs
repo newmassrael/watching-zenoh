@@ -4438,36 +4438,25 @@ impl<
     /// Close this end staged for it, else `loss`, how its session's one record of the end reads
     /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
     /// its task's end included. The link's task is told to end once it is read, and the face holds
-    /// no link after, all through one look-up of its place. A face that holds no link ended with
-    /// it.
+    /// no link after. A face that holds no link ended with it.
     pub fn end_handshake<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
         at: usize,
         loss: HandshakeLoss,
     ) -> HandshakeEnd {
-        self.regenerated();
-        self.moved();
-        let Some(mut place) = faces.place_mut(at) else {
-            return HandshakeEnd::Ended(HandshakeLoss::LinkLost);
-        };
         // Read as data before the link is let go, so the let-go is one tail whichever way the
-        // link stood, not one copy for a face with a wire and another for one without.
-        let (closed, loss) = {
-            let wire = place.face.link().wire();
-            let closed = wire.as_ref().and_then(|wire| wire.close_reason());
-            let loss = if wire.is_some() {
-                loss
-            } else {
-                HandshakeLoss::LinkLost
-            };
-            if let Some(wire) = wire {
+        // link stood: the one body every put of a link goes through (`Self::put_link`), not a
+        // copy of it in the look that ends the handshake.
+        let (closed, loss) = match faces.face(at).and_then(|face| face.link().wire()) {
+            Some(wire) => {
+                let closed = wire.close_reason();
                 wire.abort();
+                (closed, loss)
             }
-            (closed, loss)
+            None => (None, HandshakeLoss::LinkLost),
         };
-        self.link_in(&mut place, Link::Idle);
-        Dial::let_go_in(place.dials);
+        self.put_link(faces, at, Link::Idle);
         closed.map_or(HandshakeEnd::Ended(loss), HandshakeEnd::Closed)
     }
 
