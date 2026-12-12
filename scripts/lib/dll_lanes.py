@@ -251,6 +251,10 @@ ANSWERED, UNJUDGED, USAGE, BUSY = 0, 1, 2, 5
 CACHE = "wz-dll-lanes"
 #: The variable that names the planner's store (`plan_store.ENV`).
 PLAN_STORE_ENV = "WZ_PLAN_STORE"
+#: The store, in the clone's plan store, of each unit's digest by its commit's own reader
+#: (`own_digests`): one record a unit, named by the reader (the commit's `scripts` tree), the commit,
+#: the unit and what this machine reports, so a reader runs once for what it was asked.
+OWN_DIGESTS_STORE = "dll-lanes/own-digests"
 #: The variable a held tool gives what it runs (`tool_memory.HELD_ENV`), and whether this process
 #: was started by one, read before it holds itself.
 HELD_ENV = "WZ_TOOL_MEMORY_HELD"
@@ -948,13 +952,38 @@ def own_standings(root: Path, commit: str, pairs: list[tuple[str, str]]) -> dict
     return got
 
 
+def reader_tree(root: Path, commit: str) -> str | None:
+    """The reader a commit holds: its `scripts` tree, which `own_digests` runs; None for a
+    commit with none."""
+    try:
+        return git(root, "rev-parse", "--verify", "--quiet", f"{commit}:scripts")
+    except Refusal:
+        return None
+
+
+def running_reader() -> str | None:
+    """The `scripts` tree the running reader is, where its checkout holds it as committed; None
+    where it has changes of its own or is no checkout (a derivation's unpacked tree)."""
+    top = running_lib().parents[1]
+    try:
+        if git(top, "status", "--porcelain", "--untracked-files=all", "--", "scripts"):
+            return None
+        return git(top, "rev-parse", "--verify", "--quiet", "HEAD:scripts")
+    except Refusal:
+        return None
+
+
 def provider_of(root: Path, lanes: Iterable[str]):
     """The units of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
     not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`).
     A unit's digest at a commit, the key its receipts are written and read by, is the commit's own
-    reader's (`own_digests`), so a reader of every version finds the receipts every other wrote."""
+    reader's (`own_digests`), so a reader of every version finds the receipts every other wrote. A
+    commit whose reader is the running one is digested here, by this process; another's digests
+    are kept by what they are a function of (`OWN_DIGESTS_STORE`) and its reader runs only for
+    those none kept."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: E402
+    import plan_store  # noqa: E402
 
     only = set(lanes)
 
@@ -962,6 +991,7 @@ def provider_of(root: Path, lanes: Iterable[str]):
         def __init__(self, root_: Path) -> None:
             super().__init__(root_)
             self.own: dict[str, dict[str, object]] = {}
+            self.kept = plan_store.store(OWN_DIGESTS_STORE, checkout=root_)
 
         def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
             return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=False,
@@ -972,17 +1002,78 @@ def provider_of(root: Path, lanes: Iterable[str]):
                 raise gate_ledger.LedgerError("a unit's digest at a commit is read with that commit's declaration")
             commit = gate_ledger.resolve(self.root, rev)
             if commit not in self.own:
-                ids = list(gate_ledger.lane_table(self, commit, judged=False))
-                try:
-                    self.own[commit] = own_digests(self.root, commit, ids)
-                except Refusal as err:
-                    self.own[commit] = {unit: {"error": str(err)} for unit in ids}
+                self.own[commit] = self._own(commit, list(gate_ledger.lane_table(self, commit, judged=False)))
             got = self.own[commit].get(lane_id)
             if isinstance(got, str):
                 return got
             why = got.get("error") if isinstance(got, dict) else "it names no such unit"
             raise gate_ledger.LedgerError(f"{commit[:12]}'s own reader cannot digest {lane_id}: {why}")
+
+        def _own(self, commit: str, ids: list[str]) -> dict[str, object]:
+            """Each unit of `ids` at `commit` as `own_digests` gives it."""
+            reader = reader_tree(self.root, commit)
+            if reader is not None and reader == running_reader():
+                return self._here(commit, ids)
+            files = self._files(reader, commit, ids)
+            got: dict[str, object] = {}
+            for unit, path in files.items():
+                try:
+                    doc = json.loads(plan_store.read_text(path))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(doc, dict) and doc.get("unit") == unit and own_value(doc.get("own")):
+                    got[unit] = doc["own"]
+            missing = [unit for unit in ids if unit not in got]
+            if not missing:
+                return got
+            try:
+                made = own_digests(self.root, commit, missing)
+            except Refusal as err:
+                # The reader could not run: no answer of it, so nothing is kept.
+                return {**got, **{unit: {"error": str(err)} for unit in missing}}
+            for unit in missing:
+                value = made.get(unit)
+                got[unit] = value
+                if unit in files and own_value(value):
+                    try:
+                        plan_store.write_text(files[unit], json.dumps({"unit": unit, "own": value}, sort_keys=True))
+                    except OSError:
+                        pass  # kept to save a run; the next reading runs the reader again
+            return got
+
+        def _here(self, commit: str, ids: list[str]) -> dict[str, object]:
+            """Each unit of `ids` at `commit`, whose reader is the running one, digested here."""
+            got: dict[str, object] = {}
+            for unit in ids:
+                try:
+                    got[unit] = gate_ledger.LaneDigest.digest(self, commit, unit)
+                except gate_ledger.LedgerError as err:
+                    got[unit] = {"error": str(err)}
+            self.keep()
+            return got
+
+        def _files(self, reader: str | None, commit: str, ids: list[str]) -> dict[str, Path]:
+            """The record of each unit of `ids` at `commit` by `reader` on this machine; none
+            where the reader or what the machine reports cannot be read."""
+            if reader is None:
+                return {}
+            try:
+                machine = self._read(lambda: self.module.machine_reader(
+                    self.module._tree_env(self.module._tree(self.root, commit))[0]))
+            except gate_ledger.LedgerError:
+                return {}
+            out = {}
+            for unit in ids:
+                name = hashlib.sha256(json.dumps([reader, commit, unit, machine], sort_keys=True).encode()).hexdigest()
+                out[unit] = self.kept / name[:2] / f"{name}.json"
+            return out
     return Dll(root)
+
+
+def own_value(value: object) -> bool:
+    """Whether `value` is what a commit's own reader gives a unit: a digest, or why it gives none."""
+    return isinstance(value, str) or (isinstance(value, dict) and set(value) == {"error"}
+                                      and isinstance(value["error"], str))
 
 
 def units_at(root: Path, sha: str, provider) -> list[dict]:
@@ -2352,6 +2443,41 @@ def selftest() -> int:
                said[:2] == [f"old-L-{first[:7]}", f"new-L-{second[:7]}"] and "no X here" in said[2]
                and "could not run (3)" in said[3] and "own reader cannot digest L" in said[3]
                and "that commit's declaration" in crossed, (said, crossed))
+        # Red if a commit's own digests are not kept by its reader, commit, unit and machine, so a
+        # later reading runs that reader again; if a reader that could not run is kept as an
+        # answer; or if a commit whose reader is the running one is given a reader of its own.
+        spawned: list[str] = []
+        real_own, real_running = own_digests, running_reader
+
+        def counted_own(root_: Path, commit_: str, ids_: list[str]) -> dict[str, object]:
+            spawned.append(commit_)
+            return real_own(root_, commit_, ids_)
+
+        kept_said: list[str] = []
+        here_kept: list[str] = []
+        globals()["own_digests"] = counted_own
+        try:
+            again = provider_of(fx.root, ["L"])
+            again.lanes = provider.lanes
+            for rev, unit_id in ((first, "L"), (second, "L"), (first, "X"), (broken, "L")):
+                try:
+                    kept_said.append(again.digest(rev, unit_id))
+                except gate_ledger.LedgerError as err:
+                    kept_said.append(str(err))
+            globals()["running_reader"] = lambda: reader_tree(fx.root, second)
+            here = provider_of(fx.root, ["L"])
+            here.lanes = provider.lanes
+            here.module = types.SimpleNamespace(digest=lambda _root, rev, unit_id, decls_from=None: f"here-{unit_id}-{rev[:7]}",
+                                                keep_stores=lambda: here_kept.append("kept"))
+            here_said = [here.digest(second, "L"), here.digest(second, "X")]
+        finally:
+            globals()["own_digests"], globals()["running_reader"] = real_own, real_running
+        expect("a commit's own digests are read back by a later reading; its own reader runs only where none is kept",
+               kept_said[:3] == said[:3] and "could not run (3)" in kept_said[3] and spawned == [broken]
+               and here_said == [f"here-L-{second[:7]}", f"here-X-{second[:7]}"] and here_kept == ["kept"]
+               and all(p.is_file() for c in (first, second) for p in again._files(reader_tree(fx.root, c), c, ["L", "X"]).values())
+               and not any(p.exists() for p in again._files(reader_tree(fx.root, broken), broken, ["L"]).values()),
+               (kept_said, spawned, here_said, here_kept))
         fake_ledger = ("def receipts(root, unit, digest):\n"
                        "    return [{'verdict': 'fail' if unit == 'L' else 'pass', 'digest': digest}]\n\n\n"
                        "def verdicts_of(recs):\n    return [r['verdict'] for r in recs]\n\n\n"
