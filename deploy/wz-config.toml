@@ -399,7 +399,9 @@ help = "The x86_64 Linux host the workspace is built and tested on; the one plat
 # The 32-bit width of the same Linux: the pico C library and the crates it links are built and
 # tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
 # the C library are the host row's, so it provides what that row does; `system_assumed` is the
-# host row's set with the i386 dynamic loader in place of the x86_64 one.
+# host row's set with the i386 dynamic loader in place of the x86_64 one, which only an executable
+# names (its PT_INTERP), so a package of libraries alone leaves it not measured. The SDK is the
+# host's own GCC at that width (`CC_i686_unknown_linux_gnu="cc -m32"`, the multilib packages).
 [[platform]]
 id = "linux-x86-glibc"
 triple = "i686-unknown-linux-gnu"
@@ -408,6 +410,7 @@ libc = "glibc"
 std = "prebuilt"
 lane = "none"
 support = "built"
+sdk_kind = "gcc-multilib"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
 help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."

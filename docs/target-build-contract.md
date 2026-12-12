@@ -87,9 +87,12 @@ build and otherwise an object whose `kind` the platform row declares (`sdk_kind`
 manifest holds the value and never the path; the API level is not repeated here, it is
 each artifact's `os_floor.android_api_note`, measured from its own bytes), `yocto` (the
 SDK version and the target architecture and OS its environment script exports,
-recorded as the values of the variables the row names, never as paths) and `qnx-sdp`
-(the SDP version the triple names, `qnx710` being 7.1, and the network stack of the row).
-The last two are NOT implemented: the entry refuses a platform that names them ("cannot
+recorded as the values of the variables the row names, never as paths), `qnx-sdp`
+(the SDP version the triple names, `qnx710` being 7.1, and the network stack of the row) and
+`gcc-multilib` (IMPLEMENTED: `{kind, compiler, libc}`, the host's own GCC building another width of
+the same system, `CC_<triple>` = `cc -m32`: the compiler's `-dumpfullversion` and the release in the
+banner of the `libc.so.6` it names with `-print-file-name`, held to the platform's width).
+`yocto` and `qnx-sdp` are NOT implemented: the entry refuses a platform that names them ("cannot
 read a `yocto` SDK yet"), and their shapes were not exercised against a real SDK; the
 shape is fixed here so that the lane that first builds for one fills it instead of
 inventing it. `--verify` checks that a manifest's sdk kind is the row's and has exactly
