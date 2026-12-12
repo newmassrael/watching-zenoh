@@ -5087,7 +5087,7 @@ fn listening_on_a_path(
             .waited_by_owner(),
         wz_runtime_posix::host::Clock,
         wz_runtime_posix::host::Entropy,
-        super::Stated { config, statements },
+        super::sim::Stated { config, statements },
         reading_concurrently(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
