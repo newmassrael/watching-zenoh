@@ -6720,6 +6720,10 @@
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7 transport-multilink" = ""
 
+# A publisher's gate on each link until the link heard its history (`publisher-link-gate`).
+"wz-session-core:link_gate:::12b1f90d" = "wz-session-core|hook|link_gate::|"
+"wz-session-core:link_gate:::12b1f90d publisher-link-gate" = ""
+
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
 # ceiling, and a session that dials again waiting longer each round until a link is up.
 "wz-session-core:link_life:::2c0be1b9" = "wz-session-core|hook|link_life::|"
@@ -6753,6 +6757,11 @@
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
 "wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
 "wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
+
+# How a row reads its set by a rule (`entity-link-rules`): the two conditions, the peers no
+# table names, and a subscriber that hears every link.
+"wz-session-core:link_restriction:::731e8679" = "wz-session-core|hook|link_restriction::|"
+"wz-session-core:link_restriction:::731e8679 entity-link-rules" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one
