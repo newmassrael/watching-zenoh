@@ -379,13 +379,6 @@ impl<T: TxBuf + ?Sized> TxBuf for &mut T {
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
 pub struct EncodeBuf<'a> {
     to: To<'a>,
-    /// The part of the message that reaches the buffer, for a fragment written where it lies.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        feature = "transport-tx-lend",
-        feature = "storage-profile"
-    ))]
-    window: Option<&'a mut Window>,
 }
 /// See the lending form above.
 #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
@@ -398,6 +391,18 @@ enum To<'a> {
     Slice {
         storage: &'a mut [u8],
         len: &'a mut usize,
+    },
+    /// A slice buffer's storage and length seen through `window`: of what is written, only the
+    /// window's range reaches the storage.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        feature = "transport-tx-lend",
+        feature = "storage-profile"
+    ))]
+    Window {
+        storage: &'a mut [u8],
+        len: &'a mut usize,
+        window: &'a mut Window,
     },
     Count(&'a mut CountTxBuf),
     #[cfg(all(
@@ -415,209 +420,61 @@ enum To<'a> {
 }
 
 #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-impl To<'_> {
-    /// The same buffer, for a shorter borrow.
-    fn again(&mut self) -> To<'_> {
-        match self {
-            Self::Slice { storage, len } => To::Slice { storage, len },
-            Self::Count(count) => To::Count(count),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => To::Digest(digest),
-            #[cfg(test)]
-            Self::Probe(probe) => To::Probe(&mut **probe),
-        }
-    }
-}
-
-#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-impl TxBuf for To<'_> {
-    type Error = CodecError;
-
-    #[inline]
-    fn len(&self) -> usize {
-        match self {
-            Self::Slice { len, .. } => **len,
-            Self::Count(count) => count.len(),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.len(),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.len(),
-        }
-    }
-
-    #[inline]
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Slice { storage, len } => slice_written(storage, **len),
-            Self::Count(count) => count.as_slice(),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.as_slice(),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn truncate(&mut self, to: usize) {
-        match self {
-            Self::Slice { len, .. } => slice_truncate(len, to),
-            Self::Count(count) => count.truncate(to),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.truncate(to),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.truncate(to),
-        }
-    }
-
-    // Out of line: the handle's write and a window's both end here.
-    #[inline(never)]
-    fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        match self {
-            Self::Slice { storage, len } => slice_append(storage, len, bytes),
-            Self::Count(count) => count.append(bytes),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.append(bytes),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.append(bytes),
-        }
-    }
-
-    #[inline]
-    fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
-        match self {
-            Self::Slice { storage, len } => slice_append(storage, len, &[byte]),
-            Self::Count(count) => count.append_byte(byte),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.append_byte(byte),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.append_byte(byte),
-        }
-    }
-
-    #[inline]
-    fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
-        match self {
-            Self::Slice { storage, len } => slice_reserve(storage, len, n),
-            Self::Count(count) => count.reserve(n),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.reserve(n),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.reserve(n),
-        }
-    }
-
-    #[inline]
-    fn reserve_rest(&mut self) -> Option<&mut [u8]> {
-        match self {
-            Self::Slice { storage, len } => slice_reserve_rest(storage, len),
-            Self::Count(count) => count.reserve_rest(),
-            #[cfg(all(
-                feature = "tx-kept-chain",
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                wz_data_send,
-                any(feature = "session-multicast", feature = "session-unicast"),
-                feature = "storage-profile"
-            ))]
-            Self::Digest(digest) => digest.reserve_rest(),
-            #[cfg(test)]
-            Self::Probe(probe) => probe.reserve_rest(),
-        }
-    }
-}
-
-#[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
 impl<'a> EncodeBuf<'a> {
     fn of(to: To<'a>) -> Self {
-        Self {
-            to,
-            #[cfg(all(
-                feature = "transport-fragmentation",
-                feature = "transport-tx-lend",
-                feature = "storage-profile"
-            ))]
-            window: None,
-        }
+        Self { to }
     }
 
     /// The same buffer, for a shorter borrow: what a writer handed `&mut EncodeBuf` hands on.
     pub fn again(&mut self) -> EncodeBuf<'_> {
-        EncodeBuf {
-            to: self.to.again(),
+        EncodeBuf::of(match &mut self.to {
+            To::Slice { storage, len } => To::Slice { storage, len },
             #[cfg(all(
                 feature = "transport-fragmentation",
                 feature = "transport-tx-lend",
                 feature = "storage-profile"
             ))]
-            window: self.window.as_deref_mut(),
-        }
+            To::Window {
+                storage,
+                len,
+                window,
+            } => To::Window {
+                storage,
+                len,
+                window,
+            },
+            To::Count(count) => To::Count(count),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => To::Digest(digest),
+            #[cfg(test)]
+            To::Probe(probe) => To::Probe(&mut **probe),
+        })
     }
 
     /// This buffer seen through `window`: of what is written through it, only the bytes from the
-    /// window's start up to its end reach the buffer. `None` for a buffer that is a window
-    /// already: a fragment is not cut from a fragment.
+    /// window's start up to its end reach the buffer. `None` for a buffer that is not a slice's:
+    /// a fragment is cut only into a slot, and never from a fragment.
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "transport-tx-lend",
         feature = "storage-profile"
     ))]
     pub(crate) fn window<'s>(&'s mut self, window: &'s mut Window) -> Option<EncodeBuf<'s>> {
-        if self.window.is_some() {
-            return None;
+        if let To::Slice { storage, len } = &mut self.to {
+            return Some(EncodeBuf::of(To::Window {
+                storage,
+                len,
+                window,
+            }));
         }
-        Some(EncodeBuf {
-            to: self.to.again(),
-            window: Some(window),
-        })
+        None
     }
 }
 
@@ -629,56 +486,109 @@ impl TxBuf for EncodeBuf<'_> {
 
     #[inline(never)]
     fn len(&self) -> usize {
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if let Some(window) = &self.window {
-            return window.pos;
+        match &self.to {
+            To::Slice { len, .. } => **len,
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            // A window's length is the message position, which an encoder reads back.
+            To::Window { window, .. } => window.pos,
+            To::Count(count) => count.len(),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.len(),
+            #[cfg(test)]
+            To::Probe(probe) => probe.len(),
         }
-        self.to.len()
     }
 
     #[inline(never)]
     fn as_slice(&self) -> &[u8] {
-        // A window holds nothing of its own: what it passed on is read from the buffer.
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if self.window.is_some() {
-            return &[];
+        match &self.to {
+            To::Slice { storage, len } => slice_written(storage, **len),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            // A window holds nothing of its own: what it passed on is read from the slot.
+            To::Window { .. } => &[],
+            To::Count(count) => count.as_slice(),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.as_slice(),
+            #[cfg(test)]
+            To::Probe(probe) => probe.as_slice(),
         }
-        self.to.as_slice()
     }
 
     #[inline(never)]
-    fn truncate(&mut self, len: usize) {
-        // A window cannot take back a byte it passed on, and is never rolled back.
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if self.window.is_some() {
-            return;
+    fn truncate(&mut self, to: usize) {
+        match &mut self.to {
+            To::Slice { len, .. } => slice_truncate(len, to),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            // A window cannot take back a byte it passed on, and is never rolled back.
+            To::Window { .. } => {}
+            To::Count(count) => count.truncate(to),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.truncate(to),
+            #[cfg(test)]
+            To::Probe(probe) => probe.truncate(to),
         }
-        self.to.truncate(len);
     }
 
     #[inline(never)]
     fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if let Some(window) = self.window.as_deref_mut() {
-            return window.pass(bytes, &mut self.to);
+        match &mut self.to {
+            To::Slice { storage, len } => slice_append(storage, len, bytes),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            To::Window {
+                storage,
+                len,
+                window,
+            } => window.pass(bytes, storage, len),
+            To::Count(count) => count.append(bytes),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.append(bytes),
+            #[cfg(test)]
+            To::Probe(probe) => probe.append(bytes),
         }
-        self.to.append(bytes)
     }
 
     #[inline(never)]
@@ -688,28 +598,52 @@ impl TxBuf for EncodeBuf<'_> {
 
     #[inline(never)]
     fn reserve(&mut self, n: usize) -> Result<Option<&mut [u8]>, CodecError> {
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if self.window.is_some() {
-            return Ok(None);
+        match &mut self.to {
+            To::Slice { storage, len } => slice_reserve(storage, len, n),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            To::Window { .. } => Ok(None),
+            To::Count(count) => count.reserve(n),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.reserve(n),
+            #[cfg(test)]
+            To::Probe(probe) => probe.reserve(n),
         }
-        self.to.reserve(n)
     }
 
     #[inline(never)]
     fn reserve_rest(&mut self) -> Option<&mut [u8]> {
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if self.window.is_some() {
-            return None;
+        match &mut self.to {
+            To::Slice { storage, len } => slice_reserve_rest(storage, len),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                feature = "storage-profile"
+            ))]
+            To::Window { .. } => None,
+            To::Count(count) => count.reserve_rest(),
+            #[cfg(all(
+                feature = "tx-kept-chain",
+                feature = "transport-fragmentation",
+                feature = "transport-tx-lend",
+                wz_data_send,
+                any(feature = "session-multicast", feature = "session-unicast"),
+                feature = "storage-profile"
+            ))]
+            To::Digest(digest) => digest.reserve_rest(),
+            #[cfg(test)]
+            To::Probe(probe) => probe.reserve_rest(),
         }
-        self.to.reserve_rest()
     }
 }
 
@@ -831,8 +765,14 @@ impl Window {
         self.pos
     }
 
-    /// Count `bytes` as written and pass the window's part of them on to `to`.
-    fn pass(&mut self, bytes: &[u8], to: &mut To<'_>) -> Result<(), CodecError> {
+    /// Count `bytes` as written and append the window's part of them to the slice `storage`
+    /// holds `len` bytes of.
+    fn pass(
+        &mut self,
+        bytes: &[u8],
+        storage: &mut [u8],
+        len: &mut usize,
+    ) -> Result<(), CodecError> {
         let from = self.pos;
         let reach = from
             .checked_add(bytes.len())
@@ -844,7 +784,7 @@ impl Window {
             let part = bytes
                 .get(lo.saturating_sub(from)..hi.saturating_sub(from))
                 .ok_or(CodecError::BufferOverflow)?;
-            to.append(part)?;
+            slice_append(storage, len, part)?;
         }
         self.pos = reach;
         Ok(())
@@ -1662,8 +1602,9 @@ mod tests {
     }
 
     /// A window passes on only its range of what is written through it, reports the message
-    /// position, holds and hands out nothing, and is refused over a window. Turned red by a window
-    /// that passes on a byte outside its range, reports the bytes kept, or nests.
+    /// position, holds and hands out nothing, and is refused over a window and over a count.
+    /// Turned red by a window that passes on a byte outside its range, reports the bytes kept,
+    /// nests, or is made over a buffer that is not a slot's.
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "transport-tx-lend",
@@ -1706,5 +1647,9 @@ mod tests {
             .window(&mut window)
             .expect("a whole buffer takes a window");
         assert_eq!(windowed.append(&[1, 2]), Err(CodecError::BufferOverflow));
+        // A count is no slot: a fragment is not cut from it.
+        let mut count = CountTxBuf::new();
+        let mut window = Window::new(0, 4);
+        assert!(EncodeBuf::from(&mut count).window(&mut window).is_none());
     }
 }
