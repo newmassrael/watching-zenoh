@@ -1305,11 +1305,11 @@ impl LifeCensus {
 
     /// Count the move of a life that ran a handshake where `was`, and runs one where `is`.
     fn moved(&mut self, was: bool, is: bool) {
-        match (was, is) {
-            (false, true) => self.handshakes = self.handshakes.saturating_add(1),
-            (true, false) => self.handshakes = self.handshakes.saturating_sub(1),
-            _ => {}
-        }
+        // A count out of step with the lives is found by the read that holds it to them.
+        self.handshakes = self
+            .handshakes
+            .wrapping_add(u16::from(is))
+            .wrapping_sub(u16::from(was));
     }
 }
 
@@ -1487,34 +1487,36 @@ impl<P: FaceLives> SessionState<P> {
         now_us: u64,
         io: &mut I,
     ) -> Result<Option<u64>, SessionEndedBy> {
-        let Some(effects) = P::tell(&mut self.faces, &mut self.engine, at, input, now_us) else {
-            return Ok(None);
-        };
-        let carried = self.carry(at, effects, now_us, io);
+        let carried = self.carry(at, input, now_us, io);
         carried.map_err(|SessionEnded| self.ended_by(at))
     }
 
-    /// Carry out `effects`, what the life of the face at `at` answered an input reported at
-    /// `now_us`, with the engine's I/O `io`, in the order [`Effects`] names, and tell the life
-    /// what the dial or the handshake it asked for came to as its next input, at the time read
-    /// after that I/O, until it asks for no more: then when the life is next to be looked at, as
-    /// its last answer names it ([`Effects::wake_at`]), `None` where a taken face went or the
-    /// face is gone. [`SessionEnded`] once the life ends the session. The life is read again off
-    /// the state before each input, as the I/O may take its face out; what an endpoint came to
-    /// is kept in the face's place. A close is carried as any input: an established link lost,
-    /// what its peer declared going with it, then the dial under way or the link let go of; it
-    /// reads no time and asks no dial, no handshake and no wait.
+    /// Tell the life of the face at `at` `input`, reported at `now_us`, carry out what it
+    /// answers with the engine's I/O `io`, in the order [`Effects`] names, and tell the life what
+    /// the dial or the handshake it asked for came to as its next input, at the time read after
+    /// that I/O, until it asks for no more: then when the life is next to be looked at, as its last
+    /// answer names it ([`Effects::wake_at`]), `None` where a taken face went or the face is
+    /// gone. [`SessionEnded`] once the life ends the session. The life is read again off the state
+    /// before each input, as the I/O may take its face out, and told each at the one call below
+    /// (`FaceLives::tell`); what an endpoint came to is kept in the face's place. A close is
+    /// carried as any input: an established link lost, what its peer declared going with it, then
+    /// the dial under way or the link let go of; it reads no time and asks no dial, no handshake
+    /// and no wait.
     // Always inlined: the look is its one caller.
     #[inline(always)]
     fn carry<I: FaceIo<P>>(
         &mut self,
         at: usize,
-        effects: Effects,
+        input: LinkInput,
         now_us: u64,
         io: &mut I,
     ) -> Result<Option<u64>, SessionEnded> {
-        let (mut effects, mut now_us) = (effects, now_us);
+        let (mut input, mut now_us) = (input, now_us);
         loop {
+            let Some(effects) = P::tell(&mut self.faces, &mut self.engine, at, input, now_us)
+            else {
+                return Ok(None);
+            };
             if let Some(row) = effects.gives_up_dial() {
                 if let Some(endpoint) = io.give_up_dial(self, at, row) {
                     self.keep(at, endpoint, Refusal::NoAnswerInTime);
@@ -1556,15 +1558,10 @@ impl<P: FaceLives> SessionState<P> {
             // I/O, told at the time of the loss.
             #[cfg(feature = "face-departures")]
             if effects.departs() {
-                let told = io.departure(self, at);
-                let Some(told) = P::tell(&mut self.faces, &mut self.engine, at, told, now_us)
-                else {
-                    return Ok(None);
-                };
-                effects = told;
+                input = io.departure(self, at);
                 continue;
             }
-            let input = if effects.begin_handshake() {
+            input = if effects.begin_handshake() {
                 io.begin_handshake(self, at)
             } else if let Some(row) = effects.dial() {
                 io.dial(self, at, row)
@@ -1575,11 +1572,6 @@ impl<P: FaceLives> SessionState<P> {
             // A host may take a while to refuse a dial, and a wait to dial again counted from
             // before the dial would be over by then, so that each look would dial again at once.
             now_us = io.now_us(self);
-            let Some(answered) = P::tell(&mut self.faces, &mut self.engine, at, input, now_us)
-            else {
-                return Ok(None);
-            };
-            effects = answered;
         }
     }
 
@@ -1959,8 +1951,8 @@ mod state_look_tests {
     /// carry that hands the I/O another place, or that tells the life nothing after the dial.
     #[test]
     fn effects_carried_through_the_state_reach_the_io_at_the_faces_place() {
-        let mut state = state(2, 2);
-        let effects = state
+        let mut control = state(2, 2);
+        let effects = control
             .faces
             .life_mut(0)
             .map(|life| life.input(LinkInput::Open, 0))
@@ -1970,8 +1962,9 @@ mod state_look_tests {
             Some(0),
             "CONTROL: the open dials the first endpoint"
         );
+        let mut state = state(2, 2);
         let mut io = Io::default();
-        assert!(state.carry(0, effects, 0, &mut io).is_ok());
+        assert!(state.carry(0, LinkInput::Open, 0, &mut io).is_ok());
         assert_eq!(
             io.calls
                 .iter()

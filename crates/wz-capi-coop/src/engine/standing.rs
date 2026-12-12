@@ -28,11 +28,11 @@ impl FacesStanding {
 
     /// Count the move of a face's facts that stood where `was`, and stand where `is`.
     fn moved(&mut self, was: bool, is: bool) {
-        match (was, is) {
-            (false, true) => self.0 = self.0.saturating_add(1),
-            (true, false) => self.0 = self.0.saturating_sub(1),
-            _ => {}
-        }
+        // A count out of step with the faces is found by the read that holds it to them.
+        self.0 = self
+            .0
+            .wrapping_add(u16::from(is))
+            .wrapping_sub(u16::from(was));
     }
 }
 
@@ -80,10 +80,8 @@ impl HeldFacts {
     /// facts stay until its link's loss is told by them. Nothing for a face that holds none.
     pub(super) fn end(&mut self, standing: &mut FacesStanding) {
         let was = self.standing().is_some();
-        if self.facts.is_some() {
-            self.ended = true;
-        }
-        standing.moved(was, self.standing().is_some());
+        self.ended = self.facts.is_some();
+        standing.moved(was, false);
     }
 
     /// Let go of the facts with the link they were said over.
