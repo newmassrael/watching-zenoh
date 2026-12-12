@@ -4,7 +4,8 @@
 //! What a plain put through a publisher's write filter costs the session: the takes of its lock and
 //! the searches of what its peers declared, counted through the engine's test seams
 //! (`Session::takes`, `Session::peer_looks`). Each test runs in the simulated world (`tests::sim`)
-//! under each seed of its list.
+//! under each seed of its list; those of two threads (`searches`) under every schedule the model
+//! checker runs of them.
 
 use std::sync::atomic::Ordering;
 
@@ -1028,78 +1029,6 @@ fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
     });
 }
 
-/// A put after another thread's hold that wrote: that hold forgot the prepared put as it let go,
-/// before it let the lock go, so the put, which reads the slot after, finds none and takes the
-/// session rather than send what was prepared before the write. Turned red by a prepared put
-/// forgotten after the lock is let go of, or not at all, by a hold of another thread
-/// (`Declarations::publish_verdicts_at`).
-#[cfg(wz_prepared_puts)]
-#[test]
-fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let bare_put = || {
-            assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
-                FilteredPut::Sent(Ok(0))
-            );
-        };
-        for _ in 0..3 {
-            bare_put();
-        }
-        let ready = prepared(&engine);
-        bare_put();
-        assert_eq!(
-            prepared(&engine) - ready,
-            1,
-            "CONTROL: a put before the other thread's hold is sent as prepared"
-        );
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    engine
-                        .declare_entity_on_wire(
-                            "other/s",
-                            WireKey::literal(),
-                            None,
-                            wz_capi_port::EntityOrder::subscriber(
-                                Locality::Any,
-                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                            ),
-                        )
-                        .map(|_| ())
-                        .expect("a session with rows left declares");
-                })
-                .join()
-                .expect("the other thread declares");
-        });
-        assert!(
-            !engine.prepared_stands(filter),
-            "the other thread's hold forgot the prepared put"
-        );
-        let ready = prepared(&engine);
-        bare_put();
-        assert_eq!(
-            prepared(&engine),
-            ready,
-            "the put after the other thread's hold takes the session"
-        );
-        for _ in 0..2 {
-            bare_put();
-        }
-        let ready = prepared(&engine);
-        bare_put();
-        assert_eq!(
-            prepared(&engine) - ready,
-            1,
-            "CONTROL: the takes after it prepared the put again"
-        );
-    });
-}
-
 /// The bare puts of a filter its entity lifted are planned and prepared as an opened filter's are,
 /// with no subscriber declared: zenoh-c's publisher puts so. Turned red by a lifted filter whose
 /// puts no plan stands for.
@@ -1770,4 +1699,82 @@ fn a_put_its_write_filter_holds_back_is_counted() {
         );
         assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
     });
+}
+
+/// A session's calls on two threads, every schedule of them run by the model checker in the
+/// simulated world of its first seed.
+#[cfg(all(feature = "threads", feature = "model", wz_prepared_puts))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use wz_host_sync::model::scope;
+
+    /// A put after another thread's hold that wrote: that hold forgot the prepared put as it let
+    /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
+    /// the session rather than send what was prepared before the write. Turned red by a prepared
+    /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
+    /// (`Declarations::publish_verdicts_at`).
+    #[test]
+    fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let (_hold, filter) = way_on(sim, &engine, &router, "demo/x");
+            let bare_put = || {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            for _ in 0..3 {
+                bare_put();
+            }
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: a put before the other thread's hold is sent as prepared"
+            );
+            scope(|threads| {
+                threads
+                    .spawn(|| {
+                        engine
+                            .declare_entity_on_wire(
+                                "other/s",
+                                WireKey::literal(),
+                                None,
+                                wz_capi_port::EntityOrder::subscriber(
+                                    Locality::Any,
+                                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                                ),
+                            )
+                            .map(|_| ())
+                            .expect("a session with rows left declares");
+                    })
+                    .join();
+            });
+            assert!(
+                !engine.prepared_stands(filter),
+                "the other thread's hold forgot the prepared put"
+            );
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine),
+                ready,
+                "the put after the other thread's hold takes the session"
+            );
+            for _ in 0..2 {
+                bare_put();
+            }
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: the takes after it prepared the put again"
+            );
+        });
+    }
 }
