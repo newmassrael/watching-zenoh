@@ -397,17 +397,17 @@ const BURST_CONTROL_WORDS: usize = if cfg!(feature = "group-destinations") {
 ))]
 impl PosixUdpSocket {
     /// Up to `GROUP_RX_SLOTS` datagrams in one `recvmmsg`, each into its slot of `width` bytes of
-    /// `buf` and told in `got` (`wz_dgram_dest::Receiver::recv_burst`). `wait`: the first waits
-    /// for the socket's receive timeout, the rest are taken only where queued already.
+    /// `buf` and told to `each` with its slot (`wz_dgram_dest::Receiver::recv_burst`). `wait`: the
+    /// first waits for the socket's receive timeout, the rest are taken only where queued already.
     pub(crate) fn receive_burst(
         &self,
         buf: &mut [u8],
         width: usize,
-        got: &mut [Arrival; GROUP_RX_SLOTS],
         wait: bool,
+        each: impl FnMut(usize, Arrival),
     ) -> Result<usize, PosixNetError> {
         wz_dgram_dest::Receiver::default()
-            .recv_burst::<GROUP_RX_SLOTS, BURST_CONTROL_WORDS>(self.fd, buf, width, got, wait)
+            .recv_burst::<GROUP_RX_SLOTS, BURST_CONTROL_WORDS>(self.fd, buf, width, wait, each)
             .map_err(PosixNetError::Recv)
     }
 }
