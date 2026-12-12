@@ -1076,7 +1076,7 @@ mod under_way {
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
         let config = CoopConfig {
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             open_timeout_ms: u64::MAX,
             persistence: OpenPersistence {
                 listen: OpenRetry::For { ms: 60_000 },
