@@ -2250,9 +2250,11 @@ _runci_read_lane() {
 
 # The names each guarded test of a layer ran, in a temporary directory of the layer's own, read
 # when the layer ends (`_runci_guarded_test`, `scripts/lib/test_legs.py`). Not under the cargo
-# target: what a lane writes there is read as a product of the build.
-_RUNCI_TEST_SETS=""
-_RUNCI_TEST_LAYER=""
+# target: what a lane writes there is read as a product of the build. Both are in the environment,
+# so a script the layer runs in a process of its own (`capture_provenance_gate.sh`) leaves the
+# names its guarded legs ran in the layer's record too; outside a layer both are empty.
+export _RUNCI_TEST_SETS=""
+export _RUNCI_TEST_LAYER=""
 
 _runci_test_sets_end() {
     [[ -z "$_RUNCI_TEST_SETS" ]] || rm -rf "$_RUNCI_TEST_SETS"
