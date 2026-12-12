@@ -120,7 +120,8 @@ impl LeaseExpiry {
             Self::AfterLastReceipt => heard_ms.saturating_add(lease_ms).saturating_add(1),
             Self::OnceALease => {
                 let grid = if lease_ms == 0 { 1 } else { lease_ms };
-                let judged = heard_ms - heard_ms % grid;
+                // `grid` is at least 1 and the remainder at most `heard_ms`: neither wraps.
+                let judged = heard_ms.wrapping_sub(heard_ms.wrapping_rem(grid));
                 judged.saturating_add(lease_ms).saturating_add(grid)
             }
         }
