@@ -4317,6 +4317,7 @@ mod static_blocks_tests {
 #[cfg(all(
     test,
     not(wz_on_use),
+    not(feature = "c-library-form"),
     any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
