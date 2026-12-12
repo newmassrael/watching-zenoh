@@ -207,15 +207,26 @@ fn a_subscriber_declared_before_the_router_is_made_hears_what_it_routes() {
 }
 
 /// A write filter C asked the hub about before the hub's router is made opens on the subscriber
-/// the hub declares after: the router that holds C's face holds the FUTURE half of C's Interest,
-/// as the session kept it, and answers it. CONTROL: before the router is made the filter stays
+/// the hub declares after: the hub's links answer their peers' Interests (the `interest-answer`
+/// policy on), so the session kept the FUTURE half of C's Interest, and the router that holds C's
+/// face from then holds it and answers it. CONTROL: before the router is made the filter stays
 /// shut, no subscriber being on the key. Turned red by a router made over a face whose peer's
 /// Interests the session keeps (`PeerTables::hand_over`, `Session::hold_in_router`).
+#[cfg(feature = "interest-answer")]
 #[test]
 fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (hub, hub_at) = hub(&sim);
+        let config = hub_config();
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+            .expect("a build carrying interest-answer admits it on");
+        let (hub, hub_at) = handed_hub(
+            &sim,
+            sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                .expect("the hub opens"),
+        );
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
         let filter = c
