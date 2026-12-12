@@ -67,6 +67,8 @@ const SMALL: usize = 512;
 const LARGE: usize = 8192;
 /// The puts of one burst: a few batches of the largest size, and many of the smallest.
 const BURST: usize = 1200;
+/// The bytes of a burst sample's payload (`sample-{n:08}`), less than what it takes of a batch.
+const SAMPLE_PAYLOAD_BYTES: usize = 15;
 /// How far below its size the largest batch of a burst may stay: a batch is sent when the next
 /// message does not fit, so what is left unused is less than one message, and a message of the
 /// burst (a frame's share of a short key and a fifteen-byte payload) is well inside this.
@@ -436,6 +438,13 @@ impl Pair {
         self.stated.unwrap_or(PICO_UNICAST_BATCH_BYTES)
     }
 
+    /// The puts of this pair's burst: [`BURST`], or as many as two of its batches hold of their
+    /// payloads alone where that is more, so a burst fills a batch of the pair's size whatever the
+    /// build's is (a host profile states 65535, past what [`BURST`] samples fill).
+    fn burst_len(&self) -> usize {
+        BURST.max(2 * self.batch() / SAMPLE_PAYLOAD_BYTES)
+    }
+
     /// Puts until the listening session hears one, then a burst inside a batching window, and
     /// waits until every sample of the burst has arrived.
     unsafe fn burst(&self) {
@@ -451,16 +460,17 @@ impl Pair {
         }
         let session = z_session_loan(&self.dialler);
         assert_eq!(zp_batch_start(session), Z_OK);
-        for n in 0..BURST {
+        let burst = self.burst_len();
+        for n in 0..burst {
             let text = CString::new(format!("sample-{n:08}")).unwrap();
             assert_eq!(put(&self.dialler, BURST_KEY, &text), Z_OK);
         }
         assert_eq!(zp_batch_stop(session), Z_OK);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while self.samples.load(Ordering::SeqCst) < BURST {
+        while self.samples.load(Ordering::SeqCst) < burst {
             assert!(
                 Instant::now() < deadline,
-                "the pair stating {:?} delivered {} of {BURST} samples",
+                "the pair stating {:?} delivered {} of {burst} samples",
                 self.stated,
                 self.samples.load(Ordering::SeqCst)
             );
@@ -493,8 +503,9 @@ impl Pair {
         assert!(
             largest + ONE_MESSAGE_AT_MOST >= batch,
             "the pair stating {:?} sent no batch within one message of {batch} bytes under a \
-             burst of {BURST}: its largest was {largest} of {} batches",
+             burst of {}: its largest was {largest} of {} batches",
             self.stated,
+            self.burst_len(),
             seen.batches.len()
         );
         eprintln!(
