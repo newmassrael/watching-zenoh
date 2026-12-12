@@ -193,10 +193,15 @@ impl Gate for RoundProseShape {
         Some(READS)
     }
 
-    /// A round's bullet files, which the round files append; any file stands for them.
+    /// A round's bullet file, as append-round.sh hands it: one bullet a line.
     #[cfg(test)]
-    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
-        &[&["--bullets", "tools/wz-verify/README.md"]]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<crate::gate::LaneRun> {
+        let bullets = crate::gate::lane_file(
+            scratch,
+            "changes.txt",
+            "- The first change, on one line.\n- The second change, on one line.\n",
+        );
+        vec![crate::gate::LaneRun::of(&["--bullets", &bullets])]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
