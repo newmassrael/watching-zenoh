@@ -1809,7 +1809,8 @@ pub unsafe extern "C" fn zext_config_apply_document(
 /// The document `text` applied to `state` whole or not at all: its `zext` member is read into a
 /// copy of the statements and checked as the open composes them, its other members into rows of
 /// keys, resolved for the session's mode, and the keys are written, all of them or none; only then
-/// are the statements kept.
+/// are the statements kept. The copy and the rows are this frame's, and the check and the write
+/// each a frame of its own, so what one of them holds while it works is not beside the other's.
 #[cfg(feature = "config-document")]
 fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
     let mut candidate = state.policies.clone();
@@ -1817,6 +1818,21 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
     if let Err(code) = candidate.document.read(text, None, Some(&mut keys)) {
         return code;
     }
+    if let Err(code) = judge_document(&candidate) {
+        return code;
+    }
+    let code = write_document(state, &mut candidate, &keys);
+    if code == Z_OK {
+        state.policies = candidate;
+    }
+    code
+}
+
+/// Whether the statements `candidate` holds, a document read into them, are ones the open composes,
+/// or the code it refuses them with.
+#[cfg(feature = "config-document")]
+#[inline(never)]
+fn judge_document(candidate: &PolicyStatements) -> Result<(), ZResult> {
     // What `zext/e2e` asks of the node, judged by making the session's table of it once: a shape
     // this form does not take yet is `ZEXT_ERR_UNSUPPORTED`, apart from one that is wrong.
     #[cfg(feature = "config-e2e")]
@@ -1824,11 +1840,20 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         .document_e2e()
         .map(crate::config_e2e::E2eStatement::judged)
     {
-        return code;
+        return Err(code);
     }
-    if let Err(code) = crate::session::resolve_snapshots(&candidate) {
-        return code;
-    }
+    crate::session::resolve_snapshots(candidate).map(|_| ())
+}
+
+/// The keys a document's rows `keys` resolve to for `state`'s mode, written to `state` all of
+/// them or none, and the groups it listens on kept in `candidate`: the write's code.
+#[cfg(feature = "config-document")]
+#[inline(never)]
+fn write_document(
+    state: &mut ConfigState,
+    candidate: &mut PolicyStatements,
+    keys: &DocumentKeys<'_>,
+) -> ZResult {
     let written = match keys.written(state.get(crate::config::Z_CONFIG_MODE_KEY)) {
         Ok(written) => written,
         Err(code) => return code,
@@ -1838,6 +1863,8 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         Ok(rows) => candidate.document.listened_groups = rows,
         Err(code) => return code,
     }
+    #[cfg(not(feature = "session-groups"))]
+    let _ = candidate;
     // The all-or-none write walks the values several times, and each walk of `written.values()`
     // lexes the document's locator lists again, its code a copy in this body per walk: they are
     // read once here and walked as a slice. The list lies on the stack, as the door may be called
@@ -1852,11 +1879,7 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         *slot = value;
         listed = listed.saturating_add(1);
     }
-    let code = state.insert_each(values.get(..listed).unwrap_or_default().iter().copied());
-    if code == Z_OK {
-        state.policies = candidate;
-    }
-    code
+    state.insert_each(values.get(..listed).unwrap_or_default().iter().copied())
 }
 
 /// The most bytes a config file holds (`zext_config_apply_file`): the read stops one past it.

@@ -222,9 +222,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/deciding.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -261,7 +259,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/plan.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/atomic.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/deciding.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/published.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/put.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/receive.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query/answering.rs` | S7 | |
@@ -274,11 +278,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay/at_once.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/standing.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |

@@ -24,7 +24,7 @@ use core::ptr::addr_of_mut;
 
 use crate::bounded::{LaidOut, RegionLines, Storage, ZeroEmpty};
 use crate::limits::SessionLimits;
-use crate::link_life::{LinkRole, LinkTimes, UnicastLink};
+use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
 use crate::peer_tables::{PeerTables, PEER_TABLE_LINES};
 
 /// The lines a row's description holds, at most: its peer's tables' and the Finals owed to its
@@ -37,8 +37,9 @@ pub const FACE_ROW_LINES: usize = PEER_TABLE_LINES + 1;
 pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// The face's number, for as long as the session holds the face.
     pub id: u64,
-    /// Where the face's link stands: the one state of it the session keeps.
-    pub life: UnicastLink,
+    /// Where the face's link stands: the one state of it the session keeps, moved with the
+    /// census of the session's faces (`FaceLife::input`).
+    pub life: FaceLife,
     /// What the face's peer wrote and is owed.
     pub peer: PeerTables<P>,
     /// How the face reads its peer's Responses: its key gate and shared memory.
@@ -138,7 +139,7 @@ impl<P: Storage, R> FaceRow<P, R> {
         endpoints: usize,
     ) {
         // SAFETY: the caller's contract; the life is written whole by `init_in` (a
-        // `MaybeUninit<T>` has the layout of `T`).
+        // `MaybeUninit<T>` has the layout of `T`, and a `FaceLife` the layout of its life).
         unsafe {
             addr_of_mut!((*at).id).write(id);
             UnicastLink::init_in(
