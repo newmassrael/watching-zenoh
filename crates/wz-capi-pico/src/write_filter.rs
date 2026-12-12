@@ -148,7 +148,7 @@ pub(crate) fn declare_filtered(
             interest: interest_rule(session.mode),
             destination,
             schema,
-            links,
+            links: links.into(),
             node,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;

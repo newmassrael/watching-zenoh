@@ -439,7 +439,7 @@ pub(crate) fn declare_by(
         held: existing.and_then(|existing| existing.held_on(engine, RowLinks::keeping(links))),
         announced_on,
         retracts_naming_key,
-        links,
+        links: links.into(),
         order,
     };
     // The session's record holds the declaration the key is announced on from here on, by the

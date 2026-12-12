@@ -516,6 +516,77 @@ impl RowLinks {
     }
 }
 
+/// What an entity states of its links: its set, and how a face is read against the set (a
+/// [`LinkRule`], `entity-link-rules`). With no rule the set reads as it does in every build, by
+/// either name of a face. What a declaration hands an engine, which makes the entity's row of it
+/// once ([`RowLinks::ruled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EntityLinks {
+    set: LinkRestriction,
+    #[cfg(feature = "entity-link-rules")]
+    rule: LinkRule,
+}
+
+impl EntityLinks {
+    /// Every link, read with no rule: an entity that states nothing.
+    pub const ANY: Self = Self::of(LinkRestriction::Any);
+
+    /// The set `set`, read with no rule.
+    pub const fn of(set: LinkRestriction) -> Self {
+        Self {
+            set,
+            #[cfg(feature = "entity-link-rules")]
+            rule: LinkRule::EITHER,
+        }
+    }
+
+    /// The set `set`, read by `rule`.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn ruled(set: LinkRestriction, rule: LinkRule) -> Self {
+        Self { set, rule }
+    }
+
+    /// The set stated.
+    pub const fn set(self) -> LinkRestriction {
+        self.set
+    }
+
+    /// The rule the set is read by.
+    #[cfg(feature = "entity-link-rules")]
+    pub const fn rule(self) -> LinkRule {
+        self.rule
+    }
+
+    /// Whether a rule is stated: never in a build without `entity-link-rules`. An engine that
+    /// reads no rule refuses a statement of one by name, as it refuses a set it cannot honour.
+    pub const fn states_rule(self) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        {
+            self.rule.bits() != 0
+        }
+        #[cfg(not(feature = "entity-link-rules"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the statement limits the entity: a set, or a rule that keeps the registered peers
+    /// alone, which narrows every link. A rule over every link that narrows nothing is no limit.
+    pub const fn is_restricted(self) -> bool {
+        #[cfg(feature = "entity-link-rules")]
+        if self.rule.registered_only() {
+            return true;
+        }
+        self.set.is_restricted()
+    }
+}
+
+impl From<LinkRestriction> for EntityLinks {
+    fn from(set: LinkRestriction) -> Self {
+        Self::of(set)
+    }
+}
+
 /// The second name of a face whose handshake named a node no table of peers names
 /// ([`FaceLink::with_unregistered_peer`]): past every slot's code, as no slot reaches it.
 #[cfg(feature = "entity-link-rules")]
@@ -849,6 +920,30 @@ mod tests {
 
     fn slot(n: u8) -> Option<LinkSlot> {
         LinkSlot::new(n)
+    }
+
+    /// A statement of no rule is its set, restricted as the set is; one of a rule is restricted
+    /// where the rule keeps the registered peers alone, whatever the set, and a rule that narrows
+    /// nothing over every link is no limit. Turned red by `EntityLinks::is_restricted` reading the
+    /// set alone, or `EntityLinks::states_rule` reading the set.
+    #[test]
+    fn an_entitys_statement_limits_it_by_its_set_or_by_a_rule_that_narrows() {
+        let one = LinkRestriction::only([1]).unwrap();
+        assert!(!EntityLinks::ANY.is_restricted());
+        assert!(!EntityLinks::ANY.states_rule());
+        assert!(EntityLinks::of(one).is_restricted());
+        assert!(!EntityLinks::from(one).states_rule());
+        assert_eq!(EntityLinks::from(one).set(), one);
+        #[cfg(feature = "entity-link-rules")]
+        {
+            let rule = |bits| LinkRule::of_bits(bits, true).expect("a rule");
+            let registered = rule(LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY);
+            let any = EntityLinks::ruled(LinkRestriction::Any, registered);
+            assert!(any.is_restricted() && any.states_rule());
+            let hearing = EntityLinks::ruled(LinkRestriction::Any, rule(LinkRule::HEAR_ALL));
+            assert!(!hearing.is_restricted() && hearing.states_rule());
+            assert_eq!(EntityLinks::ruled(one, registered).rule(), registered);
+        }
     }
 
     /// A face of the port in slot `port` whose node is the peer `peer`: a slot a table gives,
