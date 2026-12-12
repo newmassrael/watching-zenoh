@@ -4945,6 +4945,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5519": {
+      "decision_summary": "Read what the kernel drops at each UDP socket of a play, so a play that never ends says how many datagrams its sockets lost.",
+      "changes_bullets": [
+        "feat(pico-upstream): Read what the kernel drops at a play's sockets."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 267/267 incl. a real kernel drop count read by socket inode; reason_citation, python_floor, gate_provenance, soft_job rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
