@@ -1,11 +1,13 @@
 # Cargo / Rust build artifacts.
 #
-# `/target/` covers any future root-level build output (none today —
-# the wz Rust workspace lives under `crates/`). `crates/target/` is
-# the wz workspace's own build output. `vendor/sce/target/` is the
-# vendored SCE submodule's build output (submodule itself is tracked
-# as a gitlink; only its target/ stays local).
+# `/target/` is the wz workspace's own build output: its manifest is the
+# repository root's (`Cargo.toml`), so cargo builds into `target/` beside it.
+# `vendor/sce/target/` is the vendored SCE submodule's build output
+# (submodule itself is tracked as a gitlink; only its target/ stays local).
 /target/
+# Without the slash too: a build cache may be a SYMLINK
+# (`target -> ~/.buildcache/...`), which `/target/` does not match.
+/target
 
 # The products bx places in the checkout (bx.toml, `products` of an action; bx RFC 0105).
 /products/
@@ -34,15 +36,14 @@ examples/*/target/
 # NOT under .git/ -- the agent that writes the verdict is blocked from that
 # path by the permission layer, which a headless round cannot answer.
 /.round/
+# R311y666 — the workspace's build output lay at `crates/target` until its
+# manifest moved to the root; a checkout made before that may still hold it, as
+# a SYMLINK into ~/.buildcache, which reached the index of a `git add -A crates`
+# once: build output, and a machine-local absolute path, in a committed file.
 crates/target/
-# R311y666 — and WITHOUT the trailing slash, because a build cache may be a
-# SYMLINK rather than a directory and `crates/target/` does not match one. This
-# tree's is (`crates/target -> ~/.buildcache/...`), and it reached the index of
-# a `git add -A crates` before this line existed: build output, and a
-# machine-local absolute path, in a committed file.
 crates/target
 # The fuzz workspace (crates/wz-fuzz): scripts/fuzz.sh builds into
-# crates/target/fuzz, but `cargo fuzz` run by hand inside it writes its own
+# target/fuzz, but `cargo fuzz` run by hand inside it writes its own
 # target, corpus and artifacts there. Its Cargo.lock is committed, for the
 # reason `oracles/Cargo.lock` is.
 crates/wz-fuzz/target/
@@ -113,14 +114,10 @@ xtask/target
 **/*.rs.bk
 
 # Cargo.lock policy: COMMITTED for the wz Rust workspace
-# (`crates/Cargo.lock`) per Cargo's recommendation for binary-
+# (`Cargo.lock` at the root) per Cargo's recommendation for binary-
 # producing workspaces and for reproducible Layer 3 wire-interop
 # tests across CI / dev / production. SCE submodule's lock file is
-# managed by SCE. The root-level `/Cargo.lock` ignore is defensive —
-# no workspace lives at the repo root today, but the rule prevents
-# accidental commit if one is added later without a paired
-# workspace-policy review.
-/Cargo.lock
+# managed by SCE.
 
 # Editor / OS
 .DS_Store
