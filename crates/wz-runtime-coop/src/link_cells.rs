@@ -111,6 +111,15 @@ pub trait CountKind: Sized + 'static {
     /// cells whatever the kind: a group is held by the one task that drives it.
     type Groups: crate::group_transport::GroupSource;
 
+    /// Whether a link of this kind may be refused for want of memory
+    /// ([`LinkOpenError::NoMemory`]): where its cell or its buffers may be taken of the heap.
+    /// `false` for a kind whose links stand in the tables a session lent alone, which meets no
+    /// such refusal, so what answers one is no part of its build.
+    const MEMORY_REFUSES: bool = !matches!(
+        <Self::Cells as CellSource<Self::Flag>>::ORIGIN,
+        CellOrigin::Table
+    ) || <Self::Buffers as BufferSource<Self::Flag>>::FROM_HEAP;
+
     /// The word as it stands.
     fn read(word: &CountWord) -> usize;
 
@@ -2503,6 +2512,23 @@ mod tests {
             CellRc::<u32, OnLent<OneTask>>::try_claim_of(&LentCells::<Cell<bool>>::default()),
             Err(LinkOpenError::Exhausted)
         ));
+    }
+
+    /// Only a kind whose links stand in the tables a session lent alone, cells and buffers, meets
+    /// no want of memory; a kind that takes either of the heap, always or while no table is lent,
+    /// may. Turned red by `CountKind::MEMORY_REFUSES` reading a table's cells as the heap's, or
+    /// by `LentBuffers` or a heap's source answering the other's `FROM_HEAP`.
+    #[test]
+    fn only_a_kind_of_lent_tables_alone_meets_no_want_of_memory() {
+        fn refuses<N: CountKind>() -> bool {
+            N::MEMORY_REFUSES
+        }
+        assert!(!refuses::<OnLent<OneTask>>());
+        assert!(refuses::<OnHeap<OneTask>>());
+        assert!(
+            refuses::<OneTask>(),
+            "cells of the heap while no table is lent"
+        );
     }
 
     /// The two halves one maker writes lie each in a cell of its own on the heap, where the maker

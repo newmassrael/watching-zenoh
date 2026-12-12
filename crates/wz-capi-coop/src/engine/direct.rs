@@ -4817,7 +4817,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(state, at, EndpointAt::Dial(row), why);
-                return LinkInput::refused(why);
+                // A refusal no retry answers ends the open's retry, where the engine's links can
+                // meet one at all.
+                if <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::MEMORY_REFUSES
+                    && !why.retries()
+                {
+                    if let Some(place) = state.faces.get_mut(at) {
+                        place.row.life.end_retry();
+                    }
+                }
+                return LinkInput::DialRefused;
             }
         };
         transport

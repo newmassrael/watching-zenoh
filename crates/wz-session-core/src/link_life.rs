@@ -18,7 +18,6 @@
 //! | `Dialing` | `DialMade` | begin the handshake, given up at the dial's deadline (`open_timeout_ms` from now for a dial answered at once) |
 //! | `Dialing` | `HandshakeBegun` | `Handshaking` |
 //! | `Dialing` | `DialRefused`, `HandshakeRefused(Endpoint)`, or the deadline | dial the next endpoint; none left: back off or end |
-//! | `Dialing` | `DialFailed` | no endpoint is dialled further and the open's retry is over: end, or, once the link was up, dial again |
 //! | `Dialing` | `HandshakeRefused(Task)` | no endpoint is dialled further: back off or end |
 //! | `Dialing` | `HandshakeRefused(Fatal)` | the session ends |
 //! | `Handshaking` | `Established` | `Up` |
@@ -421,13 +420,6 @@ pub enum LinkInput {
     DialMade,
     /// The dial was refused.
     DialRefused,
-    /// The dial was refused for a reason no retry answers ([`Refusal::retries`]): the open
-    /// dials no endpoint further and waits out no retry, as zenoh-pico's open tries no locator
-    /// again whose open ran out of memory and answers with that error
-    /// (`vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`). The
-    /// memory that held no link for one endpoint holds none for the next, so the endpoints after
-    /// it are not tried, where zenoh-pico's open tries each once more.
-    DialFailed,
     /// The handshake the link asked for is under way.
     HandshakeBegun,
     /// The handshake the link asked for could not begin.
@@ -453,18 +445,6 @@ pub enum LinkInput {
     Close,
     /// Only the time moved.
     Tick,
-}
-
-impl LinkInput {
-    /// What a dial refused for `why` reports: [`Self::DialFailed`] for a refusal no retry
-    /// answers, [`Self::DialRefused`] for every other.
-    pub const fn refused(why: Refusal) -> Self {
-        if why.retries() {
-            Self::DialRefused
-        } else {
-            Self::DialFailed
-        }
-    }
 }
 
 /// Where the link stands.
@@ -963,6 +943,17 @@ impl UnicastLink {
         self.data.pace.left(now_us)
     }
 
+    /// End the open's retry, where a dial was refused for a reason no retry answers
+    /// ([`Refusal::retries`]): the walk under way dials the endpoints left of it once each and
+    /// waits out no retry past the last, as zenoh-pico's open tries no locator again once one met
+    /// such an error and answers with it
+    /// (`vendor/zenoh-pico/src/net/session.c:237-238` @ `last_non_retryable_ret = ret;`). Told
+    /// by the engine that kept the refusal, before the refused dial is told; a link that was up
+    /// redials as it does after any walk, which no retry of the open paces.
+    pub fn end_retry(&mut self) {
+        self.data.pace.end();
+    }
+
     /// The row of the endpoint the link dials, or whose link's handshake runs: what names the
     /// endpoint of a dial under way or of the link it made, so the owner keeps no copy of it
     /// beside the dial. Row 0 for a taken face, which dials none of the session's endpoints.
@@ -1211,13 +1202,6 @@ impl UnicastLink {
                 Some(UnicastLinkEvent::HandshakeBegun)
             }
             LinkInput::DialRefused if stage != DialStage::Made => {
-                Some(self.walk_on(now_us, &FROM_DIALING))
-            }
-            LinkInput::DialFailed if stage != DialStage::Made => {
-                // The walk on goes past the last endpoint, through the one body of the walk the
-                // other arms share, and finds no retry left to wait.
-                self.data.pace.end();
-                self.data.row = self.data.endpoints;
                 Some(self.walk_on(now_us, &FROM_DIALING))
             }
             LinkInput::HandshakeRefused(why) if stage == DialStage::Made => Some(match why {
@@ -4256,15 +4240,14 @@ mod tests {
         );
     }
 
-    /// A dial refused for a reason no retry answers ends the open at once: no endpoint after it is
-    /// dialled and the open's retry is not waited out, however long it would last, as zenoh-pico's
-    /// open answers with an error no retry answers
-    /// (`vendor/zenoh-pico/src/transport/manager.c:261-272` @
-    /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL refuses the
-    /// same dial for a reason a retry answers, and the next endpoint is dialled. Turned red by the
-    /// next endpoint dialled, or a wait of the retry, after the failed dial.
+    /// An open whose retry was ended, as the engine ends it for a dial refused for a reason no
+    /// retry answers, dials each endpoint left of its walk once and ends past the last, however
+    /// long its retry would have lasted, as zenoh-pico's open tries no locator again after such
+    /// an error (`vendor/zenoh-pico/src/net/session.c:237-238`). The CONTROL refuses the same
+    /// dials with the retry left whole, and waits to dial again. Turned red by `end_retry`
+    /// leaving the retry, or by a walk it cuts short of the endpoints left.
     #[test]
-    fn a_dial_refused_for_a_reason_no_retry_answers_ends_the_open() {
+    fn an_open_whose_retry_ended_dials_each_endpoint_left_once_and_ends() {
         let times = LinkTimes {
             open_retry: OpenRetry::Endless,
             ..TIMES
@@ -4272,28 +4255,31 @@ mod tests {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, times, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
-        let failed = link.input(LinkInput::DialFailed, 1);
-        assert!(failed.ends_session() && !failed.backs_off());
-        assert_eq!(failed.dial(), None);
+        link.end_retry();
+        assert_eq!(link.retry_left(1), OpenRetry::Once);
+        assert_eq!(
+            link.input(LinkInput::DialRefused, 1).dial(),
+            Some(1),
+            "the endpoint left is dialled"
+        );
+        let last = link.input(LinkInput::DialRefused, 2);
+        assert!(last.ends_session() && !last.backs_off());
         assert_eq!(link.phase(), LinkPhase::Closed);
 
         let mut slot = MaybeUninit::uninit();
         let control = made(&mut slot, times, 2);
         control.input(LinkInput::Open, 0);
-        assert_eq!(
-            control.input(LinkInput::DialRefused, 1).dial(),
-            Some(1),
-            "CONTROL"
-        );
+        assert_eq!(control.retry_left(1), OpenRetry::Endless, "CONTROL");
+        assert_eq!(control.input(LinkInput::DialRefused, 1).dial(), Some(1));
         assert!(control.input(LinkInput::DialRefused, 2).backs_off());
     }
 
-    /// Once the link was up, a dial refused for a reason no retry answers ends the round, and the
-    /// session dials again from the first endpoint after its wait, as it does after any round
-    /// that failed: the open's retry it ended was the open's alone. Turned red by a session
-    /// ended, or a round that goes on to the next endpoint, after the link was up.
+    /// Once the link was up, a retry ended changes no walk: the endpoints are dialled in turn and
+    /// the session dials again from the first after its wait, as after any walk that failed, the
+    /// open's retry being the open's alone. Turned red by a session ended, or a walk cut short,
+    /// after the link was up.
     #[test]
-    fn a_failed_dial_after_the_link_was_up_waits_and_dials_again() {
+    fn a_retry_ended_after_the_link_was_up_leaves_the_redial() {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
         assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
@@ -4302,30 +4288,12 @@ mod tests {
         assert!(link.input(LinkInput::Established, 2).bring_up());
         let lost = link.input(LinkInput::Ended, 10);
         assert_eq!(redial_of(link, lost, 10).dial(), Some(0));
-        let failed = link.input(LinkInput::DialFailed, 11);
+        link.end_retry();
+        assert_eq!(link.input(LinkInput::DialRefused, 11).dial(), Some(1));
+        let failed = link.input(LinkInput::DialRefused, 12);
         assert!(failed.backs_off() && !failed.ends_session());
-        let until = 11 + 5000 * MS;
+        let until = 12 + 5000 * MS;
         assert_eq!(link.phase(), LinkPhase::Backoff { until_us: until });
         assert_eq!(link.input(LinkInput::Tick, until).dial(), Some(0));
-    }
-
-    /// A dial refused for a link the memory had no room for reports what no retry answers, and
-    /// one refused for a stack out of sockets what a retry may. Turned red by
-    /// `LinkInput::refused` reading either as the other.
-    #[test]
-    fn a_dial_refused_for_want_of_memory_reports_a_failed_dial() {
-        use crate::transport_refusal::LinkOpenError;
-        assert_eq!(
-            LinkInput::refused(Refusal::Link(LinkOpenError::NoMemory)),
-            LinkInput::DialFailed
-        );
-        assert_eq!(
-            LinkInput::refused(Refusal::Link(LinkOpenError::Exhausted)),
-            LinkInput::DialRefused
-        );
-        assert_eq!(
-            LinkInput::refused(Refusal::NoAnswerInTime),
-            LinkInput::DialRefused
-        );
     }
 }

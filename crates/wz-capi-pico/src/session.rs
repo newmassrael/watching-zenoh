@@ -5490,9 +5490,11 @@ fn endpoint_code(why: wz_capi_coop::Refusal) -> ZResult {
     match why {
         // A link the memory had no room for is pico's out of memory, as its open answers a link
         // it cannot allocate (`vendor/zenoh-pico/src/transport/manager.c:71-73` @
-        // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`); its open tries no endpoint after it
-        // (`LinkInput::DialFailed`).
-        Refusal::Link(LinkOpenError::NoMemory) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        // `return _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), and its retry ends there
+        // (`UnicastLink::end_retry`). A build whose links meet no such refusal holds no arm of it.
+        Refusal::Link(LinkOpenError::NoMemory) if wz_capi_coop::LINK_MEMORY_REFUSES => {
+            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
         // Two groups the config states on one port, or one group on two interfaces, over links
         // that cannot tell their datagrams apart (host sockets that read no destination, a
         // program's transport whose table states no datagram fact), refused at the later one's
@@ -5602,7 +5604,9 @@ mod coop_open_refusal_tests {
     /// as pico's open answers a link it cannot allocate
     /// (`vendor/zenoh-pico/src/transport/manager.c:71-73`); a stack out of sockets stays a
     /// failed open, which pico retries (`vendor/zenoh-pico/src/transport/manager.c:261-272`), the
-    /// CONTROL. Turned red by the arm of a link with no memory left to the failed open's.
+    /// CONTROL. A build whose links meet no want of memory (`wz_capi_coop::LINK_MEMORY_REFUSES`)
+    /// answers it as the failed open it never meets. Turned red by the arm of a link with no
+    /// memory left to the failed open's in a build that meets one.
     #[test]
     fn a_link_the_memory_had_no_room_for_is_out_of_memory() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
@@ -5611,16 +5615,17 @@ mod coop_open_refusal_tests {
             endpoint: EndpointAt::Dial(0),
             why: Refusal::Link(why),
         };
+        let no_room = if wz_capi_coop::LINK_MEMORY_REFUSES {
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        } else {
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        };
         for open in [
             OpenError::Unreachable(refusal(LinkOpenError::NoMemory)),
             OpenError::Listen(refusal(LinkOpenError::NoMemory)),
             OpenError::Group(refusal(LinkOpenError::NoMemory)),
         ] {
-            assert_eq!(
-                coop_open_refusal(&open),
-                Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                "{open:?}"
-            );
+            assert_eq!(coop_open_refusal(&open), no_room, "{open:?}");
         }
         assert_eq!(
             coop_open_refusal(&OpenError::Unreachable(refusal(LinkOpenError::Exhausted))),

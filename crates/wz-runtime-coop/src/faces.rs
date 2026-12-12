@@ -4166,7 +4166,7 @@ impl<
     fn answer_dial<Q: Storage>(
         &mut self,
         face: &mut F,
-        row: &F::Row,
+        row: &mut F::Row,
         up: &mut FaceUp,
         dials: &mut DialPlace<L::Dial>,
         texts: &EndpointTexts<Q>,
@@ -4191,7 +4191,14 @@ impl<
             Err(refused) => {
                 let why = Refusal::Link(refused);
                 up.keep(EndpointAt::from(&endpoint), why);
-                LinkInput::refused(why)
+                // A refusal no retry answers ends the open's retry, where a link of these links'
+                // kind can meet one at all.
+                if N::MEMORY_REFUSES && !why.retries() {
+                    if let Some(life) = face.life_mut(row) {
+                        life.end_retry();
+                    }
+                }
+                LinkInput::DialRefused
             }
         };
         // Only an answered dial changes the face: a read that finds it as it was moves nothing,
@@ -5024,11 +5031,7 @@ mod tests {
         fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<LinkInput> {
             self.face_dial(at)?;
             let read = self.links.read_face(&mut self.table, at, 0, &self.texts);
-            matches!(
-                read.input,
-                LinkInput::DialMade | LinkInput::DialRefused | LinkInput::DialFailed
-            )
-            .then_some(read.input)
+            matches!(read.input, LinkInput::DialMade | LinkInput::DialRefused).then_some(read.input)
         }
 
         /// Why the last endpoint the face at `at` tried came to no link, as its place keeps it.
@@ -9492,16 +9495,28 @@ mod tests {
         assert!(faces.face_dial(0).is_none(), "and its row with it");
         let again = faces.read_face(&(), 0, 0);
         assert_eq!(again.input, LinkInput::Tick, "answered once");
-        // A dial whose link the memory had no room for is read as one no retry answers.
-        faces.put_dial(0, dialing(Some(Err(LinkOpenError::NoMemory))));
-        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialFailed);
-        assert_eq!(
-            faces.refusal(0),
-            Some(TransportRefusal::unreachable(
-                EndpointAt::Dial(0),
-                Refusal::Link(LinkOpenError::NoMemory)
-            ))
-        );
+        // A dial whose link the memory had no room for ends the retry of the open that dialled
+        // it; one refused for a stack out of sockets leaves it (the CONTROL).
+        use wz_session_core::link_life::OpenRetry as Retry;
+        for (refused, left) in [
+            (LinkOpenError::Exhausted, Retry::Endless),
+            (LinkOpenError::NoMemory, Retry::Once),
+        ] {
+            let face = faces.face_mut(0).expect("the dial role's face");
+            face.life = life_as(LinkRole::Dial, Retry::Endless, &[LinkInput::Open]);
+            faces.put_dial(0, dialing(Some(Err(refused))));
+            assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialRefused);
+            assert_eq!(
+                faces.refusal(0),
+                Some(TransportRefusal::unreachable(
+                    EndpointAt::Dial(0),
+                    Refusal::Link(refused)
+                ))
+            );
+            let face = faces.face_mut(0).expect("the dial role's face");
+            assert_eq!(face.life.retry_left(0), left, "{refused:?}");
+        }
+        faces.face_mut(0).expect("the dial role's face").life = idle_life();
 
         // The dial role's life is walked to its handshake, as the session's carrying out does.
         let face = faces.face_mut(0).expect("the dial role's face");

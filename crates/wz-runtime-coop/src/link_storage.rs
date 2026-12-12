@@ -82,6 +82,10 @@ const fn serial_room(_: usize) -> usize {
 /// of its own ([`HeapBuffers`]), and its links' drivers hold those and name no store of a table.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait BufferSource<F: CellFlag>: Copy + Default {
+    /// Whether a link's buffers may be taken of the heap, which may have no room for them
+    /// ([`LinkOpenError::NoMemory`]); `false` for a source of the tables a session lent alone.
+    const FROM_HEAP: bool = true;
+
     /// The tables a link's buffers are claimed of now: `None` for buffers of the heap.
     fn tables(&self) -> Option<&LinkTables<F>>;
 
@@ -187,6 +191,8 @@ impl<F: CellFlag> LentBuffers<F> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
+    const FROM_HEAP: bool = false;
+
     #[inline(always)]
     fn tables(&self) -> Option<&LinkTables<F>> {
         self.0.as_ref()
