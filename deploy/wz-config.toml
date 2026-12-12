@@ -10275,11 +10275,10 @@ help = '''
 When a link whose peer has gone quiet, or a group member that has, is let go for
 its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
 the lease counts from the later of the establishment and the last message, and
-ends once it has passed. `once-a-lease` is zenoh-pico's: a message received marks
-the peer heard and stamps no time, and the lease is judged once a lease, from the
-establishment or the admission on: a judgment that finds the mark takes it and
-keeps the peer until the next, a lease later, and one that finds none lets it go.
-So a peer is let go after between one and two leases of quiet. Either way the
+ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged once a
+lease, at each multiple of it, and a judgment keeps a peer heard since the one
+before and lets go of one that was not. A message received stamps its time under
+either value. So a peer is let go after between one and two leases of quiet. Either way the
 lease is the one the two ends adopted, or the member's, capped by the group's.
 The library is built with one value, which no session or document chooses.
 '''
