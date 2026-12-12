@@ -61,6 +61,7 @@ deploy/red-lanes.json merge=wz-red-lanes
 # text merge, and the landing queue installs its own from bx.toml.
 scripts/lib/nondefault_test_legs.toml merge=wz-row-table
 scripts/lib/feature_surface_rows.toml merge=wz-row-table
+scripts/lib/lane_forms.toml merge=wz-row-table
 deploy/test-sets/removed.toml merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each

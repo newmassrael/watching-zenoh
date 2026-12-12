@@ -4426,6 +4426,73 @@ def _literal_arrays(lines: list[str]) -> dict[str, list[str]]:
     return out
 
 
+#: A lane's statement that binds two arrays to the forms of a set of the lane forms' table
+#: (`row_table.forms`): `_runci_forms_into NAMES FEATURES SET [BASE]` (scripts/run-ci.sh).
+_FORMS_INTO = re.compile(r"^\s*_runci_forms_into\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s+([\w.-]+)"
+                         r"(?:\s+([\w.-]+))?\s*(?:\|\|.*)?$")
+_FOR_INDEX = re.compile(r'^\s*for\s+([A-Za-z_]\w*)\s+in\s+"\$\{!([A-Za-z_]\w*)\[@\]\}"\s*;\s*do\s*$')
+
+
+def declared_forms(text: str, table: str | None) -> str:
+    """A shell text with each loop over the forms it binds from the lane forms' table
+    (`_FORMS_INTO`, then `for i in "${!FEATURES[@]}"; do`) unrolled: its body once for each
+    form, `${NAMES[i]}` and `${FEATURES[i]}` in it that form's name and feature list, as the
+    lane builds them; any array the table bound is read at the loop's index in it, as bash reads
+    it. A loop over an array the text binds another way too, or over a set the table does not
+    hold, is left as it is, and so is a loop whose body binds its index."""
+    if table is None or "_runci_forms_into" not in text:
+        return text
+    try:
+        parsed = row_table.parse(table)
+    except row_table.Malformed:
+        return text
+    lines = text.splitlines()
+    values: dict[str, list[str] | None] = {}
+    for line in lines:
+        bound = _FORMS_INTO.match(line)
+        if not bound:
+            continue
+        try:
+            got = row_table.forms(parsed, bound.group(3), bound.group(4))
+        except row_table.Malformed:
+            got = None
+        names, features = bound.group(1), bound.group(2)
+        for array, held in ((names, got and [n for n, _ in got]), (features, got and [f for _, f in got])):
+            values[array] = held if array not in values or values[array] == held else None
+    body = "\n".join(lines)
+    for array in list(values):
+        other = re.search(rf"(?<![\w$]){re.escape(array)}(?:\[[^\]]*\])?\+?=", body) or re.search(
+            rf"\b(?:read|mapfile|readarray|unset)\b[^\n]*(?<![\w$]){re.escape(array)}\b", body)
+        if other or values[array] is None:
+            values.pop(array)
+    if not values:
+        return text
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        loop = _FOR_INDEX.match(lines[i])
+        out.append(lines[i])
+        i += 1
+        if not loop or loop.group(2) not in values:
+            continue
+        index, depth, start = loop.group(1), 1, i
+        while i < len(lines) and depth:
+            depth += len(_DO.findall(lines[i])) - len(_DONE.findall(lines[i]))
+            i += 1
+        inside = lines[start:i - 1] if depth == 0 else lines[start:i]
+        if depth or any(re.match(rf"^\s*(?:local\s+)?{index}=", line)
+                        or (_REBINDS.search(line) and re.search(rf"(?<![\w$]){index}\b", line)) for line in inside):
+            out.extend(lines[start:i])
+            continue
+        # As bash reads it: `${A[i]}` is the i-th form of any array the table bound, none past its end.
+        use = re.compile(r"\$\{(" + "|".join(map(re.escape, values)) + rf")\[\$?{index}\]\}}")
+        for k in range(len(values[loop.group(2)] or [])):
+            out.extend(use.sub(lambda m: (values[m.group(1)] or [])[k:k + 1] and (values[m.group(1)] or [])[k] or "",
+                               line) for line in inside)
+        out.append(lines[i - 1])
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 def _array_loops(body: str) -> str:
     """An executed shell text with each `for` over a literal array (`_literal_arrays`) unrolled
     where its variable spells a command: a line of its body that names the variable unquoted
@@ -6529,9 +6596,17 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     files and directories it names, the cargo builds it makes and what this reader cannot read."""
     tree = ctx.tree
     gitlinks = tree.gitlinks()
+    forms_table = tree.text(row_table.LANE_FORMS) if row_table.LANE_FORMS in tree.entries else None
     while queue:
         text, base, kind, where, modes, used, parent, shell = queue.pop()
         reading = (where, parent)
+        if kind == "shell":
+            unrolled = declared_forms(text, forms_table)
+            if unrolled != text:
+                # What the loops build is the table's rows: a change of them moves the lane.
+                r.files.add(row_table.LANE_FORMS)
+                r.named_by.setdefault(row_table.LANE_FORMS, set()).add(reading)
+                text = unrolled
         # A script read whole is a shell of its own: no other text reads its variables.
         whole = kind == "shell" and not shell
         body = executed(text)
@@ -10916,6 +10991,28 @@ def selftest() -> int:
            == [(("a", "b", "c"), ""), (None, "$twice")]
            and [c.features for c in cargo_calls(nested)] == [None, None],
            cargo_calls(nested, text_constants(scoped_text)))
+    # Red if a loop over the forms a lane binds from the table is not read as one build of each.
+    forms_lane = ('layer_q() {\n    local -a names feats\n    _runci_forms_into names feats planes one || return 1\n'
+                  '    for i in "${!feats[@]}"; do\n'
+                  '        _runci_leg "b.${names[i]}" -- cargo build -p x --no-default-features --features "${feats[i]}"\n'
+                  '    done\n}\n')
+    forms_table = '# t\n\n"base one" = "a"\n"forms planes" = "p"\n"forms planes m" = "b"\n"forms planes n" = ""\n'
+    unrolled = declared_forms(forms_lane, forms_table)
+    expect("a loop over a declared set is one build of each form, on its base",
+           [c.features for c in cargo_calls(unrolled)] == [("a", "b"), ("a",)]
+           and '"b.m"' in unrolled and '"b.n"' in unrolled, unrolled)
+    two = forms_lane.replace("    for i", "    _runci_forms_into names more planes || return 1\n    for i").replace(
+        '"${feats[i]}"', '"${feats[i]}" --target "${more[i]}"')
+    two_unrolled = declared_forms(two, forms_table)
+    expect("every array the table bound is read at the loop's index",
+           '"a,b" --target "b"' in two_unrolled and '"a" --target ""' in two_unrolled, two_unrolled)
+    for what, table_text, lane_text in (
+            ("a set the table does not hold", forms_table.replace("planes", "other"), forms_lane),
+            ("an array the lane binds another way too", forms_table,
+             forms_lane.replace("    done\n", "    done\n    feats=(z)\n"))):
+        kept = declared_forms(lane_text, table_text)
+        expect(f"{what} leaves the loop unread", kept == lane_text
+               and [c.features_known for c in cargo_calls(kept)] == [False], kept)
     fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")

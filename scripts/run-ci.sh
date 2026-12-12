@@ -11579,27 +11579,27 @@ pico_nostd_debug_args() {
 
 
 layer_c1bm_cargo_test_pico_failfast() {
-    local link suite link_features
+    local i suite
+    local -a links link_features
     _c1bm_cargo() {
         (cd crates && cargo "$@")
     }
+    _runci_forms_into links link_features pico-listen-links || return 1
     _runci_legs_open C1bm || return 1
-    for link in unixpipe quic; do
-        # The default build with the link; quic's connections link `std`, so its build is the
-        # host's explicit `host-std` one (`crates/wz-capi-pico/Cargo.toml`).
-        case "$link" in
-            unixpipe)
-                suite=unixpipe_listen_multiclient
-                link_features=transport-link-unixpipe ;;
-            quic)
-                suite=quic_listen_cert
-                link_features="host-std,transport-link-quic" ;;
+    for i in "${!link_features[@]}"; do
+        case "${links[i]}" in
+            unixpipe) suite=unixpipe_listen_multiclient ;;
+            quic) suite=quic_listen_cert ;;
+            *)
+                echo "  C1bm FAIL: no suite of this lane listens on ${links[i]} (scripts/lib/lane_forms.toml)" >&2
+                _runci_legs_close
+                return 1 ;;
         esac
         wz_test_args wz-capi-pico "$suite"
-        _runci_leg "listen-$link" -- _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
-            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet
-        _runci_leg "clippy-capi-pico-alltargets.$link" -- \
-            _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "$link_features" --quiet -- -D warnings
+        _runci_leg "listen-${links[i]}" -- _runci_guarded_test "C1bm $suite under transport-link-${links[i]}" cargo test -p wz-capi-pico \
+            --features "${link_features[i]},object-pool" "${WZ_TEST_ARGS[@]}" --quiet
+        _runci_leg "clippy-capi-pico-alltargets.${links[i]}" -- \
+            _c1bm_cargo clippy -p wz-capi-pico --all-targets --features "${link_features[i]}" --quiet -- -D warnings
     done
     _runci_legs_close
 }
@@ -12195,7 +12195,7 @@ layer_c1z_cargo_test_storage_driver() {
 # tests` would never run anywhere. `query-reply` (= `codec-response`) with every
 # `pubsub-*` metadata feature OFF is the profile that compiles the reply decode
 # arms while their timestamp gate is off. It mirrors `zget-reply-only` in
-# `_wz_consumer_plane_subsets` on the ONE axis this arm guards; it is not the
+# the `consumer-planes` set (scripts/lib/lane_forms.toml) on the ONE axis this arm guards; it is not the
 # whole row (no `codec-response-final` / `query-get` — this arm dispatches a
 # Response directly and needs neither), so it is deliberately narrower rather
 # than a hand-copy that can silently diverge (the C1bk mistake, R311y319).
@@ -12315,7 +12315,7 @@ layer_c1bi_cargo_test_pubsub_qos() {
 # omits the atom. Every hosted lane has these features ON (Layer C1's
 # `--workspace` unifies them), which cfg's all three OUT — so without THIS
 # lane they never build and the gate is unproven [[a skip is green]]. The
-# subset MIRRORS `zget-reply-only` in `_wz_consumer_plane_subsets` but is
+# subset MIRRORS `zget-reply-only` in scripts/lib/lane_forms.toml but is
 # HAND-COPIED, not derived from it -- so the two can silently diverge. Deriving
 # it is the better shape; it is not done. (R311y319: the first draft of this
 # header called it "from the SSOT", which it is not.)
@@ -12405,28 +12405,26 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
 # each NEG runs in exactly one arm. The final arm omits all of them at once
 # and also clippy-gates that subset.
 layer_c1bj_cargo_test_loopback_metadata_gates() {
-    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm drops
+    local i
+    local -a drops features
     _c1bj_cargo() {
         (cd crates && cargo "$@")
     }
+    _runci_forms_into drops features loopback-metadata loopback || return 1
     _runci_legs_open C1bj || return 1
     # Each metadata atom off in turn, then all of them off: the drops each build has are held to
     # the names its listing gives.
-    for arm in \
-        pubsub-encoding,pubsub-source-info,pubsub-attachment,pubsub-qos \
-        pubsub-timestamp,pubsub-source-info,pubsub-attachment,pubsub-qos \
-        pubsub-timestamp,pubsub-encoding,pubsub-attachment,pubsub-qos \
-        pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos \
-        pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment \
-        ""; do
-        drops="${arm:-none}"
-        _runci_leg "loopback-drops.${drops//,/.}" -- _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
-            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet
+    for i in "${!features[@]}"; do
+        _runci_leg "loopback-drops.${drops[i]}" -- _runci_guarded_test "C1bj loopback drops ${drops[i]}" \
+            cargo test -p wz-runtime-tokio --no-default-features --features "${features[i]}" --lib loopback_drops_ --quiet
+        # The build with every metadata feature off holds the push's metadata drops and is clippy's.
+        [[ "${drops[i]}" == none ]] || continue
+        _runci_leg "push-metadata-drops-qos.${drops[i]}" -- \
+            _runci_guarded_test "C1bj push metadata drops qos ${drops[i]}" \
+            cargo test -p wz-runtime-tokio --no-default-features --features "${features[i]}" --lib push_metadata_drops_qos --quiet
+        _runci_leg "clippy-runtime-tokio-nodefault-alltargets.${drops[i]}" -- \
+            _c1bj_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "${features[i]}" --quiet -- -D warnings
     done
-    _runci_leg push-metadata-drops-qos -- _runci_guarded_test "C1bj push metadata drops qos" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet
-    _runci_leg clippy-runtime-tokio-nodefault-alltargets.base -- \
-        _c1bj_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings
     _runci_legs_close
 }
 
@@ -12904,7 +12902,9 @@ layer_c1own_own_space_witnesses() {
     # One run of the witnesses into its own log, shown when it is red. The per-test lines are what
     # `--executed` reads, so the run is not quiet.
     _c1own_witness_run() {
-        local label="$1" features="$2" log="$3"
+        local label="$1"
+        local features="$2"
+        local log="$3"
         _runci_guarded_test "$label" \
             cargo test -p wz-session-core --features "$features" --no-fail-fast own_space \
             >"$log" 2>&1 && return 0
@@ -13827,30 +13827,28 @@ layer_c1co_pico_client_dials_a_listener() {
     # against the node, so the accepting side's handshake is read by a foreign implementation
     # and not only by this tree's codec (`crates/wz-integration-tests/tests/pico_dials_a_wz_listener.rs`).
     _runci_leg build-zenoh-pico-cli -- _runci_fixture zenoh-pico
-    local listener="$fixtures/hold-a-listener/debug/examples/hold_a_listener" answering admin
+    local listener="$fixtures/hold-a-listener/debug/examples/hold_a_listener" i leg
+    local -a answering answering_features
     wz_test_args wz-integration-tests pico_dials_a_wz_listener
     _runci_leg zenoh-pico-dials-a-listener --after build-hold-a-listener,build-zenoh-pico-cli -- \
         _runci_guarded_test "C1co zenoh-pico dials a listener" \
         env WZ_PICO_LISTENER_BIN="$listener" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored
-    for answering in ",queryable" ""; do
-        # The admin space is a queryable, so it joins the leg that has the answering end.
-        if [[ -n "$answering" ]]; then
-            admin=",admin-space"
-        else
-            admin=""
-        fi
+    _runci_forms_into answering answering_features pico-client-answering pico-client || return 1
+    for i in "${!answering_features[@]}"; do
         # The build has no policy doors, so the session's own put and get reach its own
         # subscribers and queryables by the build's statement of its `local-subscriber` and
         # `local-queryable` policies.
+        leg=os-host-on-a-listener
+        [[ "${answering[i]}" == none ]] || leg="os-host.${answering[i]}-on-a-listener"
         wz_test_args wz-capi-pico client_only_dials_a_listener
-        _runci_leg "os-host${answering//,/.}-on-a-listener" --after build-hold-a-listener -- \
-            _runci_guarded_test "C1co os-host${answering} on a listener" \
+        _runci_leg "$leg" --after build-hold-a-listener -- \
+            _runci_guarded_test "C1co ${leg%-on-a-listener} on a listener" \
             env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
             WZ_POLICY_LOCAL_QUERYABLE=on \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,link-tcp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+            --features "${answering_features[i]}" \
             "${WZ_TEST_ARGS[@]}"
     done
     # The advanced plane: a subscriber declared after the publisher put is handed the publisher's
@@ -16162,9 +16160,7 @@ layer_c1bw_analyze_cli() {
     }
     # R311y668 — the message NAMES, in the crate that owns the variants, with the
     # `codec-*` features their pins are gated on turned ON.
-    local codecs
-    codecs=codec-init-body,codec-open-body,codec-close,codec-keep-alive
-    codecs=$codecs,codec-frame,reassembly,codec-join,codec-scout,codec-hello
+    local codecs=codec-init-body,codec-open-body,codec-close,codec-keep-alive,codec-frame,reassembly,codec-join,codec-scout,codec-hello
     _c1bw_kind_name() {
         _runci_guarded_test "C1bw kind_name" \
             cargo test -p wz-session-core --features "$codecs" --lib kind_name --quiet || {
@@ -19158,105 +19154,38 @@ layer_c3_per_pkg_isolated_lint() {
 # cross-compile; this lane is the fast feature-shape guard that runs on
 # the host without the cross toolchain.
 layer_c4_preset_matrix() {
-    local presets=(
-        preset-mcu-minimal
-        preset-mcu-extended
-        preset-ap-client
-        preset-ap-router
-        preset-ap-full
-        preset-zenoh-cpp
-        preset-cortex-m4-default
-        preset-cortex-m0-minimal
-    )
-    local p
+    local i
+    local -a presets features
     _c4_build() {
         (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
     }
+    _runci_forms_into presets features facade-presets || return 1
     _runci_legs_open C4 || return 1
-    for p in "${presets[@]}"; do
-        _runci_leg "$p" -- _c4_build "$p"
+    for i in "${!features[@]}"; do
+        _runci_leg "${presets[i]}" -- _c4_build "${features[i]}"
     done
     _runci_legs_close
 }
 
-# ─── consumer-plane subset SSOT (R311fp) ────────────────────────────
+# ─── the forms a lane builds in turn ────────────────────────────────
 #
-# The SINGLE canonical plane->extras map. Each row is one deliberately-
-# incomplete coherent consumer plane (the features layered on a handshake
-# core to select ONE plane). Every arbitrary-subset lane consumes this
-# one map, each prepending its own crate-appropriate base:
-#   * C4b  — wz facade BUILD            (facade base + plane)
-#   * C4c  — wz-runtime-tokio BUILD     (crate base + plane)
-#   * C1j  — wz-runtime-tokio BEHAVIOUR (crate base + plane)
-#   * C4d  — wz-runtime-tokio CLIPPY    (crate base + plane)
-# Before R311fp the facade matrix (C4b) carried its OWN copy of the 4
-# overlapping plane strings while C4c/C1j/C4d shared a second copy — two
-# sources of truth for "what is a pubsub-only / queryable-only plane",
-# free to drift. This is the SSOT they now both consume.
-#
-# R311fp naming ruling — "queryable-only" build = the FULL queryable
-# plane (codec-response-final INCLUDED), consistent with declare-observer
-# already being its full bundle. Previously the build matrices listed
-# query-reply-err but NOT codec-response-final, while wz-e2e-queryable
-# (interop) pinned the reverse — one name, two feature sets. R311fp made
-# build extras superset interop extras for EVERY plane, leaving one
-# uniform base delta: transport-batching (R311fg foreign handshake).
-# R311kl dissolved that last delta at the root (the INIT batch_size
-# negotiation is core transport now; no wz-e2e-* binary pins
-# transport-batching), so build-coherent == interop-coherent and Layer
-# E2's binaries add only tcp over these subsets. It also closes the
-# R311fh gap at the BUILD layer: the queryable build now includes the
-# terminating Final.
-#
-# handshake-only = empty extras (bare session core, no consumer plane).
-# keyexpr-canon is FOUNDATIONAL and lives in each lane's base, not here
-# (a subset dropping it does not type-check). transport-unicast is also
-# pinned in each base — not as FOUNDATIONAL (R311mk made transport-
-# multicast independently composable) but because these consumer-plane
-# subsets exercise the unicast Session handle.
-_wz_consumer_plane_subsets() {
-    printf '%s\t%s\n' "handshake-only"        ""
-    printf '%s\t%s\n' "pubsub-only"           "codec-push,pubsub-put,pubsub-delete"
-    printf '%s\t%s\n' "queryable-only"        "codec-request,codec-response,codec-response-final,query-queryable,query-reply-err"
-    # R311hu — zget-reply-only composes query-get WITHOUT query-target /
-    # query-consolidation / query-timeout / query-attachment, so it is the
-    # subset that carries the query send-side metadata NEG / isolation
-    # guards (session.rs query_with_{target,consolidation,timeout_ms}_is_
-    # silent_noop_*). Those tests assert the signature-stable setters elide
-    # to the bare no-metadata wire when their feature is off — the
-    # query-side analog of the pubsub C1d metadata-OFF lane. The timeout_ms
-    # guard (R311hv) additionally pins that the local ReplyRegistry
-    # deadline stays unarmed, since both effects share the one setter gate.
-    printf '%s\t%s\n' "zget-reply-only"       "codec-response,codec-response-final,query-get,query-reply"
-    printf '%s\t%s\n' "liveliness-sub-only"   "codec-declare,declare-interest,liveliness-subscriber"
-    printf '%s\t%s\n' "liveliness-token-only" "liveliness-token"
-    # R311lk — liveliness-get does NOT imply query-get (its wire is the
-    # declaration plane, not Request/Response), yet it installs the SAME
-    # deferred reply-staging sink the z_get path uses (`deferred_reply_sink`
-    # + the owned `InboundReply` copy). This subset is the getter-less
-    # guard that pins that sink + its `InboundReply` import composing on
-    # the liveliness plane alone — without it the `any(query-get,
-    # liveliness-get)` gates regress invisibly (default CI has query-get ON).
-    printf '%s\t%s\n' "liveliness-get-only"   "liveliness-get"
-    printf '%s\t%s\n' "declare-observer"      "codec-declare,declare-subscriber,declare-queryable,liveliness-token,liveliness-subscriber"
-    # R311pb — `declare-observer` minus `liveliness-token`: the ROUTED
-    # subscriber + queryable declares (`announce_subscriber` /
-    # `announce_queryable`, R311ou / R311ow) name `SendDeclareError`, but the
-    # import was gated on `liveliness-token` alone — so a build with
-    # `declare-subscriber` / `declare-queryable` ON and `liveliness-token` OFF
-    # failed E0425 (the R311ou/ow latent gate bug). No prior subset exercised
-    # that combo (`declare-observer` keeps liveliness-token ON, masking it).
-    # This lane pins routed-declare-without-liveliness so the import-gate union
-    # cannot regress; it carries query-queryable + the request/response codecs
-    # so `announce_queryable`'s `map_queryable_err` (query-queryable-gated) is
-    # actually compiled.
-    printf '%s\t%s\n' "routed-declare-no-liveliness" "codec-declare,declare-subscriber,declare-queryable,declare-undeclare,query-queryable,codec-request,codec-response,codec-response-final,query-reply-err"
-    # R311gi gc-2c — statechart switchboard plane (keyexpr -> SCXML
-    # domain-event injection). `switchboard` implies codec-push (it reacts
-    # to inbound Push); it is the first subset with codec-push ON but
-    # pubsub-put OFF, which guards that the data-callback projection and
-    # the switchboard injection stay independently composable.
-    printf '%s\t%s\n' "switchboard-only"      "switchboard"
+# _runci_forms_into NAMES FEATURES SET [BASE]: NAMES and FEATURES become the member and the
+# feature list of each form of SET in scripts/lib/lane_forms.toml, the features of BASE first
+# when it is given, in key order. The table is the one place a matrix's feature lists are
+# written: the lane builds them, and what reads a lane's builds without running it
+# (lane_digest.py, form_coverage_gate.py) reads the same rows, so a lane builds no form a reader
+# cannot name. A set or a base the table does not hold fails here, never as an empty matrix.
+# Loop over the forms with `for i in "${!FEATURES[@]}"; do`, the shape those readers unroll.
+_runci_forms_into() {
+    local -n _runci_forms_names_="$1" _runci_forms_features_="$2"
+    local _runci_forms_out _runci_forms_name _runci_forms_list
+    _runci_forms_out="$(python3 scripts/lib/row_table.py --forms scripts/lib/lane_forms.toml "${@:3}")" || return 1
+    _runci_forms_names_=()
+    _runci_forms_features_=()
+    while IFS=$'\t' read -r _runci_forms_name _runci_forms_list; do
+        _runci_forms_names_+=("$_runci_forms_name")
+        _runci_forms_features_+=("$_runci_forms_list")
+    done <<<"$_runci_forms_out"
 }
 
 # ─── Layer C4b — wz facade arbitrary-incomplete-subset matrix ────────
@@ -19293,63 +19222,23 @@ _wz_consumer_plane_subsets() {
 # binary pins transport-batching any more — the interop superset is now
 # exactly the build subset + tcp). This closes the C4b-ruling carry.
 #
-# R311fp SSOT — C4b consumes _wz_consumer_plane_subsets (the one plane map
-# shared with C4c/C1j/C4d) instead of its own copy. It prepends the FACADE
-# base, which differs from the crate base by exactly `runtime-tokio` (the
-# facade must SELECT a runtime; the crate IS one) plus the facade-only
-# forwarding markers `keyexpr-literal` / `transport-keepalive`. Link is
-# transport-link-tcp, matching the crate base + every wz-e2e-* binary
-# (the prior transport-link-udp here was unexplained drift, not a UDP
-# requirement — the facade builds identically on either link feature).
-# handshake-only (empty extras) is now build-guarded at the facade too.
+# C4b builds the `consumer-planes` set of scripts/lib/lane_forms.toml on its FACADE base
+# (`facade-unicast`), which differs from the crate base by exactly `runtime-tokio` (the facade
+# must SELECT a runtime; the crate IS one) plus the facade-only forwarding markers
+# `keyexpr-literal` / `transport-keepalive`. Link is transport-link-tcp, matching the crate base
+# and every wz-e2e-* binary. handshake-only (empty extras) is build-guarded at the facade too.
 layer_c4b_facade_subset_matrix() {
-    local base="runtime-tokio,transport-unicast,transport-link-tcp,transport-keepalive,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-literal,keyexpr-canon"
-    local name extra
+    local i
+    local -a planes features
     _c4b_build() {
         (cd crates && cargo build -p wz --no-default-features --features "$1" --quiet)
     }
+    _runci_forms_into planes features consumer-planes facade-unicast || return 1
     _runci_legs_open C4b || return 1
-    while IFS=$'\t' read -r name extra; do
-        _runci_leg "$name" -- _c4b_build "$base${extra:+,$extra}"
-    done < <(_wz_consumer_plane_subsets)
+    for i in "${!features[@]}"; do
+        _runci_leg "${planes[i]}" -- _c4b_build "${features[i]}"
+    done
     _runci_legs_close
-}
-
-# ─── wz-runtime-tokio coherent-subset wrapper ───────────────────────
-#
-# R311ff introduced this as the SSOT for C4c/C1j/C4d. R311fp lifted the
-# plane->extras map up to _wz_consumer_plane_subsets (now shared with the
-# facade lane C4b too); this is the thin crate-base wrapper that prepends
-# the wz-runtime-tokio base to each shared plane row. Consumed by the
-# build (C4c), behaviour (C1j) and clippy (C4d) guards so all three can
-# never drift from each other OR from the facade lane. Each emitted line
-# is `name<TAB>full-feature-string`.
-#
-# transport-unicast is pinned ON in every subset HERE because this matrix
-# varies the CONSUMER plane on a unicast base — each consumer plane
-# (pubsub / queryable / declare / liveliness) hangs off the unicast Session
-# handle. R311mk note: transport-unicast is no longer FOUNDATIONAL-as-in-
-# unconditional — the unicast decouple made transport-multicast an
-# independently-composable atom, so a transport-multicast-WITHOUT-
-# transport-unicast build IS now a coherent shape. That orthogonal transport
-# axis is guarded by Layer C4e (_wz_transport_axis_subsets), not here: these
-# consumer-plane rows still pin unicast because they exercise the Session
-# handle, which is the unicast API surface. The
-# crate base differs from the facade base (C4b) by exactly `runtime-tokio`
-# (the facade selects a runtime; this crate IS one) and the facade-only
-# forwarding markers keyexpr-literal / transport-keepalive — the plane
-# extras are identical because they come from the shared map.
-#
-# The base also names the four features that put zenoh's own value in a behaviour policy's domain
-# (`local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`), as the facade's
-# `runtime-tokio` does: they compile no code, and without them a session the tests open as zenoh's
-# would run as zenoh-pico's default build, which no subset here is about.
-_wz_runtime_tokio_coherent_subsets() {
-    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
-    local name extra
-    while IFS=$'\t' read -r name extra; do
-        printf '%s\t%s\n' "$name" "$base${extra:+,$extra}"
-    done < <(_wz_consumer_plane_subsets)
 }
 
 # ─── Layer C4c — wz-runtime-tokio arbitrary-subset BUILD composability ─
@@ -19374,29 +19263,20 @@ _wz_runtime_tokio_coherent_subsets() {
 # must localise distinctly, even though `cargo test` mechanically
 # subsumes the `cargo build` step.
 #
-# ─── the SSOT DISCOVERY FLOOR, shared by C4c / C4d / C1j ─────────────
+# ─── the subset floor, shared by C4c / C4d / C1j ─────────────────────
 #
-# R311y420. All three consumers read the subset list through a process
-# SUBSTITUTION, and a reading `while` loop cannot see that producer's exit
-# status. So if _wz_runtime_tokio_coherent_subsets ever emitted nothing — a
-# renamed feature that drops every row, an early `return`, a typo in the
-# heredoc — the loop would run ZERO times and the lane would return 0. A
-# matrix gate reporting success over an empty matrix is the same
-# success-by-silence shape as Layer 0's fmt-workspace and shellcheck-file
-# discovery, and it is closed the same way. Bump the floor in the same commit
-# that adds a subset.
-#
-# Applied to C1j as well as to the two lanes R311y420 hosts, because C1j has
-# been HOSTED since R311y318 carrying the identical hole; closing it only for
-# the lanes being moved would be knowingly leaving the worse one open.
-WZ_TOKIO_SUBSETS_MIN=10   # @ R311y420
+# A matrix gate that reports success over fewer forms than it held is the success-by-silence
+# shape: a set the table no longer holds fails in `_runci_forms_into`, and a set that lost rows
+# (a renamed feature, a row deleted with another) fails here. Bump the floor in the same commit
+# that adds a consumer plane to scripts/lib/lane_forms.toml.
+WZ_TOKIO_SUBSETS_MIN=10
 
 # _wz_subset_floor <lane-label> <seen-count>
 _wz_subset_floor() {
     local lane="$1" seen="$2"
     if (( seen < WZ_TOKIO_SUBSETS_MIN )); then
-        echo "  ${lane} FAIL: subset SSOT yielded ${seen} subset(s), expected >= ${WZ_TOKIO_SUBSETS_MIN}" >&2
-        echo "    _wz_runtime_tokio_coherent_subsets emitted too few rows, so this" >&2
+        echo "  ${lane} FAIL: the consumer-planes set yielded ${seen} subset(s), expected >= ${WZ_TOKIO_SUBSETS_MIN}" >&2
+        echo "    scripts/lib/lane_forms.toml holds too few consumer planes, so this" >&2
         echo "    matrix would have passed over an empty or truncated matrix." >&2
         return 1
     fi
@@ -19404,19 +19284,18 @@ _wz_subset_floor() {
 }
 
 layer_c4c_runtime_tokio_subset_matrix() {
-    local name feats row
-    local -a rows=()
+    local i
+    local -a planes features
     _c4c_cargo() {
         (cd crates && cargo "$@")
     }
+    _runci_forms_into planes features consumer-planes tokio-unicast || return 1
     # Each subset is a leg of its own, so a subset that does not build hides none after it.
-    mapfile -t rows < <(_wz_runtime_tokio_coherent_subsets)
     _runci_legs_open C4c || return 1
-    _runci_leg subset-floor -- _wz_subset_floor C4c "${#rows[@]}"
-    for row in ${rows[@]+"${rows[@]}"}; do
-        IFS=$'\t' read -r name feats <<<"$row"
-        _runci_leg "build.$name" -- \
-            _c4c_cargo build -p wz-runtime-tokio --no-default-features --features "$feats" --quiet
+    _runci_leg subset-floor -- _wz_subset_floor C4c "${#features[@]}"
+    for i in "${!features[@]}"; do
+        _runci_leg "build.${planes[i]}" -- \
+            _c4c_cargo build -p wz-runtime-tokio --no-default-features --features "${features[i]}" --quiet
     done
     _runci_legs_close
 }
@@ -19485,10 +19364,13 @@ _c1j_required_negs() {
 }
 
 layer_c1j_runtime_tokio_subset_behavior() {
-    local name feats expected got rc out seen=0 failed=0
+    local i name expected got rc out seen=0 failed=0
+    local -a planes features
+    _runci_forms_into planes features consumer-planes tokio-unicast || return 1
     # Every subset is built and tested whatever the subsets before it did, so one red shows every
     # red beside it.
-    while IFS=$'\t' read -r name feats; do
+    for i in "${!features[@]}"; do
+        name="${planes[i]}"
         seen=$((seen + 1))
         expected=$(_c1j_required_negs "$name" | sort)
         if [ -n "$expected" ]; then
@@ -19496,7 +19378,7 @@ layer_c1j_runtime_tokio_subset_behavior() {
             # break, not as a vanished guard, so the exit code is checked before
             # the set is compared (the trap R311y329 hit writing C1e's twin).
             out=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
-                --features "$feats" --lib -- --list 2>&1); rc=$?
+                --features "${features[i]}" --lib -- --list 2>&1); rc=$?
             if [ "$rc" -ne 0 ]; then
                 echo "  C1j FAIL: subset $name did not BUILD (exit $rc) — not a drift verdict:"
                 wz_build_evidence - 20 <<<"$out" | sed 's/^/      /'
@@ -19515,14 +19397,14 @@ layer_c1j_runtime_tokio_subset_behavior() {
                 continue
             fi
         fi
-        if ! (cd crates && cargo test -p wz-runtime-tokio --no-default-features --features "$feats" \
+        if ! (cd crates && cargo test -p wz-runtime-tokio --no-default-features --features "${features[i]}" \
             --no-fail-fast --quiet); then
             echo "  C1j FAIL: wz-runtime-tokio subset $name behaviour tests failed"
             failed=1
             continue
         fi
         echo "  C1j wz-runtime-tokio subset $name tests OK${expected:+ (NEG set pinned)}"
-    done < <(_wz_runtime_tokio_coherent_subsets)
+    done
     _wz_subset_floor C1j "$seen" || return 1
     (( failed == 0 ))
 }
@@ -19546,45 +19428,27 @@ layer_c1j_runtime_tokio_subset_behavior() {
 # is guarded going forward. `cargo clippy` over each SSOT subset with
 # `-D warnings` turns any subset-specific clippy lint into a hard error.
 layer_c4d_runtime_tokio_subset_clippy() {
-    local name feats row
-    local -a rows=()
+    local i
+    local -a planes features
     _c4d_cargo() {
         (cd crates && cargo "$@")
     }
+    _runci_forms_into planes features consumer-planes tokio-unicast || return 1
     # Each subset is a leg of its own, so a subset that is not clippy-clean hides none after it.
-    mapfile -t rows < <(_wz_runtime_tokio_coherent_subsets)
     _runci_legs_open C4d || return 1
-    _runci_leg subset-floor -- _wz_subset_floor C4d "${#rows[@]}"
-    for row in ${rows[@]+"${rows[@]}"}; do
-        IFS=$'\t' read -r name feats <<<"$row"
-        _runci_leg "clippy.$name" -- \
-            _c4d_cargo clippy -p wz-runtime-tokio --no-default-features --features "$feats" --quiet -- -D warnings
+    _runci_leg subset-floor -- _wz_subset_floor C4d "${#features[@]}"
+    for i in "${!features[@]}"; do
+        _runci_leg "clippy.${planes[i]}" -- \
+            _c4d_cargo clippy -p wz-runtime-tokio --no-default-features --features "${features[i]}" --quiet -- -D warnings
     done
     _runci_legs_close
 }
 
 # ─── transport-axis subsets (the multicast transport WITHOUT unicast) ──
 #
-# R311mk — the consumer-plane matrix (_wz_consumer_plane_subsets, shared by
-# C4b/C4c/C1j/C4d) varies the CONSUMER plane on a transport-unicast base. The
-# transport axis is orthogonal: transport-multicast is now an independently-
-# composable atom (the unicast decouple lifted session_glue + the Session
-# handle behind transport-unicast and relocated the shared reassembly + link
-# machinery to their SSOT homes), so a transport-multicast-WITHOUT-
-# transport-unicast build is a coherent shape the unicast-based matrices
-# cannot express. These rows guard that surface. `name<TAB>extra-features`.
-_wz_transport_axis_subsets() {
-    # JOIN-only multicast (no data body codecs): the bare beacon + lease
-    # transport. This is the config that exposed the conditional tx_sn
-    # unused-mut (the TX-mint arm is gated on the data-plane body codecs).
-    printf '%s\t%s\n' "multicast-join-only"  "transport-multicast"
-    # Multicast with a Push data plane (tx_sn is minted by multicast_tx_emit).
-    printf '%s\t%s\n' "multicast-data"       "transport-multicast,codec-push,pubsub-put"
-    # Realistic multicast deploy shape: binds a real UDP multicast socket
-    # (transport-link-udp pulls the UdpDriver + the link pipeline, which must
-    # not depend on the transport-unicast-gated session_glue).
-    printf '%s\t%s\n' "multicast-udp-deploy" "transport-multicast,transport-link-udp"
-}
+# The consumer planes (C4b/C4c/C1j/C4d) vary the CONSUMER plane on a transport-unicast base; the
+# transport axis is orthogonal, and its forms are the `transport-axis` set of
+# scripts/lib/lane_forms.toml.
 
 # ─── Layer C4e — transport-axis (multicast-without-unicast) BUILD+CLIPPY ─
 #
@@ -19603,24 +19467,24 @@ _wz_transport_axis_subsets() {
 # crate has no unicast-handshake tests to run and the multicast behaviour is
 # already covered with unicast on by C1p/C1q + the MCU e2e by C1r.
 layer_c4e_transport_axis_matrix() {
-    local name extra row
-    local -a rows=()
+    local i
+    local -a axes facade_features crate_features
     _c4e_cargo() {
         (cd crates && cargo "$@")
     }
+    _runci_forms_into axes facade_features transport-axis facade-runtime || return 1
+    _runci_forms_into axes crate_features transport-axis || return 1
     # Each subset's facade build and crate clippy are legs of their own: neither leans on the
     # other, and a red one hides no other subset's.
-    mapfile -t rows < <(_wz_transport_axis_subsets)
     _runci_legs_open C4e || return 1
-    for row in ${rows[@]+"${rows[@]}"}; do
-        IFS=$'\t' read -r name extra <<<"$row"
+    for i in "${!crate_features[@]}"; do
         # Facade build — the reported-gap shape (runtime-tokio + the subset).
-        _runci_leg "facade-build.$name" -- \
-            _c4e_cargo build -p wz --no-default-features --features "runtime-tokio,$extra" --quiet
+        _runci_leg "facade-build.${axes[i]}" -- \
+            _c4e_cargo build -p wz --no-default-features --features "${facade_features[i]}" --quiet
         # Crate clippy in isolation — `cargo clippy` subsumes the build and
         # adds deny-warnings over the crate alone.
-        _runci_leg "clippy.$name" -- \
-            _c4e_cargo clippy -p wz-runtime-tokio --no-default-features --features "$extra" --quiet -- -D warnings
+        _runci_leg "clippy.${axes[i]}" -- \
+            _c4e_cargo clippy -p wz-runtime-tokio --no-default-features --features "${crate_features[i]}" --quiet -- -D warnings
     done
     _runci_legs_close
 }
@@ -22375,7 +22239,8 @@ layer_s_pico_stability() {
         _runci_skip not-asked "Layer S SKIP (opt-in stress lane; --layer S or WZ_RUN_LAYER_S=1)"
         return 0
     fi
-    local features="app-transport" seed="${WZ_STABILITY_SEED:-}"
+    local features="app-transport"
+    local seed="${WZ_STABILITY_SEED:-}"
     [[ -n "$seed" ]] || seed="$(date +%s)"
     local -x WZ_STABILITY_SEED="$seed"
     # The checker's own default, stated: `log` or `off` left in the caller's environment would let a
@@ -27620,16 +27485,15 @@ layer_c1cc_api_compat_c() {
     # behind different combinations of them — so an arm nobody compiles is an arm
     # whose `cfg` can stop building unnoticed, which is exactly the shape that
     # redded hosted CI at R311y536.
-    for capi_c_arm in \
-        "" \
-        "zenoh-c-no-unstable-api" \
-        "zenoh-c-shared-memory" \
-        "zenoh-c-no-unstable-api,zenoh-c-shared-memory"; do
-        if [[ -z "$capi_c_arm" ]]; then
+    local i
+    local -a capi_c_arms capi_c_arm_features
+    _runci_forms_into capi_c_arms capi_c_arm_features capi-c-arms || return 1
+    for i in "${!capi_c_arm_features[@]}"; do
+        if [[ -z "${capi_c_arm_features[i]}" ]]; then
             _runci_leg capi-c.clippy -- _c1cc_in_crates cargo clippy -p wz-capi-c --all-targets --quiet -- -D warnings
         else
-            _runci_leg "capi-c.clippy.${capi_c_arm//,/.}" -- _c1cc_in_crates cargo clippy -p wz-capi-c \
-                --features "$capi_c_arm" --all-targets --quiet -- -D warnings
+            _runci_leg "capi-c.clippy.${capi_c_arms[i]}" -- _c1cc_in_crates cargo clippy -p wz-capi-c \
+                --features "${capi_c_arm_features[i]}" --all-targets --quiet -- -D warnings
         fi
     done
     # Via the guarded helper, NOT a bare `| grep -q`: this script sets

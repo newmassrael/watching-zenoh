@@ -1291,7 +1291,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-tables]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
-          "deploy/test-sets/removed.toml"]
+          "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

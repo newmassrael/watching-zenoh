@@ -5521,7 +5521,7 @@ jobs:
       # Hosted R311y332, and it is the parent job's doctrine applied to the
       # lane that needed it most. C1j is the BEHAVIOURAL half of the
       # runtime-crate subset guard (`cargo test -p wz-runtime-tokio` over the
-      # `_wz_consumer_plane_subsets` SSOT rows); it is the ONLY lane anywhere
+      # `consumer-planes` rows of scripts/lib/lane_forms.toml); it is the ONLY lane anywhere
       # that RUNS wz-runtime-tokio's tests with a consumer plane compiled OUT.
       #
       # Why it was hosted: R311y330 and R311y331 each wrote feature-OFF NEG
