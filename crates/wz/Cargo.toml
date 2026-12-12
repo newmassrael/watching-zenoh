@@ -269,7 +269,9 @@ codec-fragment = ["transport-fragmentation", "wz-runtime-tokio?/codec-fragment"]
 # spelled out in the wz-runtime-tokio + wz-codecs codec-frame comment
 # blocks and the §5.12 codec atomic caveat.
 codec-frame = ["wz-runtime-tokio?/codec-frame", "wz-runtime-coop?/codec-frame"]
-codec-hello = ["wz-runtime-tokio?/codec-hello"]
+# The cooperative engine carries the scouting codecs with the window they are read and written in
+# (its `scout-datagram`): it has no codec of its own to switch.
+codec-hello = ["wz-runtime-tokio?/codec-hello", "wz-capi-coop?/scout-datagram"]
 codec-init-body = ["wz-runtime-tokio?/codec-init-body", "wz-runtime-coop?/codec-init-body"]
 codec-join = ["session-multicast", "wz-runtime-tokio?/codec-join"]
 # R311b — codec-keep-alive forwards to wz-runtime-tokio (and through
@@ -305,7 +307,7 @@ codec-response-final = [
     "wz-session-lwip?/codec-response-final",
     "wz-capi-coop?/query",
 ]
-codec-scout = ["wz-runtime-tokio?/codec-scout"]
+codec-scout = ["wz-runtime-tokio?/codec-scout", "wz-capi-coop?/scout-datagram"]
 
 # ----- domain: declare (7 atomic, all active) -----
 # R309 — 7 declare-domain features forwarded into wz-runtime-tokio via
@@ -824,12 +826,15 @@ runtime-zero-copy = ["wz-runtime-tokio?/runtime-zero-copy"]
 # the multicast scouting link and both body codecs with it — which is
 # why `scouting-multicast` (FOUNDATIONAL, "always-on under
 # scouting-active") needs no separate edge here.
-scouting-active = ["wz-runtime-tokio?/scouting-active"]
+#
+# On the cooperative engine on a host, the asking half is its `scout` (the window on the host's
+# sockets) and the answering half its `scout-answer`.
+scouting-active = ["wz-runtime-tokio?/scouting-active", "wz-capi-coop?/scout"]
 # R311y846 — the ANSWERING half (`scouting_responder`), forwarded the same way
 # and kept SEPARATE from `scouting-active` for the reason its module comment
 # gives: discovering and being discoverable are opposite directions, and a deploy
 # routinely wants one alone.
-scouting-responder = ["wz-runtime-tokio?/scouting-responder"]
+scouting-responder = ["wz-runtime-tokio?/scouting-responder", "wz-capi-coop?/scout-answer"]
 scouting-autoconnect = []
 scouting-gossip = ["routing-router"]
 scouting-multicast = ["transport-link-udp"]
