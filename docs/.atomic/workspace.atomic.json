@@ -13905,6 +13905,23 @@
       "carry_forward_bullets": [
         "The three debts above."
       ]
+    },
+    "Round 5503": {
+      "decision_summary": "Judge every receipt when it is read, by the reading code, and trust no stored verdict.",
+      "changes_bullets": [
+        "fix(verify): judge a receipt's pass when it is read, not when written.",
+        "docs(design): Name the planner store's slots that break one name.",
+        "docs(design): Key every verdict by all it read, the judge included."
+      ],
+      "verification_bullets": [
+        "postsubmit, verdict_ledger, gate_ledger, dll_lanes selftests rc0; dll_lanes --check and test_sets --check rc0; lane_digest --check OK (209 lanes)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "0.2 and 0.3 after the judging lock and the per-commit digest cost are fixed; then 0.4."
+      ]
     }
   },
   "inventory_entries": {
