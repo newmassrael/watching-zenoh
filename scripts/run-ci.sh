@@ -13711,11 +13711,15 @@ layer_c1tw_twin_jobs() {
 # copying it (docs/design/capi-library-shipping.md section 5): wz's profile and flags
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
-# examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
+# examples/pinned-library is such a repository, its own workspace and lock, with wz under its root,
+# which this tree does not carry: the gate lays it out outside the checkout with wz a link to it
+# (scripts/lib/pinning_layout.py). This lane builds it and
 # wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
-# the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
+# the Linux package ships it, to shipped_names.py; and builds it once more as a repository checked out
+# in another directory, with wz under it cloned from the git source below, held to the same bytes
+# (`pinned_library_gate.py --run`). Then it builds the
 # fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
 # ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
 # git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
@@ -19656,35 +19660,57 @@ layer_c1bp_plugin_dynamic_loading() {
 # as an unrecognised failure and FAILS, which is honest: the lane could not
 # determine the answer, and a gate that cannot read its input must not report
 # green.
+# One lock of Layer L, resolved in `dir`, where cargo reads its workspace; `refresh` is where its
+# refresh runs. 1 when it is stale or could not be resolved.
+_layer_l_lock() {
+    local lock="$1" dir="$2" refresh="$3" out
+    # Fast path: no network, and conclusive when it succeeds or when it names
+    # the --locked refusal.
+    if out="$( (cd "$dir" && cargo metadata --locked --offline --format-version 1 2>&1 >/dev/null) )"; then
+        echo "  L $lock OK (offline)"
+        return 0
+    fi
+    if grep -q "because --locked was passed" <<< "$out"; then
+        echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
+        echo "     manifests. Refresh it: $refresh" >&2
+        return 1
+    fi
+    # Anything else offline is INCONCLUSIVE, not benign. Ask the index.
+    if out="$( (cd "$dir" && cargo metadata --locked --format-version 1 2>&1 >/dev/null) )"; then
+        echo "  L $lock OK (online; not in the local cache)"
+        return 0
+    fi
+    if grep -q "because --locked was passed" <<< "$out"; then
+        echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
+        echo "     manifests. Refresh it: $refresh" >&2
+    else
+        echo "  L FAIL: $lock — could not be resolved even with the index:" >&2
+        echo "$out" | head -5 >&2
+    fi
+    return 1
+}
+
 layer_l_lockfile_freshness() {
-    local rc=0 lock dir out
+    local rc=0 lock dir scratch
     while IFS= read -r lock; do
         dir="$(dirname "$lock")"
-        # Fast path: no network, and conclusive when it succeeds or when it names
-        # the --locked refusal.
-        if out="$( (cd "$dir" && cargo metadata --locked --offline --format-version 1 2>&1 >/dev/null) )"; then
-            echo "  L $lock OK (offline)"
+        # A pinning repository's workspace holds wz under its root, which this tree does not carry
+        # (scripts/lib/pinning_layout.py): cargo reads its lock in a layout outside the checkout, and
+        # its refresh is made there and copied back.
+        if python3 scripts/lib/pinning_layout.py --needs "$dir"; then
+            scratch="$(mktemp -d)" || return 1
+            if ! python3 scripts/lib/pinning_layout.py --lay-out "$dir" "$scratch/workspace" >/dev/null; then
+                echo "  L FAIL: $lock — its workspace could not be laid out with wz under its root" >&2
+                rc=1
+            else
+                _layer_l_lock "$lock" "$scratch/workspace" \
+                    "lay $dir out (scripts/lib/pinning_layout.py --lay-out), run cargo update --workspace there and copy its Cargo.lock back" \
+                    || rc=1
+            fi
+            rm -rf "$scratch"
             continue
         fi
-        if grep -q "because --locked was passed" <<< "$out"; then
-            echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
-            echo "     manifests. Refresh it: (cd $dir && cargo update --workspace)" >&2
-            rc=1
-            continue
-        fi
-        # Anything else offline is INCONCLUSIVE, not benign. Ask the index.
-        if out="$( (cd "$dir" && cargo metadata --locked --format-version 1 2>&1 >/dev/null) )"; then
-            echo "  L $lock OK (online; not in the local cache)"
-            continue
-        fi
-        if grep -q "because --locked was passed" <<< "$out"; then
-            echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
-            echo "     manifests. Refresh it: (cd $dir && cargo update --workspace)" >&2
-        else
-            echo "  L FAIL: $lock — could not be resolved even with the index:" >&2
-            echo "$out" | head -5 >&2
-        fi
-        rc=1
+        _layer_l_lock "$lock" "$dir" "(cd $dir && cargo update --workspace)" || rc=1
     # `./.claude/worktrees/*` is OTHER working trees of this repository, each gated on its own
     # commits. Reading their locks made this tree's commit fail on a lock this commit never
     # touched (every worktree carries its own `vendor/`, which the first exclusion above does not

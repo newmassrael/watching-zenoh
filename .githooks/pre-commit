@@ -471,8 +471,25 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
         [[ -n "$lock" ]] || continue
         lock_dir="."
         [[ "$lock" == */* ]] && lock_dir="${lock%/*}"
-        if lock_out="$(cd "$lock_dir" && cargo metadata --locked --offline --format-version 1 \
-            2>&1 >/dev/null)"; then
+        lock_layout=""
+        # A pinning repository's workspace holds wz under its root, which this tree does not
+        # carry (scripts/lib/pinning_layout.py): cargo reads its lock in a layout outside the
+        # checkout.
+        if python3 scripts/lib/pinning_layout.py --needs "$lock_dir"; then
+            lock_layout="$(mktemp -d)" || exit 1
+            if ! python3 scripts/lib/pinning_layout.py --lay-out "$lock_dir" \
+                "$lock_layout/workspace" >/dev/null; then
+                rm -rf "$lock_layout"
+                echo "pre-commit: $lock_dir could not be laid out with wz under its root" >&2
+                exit 1
+            fi
+            lock_dir="$lock_layout/workspace"
+        fi
+        lock_out="$(cd "$lock_dir" && cargo metadata --locked --offline --format-version 1 \
+            2>&1 >/dev/null)"
+        lock_rc=$?
+        [[ -z "$lock_layout" ]] || rm -rf "$lock_layout"
+        if (( lock_rc == 0 )); then
             continue
         fi
         if [[ "$lock_out" == *"because --locked was passed"* ]]; then
@@ -514,6 +531,8 @@ if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
         else
             echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
             echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+            echo "  (a workspace that holds wz under its root is refreshed in its layout," >&2
+            echo "  scripts/lib/pinning_layout.py --lay-out, and its lock copied back)" >&2
             exit 1
         fi
     fi
