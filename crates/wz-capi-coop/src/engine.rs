@@ -13578,10 +13578,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         // The ports go with the links, not with the engine: an entity the program keeps past the
         // close holds the engine, and a port held for it would refuse the next bind of its address.
         let engine = &mut self.engine;
-        let clock = &engine.clock;
         let drain = CloseDrain {
             waits: engine.rooms.waits(),
-            now_us: &mut || clock.now_us(),
             sleep_us: &mut sleep_us,
         };
         engine
