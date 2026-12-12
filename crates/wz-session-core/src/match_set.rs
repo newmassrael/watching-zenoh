@@ -26,6 +26,11 @@ impl<const W: usize> PlaceSet<W> {
     /// The set of no place.
     pub const EMPTY: Self = Self { words: [0; W] };
 
+    /// The set of every place up to [`Self::WIDTH`].
+    pub const FULL: Self = Self {
+        words: [u64::MAX; W],
+    };
+
     /// One more than the last place the set holds.
     pub const WIDTH: usize = W.wrapping_mul(64);
 
