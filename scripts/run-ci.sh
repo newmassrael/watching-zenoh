@@ -4222,6 +4222,9 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
+    # without it (scripts/lib/nondefault_legs.py, `check_tables`).
+    _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
     # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
     # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
     # its representative input, holds within its budget.

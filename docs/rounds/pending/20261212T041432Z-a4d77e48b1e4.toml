@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Weigh a non-default build by its leg name and fail a run planned on guesses after it runs.
+'''
+changes = '''
+- fix(lanes): weigh a non-default build by its leg's name, fail a guess.
+'''
+verification = '''
+- no crates touched; nondefault_legs selftest with seven mutations red and --check OK; lane_digest --check OK 209 lanes; bash -n run-ci.sh rc0; runci_plan --check rc0
+'''
+carry = '''
+- Next sharded C1bnl run writes the weights it lacks; step 2(d) next.
+'''

@@ -29,7 +29,11 @@ legs name. Its id is the package and the CRC of that spelling, so it does not mo
 `WZ_LEGS_SHARDS` jobs split the KEYS, dealt by `census_shard_plan.plan` (heaviest first to the
 least loaded shard), so no key is compiled by two shards. A key weighs its build
 (`c1bnl_build_weights.tsv`, by key id) and its legs' runs (`c1bnl_leg_weights.tsv`, by leg key);
-a leg with no row weighs the median of those that have one, and is named. Every shard computes the
+a leg with no row weighs the median of those that have one, and is named. A build is weighed by its
+key's NAME, its first leg's, with the id it was measured on beside it, so a manifest that moves the
+features a build resolves to leaves its weight in place, counted as measured on other features. A
+plan of shards in which fewer than `WEIGHED_SHARE` of the keys or of the legs have a row is run
+whole and then fails, so the run's log measures what the tables lack. Every shard computes the
 same plan from the same records. `weights-from-log <log>...` writes both tables from what a run
 prints after each build and each leg.
 
@@ -183,6 +187,14 @@ class Key:
     spelling: Spelling
     targets: tuple[str, ...] | None
     legs: tuple[Leg, ...]
+
+    @property
+    def name(self) -> str:
+        """What `c1bnl_build_weights.tsv` weighs the build by: the name of its first leg. A leg
+        keeps its name when its rows change, where the id moves with every feature the build
+        resolves to, so a build keeps its measured weight through a change of a manifest; the id
+        written beside it says whether it was measured on the build planned now."""
+        return min(leg.key for leg in self.legs)
 
 
 def parse_records(text: str) -> list[Leg]:
@@ -360,30 +372,93 @@ def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
                   f"[{leg.key}, {seconds}s]\n"), ""
 
 
-def key_weights(keys: list[Key], leg_weights: dict[str, int], build_weights: dict[str, int],
-                notes: list[str]) -> dict[str, int]:
-    """A key weighs its build and its legs' runs. A leg with no run row weighs the median run and
-    is named; a key with no build row weighs the median build (none while no build is measured,
-    the legs' rows then carrying their builds as they were measured before the build keys)."""
+#: The share of the build keys, and of the legs, a plan must weigh by a measured row for the
+#: shards it deals to be a plan and not a guess: run 48298372495 planned 474 keys at the median
+#: and every one of its eight shards overran its 30 minutes, so its legs reached no verdict.
+WEIGHED_SHARE = 0.9
+
+
+def read_build_weights(text: str) -> dict[str, tuple[int, str | None]]:
+    """The rows of `c1bnl_build_weights.tsv`: `<key name> <seconds> <key id>`, the id the one
+    the build was measured on; a row of an id alone (`<key id> <seconds>`) is from before the
+    keys had names, and weighs the build of that id."""
+    rows: dict[str, tuple[int, str | None]] = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        fields = raw.split("#", 1)[0].split()
+        if not fields:
+            continue
+        if len(fields) not in (2, 3) or not fields[1].isdigit():
+            raise ValueError(f"line {number}: {raw!r} is not '<key name> <seconds> <key id>'")
+        if fields[0] in rows:
+            raise ValueError(f"line {number}: {fields[0]} has a second row")
+        rows[fields[0]] = (int(fields[1]), fields[2] if len(fields) == 3 else None)
+    return rows
+
+
+@dataclass(frozen=True)
+class Weighing:
+    """How much of a plan its tables weigh: its keys, those whose build has a row measured on the
+    build planned now and those whose row was measured on other features (still nearer than the
+    median), and its legs and those with a row."""
+
+    keys: int
+    current: int
+    stale: int
+    legs: int
+    legs_weighed: int
+
+    def short(self) -> list[str]:
+        """What a plan of shards lacks, a sentence each; nothing when both tables weigh enough."""
+        out = []
+        if self.keys and self.current + self.stale < WEIGHED_SHARE * self.keys:
+            out.append(f"{self.current + self.stale} of {self.keys} build keys have a build weight "
+                       f"({self.stale} of them measured on other features), under the "
+                       f"{WEIGHED_SHARE:.0%} a plan of shards needs")
+        if self.legs and self.legs_weighed < WEIGHED_SHARE * self.legs:
+            out.append(f"{self.legs_weighed} of {self.legs} legs have a weight, under the "
+                       f"{WEIGHED_SHARE:.0%} a plan of shards needs")
+        return out
+
+
+def key_weights(keys: list[Key], leg_weights: dict[str, int],
+                build_rows: dict[str, tuple[int, str | None]],
+                notes: list[str]) -> tuple[dict[str, int], Weighing]:
+    """A key weighs its build and its legs' runs. A build is weighed by the row of its name, and by
+    the row of its id when its name has none; a leg with no run row weighs the median run and is
+    named; a key with no build row weighs the median build (none while no build is measured, the
+    legs' rows then carrying their builds as they were measured before the build keys)."""
     known = [leg_weights[leg.key] for k in keys for leg in k.legs if leg.key in leg_weights]
     fallback = int(statistics.median(known)) if known else 1
-    builds = [build_weights[k.id] for k in keys if k.id in build_weights]
+    measured: dict[str, tuple[int, bool]] = {}
+    for key in keys:
+        if key.name in build_rows:
+            seconds, on = build_rows[key.name]
+            measured[key.id] = (seconds, on == key.id)
+        elif key.id in build_rows:
+            measured[key.id] = (build_rows[key.id][0], True)
+    builds = [seconds for seconds, _ in measured.values()]
     build_fallback = int(statistics.median(builds)) if builds else 0
-    unbuilt = sum(k.id not in build_weights for k in keys)
+    unbuilt = len(keys) - len(measured)
+    stale = sum(not current for _, current in measured.values())
     if builds and unbuilt:
         notes.append(f"{unbuilt} key(s) have no build weight; planned at the median, "
                      f"{build_fallback} s")
+    if stale:
+        notes.append(f"{stale} key(s) weigh a build measured on other features")
     weights = {}
+    legs = weighed = 0
     for key in keys:
-        total = build_weights.get(key.id, build_fallback)
+        total = measured.get(key.id, (build_fallback, False))[0]
         for leg in key.legs:
+            legs += 1
             if leg.key in leg_weights:
+                weighed += 1
                 total += leg_weights[leg.key]
             else:
                 total += fallback
                 notes.append(f"{leg.key} has no weight; planned at the median, {fallback} s")
         weights[key.id] = total
-    return weights
+    return weights, Weighing(len(keys), len(measured) - stale, stale, legs, weighed)
 
 
 #: What the gate prints after a leg and after a build, read back from a run log (a hosted log
@@ -393,39 +468,47 @@ LEG_TIME = re.compile(r"nondefault-tests: (.*) -> \d+ test\(s\) \[(\S+), (\d+)s\
 #: a run planned and judged neither way was never reached, which a reader of the log tells apart
 #: from a leg another shard ran (scripts/lib/verdict_ledger.py).
 PLANNED = re.compile(r"nondefault-tests: planned (.*) \[(\S+)\]\s*$")
-BUILD_TIME = re.compile(r"nondefault-tests: build (\S+) -> (\d+)s\s*$")
+#: A build's line names its key and the id it was built at; a line of a log from before the keys had
+#: names gives the id alone.
+BUILD_TIME = re.compile(r"nondefault-tests: build (\S+)(?: (\S+))? -> (\d+)s\s*$")
 
 
-def log_times(lines) -> tuple[dict[str, tuple[int, str]], dict[str, int]]:
-    """The run seconds and label of each leg, and the build seconds of each key, a run log
-    prints; a later line of one name wins."""
+def log_times(lines) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]]]:
+    """The run seconds and label of each leg, and the build seconds of each key with the id it was
+    built at, a run log prints; a later line of one name wins."""
     legs: dict[str, tuple[int, str]] = {}
-    builds: dict[str, int] = {}
+    builds: dict[str, tuple[int, str | None]] = {}
     for line in lines:
         if m := BUILD_TIME.search(line):
-            builds[m[1]] = int(m[2])
+            builds[m[1]] = (int(m[3]), m[2])
         elif m := LEG_TIME.search(line):
             legs[m[2]] = (int(m[3]), m[1])
     return legs, builds
 
 
-def merged_table(text: str, updates: dict[str, tuple[int, str | None]]) -> str:
+def merged_table(text: str, updates: dict[str, tuple[int, str | None]],
+                 ids: dict[str, str | None] | None = None) -> str:
     """A weights table with `updates` written over its rows: its leading comment kept, a row
-    kept unless updated, a comment kept unless the update brings one, rows by name."""
+    kept unless updated, a comment kept unless the update brings one, rows by name. With `ids`,
+    the field after the seconds of each updated row is its id there (the build's, none for a row
+    of an id alone); a row not updated keeps its own."""
     head: list[str] = []
-    rows: dict[str, tuple[int, str | None]] = {}
+    rows: dict[str, tuple[int, str | None, str | None]] = {}
     for raw in text.splitlines():
         line, sep, comment = raw.partition("#")
         if not line.strip():
             if not rows:
                 head.append(raw)
             continue
-        name, seconds = line.split()
-        rows[name] = (int(seconds), comment.strip() if sep else None)
+        name, seconds, *field = line.split()
+        rows[name] = (int(seconds), field[0] if field else None, comment.strip() if sep else None)
     for name, (seconds, comment) in updates.items():
-        rows[name] = (seconds, comment if comment is not None else rows.get(name, (0, None))[1])
-    body = [f"{name} {seconds}" + (f"  # {comment}" if comment else "")
-            for name, (seconds, comment) in sorted(rows.items())]
+        _, field, kept = rows.get(name, (0, None, None))
+        if ids is not None and name in ids:
+            field = ids[name]
+        rows[name] = (seconds, field, comment if comment is not None else kept)
+    body = [f"{name} {seconds}" + (f" {field}" if field else "") + (f"  # {comment}" if comment else "")
+            for name, (seconds, field, comment) in sorted(rows.items())]
     return "\n".join(head + body) + "\n"
 
 
@@ -527,17 +610,17 @@ def parts(table_text: str) -> list[str]:
 
 def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
             notes: list[str], cache: Path | None, part: str | None = None
-            ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int]]:
+            ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], Weighing]:
     legs = only_part(parse_records(records.read_text(encoding="utf-8")), part)
     resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache, tree_features, wz_jobs.thread_pool)
     keys = group(legs, resolve)
     problems = check_plan(legs, keys, resolve)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
-    weights = key_weights(
+    weights, weighing = key_weights(
         keys, census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
-        census_shard_plan.read_weights(build_file.read_text(encoding="utf-8")), notes)
-    return legs, keys, weights, deal(keys, weights, shards)
+        read_build_weights(build_file.read_text(encoding="utf-8")), notes)
+    return legs, keys, weights, deal(keys, weights, shards), weighing
 
 
 @dataclass(frozen=True)
@@ -935,11 +1018,11 @@ class Slot:
                 with self.lock:
                     self.inflight[key.id] = built.messages
                 if built.status == 0:
-                    self.say(f"  nondefault-tests: build {key.id} -> {built.seconds}s\n")
+                    self.say(f"  nondefault-tests: build {key.name} {key.id} -> {built.seconds}s\n")
                     if self.driver != "cargo":
                         self.doc_tests(key, built)
                 else:
-                    self.say(f"  nondefault-tests: build {key.id} failed (exit {built.status});"
+                    self.say(f"  nondefault-tests: build {key.name} {key.id} failed (exit {built.status});"
                              " each of its legs builds its own\n")
                 self.ahead.put((key, built))
                 after_env = bool(key.spelling.env)
@@ -1227,25 +1310,65 @@ def selftest() -> int:
     assert shown(legs[4].env, leg_argv(legs[4])) == "env WZ_A=off cargo test -p a --features x --quiet"
     # A key weighs its legs; an unweighed leg weighs the median and is named.
     notes: list[str] = []
-    weights = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6}, {},
-                          notes)
+    weights, weighing = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
+                                    {}, notes)
+    # Red if the legs a plan weighs are counted other than by their rows, or a plan that guesses
+    # two of its six legs and every build is taken as a plan.
+    assert weighing == Weighing(4, 0, 0, 6, 4), weighing
+    assert [s.split(" have")[0] for s in weighing.short()] == ["0 of 4 build keys", "4 of 6 legs"], weighing
     assert weights[by_first[0].id] == 40 and weights[by_first[4].id] == 8, weights
     assert sorted(notes) == ["a:*:4 has no weight; planned at the median, 8 s",
                              "a:--test=g:3 has no weight; planned at the median, 8 s"], notes
     # A key's build is added once; an unmeasured build weighs the median of the measured ones.
-    with_builds = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
-                              {by_first[0].id: 100, by_first[5].id: 20, "gone:0": 9}, [])
+    with_builds, _ = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
+                                 {by_first[0].id: (100, None), by_first[5].id: (20, None),
+                                  "gone:0": (9, None)}, [])
     assert with_builds[by_first[0].id] == 140 and with_builds[by_first[5].id] == 26, with_builds
     assert with_builds[by_first[2].id] == 60 + 12, with_builds
+    # A build is weighed by its first leg's name, which stays when the features it resolves to move:
+    # red if the row of the name is not read, if a row measured on another id is not used, or if
+    # it is counted as current.
+    assert by_first[0].name == "a:*:1" and by_first[2].name == "a:--test=f:3", by_first[2]
+    named_notes: list[str] = []
+    by_name, named = key_weights(keys, {leg.key: 1 for leg in legs},
+                                 {"a:*:1": (100, by_first[0].id), "a:--test=f:3": (50, "a:00000000"),
+                                  by_first[4].id: (30, None), "b:*:5": (20, by_first[5].id)},
+                                 named_notes)
+    assert (by_name[by_first[0].id], by_name[by_first[2].id], by_name[by_first[4].id]) == (102, 52, 31), by_name
+    assert named == Weighing(4, 3, 1, 6, 6) and named.short() == [], named
+    assert "1 key(s) weigh a build measured on other features" in named_notes, named_notes
+    # Red if a plan that weighs nine of ten keys, the share it needs, is refused, or eight is not.
+    assert Weighing(10, 6, 3, 10, 10).short() == [] and len(Weighing(10, 5, 3, 10, 9).short()) == 1
+    assert read_build_weights("# head\na:*:1 7 a:0000000a  # label\na:0000000b 3\n") == {
+        "a:*:1": (7, "a:0000000a"), "a:0000000b": (3, None)}
+    for bad in ("a 1 2 3\n", "a x\n", "a 1\na 2\n"):
+        try:
+            read_build_weights(bad)
+            raise AssertionError(f"a build table {bad!r} was read")
+        except ValueError:
+            pass
+    # Red if a leg row of a name no leg has, or a build row of no leg's name and no key's id, is
+    # taken: either is a leg renamed or removed without its weight.
+    legs_toml = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
+    leg_names = sorted(leg.name for leg in row_table.legs(row_table.parse(legs_toml)))
+    found, said = check_tables(legs_toml, f"{leg_names[0]} 3\n", f"{leg_names[1]} 9 b:0000000c\nb:0000000d 4\n")
+    assert found == [] and said.startswith("1 of 2 legs have a weight"), (found, said)
+    found, _ = check_tables(legs_toml, f"{leg_names[0]} 3\na:gone:1 2\n", "b:renamed:2 9\n")
+    assert [f.split(" weighs ")[1].split(",")[0] for f in found] == ["a:gone:1", "b:renamed:2"], found
     # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
     log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
+           "  nondefault-tests: build a:*:1 a:0000000b -> 41s",
            "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 5s]",
            "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 6s]",
            "nondefault-tests: FAIL -- a --features <1> <whole crate> (exit 101)"]
-    assert log_times(log) == ({"a:m:::2": (6, "a --features <2> m::")}, {"a:0000000a": 40})
+    assert log_times(log) == ({"a:m:::2": (6, "a --features <2> m::")},
+                              {"a:0000000a": (40, None), "a:*:1": (41, "a:0000000b")}), log_times(log)
     table = "# head\n#\nb:x 3  # old b\na:y 1\n"
     assert merged_table(table, {"a:y": (2, "new a"), "b:x": (4, None), "c:z": (5, None)}) == (
         "# head\n#\na:y 2  # new a\nb:x 4  # old b\nc:z 5\n")
+    # Red if a build's row loses the id it was measured at, or a row not measured again loses its own.
+    assert merged_table("a:y 1 a:0000000a\nb:x 3 b:0000000b\n", {"a:y": (2, None)}, {"a:y": "a:0000000c"}) == (
+        "a:y 2 a:0000000c\nb:x 3 b:0000000b\n")
     # Shards take whole keys, every key once, the same whatever the order of the keys.
     for shards in (1, 2, 3, 9):
         owner = deal(keys, weights, shards)
@@ -1383,9 +1506,35 @@ def selftest() -> int:
     return 0
 
 
+#: The id of a build key, which a row of `c1bnl_build_weights.tsv` from before the keys had names
+#: is written by.
+KEY_ID = re.compile(r"[^:\s]+:[0-9a-f]{8}")
+
+
+def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tuple[list[str], str]:
+    """What a commit can be held to of the weight tables, and how much of the legs they weigh.
+    A row of a name no leg has is a leg renamed or removed without its weight, which would plan
+    the leg at the median from then on; it is found here, where renaming the row repays it. How
+    many legs have a row is said, not judged: a new leg is measured by a run, and the run of a
+    plan its tables weigh too little of fails (`Weighing.short`)."""
+    names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
+    leg_rows = census_shard_plan.read_weights(leg_weights_text)
+    findings = [f"c1bnl_leg_weights.tsv weighs {name}, which no leg of nondefault_test_legs.toml "
+                f"is: give the row the leg's name, or take it out" for name in sorted(set(leg_rows) - names)]
+    findings += [f"c1bnl_build_weights.tsv weighs {name}, which is no leg's name and no key's id: "
+                 f"give the row the name of the first leg of its build, or take it out"
+                 for name in sorted(read_build_weights(build_text))
+                 if name not in names and not KEY_ID.fullmatch(name)]
+    weighed = len(names & set(leg_rows))
+    return findings, (f"{weighed} of {len(names)} legs have a weight; every row names a leg "
+                      f"(a plan of shards needs {WEIGHED_SHARE:.0%} of its legs and its keys)")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="hold the weight tables to the table of legs (`check_tables`)")
     sub = parser.add_subparsers(dest="mode")
     for mode in ("plan", "shard", "run"):
         p = sub.add_parser(mode)
@@ -1410,6 +1559,19 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check:
+        try:
+            findings, said = check_tables(
+                (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8"),
+                (HERE / "c1bnl_leg_weights.tsv").read_text(encoding="utf-8"),
+                (HERE / "c1bnl_build_weights.tsv").read_text(encoding="utf-8"))
+        except (OSError, ValueError, row_table.Malformed) as err:
+            findings, said = [str(err)], ""
+        for finding in findings:
+            print(f"nondefault-legs: FAIL -- {finding}", file=sys.stderr)
+        if not findings:
+            print(f"nondefault-legs: OK -- {said}")
+        return 1 if findings else 0
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "parts":
@@ -1422,7 +1584,7 @@ def main(argv: list[str]) -> int:
         return 0
     if args.mode == "weights-from-log":
         legs_t: dict[str, tuple[int, str]] = {}
-        builds_t: dict[str, int] = {}
+        builds_t: dict[str, tuple[int, str | None]] = {}
         for log in args.logs:
             got_legs, got_builds = log_times(
                 log.read_text(encoding="utf-8", errors="replace").splitlines())
@@ -1436,7 +1598,8 @@ def main(argv: list[str]) -> int:
                                 encoding="utf-8")
         args.build_weights.write_text(merged_table(
             args.build_weights.read_text(encoding="utf-8"),
-            {k: (s, None) for k, s in builds_t.items()}), encoding="utf-8")
+            {k: (s, None) for k, (s, _) in builds_t.items()},
+            {k: built_at for k, (_, built_at) in builds_t.items()}), encoding="utf-8")
         print(f"nondefault-legs: {len(legs_t)} leg and {len(builds_t)} build time(s) written")
         return 0
     if args.shards < 1 or not 0 <= args.shard < args.shards:
@@ -1444,19 +1607,32 @@ def main(argv: list[str]) -> int:
         return 2
     notes: list[str] = []
     try:
-        legs, keys, weights, owner = planned(args.records, args.weights, args.build_weights,
-                                             args.shards, notes, args.resolved, args.only_part)
+        legs, keys, weights, owner, weighing = planned(
+            args.records, args.weights, args.build_weights, args.shards, notes, args.resolved,
+            args.only_part)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
+    # A plan of shards its tables weigh too little of is run whole, so that its log measures what
+    # they lack, and then refused: its shards may have been dealt so unevenly that one ran out of
+    # time, and a run that reached a verdict only by luck is not a pass.
+    short = weighing.short() if args.shards > 1 else []
     if args.mode == "run":
         mine = [k for k in keys if owner[k.id] == args.shard]
         try:
-            return run(build_order(mine, weights),
-                       lambda order: drive_keys(args.repo, args.target, args.slots, order))
+            status = run(build_order(mine, weights),
+                         lambda order: drive_keys(args.repo, args.target, args.slots, order))
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1
+        for line in short:
+            print(f"nondefault-tests: FAIL -- the plan's weights: {line}; write this run's times "
+                  f"into the tables (`python3 scripts/lib/nondefault_legs.py weights-from-log "
+                  f"<the logs of every shard> --weights {args.weights} --build-weights "
+                  f"{args.build_weights}`)", file=sys.stderr)
+        return status or (1 if short else 0)
+    for line in short:
+        notes.append(f"the plan's weights: {line}; the run will fail after its legs")
     for note in notes:
         print(f"nondefault-legs: {note}", file=sys.stderr)
     if args.mode == "plan":
