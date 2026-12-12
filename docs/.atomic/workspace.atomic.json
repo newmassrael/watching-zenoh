@@ -5057,6 +5057,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5525": {
+      "decision_summary": "List only the ids a library's run plays, read from its profile or a prebuilt directory.",
+      "changes_bullets": [
+        "feat(pico-upstream): List the ids a library's run plays."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 282/282; --list --host-library host-peer-ext-admin printed the played ids, rc 0; only scripts/lib/pico_upstream_programs.py changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
