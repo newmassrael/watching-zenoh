@@ -5088,6 +5088,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5527": {
+      "decision_summary": "Read a Python file's strings as the commands they open in every census check, not only in following scripts.",
+      "changes_bullets": [
+        "fix(census): Read a Python file's strings as the commands they open."
+      ],
+      "verification_bullets": [
+        "apt_package_census --check rc 0 (42 jobs, 25 cmake sites) and --selftest rc 0; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
