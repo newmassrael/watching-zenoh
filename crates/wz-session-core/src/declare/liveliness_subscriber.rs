@@ -2025,10 +2025,16 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// The token rule of the one bind (`RemoteDeclPeer::bind`): the id a token a peer declared
-    /// under `id` on `resolved` is held under, `None` for a repeat, which is silent, and for a
-    /// token declared by its keyexpr past the last id one can be held under, refused and counted.
+    /// under `id` on `resolved` is held under, a repeat, which is silent, or, for a token
+    /// declared by its keyexpr past the last id one can be held under, a refusal, counted.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
+    pub(super) fn bound_as(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        resolved: &str,
+    ) -> super::remote::Bound {
+        use super::remote::Bound;
         // R311y769 — the FIRST declaration of an id wins, and a repeat
         // is silent. zenoh wraps this whole arm in
         // `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id)`
@@ -2052,22 +2058,22 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "alloc")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
-                return None;
+                return Bound::Repeat;
             }
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
                 self.tokens_mut(keys).count_refused();
-                return None;
+                return Bound::Refused;
             };
             next
         } else {
             id
         };
         if self.tokens(keys).find(id).is_some() {
-            return None;
+            return Bound::Repeat;
         }
-        Some(id)
+        Bound::Held(id)
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
@@ -2301,8 +2307,13 @@ impl<P: Storage> RemoteTokens<P> {
         // table holds, so a later `UndeclToken` can name it. The rows then miss it
         // (`RemoteDeclPeer::misses`); a repeat, which binds nothing either, refuses nothing. A
         // token answers for nothing beyond itself, so its row's completeness is `false`.
-        let Some(id) = self.0.bind(keys, TOKEN, id, resolved, false) else {
-            return false;
+        let id = match self.0.bind(keys, TOKEN, id, resolved, false) {
+            super::remote::Bound::Held(id) => id,
+            super::remote::Bound::Refused => {
+                self.0.miss(TOKEN);
+                return false;
+            }
+            super::remote::Bound::Repeat => return false,
         };
         // The row now holds the key, which a context that keeps the sample may hold too.
         let held = self
