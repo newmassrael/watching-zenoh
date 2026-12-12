@@ -625,6 +625,13 @@ where
             Self::Unixpipe(dial) => dial.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.answer_wait(),
+            Self::Unixpipe(dial) => dial.answer_wait(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a unixpipe link is made by its handshake.

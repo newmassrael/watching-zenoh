@@ -9038,11 +9038,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell the links and ports what `wait` found, under the session's lock `core`
-    /// (`LinkSupervisor::seen`): a port it found ready is asked at the next look, and each link
-    /// its owner waits on reads its stack by what was found there.
+    /// (`LinkSupervisor::seen`): a port it found ready is asked at the next look, each link
+    /// its owner waits on reads its stack by what was found there, and each face whose dial it
+    /// found answered is looked at next (`LinkSupervisor::dials_answered`).
     #[inline(always)]
     fn tell_found(&self, core: &mut EngineState<L, C, Abi>, wait: &IdleWait) {
         core.engine.transport.links.seen(&core.faces, wait);
+        // A dial the wait found answered is asked by the face's next look, made now: its life's
+        // own look at a dial under way is paced on the session's clock, which a clock the program
+        // moves leaves where it was, and a read that does not look would wait on the answer again
+        // and find it at once.
+        for at in core
+            .engine
+            .transport
+            .links
+            .dials_answered(&core.faces, wait)
+        {
+            if let Some(face) = self.direct.get(at) {
+                self.arm_life(face, 0);
+            }
+        }
         #[cfg(feature = "scout-answer")]
         core.answer_scouts(wait);
     }
@@ -10989,9 +11004,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have each face whose dial is under way looked at by the step the program makes now
     /// (`SessionDrive::step_once`). A program that drives the session hands in its answer to a
-    /// dial between its steps, and no wait of a step finds that answer (a dial over its transport
-    /// is asked, not waited on: `PendingAppLink`), so the dial's own look time would leave a
-    /// refusal or a link made unread by every step its clock has not moved past.
+    /// dial between its steps, and a step bounded at nothing makes no wait that would find that
+    /// answer (`PendingDial::answer_wait`), so the dial's own look time would leave a refusal or
+    /// a link made unread by every step its clock has not moved past.
     pub(super) fn ask_dials_at_step(&self) {
         let Some(held) = self.live() else {
             return;

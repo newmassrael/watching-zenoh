@@ -395,6 +395,10 @@ struct NetState {
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
     /// in the order it was sent.
     disorder: Option<u64>,
+    /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
+    /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
+    /// answer finds as its room, as a program's link that its report brings up.
+    told: BTreeMap<usize, bool>,
     /// The wakes of the stack ([`SimWaits`]'s `LinkWaits::wake`) by their handles, each entered
     /// at its making and `true` from its waking until a wait finds it ready. A waking only sets
     /// the flag: a get wakes the session's wake while its allocations are counted, and a host's
@@ -509,6 +513,14 @@ impl NetState {
     /// Whether the stream end `on` names takes more bytes: every one does but one to a peer the
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
+        // A dial's answer (`PendingDial::answer_wait`) is the room of its handle: none until the
+        // test told it, and at once for a handle that names no dial under way any more.
+        if let WaitOn::AppLink(dial) = on {
+            return usize::try_from(dial)
+                .ok()
+                .and_then(|dial| self.told.get(&dial))
+                .is_none_or(|&told| told);
+        }
         let WaitOn::Socket(id) = on else {
             return true;
         };
@@ -1656,6 +1668,11 @@ pub(super) enum DialPlan {
     /// Begun at once and never answered: a connect to a host that does not answer. Made the
     /// waiting way it would hold its caller for good, which fails the test.
     Unanswered,
+    /// Begun at once, and made at the first ask once the test told it ([`answer_told_dials`]),
+    /// however far the clock moved or did not: a program's transport whose report brings the
+    /// link up. The dial names its answer to a wait (`PendingDial::answer_wait`), whose room the
+    /// telling brings. Made the waiting way it answers as the call returns.
+    MadeWhenTold,
 }
 
 /// The plan the dials of [`DialLinks`] meet and how many met it, shared by the test and the
@@ -1718,6 +1735,12 @@ pub(super) enum PlannedDial {
         links: SimLinks,
         clock: SetClock,
     },
+    /// Made to `to` over `links` at the first ask once the test told the handle `id`.
+    Told {
+        id: usize,
+        to: Locator,
+        links: SimLinks,
+    },
     /// Never answered, or answered already.
     Silent,
 }
@@ -1743,9 +1766,26 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
                     Err(LinkOpenError::Refused)
                 }
             }
+            Self::Told { id, to, links } => {
+                let net = WORLD.with(World::net);
+                let mut state = net.state();
+                if !state.told.get(id).is_some_and(|&told| told) {
+                    return None;
+                }
+                state.told.remove(id);
+                drop(state);
+                links.open_initiator(*to)
+            }
         };
         *self = Self::Silent;
         Some(answer)
+    }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Told { id, .. } => u64::try_from(*id).ok().map(WaitOn::AppLink),
+            Self::Now(_) | Self::Later { .. } | Self::Silent => None,
+        }
     }
 }
 
@@ -1765,6 +1805,28 @@ impl DialLinks {
             links: self.links.clone(),
             clock: self.clock.clone(),
         }
+    }
+
+    /// The dial to `to` made once the test tells it, under a handle of the world's.
+    fn told(&self, to: Locator) -> PlannedDial {
+        let net = WORLD.with(World::net);
+        let mut state = net.state();
+        let id = state.handle();
+        state.told.insert(id, false);
+        PlannedDial::Told {
+            id,
+            to,
+            links: self.links.clone(),
+        }
+    }
+}
+
+/// Tell every dial of this thread's world planned [`DialPlan::MadeWhenTold`] its answer, where no
+/// borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_idle_wait`), as a program reports its link up while the session waits.
+pub(super) fn answer_told_dials() {
+    for told in WORLD.with(World::net).state().told.values_mut() {
+        *told = true;
     }
 }
 
@@ -1798,7 +1860,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         to: Locator,
     ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
         match self.dials.met() {
-            DialPlan::Made => self.links.open_initiator(to),
+            DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator(to),
             DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
                 self.clock.advance_ms(ms);
                 Err(LinkOpenError::Refused)
@@ -1823,6 +1885,7 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
             DialPlan::RefusedAfter(ms) => Ok(self.later(to, ms, false)),
             DialPlan::MadeAfter(ms) => Ok(self.later(to, ms, true)),
             DialPlan::Unanswered => Ok(PlannedDial::Silent),
+            DialPlan::MadeWhenTold => Ok(self.told(to)),
         }
     }
 }
@@ -4172,6 +4235,44 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
     assert_eq!(dials.count(), 1, "counted from the plan's setting");
 }
 
+/// A dial planned to be told is begun at once and answers nothing, however far the clock moves,
+/// until the test tells it; it names its answer to a wait as the room of a handle of its own,
+/// which the telling brings, and answers once, after which it names nothing. The CONTROL is the
+/// room before the telling. Turned red by a told dial answered before it is told, and by one whose
+/// answer brings no room, which a wait on it would not find.
+#[test]
+fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
+    let sim = Sim::new(0x5eed_d1a4);
+    let dials = Dials::new();
+    let links = sim.dial_links(&dials);
+    dials.plan(DialPlan::MadeWhenTold);
+    let mut dial = links
+        .begin_initiator(Locator::udp(STAND_IN_AT))
+        .expect("the dial begins");
+    let answer = LinkWait::room(dial.answer_wait().expect("a told dial names its answer"));
+    sim.advance_ms(3_600_000);
+    assert!(dial.poll().is_none(), "not answered before it is told");
+    assert!(
+        !sim.net.state().finds_ready(&answer),
+        "CONTROL: no room before the telling"
+    );
+    answer_told_dials();
+    assert!(
+        sim.net.state().finds_ready(&answer),
+        "the telling brings the answer's room"
+    );
+    assert!(matches!(dial.poll(), Some(Ok(_))), "made once told");
+    assert!(dial.poll().is_none(), "a dial answers once");
+    assert!(
+        dial.answer_wait().is_none(),
+        "an answered dial names nothing"
+    );
+    assert!(
+        sim.net.state().finds_ready(&answer),
+        "a handle no dial holds any more is ready at once"
+    );
+}
+
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
 /// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
@@ -4267,6 +4368,48 @@ fn a_session_dials_again_over_a_dial_answered_later() {
         router.seen(|s| s.declares >= 1)
     });
     assert_eq!(dials.count(), 1, "the dial under way was not begun again");
+}
+
+/// A session whose link was lost dials again over a dial the network answers while a read of the
+/// session waits: the answer ends that wait, and the reads bring the session back with the clock
+/// standing where it was when the dial began, every wait at rest spending its bound. The CONTROL
+/// is the one dial. Turned red by a wait that leaves the dial's answer out
+/// (`LinkSupervisor::idle_wait`), whose reads find the answer only at the dial's paced look, a
+/// look of the clock later; on a clock the program moves, which need not move meanwhile, never.
+#[cfg(feature = "dial-in-flight")]
+#[test]
+fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dials = Dials::new();
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_dialling(
+            CoopConfig {
+                redial_ms: Some(core::num::NonZeroU64::MIN),
+                ..sim.config()
+            },
+            &dials,
+        );
+        sim.spend_idle_waits();
+        dials.plan(DialPlan::MadeWhenTold);
+        router.send(Command::Close);
+        drop(router);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.reads_until(&engine, "the lost link to be dialled again", || {
+            dials.count() >= 1
+        });
+        let dialled = sim.clock().now_us();
+        sim.beside_idle_wait(|| true, answer_told_dials);
+        sim.reads_until(&engine, "the session to stand on its link again", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(dials.count(), 1, "CONTROL: one dial was begun");
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled,
+            "a read's wait spent the clock before the dial's answer was read"
+        );
+    });
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.

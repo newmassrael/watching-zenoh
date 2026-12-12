@@ -518,6 +518,14 @@ where
             Self::Made(dial) => dial.answered_between_steps(),
         }
     }
+
+    fn answer_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Left(dial) => dial.answer_wait(),
+            Self::Right(dial) => dial.answer_wait(),
+            Self::Made(dial) => dial.answer_wait(),
+        }
+    }
 }
 
 /// A link made at once is a dial answered already.
