@@ -99,6 +99,24 @@ and no other, and a change to a shared file moves every variant that shares it. 
 under `scripts/image/` is an input of a variant or the lock; Layer C0 fails an unclassified one, a
 line for no variant, and two lines for one.
 
+### The reference variant
+
+`noble reference` is an environment another tree picks by its own declaration (its own `[image]`
+naming the lock's `noble reference` line), for example to build the reference C implementation a
+consumer's parity census compares against. **The list is the contract**: what that tree relies on
+is `scripts/image/reference/packages.list` with the versions its Containerfile holds, so a package
+goes in or out of it by that tree's need, never by this tree's lanes. It holds:
+
+- gcc and g++ at exactly `13.3.0-6ubuntu2~24.04.1` (the Containerfile installs `gcc-13` and `g++-13`
+  at that version beside the unversioned names, and fails the build when the snapshot gives
+  another);
+- python3, clang-format-18, cmake, ninja-build, bubblewrap, git, make and ca-certificates.
+
+It has the build variant's base image and archive snapshot, so a package both install is the same
+version in both. The package census (Layer C0) holds the build variant alone: no lane of this tree
+runs in the reference variant, and bx.toml's `select` naming it is a finding. Its recipe hash and
+lock line are held as the build variant's are, and it has no line until it is built.
+
 A lock with no line for the selection is no image: what names it runs on the machine or the runner,
 and says so. That is the state until the first image is built and the record store holds it.
 
