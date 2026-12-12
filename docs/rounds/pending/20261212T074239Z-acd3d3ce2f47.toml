@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Lend our key space to the resolver by reference, so no call site copies it.
+'''
+changes = '''
+- refactor(session-core): Lend the resolver the spaces where they lie.
+- refactor(session-core): Lend each space from a place of its own.
+- refactor(session-core): Lend the resolver the whole pair as it lies.
+- refactor(session-core): Lend the space given apart where it lies.
+- refactor(session-core): Take our own space lent by the caller.
+'''
+verification = '''
+- size-verdict -101 / -220 / -878; pc5 receive per 3809.7 (main 3808.1), put op 2843.9 (main 2843.9); clippy session-core two forms rc0; wireexpr_resolve tests 23 passed in two forms
+'''
+carry = '''
+- none
+'''
