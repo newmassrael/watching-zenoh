@@ -157,7 +157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
     /// ([`Self::pin_and_call`]), through `plan`, its key's delivery plan where the lend read one
-    /// (`PinnedFanOut::planned`), stamped where the node's clock stamps, and keep what `apart`
+    /// (`PinnedFanOut::of_peer`), stamped where the node's clock stamps, and keep what `apart`
     /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
     /// into each so neither adds a frame. `lent` says which, for the tests' counts.
     #[inline(always)]
@@ -214,9 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rx_shares: held.0.engine.rx_shares,
             });
         }
-        let mut fan = PinnedFanOut::new(sample.keyexpr, class)
-            .through(link)
-            .planned(plan);
+        let mut fan = PinnedFanOut::of_peer(sample.keyexpr, class, plan).through(link);
         #[cfg(not(wz_push_runs))]
         let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
         #[cfg(wz_push_runs)]

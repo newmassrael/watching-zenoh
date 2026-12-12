@@ -9394,6 +9394,41 @@ fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec
     seen
 }
 
+/// A peer's message on a planned key pins the rows its plan names, one pin at a time, the plan
+/// read again at each: the rows a walk of the same message pins, in the same order. A plan let go
+/// leaves the fan to walk the rows. The CONTROL is the walk of the message with no plan. Turned
+/// red by a pin that does not go on from the row it stopped at (`SessionTables::pin_planned`),
+/// or a planned fan whose plan went that reaches no row (`PinnedFanOut::walk_unplanned`).
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_planned_fan_pins_the_rows_its_plan_names_and_walks_once_it_went() {
+    let mut tables = latched_tables();
+    for (n, key, origin) in [
+        (1, "a/b", Locality::Any),
+        (2, "a/b", Locality::SessionLocal),
+        (3, "c", Locality::Any),
+        (4, "a/b", Locality::Remote),
+    ] {
+        tables
+            .declare_subscriber(key, origin, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    assert_eq!(
+        pinned_in_turn(&mut tables, &mut PinnedFanOut::new("a/b", None)),
+        std::vec![1, 4],
+        "CONTROL: the walk"
+    );
+    let plan = tables
+        .bind_plan("a/b", PEER_FACE)
+        .expect("the region keeps plans");
+    let planned = |tables: &mut LatchedTables| {
+        pinned_in_turn(tables, &mut PinnedFanOut::of_peer("a/b", None, Some(plan)))
+    };
+    assert_eq!(planned(&mut tables), std::vec![1, 4]);
+    tables.unbind_plan(plan);
+    assert_eq!(planned(&mut tables), std::vec![1, 4], "a plan gone walks");
+}
+
 /// The walk that pins one row at a time reaches the rows a peer's fan-out reaches, in its order: a
 /// row whose locality hears no peer, or whose pattern does not meet the key, is passed. Turned red
 /// by a walk that skips a row, repeats one, or matches by another rule than the fan-out's.
@@ -10010,6 +10045,31 @@ fn a_key_planned_refused_stays_refused_and_counted_until_the_gate_changes() {
         "the open gate lets the key reach its row"
     );
     assert_eq!(tables.key_gate_refused().total, 0);
+}
+
+/// A peer's message on a key planned refused pins no row and is counted once, however often its
+/// fan is pinned, as the gate counts a walk's message. Turned red by a planned refusal counted at
+/// each pin, or not at all (`SessionTables::pin`).
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_planned_fan_refused_by_its_plan_is_counted_once_a_message() {
+    use crate::key_catalogue::tests::TABLE;
+    let mut tables = gated_tables(KeyGate::closed(&TABLE));
+    let plan = tables
+        .bind_plan("a/c", PEER_FACE)
+        .expect("the region keeps plans");
+    for n in 1..=2 {
+        let mut fan = PinnedFanOut::of_peer("a/c", None, Some(plan));
+        assert!(
+            pinned_in_turn(&mut tables, &mut fan).is_empty(),
+            "message {n}"
+        );
+        assert!(
+            pin_one(&mut tables, &mut fan).is_none(),
+            "message {n} pinned again"
+        );
+        assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
+    }
 }
 
 /// The walk that pins one row at a time keeps the fan-out's key gate: a peer's message on a key
