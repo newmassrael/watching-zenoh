@@ -209,6 +209,47 @@ impl<T> ByTabled<T> {
     }
 }
 
+/// What a peer's rows of one kind do not hold: how many of its declarations they refused for a
+/// keyexpr longer than a row's text, counted with the kind's refusals, and, in the top bit, whether
+/// they miss a declaration the peer made since the link came up ([`RemoteDeclPeer::misses`]). The
+/// flag rides the count's word, so a peer's side keeps it at no cost in room.
+#[cfg(feature = "storage-profile")]
+#[derive(Clone, Copy)]
+struct Unheld(u32);
+
+#[cfg(feature = "storage-profile")]
+impl Unheld {
+    const MISSING: u32 = 1 << 31;
+
+    /// How many declarations were refused for their keyexpr's length.
+    const fn oversize(self) -> u32 {
+        self.0 & !Self::MISSING
+    }
+
+    /// Whether the rows miss a declaration.
+    const fn missing(self) -> bool {
+        self.0 & Self::MISSING != 0
+    }
+
+    /// The rows miss a declaration.
+    #[cfg(feature = "codec-declare")]
+    fn miss(&mut self) {
+        self.0 |= Self::MISSING;
+    }
+
+    /// One more refused for its keyexpr's length, which the rows then miss. The count stops at the
+    /// most the bits below the flag hold.
+    #[cfg(feature = "codec-declare")]
+    fn count_oversize(&mut self) {
+        self.0 = (self.0 | Self::MISSING).saturating_add(1);
+    }
+
+    /// The rows miss nothing again; the count is kept.
+    fn found_all(&mut self) {
+        self.0 &= !Self::MISSING;
+    }
+}
+
 /// What a matching verdict depends on, of either kind: the watch key of a table's matching
 /// listeners and what the session's own half of the verdict is asked about.
 #[cfg(feature = "storage-profile")]
@@ -298,10 +339,12 @@ impl KeyRule {
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`) and its filter then asks for a complete
 /// one alone where it counts complete ones (`vendor/zenoh-pico/src/net/filtering.c` @
-/// `(msg->is_complete && (ctx->is_aggregate ||`).
+/// `(msg->is_complete && (ctx->is_aggregate ||`). Rows that miss a declaration of the peer's
+/// (`misses`) reach every entity that admits peers, as the missed one may be the one it needs.
 #[cfg(feature = "storage-profile")]
 fn reach_of<'a, M, V>(
     declared: &M,
+    misses: bool,
     keyexpr: &str,
     locality: Locality,
     complete_required: bool,
@@ -315,6 +358,9 @@ where
     // peer is reached by none (pico `_z_write_filter_peer_allowed`, `net/filtering.c:66`).
     if !locality.allows_remote() {
         return false;
+    }
+    if misses {
+        return true;
     }
     // A row is read as complete only where the build asks inclusion (`session-matching` forwards
     // `keyexpr-includes`), so a build that cannot ask it has no complete row and answers no
@@ -365,16 +411,10 @@ where
     M: IdRead<'a, V>,
     V: RowFacts + 'a,
 {
-    if misses {
-        let locality = match criterion {
-            Criterion::Publisher(publisher) => publisher.locality,
-            Criterion::Querier(querier) => querier.locality,
-        };
-        return locality.allows_remote();
-    }
     match criterion {
         Criterion::Publisher(publisher) => reach_of(
             declared,
+            misses,
             &publisher.keyexpr,
             publisher.locality,
             false,
@@ -382,6 +422,7 @@ where
         ),
         Criterion::Querier(querier) => reach_of(
             declared,
+            misses,
             &querier.keyexpr,
             querier.locality,
             querier.complete_required,
@@ -400,7 +441,7 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// The peer's declarations of each kind, `{id -> (keyexpr, completeness)}`: a `HashMap` on
     /// the growable backing and, on the fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`]
     /// rows whose full state refuses a NEW id, counts it, and announces nothing for it; the
-    /// rows then miss it (`missing`).
+    /// rows then miss it (`unheld`).
     #[cfg(feature = "storage-profile")]
     declared: ByKind<PeerDeclarations<P>>,
     /// The most declarations of each kind the peer's rows hold (`MAX_REMOTE_DECLS`): what the
@@ -411,23 +452,20 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     quota: ByKind<crate::limits::MaxRemoteDeclsHeld>,
     /// The longest keyexpr a row of each kind holds (`MAX_KEYEXPR_BYTES`): what the creator of
     /// the session's tables resolved ([`Self::limit_keys_to`]), the build's value until it does.
-    /// A declaration whose keyexpr is longer is refused and counted in `oversize`.
+    /// A declaration whose keyexpr is longer is refused and counted in `unheld`.
     #[cfg(feature = "storage-profile")]
     key_quota: ByKind<crate::limits::MaxKeyexprBytesHeld>,
-    /// Declarations of each kind refused because their keyexpr is longer than a row's text.
-    /// Counted with the kind's own refusals.
+    /// Declarations of each kind refused because their keyexpr is longer than a row's text,
+    /// counted with the kind's own refusals, and whether the peer declared an entity of the kind
+    /// that its rows do not hold since the link came up ([`Self::misses`]): one refused past
+    /// their room, their quota or a row's text, or one whose key did not resolve. The miss is
+    /// kept until the rows are forgotten, as no retraction names which entity was missed.
     #[cfg(feature = "storage-profile")]
-    oversize: ByKind<u32>,
+    unheld: ByKind<Unheld>,
     /// Undeclarations of each tabled kind that named an id its rows do not hold
     /// ([`Self::unknown_undeclares`]).
     #[cfg(feature = "storage-profile")]
     unknown_undeclares: ByTabled<u32>,
-    /// Whether the peer declared an entity of each kind that its rows do not hold since the link
-    /// came up ([`Self::misses`]): one refused past their room, their quota or a row's text, or
-    /// one whose key did not resolve. Kept until the rows are forgotten, as no retraction names
-    /// which entity was missed.
-    #[cfg(feature = "storage-profile")]
-    missing: ByKind<bool>,
     /// Moves after every change to a tabled kind's rows, one for each such kind: a shared counter
     /// on a policy that can share one ([`crate::declare::DeclEpoch`]), nothing on one that cannot.
     #[cfg(feature = "storage-profile")]
@@ -478,11 +516,9 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             #[cfg(feature = "storage-profile")]
             key_quota: ByKind::each(crate::limits::MaxKeyexprBytesHeld::build_default()),
             #[cfg(feature = "storage-profile")]
-            oversize: ByKind::each(0),
+            unheld: ByKind::each(Unheld(0)),
             #[cfg(feature = "storage-profile")]
             unknown_undeclares: ByTabled::each(0),
-            #[cfg(feature = "storage-profile")]
-            missing: ByKind::each(false),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::from_fn(<P::Epoch as Default>::default),
             #[cfg(feature = "alloc")]
@@ -501,8 +537,9 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
 // the declarations of each kind are its ids table and the repeats its table of aliases (both
 // `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
-// states them; every count is zero, the initial final not yet seen, the answer not yet heard and
-// no declaration missed are `false`, each epoch is its epoch of zero bytes and the matching voter is `MatchingVoter::SOLE`.
+// states them; every count is zero with no declaration missed, the initial final not yet seen and
+// the answer not yet heard are `false`, each epoch is its epoch of zero bytes and the matching
+// voter is `MatchingVoter::SOLE`.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteDeclPeer<P> {}
 
 impl RemoteDeclPeer<Static> {
@@ -521,11 +558,9 @@ impl RemoteDeclPeer<Static> {
             #[cfg(feature = "storage-profile")]
             key_quota: ByKind::each(crate::limits::MaxKeyexprBytesHeld::build_default()),
             #[cfg(feature = "storage-profile")]
-            oversize: ByKind::each(0),
+            unheld: ByKind::each(Unheld(0)),
             #[cfg(feature = "storage-profile")]
             unknown_undeclares: ByTabled::each(0),
-            #[cfg(feature = "storage-profile")]
-            missing: ByKind::each(false),
             #[cfg(feature = "storage-profile")]
             epoch: ByTabled::each(()),
             #[cfg(feature = "alloc")]
@@ -729,7 +764,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     pub(crate) fn refusals(&self, keys: &P::Keys, kind: DeclKind) -> u32 {
         Self::declared_ref(&self.declared, keys, kind)
             .refusals()
-            .saturating_add(*self.oversize.of(kind))
+            .saturating_add(self.unheld.of(kind).oversize())
     }
 
     /// How many undeclarations of `kind` named an id this peer's rows do not hold. Each changed
@@ -758,27 +793,22 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// so one told without its row could never be told gone.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn misses(&self, kind: DeclKind) -> bool {
-        *self.missing.of(kind)
+        self.unheld.of(kind).missing()
     }
 
-    /// A declaration of `kind` the rows do not hold: whether it is the first since the link came
-    /// up, which changes what every reach of the kind answers, and so moves its counter.
+    /// A declaration of `kind` the rows do not hold, which changes what every reach of the kind
+    /// answers, and so moves its counter.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(super) fn missed(&mut self, kind: DeclKind) -> bool {
-        let missing = self.missing.of_mut(kind);
-        if *missing {
-            return false;
-        }
-        *missing = true;
+    pub(super) fn miss(&mut self, kind: DeclKind) {
+        self.unheld.of_mut(kind).miss();
         self.changed(kind);
-        true
     }
 
     /// The rows of `kind` miss nothing again: the link they were declared over is gone, and so is
     /// every entity they missed.
     #[cfg(feature = "storage-profile")]
     pub(super) fn found_all(&mut self, kind: DeclKind) {
-        *self.missing.of_mut(kind) = false;
+        self.unheld.of_mut(kind).found_all();
     }
 
     /// Whether a declaration of `kind` reaches an entity on `keyexpr` that admits peers as
@@ -796,11 +826,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         complete_required: bool,
         rule: KeyRule,
     ) -> bool {
-        if self.misses(kind) {
-            return locality.allows_remote();
-        }
         reach_of(
             &Self::declared_ref(&self.declared, keys, kind),
+            self.misses(kind),
             keyexpr,
             locality,
             complete_required,
@@ -920,11 +948,23 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Count a declaration of `kind` whose keyexpr was longer than a composed key holds, with the
-    /// kind's refusals.
+    /// kind's refusals: one the rows miss ([`Self::miss`]).
     #[cfg(feature = "codec-declare")]
     pub(super) fn count_oversize(&mut self, kind: DeclKind) {
-        let oversize = self.oversize.of_mut(kind);
-        *oversize = oversize.saturating_add(1);
+        self.unheld.of_mut(kind).count_oversize();
+        self.changed(kind);
+    }
+
+    /// A declaration of `kind` whose key did not resolve, which the rows miss: refused and
+    /// counted when it was longer than a composed key holds (`oversize`), else of a key not yet
+    /// known.
+    #[cfg(feature = "codec-declare")]
+    pub(super) fn unresolved(&mut self, kind: DeclKind, oversize: bool) {
+        if oversize {
+            self.count_oversize(kind);
+        } else {
+            self.miss(kind);
+        }
     }
 
     /// Bind `id` in the rows of `kind` to `resolved`, of completeness `complete`, by the kind's
@@ -932,8 +972,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// id held; a token's is the token rule (`RemoteTokens::bound_as`), where the first
     /// declaration of an id wins and one by keyexpr is held under an id of its own. Refused and
     /// counted past the kind's room or quota, for a keyexpr longer than a row's text, and for a
-    /// key the rows' key space has no room for, as zenoh-pico drops one its heap cannot hold. The
-    /// one bind of every kind's rows.
+    /// key the rows' key space has no room for, as zenoh-pico drops one its heap cannot hold; the
+    /// rows then miss what they refused ([`Self::miss`]), and a token's repeat, which binds
+    /// nothing, refuses nothing. The one bind of every kind's rows.
     #[cfg(feature = "codec-declare")]
     #[inline(never)]
     pub(super) fn bind(
@@ -950,29 +991,34 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 .kind_mut::<kinds::Token>()
                 .bound_as(keys, id, resolved)?,
         };
-        let text = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
-            Ok(text) => text,
+        let held = match key_text_within::<P>(keys, resolved, *self.key_quota.of(kind)) {
+            Ok(text) => {
+                let quota = *self.quota.of(kind);
+                Self::declared_mut(&mut self.declared, keys, kind)
+                    .bind_within(
+                        id,
+                        PeerDeclaration {
+                            keyexpr: text,
+                            complete,
+                        },
+                        |count| quota.admits(count),
+                    )
+                    .is_ok()
+            }
             Err(KeyUnkept::TooLong) => {
                 self.count_oversize(kind);
                 return None;
             }
             Err(KeyUnkept::NoRoom) => {
                 Self::declared_mut(&mut self.declared, keys, kind).count_refused();
-                return None;
+                false
             }
         };
-        let quota = *self.quota.of(kind);
-        Self::declared_mut(&mut self.declared, keys, kind)
-            .bind_within(
-                id,
-                PeerDeclaration {
-                    keyexpr: text,
-                    complete,
-                },
-                |count| quota.admits(count),
-            )
-            .is_ok()
-            .then_some(id)
+        if !held {
+            self.miss(kind);
+            return None;
+        }
+        Some(id)
     }
 
     /// Give every lent row of `kind` back through the keys that name its space; rows a table
@@ -1284,6 +1330,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         keys: &Q::Keys,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
+        self.reread_reach(kind, peer, keys, local_matching)
+    }
+
+    /// Flip-fire the matching watches whose remote half the peer's rows of `kind` answer: what
+    /// follows every change to the rows, or to what they miss. The one consult of the rows each
+    /// re-evaluation reads them by.
+    #[cfg(feature = "session-matching")]
+    fn reread_reach<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        local_matching: &dyn Fn(&Criterion) -> bool,
+    ) -> usize {
         let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
         self.matching_watches.reevaluate(
             peer.voter(),
@@ -1312,14 +1372,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let _ = &local_matching;
         let dropped = peer.forget(keys, kind);
         #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_reach(&held, peer.misses(kind), c),
-                local_matching,
-            );
-        }
+        self.reread_reach(kind, peer, keys, local_matching);
         dropped
     }
 
@@ -1395,12 +1448,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let mut composed = KeyexprBuf::new();
         let resolved = match resolve_wireexpr_into(wire, peer_keyexpr_table, &mut composed) {
             Ok(Some(s)) => s,
-            Ok(None) => {
-                self.missed(kind, peer, keys, local_matching);
-                return;
-            }
-            Err(_) => {
-                peer.count_oversize(kind);
+            unresolved => {
+                peer.unresolved(kind, unresolved.is_err());
                 self.missed(kind, peer, keys, local_matching);
                 return;
             }
@@ -1452,9 +1501,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let mut composed = KeyexprBuf::new();
         let resolved = match resolve_wireexpr_viewed(wire, peer_keyexpr_table, &mut composed) {
             Ok(Some(s)) => s,
-            Ok(None) => return Told::of(self.missed(kind, peer, keys, reads.local)),
-            Err(_) => {
-                peer.count_oversize(kind);
+            unresolved => {
+                peer.unresolved(kind, unresolved.is_err());
                 return Told::of(self.missed(kind, peer, keys, reads.local));
             }
         };
@@ -1468,31 +1516,22 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         ))
     }
 
-    /// A declaration of `kind` the peer's rows do not hold ([`RemoteDeclPeer::misses`]): the
-    /// first since the link came up reads the peer as reaching every entity, so it flips the
-    /// matching watches and moves what the session watches whatever its key. Whether it moved it.
+    /// A declaration of `kind` the peer's rows do not hold, which the peer side marks
+    /// ([`RemoteDeclPeer::misses`]): the rows are read as reaching every entity, so it flips the
+    /// matching watches and moves what the session watches whatever its key. Every miss answers
+    /// so, the first and a repeat alike, as no first is kept apart.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn missed<Q: Storage>(
         &mut self,
         kind: DeclKind,
-        peer: &mut RemoteDeclPeer<Q>,
+        peer: &RemoteDeclPeer<Q>,
         keys: &Q::Keys,
         local_matching: &dyn Fn(&Criterion) -> bool,
     ) -> bool {
-        if !peer.missed(kind) {
-            return false;
-        }
         #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_reach(&held, true, c),
-                local_matching,
-            );
-        }
+        self.reread_reach(kind, peer, keys, local_matching);
         #[cfg(not(feature = "session-matching"))]
-        let _ = (keys, local_matching);
+        let _ = (kind, peer, keys, local_matching);
         true
     }
 
@@ -1531,6 +1570,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .is_some_and(|mut aliases| aliases.take_rows())
         {
             RemoteDeclPeer::<Q>::declared_mut(&mut peer.declared, keys, kind).count_refused();
+            peer.miss(kind);
             return self.missed(kind, peer, keys, local_matching);
         }
         // A declaration of an id already held replaces it, as zenoh-pico's does. Past the room
@@ -1573,17 +1613,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)),
         };
         self.dispatch_declared_borrowed(&view);
-        // The rows changed: flip-fire the matching watches. Disjoint field borrows: the watch
-        // list is `&mut`, the rows are read through the free-function consult.
+        // The rows changed: flip-fire the matching watches.
         #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_reach(&held, peer.misses(kind), c),
-                local_matching,
-            );
-        }
+        self.reread_reach(kind, peer, keys, local_matching);
         met
     }
 
@@ -1654,14 +1686,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         });
         // See `apply_declared`.
         #[cfg(feature = "session-matching")]
-        {
-            let held = RemoteDeclPeer::<Q>::declared_ref(&peer.declared, keys, kind);
-            self.matching_watches.reevaluate(
-                peer.voter(),
-                |c| declared_reach(&held, peer.misses(kind), c),
-                local_matching,
-            );
-        }
+        self.reread_reach(kind, peer, keys, local_matching);
         met
     }
 
@@ -2160,13 +2185,50 @@ mod tests {
         );
         assert_eq!(
             declare_on_ours(&mut table, &mut peer, 3, 3, &own),
-            Told::Unmoved,
-            "a second refusal changes no reach"
+            Told::Met,
+            "every refusal reads as moved, a repeat as the first"
+        );
+        assert_eq!(
+            peer.refusals(&keys, sub),
+            2,
+            "the miss takes nothing of the count"
         );
         assert_eq!(peer.forget(&keys, sub), 1);
         assert!(
             !peer.misses(sub) && !reach(&peer, sub, "refused/b", Locality::Any),
             "the rows forgotten with the link miss nothing"
+        );
+    }
+
+    /// The miss rides the word of the oversize count and moves neither: a count read after a miss,
+    /// and a miss read after the count is full, are what they were. Turned red by a flag that
+    /// is read into the count (`Unheld::oversize`) or a count that carries into the flag.
+    #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
+    #[test]
+    fn the_miss_rides_the_oversize_count_without_moving_it() {
+        let mut unheld = Unheld(0);
+        assert_eq!((unheld.missing(), unheld.oversize()), (false, 0), "CONTROL");
+        unheld.miss();
+        assert_eq!((unheld.missing(), unheld.oversize()), (true, 0));
+        unheld.found_all();
+        unheld.count_oversize();
+        assert_eq!(
+            (unheld.missing(), unheld.oversize()),
+            (true, 1),
+            "a key too long is a miss too"
+        );
+        unheld.found_all();
+        assert_eq!(
+            (unheld.missing(), unheld.oversize()),
+            (false, 1),
+            "the count is kept"
+        );
+        let mut full = Unheld(!Unheld::MISSING);
+        full.count_oversize();
+        assert_eq!(
+            (full.missing(), full.oversize()),
+            (true, !Unheld::MISSING),
+            "a full count stops below the flag"
         );
     }
 
@@ -2306,7 +2368,7 @@ mod tests {
         Left {
             rows,
             told,
-            oversize: *peer.oversize.of(kind),
+            oversize: peer.unheld.of(kind).oversize(),
         }
     }
 

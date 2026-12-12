@@ -2224,12 +2224,11 @@ impl<P: Storage> RemoteTokens<P> {
                 {
                     Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
                     Ok(None) => {
-                        self.0.missed(TOKEN);
+                        self.0.miss(TOKEN);
                         false
                     }
                     Err(_) => {
                         self.0.count_oversize(TOKEN);
-                        self.0.missed(TOKEN);
                         false
                     }
                 }
@@ -2266,12 +2265,11 @@ impl<P: Storage> RemoteTokens<P> {
                 match resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed) {
                     Ok(Some(resolved)) => self.told_declared(keys, decl.id, resolved, told),
                     Ok(None) => {
-                        self.0.missed(TOKEN);
+                        self.0.miss(TOKEN);
                         false
                     }
                     Err(_) => {
                         self.0.count_oversize(TOKEN);
-                        self.0.missed(TOKEN);
                         false
                     }
                 }
@@ -2303,11 +2301,7 @@ impl<P: Storage> RemoteTokens<P> {
         // table holds, so a later `UndeclToken` can name it. The rows then miss it
         // (`RemoteDeclPeer::misses`); a repeat, which binds nothing either, refuses nothing. A
         // token answers for nothing beyond itself, so its row's completeness is `false`.
-        let refused = self.0.refusals(keys, TOKEN);
         let Some(id) = self.0.bind(keys, TOKEN, id, resolved, false) else {
-            if self.0.refusals(keys, TOKEN) != refused {
-                self.0.missed(TOKEN);
-            }
             return false;
         };
         // The row now holds the key, which a context that keeps the sample may hold too.
