@@ -37,22 +37,22 @@
         {
           "config": "AppTransport.cfg",
           "expect": "holds",
-          "states": 256833
+          "states": 257129
         },
         {
           "config": "AppTransport_datagram.cfg",
           "expect": "holds",
-          "states": 245217
+          "states": 245513
         },
         {
           "config": "AppTransport_live.cfg",
           "expect": "holds",
-          "states": 30241
+          "states": 30463
         },
         {
           "config": "AppTransport_two_links.cfg",
           "expect": "holds",
-          "states": 667097
+          "states": 796593
         },
         {
           "config": "AppTransport_two_links_live.cfg",
@@ -82,7 +82,7 @@
         {
           "config": "AppTransport_coop_live.cfg",
           "expect": "holds",
-          "states": 17209
+          "states": 17653
         },
         {
           "config": "AppTransport_live_without_fairness.cfg",
