@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Assert the minor-5 caller's tail bytes without binding the test to the tail's length, so the library form of the it target compiles again.
+'''
+changes = '''
+- test(capi-pico): Hold the minor-five caller's facts past its end.
+'''
+verification = '''
+- it the_core_reports_a_session_s_facts_through_the_extension_interface ran=1 in the library form; clippy same form --all-targets; static gates 14
+'''
+carry = '''
+- none
+'''
