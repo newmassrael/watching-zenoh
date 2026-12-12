@@ -236,7 +236,7 @@ impl LinkRestriction {
 
 /// The link a message came in on, as a row of an application half that several faces share
 /// judges it: the slot of the face that dispatches the message, and the slot a table of peers
-/// gives the node at its far end ([`RowLinks::admits`], [`FaceLink::with_peer`]). Kept with
+/// gives the node at its far end ([`RowLinks::admits`], `FaceLink::with_peer`). Kept with
 /// `link-sets`, which an engine whose faces share one application half and which honours a set
 /// builds (the half of `shared-application-half`, the cooperative engine's tables); without it
 /// every face has a half of its own, a restricted entity is simply not registered on a face its
@@ -367,7 +367,7 @@ impl RowLinks {
     }
 
     /// Whether the row may be reached through, and told to, the face of `face`: by the slot of
-    /// its making or by the slot its peer is given ([`FaceLink::with_peer`]), so a set naming a
+    /// its making or by the slot its peer is given (`FaceLink::with_peer`), so a set naming a
     /// port reaches every peer it took and one naming a peer's slot reaches that peer alone.
     #[inline]
     pub const fn admits(self, face: FaceLink) -> bool {

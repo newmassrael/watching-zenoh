@@ -34,9 +34,12 @@
 # one whose package is not one word of its command runs whole. A narrowed leg's names are no part
 # of the layer's record: the run stands for the tests it ran, not for the leg.
 #
-# The run's output is STREAMED (`tee /dev/stderr`, so a lane killed by the job's
+# The run's output is STREAMED to stderr (so a lane killed by the job's
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
-# the captured copy.
+# the captured copy. The stream is tee's stdout moved onto the shell's fd 2, not a
+# path: Git Bash on a Windows runner opens `/dev/stderr` through /proc/self/fd/2,
+# which names nothing when fd 2 is the runner's own handle, and tee then fails the
+# leg with "No such file or directory".
 #
 # Both commands run with cargo's colour off, as `run-ci.sh` runs every lane: the
 # verdict reads cargo's `Running <target>` lines, which an ANSI escape hides, and
@@ -172,7 +175,7 @@ _runci_guarded_leg() {
         fi
     fi
     (cd "$_wz_gt_root/crates" && CARGO_TERM_COLOR=never "${run_argv[@]}") 2>&1 |
-        tee /dev/stderr >"$work/run" || rc=$?
+        tee "$work/run" >&2 || rc=$?
     python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$listing" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
         --ran "$work/ran" --listed "$work/listed" ${narrowed[@]+"${narrowed[@]}"} -- "$@" || rc=1

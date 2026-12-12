@@ -1816,9 +1816,14 @@ def _pool_selftest(repo_root: Path) -> int:
         "reassembly_pool": {"slot_count": 2, "slot_size": 500},
     }
 
+    # A ceiling the pools (64000 bytes) fit under alone and the measured typed slot over them does not,
+    # read from the record so the case holds whatever the slot measures.
+    measured_slot = typed_slot(repo_root, "mcu-admin-node")
+    over_pools = 64000 + measured_slot["slot_bytes"] - 1 if isinstance(measured_slot, dict) else 98304
+
     def big_pools(image):
         def apply(m):
-            m["session_pool"]["slot_bytes"] = 98304
+            m["session_pool"]["slot_bytes"] = over_pools
             if image:
                 m["session_pool"]["typed_slot_image"] = image
             m["sessions"][1]["buffer_pools"] = big

@@ -90,7 +90,7 @@ const ZID_HALF: usize = core::mem::size_of::<u64>();
 /// Each class's MTU, which every send reads, is a word of its own, so its read is the load alone.
 /// `link` holds the flags' byte, then the kind's, and the receive bound in its high half, a half
 /// word. The zid takes two more, and the TCP connection the link runs over the last
-/// ([`tcp_word`]).
+/// (`tcp_word`).
 pub struct FactWords<W: WordCell> {
     reliable_mtu: W,
     best_effort_mtu: W,

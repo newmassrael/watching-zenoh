@@ -23,7 +23,7 @@
 //!    host opens beside them, over either host's sockets too: the interface table, the plan's
 //!    sockets as the transport of a session's group face, and `scouting`, a scouting window's
 //!    sockets.
-//! 5. [`file`](mod@file) -- a file read whole into the caller's buffer, and a secret read only when its
+//! 5. `file` -- a file read whole into the caller's buffer, and a secret read only when its
 //!    owner alone may read it: a document provisioned to the device apart from the program.
 //! 6. [`glue`] -- the console line and the sleep, and [`posix_image_no_heap!`], the image glue
 //!    (a `critical_section` implementation and the panic handler) of a `#![no_std]`

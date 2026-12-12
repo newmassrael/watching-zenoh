@@ -84,6 +84,9 @@ const LEG_TIMEOUT: Duration = Duration::from_secs(20);
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); measurement lane"]
 fn who_sends_a_session_close_at_teardown() {
     let demo = wz_ap_demo_binary();
+    // Made present before any leg's clock starts: making the C library runs its fixture's recipe,
+    // a cargo invocation whose time belongs to the build, not to leg 3's open/put/close.
+    let pico = crate::drop_in::PicoLib::open();
 
     // --- leg 1: wz-ap-demo dialer, SIGTERM. The positive control. ------------
     let (_acc1, _acc1_reader, upstream) = spawn_acceptor(&demo);
@@ -162,7 +165,7 @@ fn who_sends_a_session_close_at_teardown() {
     // --- leg 3: wz-capi-pico z_close. The subject. ---------------------------
     let (_acc3, mut acc3_reader, upstream) = spawn_acceptor(&demo);
     let relay = spawn_counting_relay(upstream, T_MID_CLOSE, RelayFault::None);
-    capi_put_then_close(relay.port());
+    capi_put_then_close(pico, relay.port());
     require_delivery(&mut acc3_reader, "leg 3 (wz-capi-pico z_close)");
     std::thread::sleep(Duration::from_millis(300));
     let capi_closes = relay.dialer_to_acceptor_count();
@@ -245,13 +248,14 @@ fn require_delivery(reader: &mut std::fs::File, leg: &str) {
 ///
 /// Driven on its own thread so a wedged `z_open` / `z_close` surfaces as this
 /// function's timeout with a named cause, rather than hanging the whole lane.
-fn capi_put_then_close(relay_port: u16) {
-    use crate::drop_in::{PicoLib, Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
+/// The library comes in already opened, so that timeout bounds only the
+/// session's open, put and close.
+fn capi_put_then_close(pico: crate::drop_in::PicoLib, relay_port: u16) {
+    use crate::drop_in::{Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
 
     let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{relay_port}")).unwrap();
     let (tx, rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let pico = PicoLib::open();
         // SAFETY: each export is called as the C API states; the session is let go of once.
         unsafe {
             let mut session = None;

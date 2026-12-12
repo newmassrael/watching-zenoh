@@ -72,7 +72,8 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
 
 ## Interface
 
-    TABLES, LEGS_TABLE, SURFACE_TABLE    the row tables of this tree, from the root
+    TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES
+                                         the row tables of this tree, from the root
     Malformed                            a ValueError: a text that is no row table, or a table
                                          whose rows mean nothing to their reader
     parse(text) -> Table                 Table(header, rows), each Row(key, value, comments)
@@ -81,6 +82,13 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
                                          the rows `"<prefix> <name>"` and
                                          `"<prefix> <name> <member>"` of a table
     legs(table) -> list[Leg]             the legs of a table of legs, in key order
+    forms(tables, name, base=None) -> [(member, features)]
+                                         the forms of a set of the tables of lane forms, on a base
+    form(tables, name, member) -> str    the features of one form of a set
+    hold(tables, name, member, actual, what) -> str | None
+                                         None when the form's row says `actual`; else the
+                                         sentence that names the row, where it is, what it says,
+                                         what the build reads and how the row is set right
     legs_text(rows) -> str               a table of legs from `package|scope|tokens|filter|handoff`
                                          rows, each named for its place, for a selftest's fixture
     merge_tables(base, ours, theirs, path=None) -> str
@@ -101,6 +109,16 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
     python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
                                                    tab, and `package|scope|tokens|filter|handoff`
                                                    with the tokens joined by commas
+    python3 scripts/lib/row_table.py --forms PATH... SET [BASE]
+                                                   the forms of SET (`forms`) in the tables
+                                                   PATH (each ends in `.toml`), one a line: the
+                                                   member, a tab, and its feature list
+    python3 scripts/lib/row_table.py --form PATH... SET MEMBER
+                                                   the feature list of one form (`form`)
+    python3 scripts/lib/row_table.py --hold PATH... SET MEMBER ACTUAL WHAT
+                                                   0 when the form's row says ACTUAL, else 1 and
+                                                   the sentence of `hold`, WHAT naming where
+                                                   ACTUAL was read
 """
 
 from __future__ import annotations
@@ -110,6 +128,7 @@ import dataclasses
 import difflib
 import hashlib
 import importlib
+import itertools
 import json
 import pathlib
 import re
@@ -117,6 +136,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from typing import Sequence
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -124,7 +144,19 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
 #: The `OFF_AXIS` and `AXIS_REACHABLE` rows of `scripts/lib/feature_public_surface_census.py`.
 SURFACE_TABLE = "scripts/lib/feature_surface_rows.toml"
-TABLES = (LEGS_TABLE, SURFACE_TABLE)
+#: The feature lists of the builds a lane makes in turn (`forms`): what a lane builds and what
+#: reads its builds' forms (`lane_digest.py`, `form_coverage_gate.py`) read the one table.
+LANE_FORMS = "scripts/lib/lane_forms.toml"
+#: The forms derived from other files, which scripts/lib/wz_config.py writes (`--write`) and judges
+#: (`--check`): read beside LANE_FORMS, each set held by one of the two.
+LANE_FORMS_DERIVED = "scripts/lib/lane_forms_derived.toml"
+FORMS_TABLES = (LANE_FORMS, LANE_FORMS_DERIVED)
+TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
+#: The header line of a table no person writes: a row of it is set right where it is derived from.
+GENERATED_MARK = "GENERATED"
+# A feature of the package, or of a dependency through it (`<dependency>/<feature>`).
+_FEATURE = r"[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)?"
+_FEATURE_LIST = re.compile(rf"(?:{_FEATURE}(?:,{_FEATURE})*)?")
 #: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
 MARKER_SIZE = 7
 #: The merges whose copies of the two tables met as a text conflict before the tables were rows,
@@ -244,6 +276,94 @@ def grouped(table: Table, prefix: str) -> dict[str, tuple[str, dict[str, str]]]:
             raise Malformed(f"the row {row.key!r} is neither `{prefix} <name>` nor a member of "
                             "a name whose row is above it")
     return out
+
+
+def _lane_forms(table: Table) -> tuple[dict[str, str], dict[str, tuple[str, dict[str, str]]]]:
+    """The bases and the sets of a table of lane forms: the rows `"base <name>" = "<features>"`,
+    and the rows `"forms <set>" = "<what it is>"` with their members `"forms <set> <member>" =
+    "<features>"`. Any other row, a feature list that is not one, a base with no feature and a
+    set with no member are `Malformed`."""
+    bases: dict[str, str] = {}
+    for row in table.rows:
+        words = row.key.split(" ")
+        if words[0] == "base" and len(words) == 2:
+            if not row.value or not _FEATURE_LIST.fullmatch(row.value):
+                raise Malformed(f"the base {words[1]!r} is no feature list: {row.value!r}")
+            bases[words[1]] = row.value
+        elif words[0] != "forms":
+            raise Malformed(f"the row {row.key!r} is neither `base <name>` nor `forms <set> ...`")
+    sets = grouped(table, "forms")
+    for name, (_what, members) in sets.items():
+        if not members:
+            raise Malformed(f"the set {name!r} has no form")
+        for member, value in members.items():
+            if not _FEATURE_LIST.fullmatch(value):
+                raise Malformed(f"the form {name} {member} is no feature list: {value!r}")
+    return bases, sets
+
+
+def _lane_forms_of(tables: Table | Sequence[Table]
+                   ) -> tuple[dict[str, str], dict[str, tuple[str, dict[str, str]]]]:
+    """The bases and sets of the tables of lane forms (`_lane_forms` of each) as one: a base or a
+    set two of them hold is `Malformed`, since a lane would read whichever came first."""
+    bases: dict[str, str] = {}
+    sets: dict[str, tuple[str, dict[str, str]]] = {}
+    for table in [tables] if isinstance(tables, Table) else tables:
+        own_bases, own_sets = _lane_forms(table)
+        for name in sorted((set(own_bases) & set(bases)) | (set(own_sets) & set(sets))):
+            raise Malformed(f"{name!r} is held by two tables of lane forms")
+        bases.update(own_bases)
+        sets.update(own_sets)
+    return bases, sets
+
+
+def forms(tables: Table | Sequence[Table], name: str, base: str | None = None) -> list[tuple[str, str]]:
+    """The forms of set `name` of the tables of lane forms, in key order: each member and its
+    feature list, the base's features first when `base` names one. A set or a base no table has
+    is `Malformed`: a lane that asks for one would build nothing, and pass."""
+    bases, sets = _lane_forms_of(tables)
+    if name not in sets:
+        raise Malformed(f"no set {name!r}")
+    if base is not None and base not in bases:
+        raise Malformed(f"no base {base!r}")
+    head = bases[base] if base is not None else ""
+    return [(member, ",".join(part for part in (head, value) if part))
+            for member, value in sets[name][1].items()]
+
+
+def form(tables: Table | Sequence[Table], name: str, member: str) -> str:
+    """The feature list of the form `member` of set `name`; one the set does not hold is
+    `Malformed`, as a lane that read none would build the crate's defaults under its name."""
+    got = dict(forms(tables, name))
+    if member not in got:
+        raise Malformed(f"the set {name!r} has no form {member!r}")
+    return got[member]
+
+
+def hold(tables: Sequence[tuple[str, str]], name: str, member: str, actual: str, what: str) -> str | None:
+    """None when the form `member` of set `name` in `tables` (each (path, text)) is `actual`, the
+    feature list `what` reads; else the sentence a lane fails with: the row, the line of the file
+    that holds it, the list it says and the one the build reads, and how the row is set right:
+    written over in a table a person writes, derived again in one the header marks GENERATED.
+    The comparison is of the two lists alone: a change of what the build reads them from that
+    leaves the list as it was holds."""
+    parsed = [(path, text, parse(text)) for path, text in tables]
+    declared = form([table for _, _, table in parsed], name, member)
+    if declared == actual:
+        return None
+    key = f'"forms {name} {member}" = '
+    for path, text, table in parsed:
+        number = next((n for n, line in enumerate(text.split("\n"), 1) if line.startswith(key)), None)
+        if number is None:
+            continue
+        if any(GENERATED_MARK in line for line in table.header):
+            remedy = ("the table is derived (its header says from what), so what derives it and the "
+                      "build disagree: correct that, and write the table again")
+        else:
+            remedy = f"write {actual!r} in that row"
+        return (f'the row "forms {name} {member}" ({path}:{number}) says {declared!r}, and {what} '
+                f"is {actual!r}: {remedy}")
+    raise Malformed(f"no row of the form {name} {member}")
 
 
 @dataclass(frozen=True)
@@ -510,6 +630,8 @@ def _read_as(table: Table, path: str | None) -> None:
     elif path == SURFACE_TABLE:
         for prefix in ("off_axis", "axis_reachable"):
             grouped(table, prefix)
+    elif path in FORMS_TABLES:
+        _lane_forms(table)
 
 
 def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | None = None) -> str:
@@ -625,10 +747,15 @@ def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, 
                     findings.extend(f"{path}: {line}"
                                     for line in new_leg_findings(base_names, listed, base_what))
             else:
-                for prefix in ("off_axis", "axis_reachable"):
-                    grouped(table, prefix)
+                _read_as(table, path)
         except (OSError, ValueError) as err:
             findings.append(f"{path}: {err}")
+    try:
+        _lane_forms_of([parse((root / path).read_text(encoding="utf-8")) for path in FORMS_TABLES])
+    except (OSError, ValueError) as err:
+        # Each table read alone above; this is the two read as one, as a lane reads them.
+        if not any(f.startswith(FORMS_TABLES) for f in findings):
+            findings.append(f"{' and '.join(FORMS_TABLES)}: {err}")
     return findings
 
 
@@ -852,6 +979,61 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
             expect(f"a refused merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
+    lane = parse('# forms\n\n"base b" = "x,y"\n"forms s" = "a set"\n"forms s m" = "z"\n"forms s n" = ""\n')
+    expect("a set's forms on a base are the base's features and each member's",
+           forms(lane, "s", "b") == [("m", "x,y,z"), ("n", "x,y")], forms(lane, "s", "b"))
+    expect("a set's forms on no base are its members' own", forms(lane, "s") == [("m", "z"), ("n", "")],
+           forms(lane, "s"))
+    for what, text, name, base, word in (
+            ("a set the table does not have", lane, "t", None, "no set"),
+            ("a base the table does not have", lane, "s", "c", "no base"),
+            ("a set with no form", parse('# f\n\n"forms s" = "a set"\n'), "s", None, "no form"),
+            ("a member that is no feature list", parse('# f\n\n"forms s" = "x"\n"forms s m" = "a b"\n'),
+             "s", None, "no feature list"),
+            ("a base with no feature", parse('# f\n\n"base b" = ""\n"forms s" = "x"\n"forms s m" = "a"\n'),
+             "s", "b", "no feature list"),
+            ("a row of neither kind", parse('# f\n\n"forms s" = "x"\n"forms s m" = "a"\n"other" = "a"\n'),
+             "s", None, "neither")):
+        try:
+            got_forms: object = forms(text, name, base)
+        except Malformed as err:
+            got_forms = str(err)
+        # Red if a lane that asks for a form the table does not hold is handed an empty matrix.
+        expect(f"{what} is refused", isinstance(got_forms, str) and word in got_forms, got_forms)
+    derived = parse('# GENERATED by a deriver\n\n"forms d" = "derived"\n"forms d x" = "p,q"\n')
+    # Red if a set of the derived table is not read beside the written one.
+    expect("the tables of lane forms are read as one", forms([lane, derived], "d") == [("x", "p,q")]
+           and forms([lane, derived], "s", "b") == [("m", "x,y,z"), ("n", "x,y")])
+    twice = parse('# f\n\n"forms s" = "again"\n"forms s m" = "a"\n')
+    try:
+        doubled: object = forms([lane, twice], "s")
+    except Malformed as err:
+        doubled = str(err)
+    # Red if a set two tables hold is read from whichever comes first.
+    expect("a set two tables hold is refused", isinstance(doubled, str) and "two tables" in doubled, doubled)
+    expect("one form of a set is its feature list", form([lane, derived], "s", "m") == "z")
+    try:
+        absent: object = form([lane], "s", "o")
+    except Malformed as err:
+        absent = str(err)
+    # Red if a lane that names a form the set lacks is handed an empty feature list, the defaults.
+    expect("a form the set lacks is refused", isinstance(absent, str) and "no form 'o'" in absent, absent)
+    written = '# forms\n\n"forms r" = "a resolution"\n"forms r c" = "a,b"\n'
+    # Red if a resolution read again after its manifests moved, giving the same list, fails the lane:
+    # only the list is compared, not the inputs it came from.
+    expect("a row that says what the build reads holds",
+           hold([("t.toml", written)], "r", "c", "a,b", "cargo's resolution") is None)
+    moved = hold([("t.toml", written)], "r", "c", "a,c", "cargo's resolution")
+    # Red if a resolution that moved passes, or the sentence does not say which row, where, from
+    # what to what, and that the row is written over.
+    expect("a row that says other than the build reads fails, naming the row, its line and both lists",
+           moved == """the row "forms r c" (t.toml:4) says 'a,b', and cargo's resolution is 'a,c': """
+                    "write 'a,c' in that row", moved)
+    regenerated = hold([("d.toml", render(derived))], "d", "x", "p", "the header")
+    # Red if a derived row is to be written over by hand, which the next derivation would undo.
+    expect("a derived row that the build contradicts names the derivation, not the row",
+           regenerated is not None and "(d.toml:4)" in regenerated and "write the table again" in regenerated,
+           regenerated)
     replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
     for line in replayed.mismatches:
         print(f"row_table selftest: replay {line}")
@@ -870,6 +1052,9 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--legs", type=pathlib.Path, metavar="PATH")
+    mode.add_argument("--forms", nargs="+", metavar="ARG", help="PATH... SET [BASE]")
+    mode.add_argument("--form", nargs="+", metavar="ARG", help="PATH... SET MEMBER")
+    mode.add_argument("--hold", nargs="+", metavar="ARG", help="PATH... SET MEMBER ACTUAL WHAT")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the table's path")
     parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
@@ -886,6 +1071,34 @@ def main(argv: list[str]) -> int:
         if why:
             print(f"row_table: FAIL {why}", file=sys.stderr)
         return status
+    for mode_name, words, rest, usage in (
+            ("--forms", args.forms, (1, 2), "PATH... SET [BASE]"),
+            ("--form", args.form, (2,), "PATH... SET MEMBER"),
+            ("--hold", args.hold, (4,), "PATH... SET MEMBER ACTUAL WHAT")):
+        if not words:
+            continue
+        paths = list(itertools.takewhile(lambda word: word.endswith(".toml"), words))
+        tail = words[len(paths):]
+        if not paths or len(tail) not in rest:
+            print(f"row_table: FAIL {mode_name} takes {usage}", file=sys.stderr)
+            return 1
+        try:
+            texts = [(path, pathlib.Path(path).read_text(encoding="utf-8")) for path in paths]
+            tables = [parse(text) for _, text in texts]
+            if mode_name == "--forms":
+                for member, features in forms(tables, *tail):
+                    print(f"{member}\t{features}")
+            elif mode_name == "--form":
+                print(form(tables, *tail))
+            else:
+                why = hold(texts, *tail)
+                if why is not None:
+                    print(f"row_table: FAIL {why}", file=sys.stderr)
+                    return 1
+        except (OSError, ValueError) as err:
+            print(f"row_table: FAIL {' '.join(paths)}: {err}", file=sys.stderr)
+            return 1
+        return 0
     if args.legs:
         try:
             listed = legs(parse(args.legs.read_text(encoding="utf-8")))

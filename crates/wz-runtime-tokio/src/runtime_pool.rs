@@ -94,13 +94,13 @@
 //! and the peer never learns the session is gone.
 //!
 //! That is not hypothetical; it is what R2366 did to
-//! [`WriterHandle`](crate::writer_queue::WriterHandle), whose drop detached and
+//! `WriterHandle`, whose drop detached and
 //! waited on sender liveness. So the obligation is explicit here: **a task named
 //! onto a subsystem must be ended by something its owner controls.** Derived
 //! over the 25 named spawns, all 25 now are — eight by an abort-on-drop owner
 //! (`AbortOnDrop` and the per-type `Drop`s modelled on it), two by treating a
 //! closed stop-channel as an RAII shutdown (the multicast pumps), one by the
-//! seal a dropped [`WriterHandle`](crate::writer_queue::WriterHandle) now
+//! seal a dropped `WriterHandle` now
 //! raises, two self-terminating and bounded, and twelve in binaries the process
 //! exit ends.
 //!

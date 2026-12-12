@@ -223,7 +223,7 @@ trap 'rm -f "$log"' EXIT
 (cd "$REPO_ROOT/crates" && cargo test -p "$CRATE" --lib "$FILTER") >"$log" 2>&1
 run_rc=$?
 if [[ $run_rc -ne 0 ]]; then
-    echo "  capture-provenance: \`cargo test -p ${CRATE} --lib ${FILTER}\` exited ${run_rc}" >&2
+    echo "  capture-provenance: the ${FILTER} tests of ${CRATE} exited ${run_rc}" >&2
     wz_build_evidence "$log" 40 >&2
     exit 1
 fi
@@ -234,7 +234,7 @@ grade_transcript "$log" "${EXPECTED[@]}" || exit 1
 (cd "$REPO_ROOT/crates" && cargo test -p "$CRATE" --features "$FEATURES_COMPRESSED" --lib "$FILTER_COMPRESSED") >"$log" 2>&1
 run_rc=$?
 if [[ $run_rc -ne 0 ]]; then
-    echo "  capture-provenance: \`cargo test -p ${CRATE} --features ${FEATURES_COMPRESSED} --lib ${FILTER_COMPRESSED}\` exited ${run_rc}" >&2
+    echo "  capture-provenance: the ${FILTER_COMPRESSED} tests of ${CRATE} with ${FEATURES_COMPRESSED} exited ${run_rc}" >&2
     wz_build_evidence "$log" 40 >&2
     exit 1
 fi
@@ -244,7 +244,7 @@ grade_transcript "$log" "${EXPECTED_COMPRESSED[@]}" || exit 1
 (cd "$REPO_ROOT/crates" && cargo test -p "$CRATE" --features "$FEATURES_MIDSESSION" --lib "$FILTER_MIDSESSION") >"$log" 2>&1
 run_rc=$?
 if [[ $run_rc -ne 0 ]]; then
-    echo "  capture-provenance: \`cargo test -p ${CRATE} --features ${FEATURES_MIDSESSION} --lib ${FILTER_MIDSESSION}\` exited ${run_rc}" >&2
+    echo "  capture-provenance: the ${FILTER_MIDSESSION} tests of ${CRATE} with ${FEATURES_MIDSESSION} exited ${run_rc}" >&2
     wz_build_evidence "$log" 40 >&2
     exit 1
 fi
@@ -254,7 +254,7 @@ grade_transcript "$log" "${EXPECTED_MIDSESSION[@]}" || exit 1
 (cd "$REPO_ROOT/crates" && cargo test -p "$CRATE" --features "$FEATURES_DISCOVERY" --lib "$FILTER_DISCOVERY") >"$log" 2>&1
 run_rc=$?
 if [[ $run_rc -ne 0 ]]; then
-    echo "  capture-provenance: \`cargo test -p ${CRATE} --features ${FEATURES_DISCOVERY} --lib ${FILTER_DISCOVERY}\` exited ${run_rc}" >&2
+    echo "  capture-provenance: the ${FILTER_DISCOVERY} tests of ${CRATE} with ${FEATURES_DISCOVERY} exited ${run_rc}" >&2
     wz_build_evidence "$log" 40 >&2
     exit 1
 fi
@@ -264,7 +264,7 @@ grade_transcript "$log" "${EXPECTED_DISCOVERY[@]}" || exit 1
 (cd "$REPO_ROOT/crates" && cargo test -p "$CRATE" --features "$FEATURES_PUBLISHER" --lib "$FILTER_PUBLISHER") >"$log" 2>&1
 run_rc=$?
 if [[ $run_rc -ne 0 ]]; then
-    echo "  capture-provenance: \`cargo test -p ${CRATE} --features ${FEATURES_PUBLISHER} --lib ${FILTER_PUBLISHER}\` exited ${run_rc}" >&2
+    echo "  capture-provenance: the ${FILTER_PUBLISHER} tests of ${CRATE} with ${FEATURES_PUBLISHER} exited ${run_rc}" >&2
     wz_build_evidence "$log" 40 >&2
     exit 1
 fi

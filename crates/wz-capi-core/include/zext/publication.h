@@ -647,7 +647,8 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * a build that delivers to none of the session's own, and for a retry its
  * engine carries out none of; ZEXT_ERR_POLICY_OFF for a retry while the
  * session's publisher-admission-retry policy is off;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the session has no room to keep one. */
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the session has no room to keep one;
+ * ZEXT_ERR_GENERIC for a publisher of a closed session. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);

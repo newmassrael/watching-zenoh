@@ -383,6 +383,11 @@
       "locked": true,
       "debt": null
     },
+    "publisher-metadata": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "publisher-put": {
       "allocs_per_round": 0,
       "locked": true,
@@ -519,6 +524,11 @@
       "debt": null
     },
     "token-state": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "transfer-endpoint": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -916,6 +926,11 @@
         "publish-retry"
       ]
     },
+    "publisher-metadata": {
+      "families": [
+        "publisher-metadata"
+      ]
+    },
     "publisher-settings": {
       "families": [
         "publisher-settings"
@@ -1046,6 +1061,11 @@
     "token-state": {
       "families": [
         "token-state"
+      ]
+    },
+    "transfer-endpoint": {
+      "families": [
+        "transfer-endpoint"
       ]
     },
     "transfer-receiver": {

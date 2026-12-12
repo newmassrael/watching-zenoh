@@ -2680,7 +2680,9 @@ def host_target_dir(sanitizer: str = "", env: dict[str, str] | None = None) -> p
     if sanitizer:
         return artifact(f"crates/target/pico-upstream-{sanitizer}", env)
     named = env.get("CARGO_TARGET_DIR")
-    return artifact_dir(CRATES / named if named else CRATES / "target", env)
+    if named:
+        return artifact_dir(CRATES / named, env)
+    return artifact("crates/target", env)
 
 
 def host_build_command(features: list[str], target: str, sanitizer: str = "",
@@ -5412,7 +5414,7 @@ def selftest() -> int:
            "the build writes where cargo would",
            host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "t2"}) == pathlib.Path("/art/crates/t2")
            and host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t")
-           and host_target_dir("", {}) == CRATES / "target"
+           and host_target_dir("", {}) == artifact("crates/target", {})
            and host_target_dir("", {"CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t"),
            [host_target_dir("", e) for e in ({**rooted, "CARGO_TARGET_DIR": "t2"}, {})])
     # Red if a program that did not build is said without the compiler's own words, or with more of

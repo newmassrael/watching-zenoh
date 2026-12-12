@@ -610,12 +610,14 @@ fn encoding(text: &[u8]) {
             text.len()
         );
     }
+    // A struct past the base and short of the whole is an older program's, written as far as it
+    // holds; one a byte short of the base is refused.
     let mut short: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
-    short.struct_size = core::mem::size_of::<zext_encoding_parts_t>() - 1;
+    short.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime) - 1;
     let refused = unsafe { zext_encoding_get_parts(z_encoding_loan(&owned), &mut short) };
     assert_eq!(
         refused, Z_EINVAL,
-        "encoding_parts into a struct short of its own"
+        "encoding_parts into a struct short of its base"
     );
     // SAFETY: the owned encoding, dropped once.
     unsafe { z_encoding_drop(z_encoding_move(&mut owned)) };
