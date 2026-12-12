@@ -9564,8 +9564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send half and holds no place leaves the place owed to the next look, which its turn makes
     /// at once (`Self::face_look`), and changes nothing; on one thread the place is taken here,
     /// under the lock, as a face's parts go in there: no take on one thread waits.
+    // Inlined whole: the look is its one caller.
     #[cfg(feature = "group")]
-    #[inline(never)]
+    #[inline(always)]
     fn group_input<'h>(
         &'h self,
         face: &'h DirectFace<L, C, Abi>,
@@ -9629,8 +9630,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of (placed here, under that lock, in the one-lock form), and whether the group is
     /// owed its asks, made by a look after a step, once the join's first JOIN has left, so no ask
     /// leaves ahead of it.
+    // Inlined whole: the look is its one caller.
     #[cfg(feature = "group")]
-    #[inline(never)]
+    #[inline(always)]
     fn group_after(
         &self,
         face: &DirectFace<L, C, Abi>,
