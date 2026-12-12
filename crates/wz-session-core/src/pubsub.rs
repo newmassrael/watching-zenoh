@@ -2011,7 +2011,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) {
         #[cfg(feature = "codec-declare")]
         if let Some(declare) = record.declare() {
-            self.absorb_declare_view(keys, &declare.body, subs.own_space(), record.sender());
+            self.absorb_declare_view(
+                keys,
+                &declare.body,
+                subs.own_space().as_ref(),
+                record.sender(),
+            );
         }
         // A build without declarations reads none.
         let _ = (&self, keys, &subs, &record);
@@ -2118,7 +2123,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match message {
             #[cfg(feature = "codec-declare")]
             NetworkMessage::Declare(decl) => {
-                self.absorb_declare(keys, &decl.body, subs.own_space())
+                self.absorb_declare(keys, &decl.body, subs.own_space().as_ref())
             }
             // R311y530 — a remote publisher's SUBSCRIBER Interest. Answered
             // from this session's OWN subscriptions; see
@@ -2232,7 +2237,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
                 naming.spaces(keys),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
@@ -2297,7 +2302,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(p)) => Some(p),
@@ -4317,7 +4322,7 @@ impl<P: Storage> SubscriberPeer<P> {
         &mut self,
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
-        own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
     ) {
         match body {
             DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
@@ -4445,7 +4450,7 @@ impl<P: Storage> SubscriberPeer<P> {
         &mut self,
         keys: &P::Keys,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
-        own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
@@ -5264,7 +5269,7 @@ impl<P: Storage> SubscriberPeer<P> {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces(keys).from_sender(sender),
-                subs.own_space(),
+                subs.own_space().as_ref(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
                 Ok(Some(key)) => LinkKey::Key(key),
@@ -8365,7 +8370,7 @@ mod tests {
             registry.peer.absorb_declare(
                 &keys,
                 &body,
-                None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+                None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
             );
             assert!(
                 registry.mapping_spaces().peer().is_empty(),

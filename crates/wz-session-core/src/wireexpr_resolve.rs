@@ -1170,7 +1170,7 @@ pub fn resolve_wireexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Storage, O: 
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_view_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_view`] with our own space given apart from the pair, read where the pair
@@ -1187,7 +1187,7 @@ pub fn resolve_wireexpr_view_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix_view(body);
@@ -1213,7 +1213,7 @@ pub fn resolve_wireexpr_view_held_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if let WireexprVariantIn::WireexprLocal(_) = body {
@@ -1252,7 +1252,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_viewed_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_viewed_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_viewed`] with our own space given apart from the pair
@@ -1260,7 +1260,7 @@ pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1279,7 +1279,7 @@ pub fn resolve_wireexpr_viewed_held<'k, 'f: 'k, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
-    resolve_wireexpr_viewed_held_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_viewed_held_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_viewed_held`] with our own space given apart from the pair
@@ -1292,7 +1292,7 @@ pub fn resolve_wireexpr_viewed_held<'k, 'f: 'k, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_viewed_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     resolve_viewed_parts_held_over(&ViewedParts::of(body), spaces, own, out)
@@ -1362,7 +1362,7 @@ impl<'f> ViewedParts<'f> {
 pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if parts.id == 0 {
@@ -1408,7 +1408,7 @@ pub enum KeyAt<'f> {
 pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'_, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
 ) -> Result<Option<KeyAt<'f>>, KeyexprPastBound> {
     if parts.id == 0 {
@@ -1440,7 +1440,7 @@ pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_wireexpr_into_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_wireexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_wireexpr_into`] with our own space given apart from the pair
@@ -1448,7 +1448,7 @@ pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
 pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage, T: Storage>(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix(body);
@@ -1474,7 +1474,7 @@ pub fn resolve_plain_parts<'k, P: Storage, O: Storage>(
         id,
         suffix,
         spaces,
-        None::<OwnSpace<'_, O>>,
+        None::<&OwnSpace<'_, O>>,
         out,
     )
 }
@@ -1486,7 +1486,7 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
     id: crate::wire_id::ExprId,
     suffix: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let arm = if sender_mapping {
@@ -1515,16 +1515,15 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     id: crate::wire_id::ExprId,
     suffix_opt: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
     // of both spaces, built again at every caller, was most of each call's cost, and a part of the
     // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
-    // given apart is lent where it lies too: an `Option` of it would be a value of its own, made
-    // again at every caller from the space the caller holds.
-    let apart = own.as_ref().map(|own| &own.0);
+    // given apart comes lent from where its caller holds it, for the same reason.
+    let apart = own.map(|own| &own.0);
     resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
@@ -1737,7 +1736,7 @@ pub fn resolve_declared_keyexpr_into<'k, S: WireexprStorage, P: Storage, O: Stor
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_declared_keyexpr_into_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_declared_keyexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_declared_keyexpr_into`] with our own space given apart from the pair
@@ -1751,7 +1750,7 @@ pub fn resolve_declared_keyexpr_into_over<
 >(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix(body);
@@ -1774,7 +1773,7 @@ pub fn resolve_declared_keyexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Stor
     spaces: MappingSpaces<'k, P, O>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
-    resolve_declared_keyexpr_view_over(body, spaces, None::<OwnSpace<'_, O>>, out)
+    resolve_declared_keyexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
 
 /// [`resolve_declared_keyexpr_view`] with our own space given apart from the pair
@@ -1789,7 +1788,7 @@ pub fn resolve_declared_keyexpr_view_over<
 >(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
@@ -1810,7 +1809,7 @@ pub fn resolve_declared_keyexpr_view_over<
 pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
+    own: Option<&OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
@@ -1966,7 +1965,7 @@ mod bounded_space_tests {
         spaces: MappingSpaces<'k, Static>,
         out: &'k mut KeyexprBuf,
     ) -> Result<Option<(&'k str, bool)>, KeyexprPastBound> {
-        resolve_viewed_parts_held_over(&parts, spaces, None::<OwnSpace<'_, Static>>, out)
+        resolve_viewed_parts_held_over(&parts, spaces, None::<&OwnSpace<'_, Static>>, out)
             .map(|found| found.map(|(text, held)| (text, held.is_some())))
     }
 
@@ -2271,7 +2270,7 @@ mod bounded_space_tests {
                 resolve_viewed_parts_copied(
                     &nothing,
                     spaces,
-                    None::<OwnSpace<'_, Static>>,
+                    None::<&OwnSpace<'_, Static>>,
                     &mut out
                 ),
                 Ok(None)
@@ -2343,7 +2342,12 @@ mod bounded_space_tests {
                 senders: true,
             };
             assert_eq!(
-                resolve_viewed_parts_copied(&parts, spaces, None::<OwnSpace<'_, Static>>, &mut out),
+                resolve_viewed_parts_copied(
+                    &parts,
+                    spaces,
+                    None::<&OwnSpace<'_, Static>>,
+                    &mut out
+                ),
                 Err(KeyexprPastBound)
             );
         }
