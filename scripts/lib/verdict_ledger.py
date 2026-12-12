@@ -42,6 +42,11 @@ The rows, by family, all read from the tree at REV (default `origin/main`):
 - `legs`: every leg of `scripts/lib/nondefault_test_legs.toml`, `leg:<name>` (Layer C1bnl).
 - `dll`: each lane `dll_lanes.py` derives as the shipped DLL's at REV, `dll:<id>`, read as its
   lane's row.
+- `records`: each layer of `scripts/run-ci.sh` that reaches a guarded leg (`gate_ledger.guarded_layers`),
+  `record:<layer>`. Its verdict is the tree's at REV: a pass when its record or a pending file
+  holds a row of every leg's label (`gate_ledger.unrecorded_at`), else no verdict, since the tests
+  of a leg no row holds were never compared with anything; it has no window, as a record does not
+  age.
 
 ## What a verdict is
 
@@ -136,6 +141,8 @@ DAYS = 14
 #: The most runs read of one workflow by default.
 MAX_RUNS = 300
 LANES_TOML = "scripts/lib/lanes.toml"
+#: The dispatch script whose layers' legs the test records are of (`records`).
+RUNCI = "scripts/run-ci.sh"
 LEGS_TOML = "scripts/lib/nondefault_test_legs.toml"
 #: The lane that runs the legs of LEGS_TOML.
 LEG_LANE = "C1bnl"
@@ -179,7 +186,7 @@ STATUS = "verdicts fresh"
 RED_LANES = "deploy/red-lanes.json"
 
 HOSTED = tuple(lane_verdicts.WORKFLOWS)
-FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll")
+FAMILIES = (*HOSTED, "workflows", "lanes", "legs", "dll", "records")
 
 
 class Row(NamedTuple):
@@ -377,6 +384,11 @@ def declared(show: Callable[[str, str], str | None], rev: str, workflows: list[s
             rows += [Row(f"dll:{lane}", "dll", None, lane, window=windows.get(lane)) for lane in dll()]
         except Exception as err:  # noqa: BLE001 -- the derivation refuses in many ways; each is a reason said
             note = f"not derived: {err}"
+    script = show(rev, RUNCI)
+    if script:
+        import gate_ledger  # noqa: PLC0415 -- the reader of a layer's legs
+
+        rows += [Row(f"record:{layer}", "records", None, layer) for layer in sorted(gate_ledger.guarded_layers(script))]
     packages = {lane: pkgs for lane, (_, pkgs) in entries.items()}
     return Declared(rows, Index(named, templated, alone), legs, note, tuple(off_main), packages)
 
@@ -670,6 +682,20 @@ def store_records(root: Path) -> list[dict]:
 # -- the ledger ------------------------------------------------------------------------------------
 
 
+def record_obs(d: Declared, unrecorded: dict[str, list[str]], commit: str, when: str) -> dict[str, list[Obs]]:
+    """The observation of each `records` row at `commit`: a pass when `unrecorded`
+    (`gate_ledger.unrecorded_at`) names no leg of its layer, else no verdict naming the legs."""
+    out: dict[str, list[Obs]] = {}
+    for r in d.rows:
+        if r.family != "records":
+            continue
+        missing = unrecorded.get(r.lane)
+        said = (f"no row of leg(s) {', '.join(missing)} in deploy/test-sets/{r.lane}.txt or a pending file: "
+                "the tests they run were never compared" if missing else f"deploy/test-sets/{r.lane}.txt holds every leg")
+        out[r.id] = [Obs(when, commit, None if missing else PASS, said, "tree")]
+    return out
+
+
 def fold(obs: list[Obs]) -> dict:
     """A row's state from its observations (module docstring)."""
     ordered = sorted(obs, key=lambda o: o.when, reverse=True)
@@ -725,7 +751,9 @@ def ledger(d: Declared, observed: dict[str, list[Obs]], since: str, capped: dict
         got = fold(observed.get(f"lane:{r.lane}" if r.family == "dll" else r.id) or [])
         row = {"id": r.id, "family": r.family, "window": r.window, "unit": red_unit(r),
                "owner": owner_of(r, d, owners or {}), **got}
-        if got["state"] == UNKNOWN:
+        if got["state"] == UNKNOWN and r.family == "records":
+            row["why"], row["cause"] = got["newest_unjudged"] or "no reading of its record", "unrecorded"
+        elif got["state"] == UNKNOWN:
             stopped = sorted(({r.workflow} if r.workflow else set())
                              | lane_wfs.get(LEG_LANE if r.family == "legs" else r.lane, set()) & set(capped))
             stopped = [w for w in stopped if w in capped]
@@ -883,6 +911,8 @@ def _hours(at: str, now: dt.datetime) -> float:
 
 def stale(row: dict, now: dt.datetime, held: set[str]) -> str:
     """Why a row of the ledger holds no fresh verdict (module docstring, "Freshness"), or ""."""
+    if row["family"] == "records":
+        return row.get("why") or "no verdict" if row["state"] == UNKNOWN else ""
     if row["window"] is None:
         return "no window is declared for it"
     if row["state"] == UNKNOWN:
@@ -966,7 +996,7 @@ def set_status(repo: str, sha: str, stale_rows: int, total: int) -> None:
 def check_declared(d: Declared, workflows: dict[str, dict]) -> list[str]:
     """What the declaration of rows and windows lacks (module docstring, "The declaration")."""
     found = [f"WINDOW {r.id}: no window is declared for it ({'owed by no run' if r.kinds == () else 'its cadence'})"
-             for r in d.rows if r.window is None and r.family != "dll"]
+             for r in d.rows if r.window is None and r.family not in ("dll", "records")]
     on_main = {wf for wf, doc in workflows.items() if runs_on_main(wf, doc) and wf not in HOSTED}
     found += [f"WINDOW {wf}: it runs on main and WORKFLOW_WINDOW_H names no window for it"
               for wf in sorted(on_main - set(WORKFLOW_WINDOW_H))]
@@ -1241,6 +1271,12 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
     observed = {k: list(v) for k, v in reading.obs.items()}
     for rid, got in read_receipts(store_records(root), on_main, since, d.legs).items():
         observed.setdefault(rid, []).extend(got)
+    import gate_ledger  # noqa: PLC0415
+
+    sha = git(root, "rev-parse", f"{rev}^{{commit}}").strip()
+    when = git(root, "show", "-s", "--format=%cI", sha).strip()
+    for rid, got in record_obs(d, gate_ledger.unrecorded_at(root, sha), sha, when).items():
+        observed.setdefault(rid, []).extend(got)
     return ledger(d, observed, since, reading.capped, red_owners(show(rev, RED_LANES))), reading, since, d
 
 
@@ -1376,6 +1412,27 @@ def selftest() -> int:
     d2 = declared(show, "rev", ["ci.yml"], refuse)
     check("a derivation that fails is said, never an empty family", d2.dll_note == "not derived: no tree",
           d2.dll_note)
+
+    # Red when a layer with a guarded leg is not a row, a layer with none is, a leg no record row
+    # holds reads as a verdict or as fresh, or a record row is asked for a window.
+    files_r = {**files, RUNCI: ("layer_b() {\n    _runci_guarded_test 'B one' cargo test -p x\n}\n"
+                                "layer_c() {\n    echo c\n}\n"
+                                "run_layer B layer_b || overall=1\nrun_layer C layer_c || overall=1\n")}
+    dr = declared(lambda _rev, path: files_r.get(path), "rev", ["ci.yml"], None)
+    check("a layer with a guarded leg is a record row, and only it",
+          [r.id for r in dr.rows if r.family == "records"] == ["record:B"], [r.id for r in dr.rows])
+    noon = dt.datetime(2026, 12, 11, 12, tzinfo=dt.timezone.utc)
+    unrecorded = {r["id"]: r for r in ledger(dr, record_obs(dr, {"B": ["B one"]}, "m9", "2026-12-11T00:00:00Z"),
+                                             "2026-12-01", {})}["record:B"]
+    recorded = {r["id"]: r for r in ledger(dr, record_obs(dr, {}, "m9", "2026-12-11T00:00:00Z"),
+                                           "2026-12-01", {})}["record:B"]
+    check("a leg no record row holds is no verdict, and stale with its name",
+          unrecorded["state"] == UNKNOWN and unrecorded["cause"] == "unrecorded"
+          and "B one" in stale(unrecorded, noon, set()), unrecorded)
+    check("a record that holds every leg is a pass, fresh at any age",
+          recorded["state"] == PASS and stale(recorded, noon + dt.timedelta(days=30), set()) == "", recorded)
+    check("a record row is asked for no window",
+          not any(f.startswith("WINDOW record:") for f in check_declared(dr, {"ci.yml": {}})))
 
     def job(jid: int, name: str, concl: str, steps: list[tuple[str, str]]) -> dict:
         return {"id": jid, "name": name, "status": "completed", "conclusion": concl,
