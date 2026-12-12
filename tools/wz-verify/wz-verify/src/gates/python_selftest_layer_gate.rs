@@ -25,6 +25,11 @@
 //! file that postpones its annotations (`from __future__ import annotations`), an annotation is
 //! never evaluated, so what it names is no reach.
 //!
+//! A name the top level binds to a reference, with no call in it (`LAY = bx_product`,
+//! `git = red_life.git`), is a second name of what it refers to: what is named through it is
+//! reached where the name is used, not where it is bound, so a selftest that never uses the name
+//! does not reach what it names.
+//!
 //! # Differences from the script
 //! 1. The scripts are the corpus's `.py` files under `scripts/` (`git ls-files -- scripts` in
 //!    the script), which add a work tree's untracked files git does not ignore.
@@ -257,6 +262,31 @@ fn selftest_branch(tree: &Tree, root: Id) -> Vec<Id> {
     out
 }
 
+/// Whether `node` is a reference with no call in it: a name, or an attribute of one.
+fn is_reference(tree: &Tree, mut node: Id) -> bool {
+    while let K::Attribute { value, .. } = tree.kind(node) {
+        node = *value;
+    }
+    matches!(tree.kind(node), K::Name { .. })
+}
+
+/// A top-level statement that binds one name to a reference: the name, the value and the
+/// annotation of an annotated binding.
+fn binding(tree: &Tree, stmt: Id) -> Option<(&str, Id, Option<Id>)> {
+    let (target, value, annotation) = match tree.kind(stmt) {
+        K::Assign { targets, value } if targets.len() == 1 => (targets[0], *value, None),
+        K::AnnAssign {
+            target,
+            annotation,
+            value: Some(value),
+            ..
+        } => (*target, *value, Some(*annotation)),
+        _ => return None,
+    };
+    let name = tree.name_id(target)?;
+    is_reference(tree, value).then_some((name, value, annotation))
+}
+
 /// One tracked file under scripts/, as the reach reads it.
 struct Script {
     path: String,
@@ -272,6 +302,8 @@ struct Script {
     /// A method's name to the classes that define it, each with its definition.
     meths: HashMap<String, BTreeMap<String, Id>>,
     top: Vec<Id>,
+    /// A name the top level binds to a reference (`is_reference`), with each value it is given.
+    bound: BTreeMap<String, Vec<Id>>,
     branch: Vec<(Id, BTreeSet<String>)>,
     local_mods: Vec<usize>,
 }
@@ -340,8 +372,16 @@ impl Script {
         let mut classes = BTreeMap::new();
         let mut meths: HashMap<String, BTreeMap<String, Id>> = HashMap::new();
         let mut top = Vec::new();
+        let mut bound: BTreeMap<String, Vec<Id>> = BTreeMap::new();
         let mut guards = Vec::new();
         for &stmt in tree.body() {
+            if let Some((name, value, annotation)) = binding(&tree, stmt) {
+                bound.entry(name.to_string()).or_default().push(value);
+                if let Some(annotation) = annotation.filter(|_| !postponed) {
+                    top.push(annotation);
+                }
+                continue;
+            }
             match tree.kind(stmt) {
                 K::FunctionDef { name, .. } => {
                     fns.insert(name.clone(), stmt);
@@ -392,6 +432,7 @@ impl Script {
             classes,
             meths,
             top,
+            bound,
             branch,
             local_mods: Vec::new(),
         }
@@ -537,6 +578,8 @@ impl World {
             if rest.len() > 1 && script.meths.contains_key(rest[1]) {
                 edges.insert((script.path.clone(), format!("call:{}", rest[1])));
             }
+        } else if script.bound.contains_key(name) {
+            edges.insert((script.path.clone(), format!("bind:{name}")));
         } else if let Some(qual) = script.aliases.get(name) {
             if depth < 8 {
                 self.path_edges(t, qual, edges, depth + 1);
@@ -559,6 +602,8 @@ impl World {
             edges.insert((script.path.clone(), format!("fn:{name}")));
         } else if script.classes.contains_key(name) {
             edges.insert((script.path.clone(), format!("class:{name}")));
+        } else if script.bound.contains_key(name) {
+            edges.insert((script.path.clone(), format!("bind:{name}")));
         } else if let Some(qual) = script.aliases.get(name) {
             self.path_edges(s, qual, edges, 0);
         } else {
@@ -665,6 +710,11 @@ impl World {
                 "fn" => {
                     let function = script.fns[name];
                     self.scan(s, function, &bound_in(tree, function), &mut out);
+                }
+                "bind" => {
+                    for &value in &script.bound[name] {
+                        self.scan(s, value, &BTreeSet::new(), &mut out);
+                    }
                 }
                 "meth" => {
                     let (cls, meth) = name.split_once('.').unwrap_or((name, ""));
@@ -1179,6 +1229,14 @@ const FIXTURES: &[(&str, &str)] = &[
         "import threading\n\n\nclass Base:\n    def go(self):\n        threading.Thread(target=print).start()\n\n\nclass Child(Base):\n    pass\n\n\ndef selftest():\n    Child().go()\n",
     ),
     (
+        "scripts/lib/fx_bound.py",
+        "import subprocess\n\n\ndef spawn():\n    return subprocess.run([\"git\"])\n\n\nRUN = spawn\n\n\ndef selftest():\n    return 1\n",
+    ),
+    (
+        "scripts/lib/fx_bound_used.py",
+        "import subprocess\n\n\ndef spawn():\n    return subprocess.run([\"git\"])\n\n\nRUN: object = spawn\n\n\ndef go():\n    return RUN()\n\n\ndef selftest():\n    return go()\n",
+    ),
+    (
         "scripts/lib/fx_annotated.py",
         concat!("from __future__ import annotations\n\n", annotated!()),
     ),
@@ -1379,6 +1437,18 @@ fn reach_expects() -> Vec<Expect> {
             of("fx_inherit.py"),
             vec!["thread"],
         ),
+        // Red if binding a name to a function at the top level is read as a call of it, or a use
+        // of the name is not read as a use of what it names.
+        expect(
+            "a name bound to a function the selftest never uses is no reach",
+            of("fx_bound.py"),
+            none.clone(),
+        ),
+        expect(
+            "CONTROL: a name bound to a function is reached where it is used",
+            of("fx_bound_used.py"),
+            vec!["process"],
+        ),
         expect(
             "CONTROL: an annotation the file evaluates is read as code",
             of("fx_evaluated.py"),
@@ -1453,6 +1523,10 @@ const DECLARED: &[(&str, &str)] = &[
     ),
     ("fx_dispatch.py", "pending\tclock\treads the wall clock"),
     ("fx_inherit.py", "pending\tthread\tstarts a thread"),
+    (
+        "fx_bound_used.py",
+        "pending\tprocess\truns git through a name bound to it",
+    ),
     ("test_fx.py", "pending\tthread\tstarts a pool"),
     ("fx_bench.py", "pending\trandom\tdraws the host entropy"),
 ];
@@ -1779,10 +1853,10 @@ mod tests {
         assert_eq!(
             counts,
             Counts {
-                scripts: 26,
-                unit: 6,
-                rows: 20,
-                pending: 19,
+                scripts: 28,
+                unit: 7,
+                rows: 21,
+                pending: 20,
                 system: 1
             }
         );
