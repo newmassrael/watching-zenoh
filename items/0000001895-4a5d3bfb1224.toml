@@ -6,3 +6,9 @@ commit = "11ff6073597940dc55d75c00c4133935de2e3b2e"
 base = "73a3126f5c1e5e68fc4054ff9ca392906394b2df"
 machine = "mf977c53d872e"
 at = 1797059140
+
+[return]
+reason = "derive-failed"
+detail = "the derived commit was refused (its message or a commit hook): see the attempt's account"
+report = "m4ebcafa55b94:0000001895-4a5d3bfb1224/attempt-1.log"
+at = 1797059229
