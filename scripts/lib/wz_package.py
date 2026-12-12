@@ -1661,10 +1661,10 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
         raise Refusal(f"{row['id']} is laid out by a list of its own only as a C library without the committed one")
     if row.get("input") == "node":
         argv = ["cargo", "build", "--manifest-path", str(ROOT / row["manifest"]), "--bin", row["bin"],
-                "--features", ",".join(node["features"]), "--message-format=json-render-diagnostics"]
+                "--features", ",".join(node["features"]), "--message-format=json-render-diagnostics", "--locked"]
     else:
         argv = ["cargo", "rustc" if laid_out else "build", "-p", build_package(row),
-                "--message-format=json-render-diagnostics"]
+                "--message-format=json-render-diagnostics", "--locked"]
     own_profile = row.get("cargo_profile")
     if own_profile is not None:
         argv += ["--profile", own_profile, "--config", str(ROOT / row["cargo_config"])]
@@ -2823,9 +2823,9 @@ def _selftest_cases() -> int:
     expect("the registered declaration is the input of a node artifact",
            node_input(decl, node_rows, "slot-answerer")["id"] == "slot-answerer")
     expect("a node build runs the manifest's binary with the declaration's features",
-           cargo_argv(platform, False, node_row, "release", None, view)[:9]
+           cargo_argv(platform, False, node_row, "release", None, view)[:10]
            == ["cargo", "build", "--manifest-path", str(ROOT / node_row["manifest"]), "--bin", "declared-node",
-               "--features", "declared", "--message-format=json-render-diagnostics"]
+               "--features", "declared", "--message-format=json-render-diagnostics", "--locked"]
            and "-p" not in cargo_argv(platform, False, node_row, "release", None, view))
     invoked, added, where = cargo_invocation(platform, False, node_row, "release", None, None, view)
     expect("a node build runs in its package's directory, given the declaration's constants and the "
@@ -3115,7 +3115,7 @@ def _selftest_cases() -> int:
     # alone, in the workspace's target directory.
     expect("the pico C library for a platform other than GNU/Linux is built as before, its argv unchanged",
            cargo_argv(android, True, pico_row, "release", ["--no-default-features", "--features", "os-host"])
-           == ["cargo", "build", "-p", "wz-capi-pico-lib", "--message-format=json-render-diagnostics",
+           == ["cargo", "build", "-p", "wz-capi-pico-lib", "--message-format=json-render-diagnostics", "--locked",
                "--profile", "capi-nostd", "--config", nostd, "--target", android["triple"],
                "--no-default-features", "--features", "abi/os-host"]
            and library_form(android) == () and library_target_dir(pico_row, android) is None
@@ -3387,6 +3387,8 @@ def _selftest_artifact_root(decl: dict, expect, refuses) -> None:
                        target_dirs(plain) == ([str(ROOT / "crates" / "target" / FORM_TARGET)] if formed else []))
                 expect(f"the artifact root moves nothing of the build of {who} but its target directory",
                        without_target_dir(rooted) == without_target_dir(plain))
+                expect(f"the build of {who} is held to its lock, so a stale lock fails it and is not written",
+                       "--locked" in rooted and "--locked" in plain)
         crates = ROOT / "crates"
         expect("a target directory named relative to the workspace is mirrored under the root",
                workspace_target_dir(crates, {**on, "CARGO_TARGET_DIR": "t2"}) == root / "crates" / "t2"
