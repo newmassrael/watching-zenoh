@@ -1688,7 +1688,7 @@ fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
 /// How long a link's close waits for its peer's end once its sending half has ended, in
-/// microseconds (`StreamFlow::close_linger_us`).
+/// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
 /// The most reads of what its peer still sends one turn of a link's close makes
@@ -3517,8 +3517,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // wait again, so a peer that still reads is not cut off, as upstream bounds each batch's write
     // of its drain and not the drain (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `keep_alive_tracker.timeout(),`). A stream written whole ends its sending half at once, and
-    // from then the close waits for its linger (`Self::close_linger_us`) or what is left of
-    // its wait, whichever is longer, as upstream's TCP link lingers at its close: it owes until the
+    // from then the close waits for its linger (`CLOSE_LINGER_US`) or its wait, whichever is
+    // longer, as upstream's TCP link lingers at its close: it owes until the
     // stream says its peer has it all (`StreamSocket::delivered`), so a stream whose protocol the
     // link runs itself is not let go of, and closed, with its last bytes unsent. Delivered, it
     // reads what its peer still sends until the peer's end (`CloseTurn::Reads`,
@@ -3539,19 +3539,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
-        let untimed = due_us == CLOSE_UNTIMED;
-        let mut due_us = if wrote.took || untimed {
-            now_us.saturating_add(self.tx.close_wait_us())
-        } else {
-            due_us
-        };
         let shuts = wrote.done && tx.begin_shutdown();
         if shuts {
             self.socket.shutdown();
         }
-        if shuts || (untimed && tx.shut()) {
-            due_us = due_us.max(now_us.saturating_add(self.close_linger_us()));
-        }
+        // A link shaped by no session waits for nothing, and gives up on nothing.
+        let wait_us = self.tx.close_wait_us();
+        let shaped = wait_us != 0;
+        let due_us = if wrote.took || shuts || due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(if shaped && tx.shut() {
+                wait_us.max(CLOSE_LINGER_US)
+            } else {
+                wait_us
+            })
+        } else {
+            due_us
+        };
         let owes = !wrote.done || !self.socket.delivered();
         let waits = owes || (self.socket.close_with_unread_resets() && !self.read_to_peer_end());
         if now_us < due_us && waits {
@@ -3563,33 +3566,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 CloseTurn::Reads { due_us }
             };
         }
-        // A link shaped by no session waits for nothing, and gives up on nothing.
-        if waits && self.tx.close_wait_us() != 0 {
+        let cause = if waits && shaped {
             wz_session_core::diag_warn!(
                 target: wz_session_core::diag::LINK_TARGET,
                 "a link's close let go before its peer ended its stream: what the peer had not \
                  read may be lost"
             );
-            self.end(LostCause::CloseExpired);
-        }
+            LostCause::CloseExpired
+        } else {
+            LostCause::PeerClosed
+        };
         if tx.begin_shutdown() {
             self.socket.shutdown();
         }
-        self.end(LostCause::PeerClosed);
+        self.end(cause);
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
         CloseTurn::Ended
-    }
-
-    // How long the close waits for its peer's end once the stream's sending half has ended: the
-    // build's linger for a link a session shaped, as upstream's TCP link lingers a constant of its
-    // build; a link shaped by no session waits for nothing.
-    fn close_linger_us(&self) -> u64 {
-        if self.tx.close_wait_us() == 0 {
-            0
-        } else {
-            CLOSE_LINGER_US
-        }
     }
 
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
@@ -9112,7 +9105,7 @@ mod tests {
         /// peer's end, not the interval, lets it go. The CONTROL is the turn at the interval,
         /// which still reads. Turned red by a close that lets go of its peer at the keep-alive
         /// interval once all is written, as one with no linger does, or by a session's link whose
-        /// close does not linger (`StreamFlow::close_turn`, `StreamFlow::close_linger_us`).
+        /// close does not linger (`StreamFlow::close_turn`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_reads_a_slow_peer_to_its_end_past_the_keep_alive_interval() {
