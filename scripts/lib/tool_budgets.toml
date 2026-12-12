@@ -639,6 +639,10 @@ where = "local"
 mem_mb = 4096
 where = "local"
 
+[tool."form_coverage_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."formal_tools.py"]
 mem_mb = 512
 where = "local"
@@ -1105,6 +1109,14 @@ mem_mb = 512
 where = "local"
 
 [tool."pinned_library_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."pinning_layout.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pinning_layout.py --selftest"]
 mem_mb = 128
 where = "local"
 

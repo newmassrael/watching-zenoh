@@ -103,6 +103,9 @@ struct TimeBaseOpenSleep {
     /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
     /// base before the room gives its slot back.
     sleep: Lock<Option<wz_node_time::time_base::ProgramSleep>>,
+    /// The watch that wakes the links' waits at each move of the time, in the room's one slot for
+    /// a watch; declared before `room` for the same reason.
+    watch: Lock<Option<MoveWatch>>,
     room: TimeBaseRoom,
     time: TimeBaseRef,
 }
@@ -136,14 +139,30 @@ impl crate::app_link::OpenSleep for TimeBaseOpenSleep {
         let armed = self.sleep.with(Option::take);
         drop(armed);
     }
+
+    fn now_ns(&self) -> u64 {
+        self.time.now_ns()
+    }
+
+    fn watch_moves(&self, waker: core::task::Waker) {
+        // As `TimeBaseMoves::watch`: the watch this takes the place of goes first, after the
+        // lock, so the room's one slot is free for this one.
+        let earlier = self.watch.with(Option::take);
+        drop(earlier);
+        let watch = self.room.watch(waker).ok();
+        let displaced = self.watch.with(|held| core::mem::replace(held, watch));
+        drop(displaced);
+    }
 }
 
 /// What bounds an open over the program's transport for a session on `time_base`: the one sleep
-/// of it its opens arm, for a session on one; none for one on the host's clock, whose open waits
-/// the wall clock's bound.
+/// of it its opens arm, and the clock every other bounded wait of its links counts on, woken at
+/// each move of the time by a watch of its own, for a session on one; none for one on the host's
+/// clock, whose waits count on the wall clock.
 ///
-/// The slot of that sleep is set aside in the time base here, at the open, as the watch of
-/// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
+/// The slots of that sleep and that watch are set aside in the time base here, at the open, as
+/// the watch of [`clock_moves`] is; `NoMemory` when the heap refuses them, which refuses the
+/// open.
 #[cfg(feature = "app-transport")]
 pub fn open_bound(
     time_base: Option<&TimeBaseHold>,
@@ -153,7 +172,8 @@ pub fn open_bound(
     };
     let bound: crate::app_link::OpenBound = Arc::new(TimeBaseOpenSleep {
         sleep: Lock::new(None),
-        room: time_base.reserve(1, 0)?,
+        watch: Lock::new(None),
+        room: time_base.reserve(1, 1)?,
         time: time_base.time(),
     });
     Ok(Some(bound))

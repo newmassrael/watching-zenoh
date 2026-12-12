@@ -2250,9 +2250,11 @@ _runci_read_lane() {
 
 # The names each guarded test of a layer ran, in a temporary directory of the layer's own, read
 # when the layer ends (`_runci_guarded_test`, `scripts/lib/test_legs.py`). Not under the cargo
-# target: what a lane writes there is read as a product of the build.
-_RUNCI_TEST_SETS=""
-_RUNCI_TEST_LAYER=""
+# target: what a lane writes there is read as a product of the build. Both are in the environment,
+# so a script the layer runs in a process of its own (`capture_provenance_gate.sh`) leaves the
+# names its guarded legs ran in the layer's record too; outside a layer both are empty.
+export _RUNCI_TEST_SETS=""
+export _RUNCI_TEST_LAYER=""
 
 _runci_test_sets_end() {
     [[ -z "$_RUNCI_TEST_SETS" ]] || rm -rf "$_RUNCI_TEST_SETS"
@@ -4290,6 +4292,8 @@ layer_c0_test_discipline() {
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
+    # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
+    _runci_leg lock_offline_grade.selftest -- bash scripts/lib/lock-offline-grade.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -13509,6 +13513,11 @@ layer_c1cf_reduced_features() {
 # `scripts/lib/each_feature.py` reads the members, their features and the forms a build of each
 # takes from the manifests and the sources, and folds the features that compile the same code.
 #
+# A build a member's code refuses by design is declared in its manifest with the words of the
+# refusal (each_feature.py's docstring): its forms are completed to builds, and each declared refusal
+# is built as well and must fail with those words, so a declaration and the code that makes it are
+# held to each other both ways.
+#
 # A part (`runci_plan.py` CRATE_PARTED, `<crate>`) checks one member's forms; its key reads the
 # member's closure, so a change checks the members it reaches. Run whole, it checks every member
 # (`WZ_C1EF_SHARD` of `WZ_C1EF_SHARDS` takes every N-th).
@@ -13526,6 +13535,25 @@ _c1ef_member() {
             fail=1
         fi
     done < <(python3 scripts/lib/each_feature.py forms "$pkg" || echo "")
+    local refused says
+    if ! refused="$(python3 scripts/lib/each_feature.py refusals "$pkg")"; then
+        echo "  C1ef FAIL: $pkg's declared refusals do not read; each_feature.py refusals failed" >&2
+        fail=1
+        refused=""
+    fi
+    while IFS=$'\t' read -r args says; do
+        [[ -n "$args" ]] || continue
+        count=$((count + 1))
+        read -r -a words <<<"$args"
+        if cargo check --manifest-path crates/Cargo.toml -p "$pkg" "${words[@]}" --quiet >"$log" 2>&1; then
+            echo "  C1ef FAIL: $pkg compiles with $args, a build its manifest declares refused (\"$says\")" >&2
+            fail=1
+        elif ! grep -qF -- "$says" "$log"; then
+            echo "  C1ef FAIL: $pkg fails with $args, but not with the words its manifest declares (\"$says\")" >&2
+            wz_build_evidence "$log" 20 >&2
+            fail=1
+        fi
+    done <<<"$refused"
     rm -f "$log"
     if ((count == 0)); then
         echo "  C1ef FAIL: $pkg has no form to check; each_feature.py forms listed none" >&2
@@ -13687,11 +13715,15 @@ layer_c1tw_twin_jobs() {
 # copying it (docs/design/capi-library-shipping.md section 5): wz's profile and flags
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
-# examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
+# examples/pinned-library is such a repository, its own workspace and lock, with wz under its root,
+# which this tree does not carry: the gate lays it out outside the checkout with wz a link to it
+# (scripts/lib/pinning_layout.py). This lane builds it and
 # wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
-# the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
+# the Linux package ships it, to shipped_names.py; and builds it once more as a repository checked out
+# in another directory, with wz under it cloned from the git source below, held to the same bytes
+# (`pinned_library_gate.py --run`). Then it builds the
 # fixture once more with wz taken from a git source, this checkout's HEAD by a file:// URL, so the
 # ship rule is seen to map a cargo git checkout (`--run-git`; the owner's ruling of 2026-12-01). Its
 # git source is a depth-1 snapshot of HEAD made by the git program, with only the submodule the
@@ -19637,35 +19669,57 @@ layer_c1bp_plugin_dynamic_loading() {
 # as an unrecognised failure and FAILS, which is honest: the lane could not
 # determine the answer, and a gate that cannot read its input must not report
 # green.
+# One lock of Layer L, resolved in `dir`, where cargo reads its workspace; `refresh` is where its
+# refresh runs. 1 when it is stale or could not be resolved.
+_layer_l_lock() {
+    local lock="$1" dir="$2" refresh="$3" out
+    # Fast path: no network, and conclusive when it succeeds or when it names
+    # the --locked refusal.
+    if out="$( (cd "$dir" && cargo metadata --locked --offline --format-version 1 2>&1 >/dev/null) )"; then
+        echo "  L $lock OK (offline)"
+        return 0
+    fi
+    if grep -q "because --locked was passed" <<< "$out"; then
+        echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
+        echo "     manifests. Refresh it: $refresh" >&2
+        return 1
+    fi
+    # Anything else offline is INCONCLUSIVE, not benign. Ask the index.
+    if out="$( (cd "$dir" && cargo metadata --locked --format-version 1 2>&1 >/dev/null) )"; then
+        echo "  L $lock OK (online; not in the local cache)"
+        return 0
+    fi
+    if grep -q "because --locked was passed" <<< "$out"; then
+        echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
+        echo "     manifests. Refresh it: $refresh" >&2
+    else
+        echo "  L FAIL: $lock — could not be resolved even with the index:" >&2
+        echo "$out" | head -5 >&2
+    fi
+    return 1
+}
+
 layer_l_lockfile_freshness() {
-    local rc=0 lock dir out
+    local rc=0 lock dir scratch
     while IFS= read -r lock; do
         dir="$(dirname "$lock")"
-        # Fast path: no network, and conclusive when it succeeds or when it names
-        # the --locked refusal.
-        if out="$( (cd "$dir" && cargo metadata --locked --offline --format-version 1 2>&1 >/dev/null) )"; then
-            echo "  L $lock OK (offline)"
+        # A pinning repository's workspace holds wz under its root, which this tree does not carry
+        # (scripts/lib/pinning_layout.py): cargo reads its lock in a layout outside the checkout, and
+        # its refresh is made there and copied back.
+        if python3 scripts/lib/pinning_layout.py --needs "$dir"; then
+            scratch="$(mktemp -d)" || return 1
+            if ! python3 scripts/lib/pinning_layout.py --lay-out "$dir" "$scratch/workspace" >/dev/null; then
+                echo "  L FAIL: $lock — its workspace could not be laid out with wz under its root" >&2
+                rc=1
+            else
+                _layer_l_lock "$lock" "$scratch/workspace" \
+                    "lay $dir out (scripts/lib/pinning_layout.py --lay-out), run cargo update --workspace there and copy its Cargo.lock back" \
+                    || rc=1
+            fi
+            rm -rf "$scratch"
             continue
         fi
-        if grep -q "because --locked was passed" <<< "$out"; then
-            echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
-            echo "     manifests. Refresh it: (cd $dir && cargo update --workspace)" >&2
-            rc=1
-            continue
-        fi
-        # Anything else offline is INCONCLUSIVE, not benign. Ask the index.
-        if out="$( (cd "$dir" && cargo metadata --locked --format-version 1 2>&1 >/dev/null) )"; then
-            echo "  L $lock OK (online; not in the local cache)"
-            continue
-        fi
-        if grep -q "because --locked was passed" <<< "$out"; then
-            echo "  L FAIL: $lock is STALE — it no longer resolves against its" >&2
-            echo "     manifests. Refresh it: (cd $dir && cargo update --workspace)" >&2
-        else
-            echo "  L FAIL: $lock — could not be resolved even with the index:" >&2
-            echo "$out" | head -5 >&2
-        fi
-        rc=1
+        _layer_l_lock "$lock" "$dir" "(cd $dir && cargo update --workspace)" || rc=1
     # `./.claude/worktrees/*` is OTHER working trees of this repository, each gated on its own
     # commits. Reading their locks made this tree's commit fail on a lock this commit never
     # touched (every worktree carries its own `vendor/`, which the first exclusion above does not
@@ -22678,6 +22732,14 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,locator-iface \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    # The pico ABI's session in two groups (`tests/it/files/session_groups_sockets.rs`, a module
+    # of the merged target `it`, which needs `object-pool`): the groups a config's rows name are
+    # joined beside the key's, and each hears its own datagram and not the other's. `#[ignore]`
+    # for the multicast route it needs, so no leg of the non-default table runs it.
+    wz_test_args wz-capi-pico session_groups_sockets
+    _runci_leg pico-session-groups -- _runci_guarded_test "M pico session groups" \
+        cargo test -p wz-capi-pico --features session-groups,object-pool \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
     # R311y428 — ACTIVE SCOUTING cross-impl: a wz `--scout` discovers a
     # multicast-scouting zenohd on 224.0.0.224:7446 and opens a session on the
     # locator that router's HELLO advertised. The first cross-impl witness for

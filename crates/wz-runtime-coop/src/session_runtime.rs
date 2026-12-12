@@ -994,18 +994,6 @@ mod cookie_nonce_draw_tests {
             type Holders = crate::sync::HeldByThreads;
         }
 
-        /// A source counted across threads is held as the owner holds the values it lends, under the
-        /// owner's lock and with no lock of its own: a debug build on `std` fails a draw a second
-        /// thread makes holding no lock. Turned red by a source held behind a lock of its own (the
-        /// second draw would pass), and by one held where the check does not look.
-        #[cfg(all(
-            any(unix, windows),
-            target_has_atomic = "8",
-            target_has_atomic = "64",
-            debug_assertions,
-            feature = "std"
-        ))]
-
         /// Handles on a source counted across threads draw from it on any thread that holds the
         /// session's lock, all from its one stream: a draw on another thread and one here take its
         /// consecutive values.
@@ -1040,6 +1028,17 @@ mod cookie_nonce_draw_tests {
             });
         }
 
+        /// A source counted across threads is held as the owner holds the values it lends, under the
+        /// owner's lock and with no lock of its own: a debug build on `std` fails a draw a second
+        /// thread makes holding no lock. Turned red by a source held behind a lock of its own (the
+        /// second draw would pass), and by one held where the check does not look.
+        #[cfg(all(
+            any(unix, windows),
+            target_has_atomic = "8",
+            target_has_atomic = "64",
+            debug_assertions,
+            feature = "std"
+        ))]
         #[test]
         fn an_entropy_source_of_threads_has_no_lock_of_its_own() {
             check(|| {

@@ -615,6 +615,12 @@
 "off_axis wz-capi-pico encoding-parts" = ""
 "off_axis wz-capi-pico entity-link-table" = ""
 
+# `entropy-source` gates `pub mod entropy`, whose public items are wz's own doors
+# `zext_entropy_new`, `_loan`, `_move`, `_drop`, `zext_config_set_entropy` and the two
+# `zext_internal_entropy_*` doors, and the types they take, declared in `zext.h`; off by
+# default, as upstream has no such doors.
+"off_axis wz-capi-pico entropy-source" = ""
+
 # `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
 # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
 # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.

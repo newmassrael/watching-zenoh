@@ -799,7 +799,7 @@ mod under_way {
         listen: Vec<String>,
     ) -> Held {
         let config = CoopConfig {
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             persistence,
             listen,
             ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
@@ -1096,7 +1096,7 @@ mod under_way {
     fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
         let group_at = crate::tests::group_stack::GROUP;
         let config = |persistence, listen| CoopConfig {
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             persistence,
             listen,
             ..crate::tests::group_stack::member_config(1, group_at)
@@ -1191,7 +1191,7 @@ mod under_way {
         let second = "udp/239.7.7.8:7448#iface=lan7";
         let config = |persistence| {
             let mut config = CoopConfig {
-                redial_ms: Some(1_000),
+                redial_ms: core::num::NonZeroU64::new(1_000),
                 persistence,
                 ..crate::tests::group_stack::member_config(1, first)
             };
@@ -1363,7 +1363,7 @@ mod under_way {
             endpoints: vec![DIALLED_LATE.to_owned()],
             listen,
             persistence,
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             ..client_config()
         };
         let not_required = OpenPersistence {
@@ -1455,7 +1455,7 @@ mod under_way {
         let config = CoopConfig {
             endpoints: vec![DIALLED_LATE.to_owned()],
             listen,
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             persistence: OpenPersistence {
                 listen_required: false,
                 connect_required,
@@ -1553,7 +1553,7 @@ mod under_way {
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
         let config = CoopConfig {
-            redial_ms: Some(1_000),
+            redial_ms: core::num::NonZeroU64::new(1_000),
             ..crate::tests::group_stack::member_config(1, group_at)
         };
         let engine = open_begun(&sim, &transport, config).expect("the open begins the join");

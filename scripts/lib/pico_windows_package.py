@@ -589,7 +589,7 @@ RELEASE_DOORS = (
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
     "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
-    "entity-link-table", "event-ring", "get-options", "get-to-peer", "instance-key",
+    "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
     "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
     "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",

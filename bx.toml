@@ -1098,9 +1098,10 @@ when = ["docs/rounds/pending/*.toml"]
 # refuses a gone name that `deploy/test-sets/removed.toml` gives no reason for, then folds each
 # file into its layer's record and deletes it, on the candidate, so the record is a function of
 # the candidate's tree alone. A fold is a union less the removed names (a timing keeps its latest
-# reading), so two items whose pending files overlap file the same record in either order. No
-# pending file, no run. The outputs are the records, their timings and the pending files it folds
-# and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
+# reading), so two items whose pending files overlap file the same record in either order. With the
+# timings it writes the census's count of jobs they derive (deploy/test-sets/shards/), which the
+# workflow's census job is held to. No pending file, no run. The outputs are the records, their
+# timings, that count and the pending files it folds and deletes, and not removed.toml, which it only reads; scripts/lib/derive_outputs_gate.py holds
 # them to the code, since a conflict on a derive output is settled with main's side (4.5a).
 [actions.test-sets]
 run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
@@ -1110,8 +1111,12 @@ inputs = [
     "scripts/lib/test_legs.py",
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
+    "scripts/lib/census_shard_plan.py",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/c1cn_census_weights.tsv",
 ]
-outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
+outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/shards/*.txt",
+           "deploy/test-sets/pending/*.txt",
            "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]

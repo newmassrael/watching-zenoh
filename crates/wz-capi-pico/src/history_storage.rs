@@ -28,7 +28,7 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::lent::{GiveBack, Lent};
+use crate::lent::{GiveBack, Lent};
 use wz_ext_pubsub::advanced_cache::{lent_span_bytes, Overflow};
 use wz_ext_pubsub::advanced_subscriber::hold_back_bytes;
 

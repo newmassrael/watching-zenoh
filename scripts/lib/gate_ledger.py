@@ -34,7 +34,10 @@ temporary name in the same directory and published with link(2), which fails whe
 the name exists: nothing renames over a receipt or edits one. Two sessions that
 judged different trees write different keys; two that judged the same inputs write
 two receipts of one key. A receipt whose bytes do not hash to its name, or whose
-digest or lane is not its directory's, is ignored and reported.
+digest or lane is not its directory's, is ignored and reported. A pass is a verdict only when
+the log of its run shows the tests its layer ran (`record`, `unread_at`); a pass of a receipt
+schema before `RECEIPT_SCHEMA` was not read so and is read as no verdict (`tests_unread`), marked
+`stale_schema` so a reader that compares two commits judges it again rather than count it.
 
 Author receipts are advisory: they let an author skip a run whose inputs were
 already judged here, and nothing that admits a candidate to main reads them.
@@ -169,6 +172,10 @@ LOGS_DIR = "logs"
 PLANS_DIR = "plans"
 CLONE_ID = "clone-id"
 SCHEMA = 1
+#: The schema of a lane's receipt (`record`). From 2 a pass was read for the tests its layer ran
+#: (`unread_at`); a pass of an earlier schema compared no test with the record and is read as no
+#: verdict (`tests_unread`), so its lane runs again.
+RECEIPT_SCHEMA = 2
 MODES = ("changed", "only-red", "all")
 CLASSES = ("D", "E", "S")
 #: The tiers a plan may be made for (`lane_decl.TIERS`); only `presubmit` leaves lanes out.
@@ -349,10 +356,9 @@ _LEG_LABEL = re.compile(
 
 
 
-def leg_labels(text: str) -> dict[str, set[str]]:
+def layer_legs(text: str) -> dict[str, set[str]]:
     """The labels of the guarded legs each layer of a dispatch script reaches through the
-    functions its own function names, as a record writes them. A label with an expansion is left
-    out: its name is known only when it runs, and `test_legs.py --verdict` holds it then."""
+    functions its own function names, as written, a label with an expansion included."""
     try:
         import lane_digest  # noqa: PLC0415 -- read on use, as LaneDigest reads it
         funcs = lane_digest.parse_shell(text).funcs
@@ -369,9 +375,23 @@ def leg_labels(text: str) -> dict[str, set[str]]:
                 label = leg.group(1)
                 if label[0] in "\"'":
                     label = label[1:-1]
-                if label and not any(c in label for c in "$`\\"):
-                    labels.add(test_legs.escape(label))
+                if label:
+                    labels.add(label)
     return out
+
+
+def guarded_layers(text: str) -> set[str]:
+    """The layers of a dispatch script that reach a guarded leg (`layer_legs`): a pass of one is a
+    verdict only with the block of the tests its legs ran (`test_sets.unread_tests`)."""
+    return {layer for layer, labels in layer_legs(text).items() if labels}
+
+
+def leg_labels(text: str) -> dict[str, set[str]]:
+    """The labels of the guarded legs each layer reaches (`layer_legs`), as a record writes them. A
+    label with an expansion is left out: its name is known only when it runs, and
+    `test_legs.py --verdict` holds it then."""
+    return {layer: {test_legs.escape(label) for label in labels if not any(c in label for c in "$`\\")}
+            for layer, labels in layer_legs(text).items()}
 
 
 def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
@@ -510,8 +530,45 @@ def receipts(root: Path, lane_id: str, digest: str, *, _from: frozenset[str] = f
     not hash to its name, or that names another lane or digest, is reported and left
     out: it answers no question this key asks. A narrowed pass is read as one only where its
     base stands (`stood`)."""
-    return [stood(root, lane_id, r, _from)
+    return [stood(root, lane_id, tests_unread(r), _from)
             for r in _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)]
+
+
+def tests_unread(rec: dict) -> dict:
+    """A receipt as it is read: a pass of a schema before `RECEIPT_SCHEMA` (a statistic's sample
+    aside, which runs no layer) is no verdict, since nothing read the tests it ran."""
+    schema = rec.get("schema")
+    if (rec.get("verdict") != "pass" or rec.get("class") == "S"
+            or (isinstance(schema, int) and schema >= RECEIPT_SCHEMA)):
+        return rec
+    return {**rec, "verdict": "unmeasured", "stale_schema": schema,
+            "unmeasured_why": f"a pass of receipt schema {schema}, written before a pass's tests were read from its log"}
+
+
+def all_receipts(root: Path) -> list[dict]:
+    """Every sound receipt of the clone's store (`receipts`), lane by lane."""
+    store = store_root(root)
+    out: list[dict] = []
+    if not store.is_dir():
+        return out
+    skip = {LOGS_DIR, PLANS_DIR, SHAPES_DIR}
+    for lane_dir in sorted(p for p in store.iterdir() if p.is_dir() and p.name not in skip):
+        for digest_dir in sorted(lane_dir.glob("*/*")):
+            ids: set[str] = set()
+            for path in digest_dir.glob("*.json"):
+                try:
+                    ids.add(str(json.loads(path.read_bytes()).get("lane_id") or ""))
+                except (OSError, ValueError, AttributeError):
+                    continue
+            for lane_id in sorted(i for i in ids if i):
+                out += receipts(root, lane_id, digest_dir.name)
+    return out
+
+
+def kept_logs(root: Path, commit: str) -> list[Path]:
+    """The logs the receipts of runs at `commit` keep in the store (`keep_log`), each once."""
+    refs = {str(r["log_ref"]) for r in all_receipts(root) if r.get("commit") == commit and r.get("log_ref")}
+    return [store_root(root) / ref for ref in sorted(refs)]
 
 
 def stood(root: Path, lane_id: str, rec: dict, _from: frozenset[str] = frozenset()) -> dict:
@@ -965,15 +1022,35 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
     return ("pass" if exit_status == 0 else "fail"), exit_status, None
 
 
+def unread_at(root: Path, head_sha: str, log: dict | None, passed: list[str]) -> dict[str, str]:
+    """Why the tests each unit of `passed` ran cannot be read from the run's kept log (`log`, as
+    `keep_log` gives it), by unit (`test_sets.unread_tests`), the layers with a guarded leg read
+    from the dispatch script at `head_sha`."""
+    if not passed:
+        return {}
+    import test_sets  # noqa: PLC0415 -- read on use: a module that imports this one for its store reads no log
+
+    text = None
+    if log is not None:
+        try:
+            text = (store_root(root) / log["ref"]).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise LedgerError(f"the kept log {log['ref']} cannot be read: {exc}") from exc
+    script = git(root, "show", f"{head_sha}:{RUNCI}", check=False)
+    return test_sets.unread_tests(text, passed, guarded_layers(script) if script else set())
+
+
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str, *, log: dict | None = None,
-           today: datetime.date | None = None, unjudged: dict[str, str] | None = None,
+           today: datetime.date | None = None,
            narrowed: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
-    unmeasured, which is no verdict, and so is a pass `unjudged` names (lane id -> why): its log
-    kept part of the tests it ran (`scripts/lib/test_sets.py --unjudged`), and a pass nothing
-    compared with its record would never run again to be compared. `log`, when the caller kept the run's log in the
-    store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
+    unmeasured, which is no verdict, and so is a pass whose tests the run's log does not show
+    whole (`scripts/lib/test_sets.py`, `unread_tests`; a lane of a layer with a guarded leg,
+    `guarded_layers`, needs its layer's closed block): a pass is never run again, so one whose
+    tests nothing compared with the record would stand unjudged. `log`, the run's log kept in
+    the store, is its {"sha256", "ref"} (a path under the store), named by every receipt; None
+    reads no test. A lane
     the judged tree's quarantine list holds at its digest is recorded as any other and blocks
     nothing: its failure, its flake and its unmeasured run are printed with the entry. `narrowed`
     (lane id -> the unit's digest at the merge base and the filters it ran, `narrowed_from`) marks
@@ -994,6 +1071,7 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
     entries = quarantine_at(root, head_sha)
     today = today or today_utc()
     executor = {"kind": "author", "clone": clone_id(root)}
+    unread = unread_at(root, head_sha, log, [i for i in ids if i in rows and run_verdict(rows[i])[0] == "pass"])
     ended = now()
     failed = 0
     for lane_id in ids:
@@ -1004,11 +1082,11 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             failed += 1
             continue
         verdict, exit_status, why = run_verdict(row)
-        if verdict == "pass" and unjudged and lane_id in unjudged:
-            verdict, why = "unmeasured", f"its tests were not judged: {unjudged[lane_id]}"
+        if verdict == "pass" and lane_id in unread:
+            verdict, why = "unmeasured", f"its tests were not judged: {unread[lane_id]}"
         name, part = split_id(lane_id)
         receipt = {
-            "schema": SCHEMA,
+            "schema": RECEIPT_SCHEMA,
             "lane": name,
             "lane_id": lane_id,
             "part_or_leg": part,
@@ -1159,12 +1237,12 @@ def selftest() -> int:
                                   "C1:p": ("D", "c.txt"), "M": ("S", "a.txt")})
 
         def judge(mode: str, head: str, results: list[tuple[str, object]],
-                  reason: str | None = None) -> int:
+                  reason: str | None = None, log: dict | None = None) -> int:
             path = Path(scratch) / f"results-{next(_SEQ)}.jsonl"
             path.write_text("".join(json.dumps({"name": n, "exit": e}) + "\n" for n, e in results),
                             encoding="utf-8")
             ids = [n for n, _ in results]
-            return quiet(lambda: record(root, lanes, mode, head, path, ids, reason, now()))
+            return quiet(lambda: record(root, lanes, mode, head, path, ids, reason, now(), log=log))
 
         def states(plan: Plan) -> dict[str, str]:
             return {r.id: r.state for r in plan.rows}
@@ -1273,13 +1351,27 @@ def selftest() -> int:
         # Red when two writers of one digest overwrite each other, or publication replaces.
         digest = lanes.digest(c2, "A")
         before = len(receipts(root, "A", digest))
-        rec = {"schema": SCHEMA, "lane": "A", "lane_id": "A", "digest": digest, "verdict": "pass",
+        rec = {"schema": RECEIPT_SCHEMA, "lane": "A", "lane_id": "A", "digest": digest, "verdict": "pass",
                "ended": "z1", "started": "z0", "commit": c2}
         write_receipt(root, rec)
         write_receipt(root, {**rec, "ended": "z2"})
         write_receipt(root, rec)
         expect("two writers of one digest leave two receipts, and a repeat adds none",
                len(receipts(root, "A", digest)) == before + 2, str(len(receipts(root, "A", digest))))
+
+        # Red when a pass written before a pass's tests were read stands as one, or the reading
+        # touches a fail, a statistic's sample or a pass of the current schema.
+        old = {"schema": 1, "verdict": "pass", "class": "E"}
+        expect("a pass of an earlier receipt schema is no verdict, and nothing else is changed",
+               tests_unread(old)["verdict"] == "unmeasured" and "schema 1" in tests_unread(old)["unmeasured_why"]
+               and tests_unread(old)["stale_schema"] == 1
+               and tests_unread({**old, "schema": None})["verdict"] == "unmeasured"
+               and [tests_unread(r)["verdict"] for r in ({**old, "verdict": "fail"}, {**old, "class": "S"},
+                                                         {**old, "schema": RECEIPT_SCHEMA})]
+               == ["fail", "pass", "pass"])
+        write_receipt(root, {**rec, "schema": SCHEMA, "ended": "z3"})
+        expect("the store reads an old pass as no verdict",
+               [r["verdict"] for r in receipts(root, "A", digest) if r.get("ended") == "z3"] == ["unmeasured"])
         target = Path(scratch) / "taken.json"
         target.write_bytes(b"first\n")
         expect("publication never replaces an existing name",
@@ -1394,7 +1486,7 @@ def selftest() -> int:
                rc_orphan == 1 and [r["verdict"] for r in read] == ["unmeasured"]
                and read[0]["narrowed"] == {"from": orphan, "tests": [list(t) for t in moved]}
                and orphan[:12] in read[0]["unmeasured_why"], str((rc_orphan, read)))
-        whole = {"schema": SCHEMA, "lane": "N", "lane_id": "N", "digest": orphan, "verdict": "pass",
+        whole = {"schema": RECEIPT_SCHEMA, "lane": "N", "lane_id": "N", "digest": orphan, "verdict": "pass",
                  "recorded_ns": 1, "ended": "w", "commit": base}
         write_receipt(root, whole)
         expect("a narrowed pass stands once a pass stands at its base",
@@ -1488,8 +1580,12 @@ def selftest() -> int:
         # Red when a pass whose log kept part of the tests it ran stands as a pass: nothing compared
         # those tests with the record, and a pass would not run again to be compared.
         path.write_text(json.dumps({"name": "B", "exit": 0}) + "\n", encoding="utf-8")
+        cut_log = Path(scratch) / "cut.log"
+        cut_log.write_text("[pass 0] B on h, 1.0s\n    | test-sets ran: C1x l :: p|t|a\n"
+                           "    | [... 9 byte(s) of output left out; none of their lines says a verdict ...]\n",
+                           encoding="utf-8")
         rc = quiet(lambda: record(root, lanes, "changed", held, path, ["B"], None, now(), today=on,
-                                  unjudged={"B": "the block of C1x is cut"}))
+                                  log=keep_log(root, cut_log)))
         rec = (receipts(root, "B", lanes.digest(held, "B")) or [{}])[-1]
         expect("a pass whose tests were not judged is refused and written as no verdict",
                rc == 1 and rec.get("verdict") == "unmeasured" and rec.get("exit") == 0
@@ -1534,9 +1630,38 @@ def selftest() -> int:
                and row.unrecorded == ["B one"] and "B one" in describe(row)
                and states(plan)["A"] == "unchanged",
                str((unrecorded_at(root, bare), states(plan), describe(row))))
+        # Red when a pass of a layer with a guarded leg stands with no block of its tests: the run
+        # kept no log, or its report holds no output of the unit (bx without --show-passing) or
+        # no closing line of the layer; or when the block closed whole is not read as one.
+        report = Path(scratch) / "report.log"
+        for said, text in (("no output of it", "[pass 0] A on h, 1.0s\n"),
+                           ("no closing line", "[pass 0] B on h, 1.0s\n    | Layer B pass\n"
+                                               + "".join(f"    | {line}\n" for line in
+                                                         test_legs.ran_lines("C1", {}).splitlines()))):
+            report.write_text(text, encoding="utf-8")
+            rc = judge("changed", bare, [("B", 0)], log=keep_log(root, report))
+            rec = (receipts(root, "B", lanes.digest(bare, "B")) or [{}])[-1]
+            expect(f"a pass whose report holds {said} of its layer is no verdict",
+                   rc == 1 and rec.get("verdict") == "unmeasured" and said in str(rec.get("unmeasured_why")),
+                   str((rc, rec)))
+        rc = judge("changed", bare, [("B", 0)])
+        rec = (receipts(root, "B", lanes.digest(bare, "B")) or [{}])[-1]
+        expect("a pass of a guarded layer whose run kept no log is no verdict",
+               rc == 1 and rec.get("verdict") == "unmeasured" and "kept no log" in str(rec.get("unmeasured_why")),
+               str((rc, rec)))
+        rc = judge("changed", bare, [("A", 0)])
+        expect("a pass of a layer with no guarded leg needs no block",
+               rc == 0 and (receipts(root, "A", lanes.digest(bare, "A")) or [{}])[-1].get("verdict") == "pass")
+        report.write_text("[pass 0] B on h, 1.0s\n"
+                          + "".join(f"    | {line}\n" for line in test_legs.ran_lines("B", {}).splitlines()),
+                          encoding="utf-8")
         expect("a pass at the lane's digest is not a record of its legs",
-               judge("changed", bare, [("B", 0)]) == 0
+               judge("changed", bare, [("B", 0)], log=keep_log(root, report)) == 0
                and states(make_plan(root, lanes, "changed", base, bare))["B"] == "run")
+        expect("a layer reaches a guarded leg through the functions it names, an expanded label too",
+               guarded_layers(sh("show", f"{bare}:{RUNCI}")) == {"B"}
+               and layer_legs(sh("show", f"{bare}:{RUNCI}"))["B"] == {"B one", "B $part", "B2"},
+               str(layer_legs(sh("show", f"{bare}:{RUNCI}"))))
         put(f"{TEST_SETS}/pending/B.0123456789ab.txt", '"B one :: x|lib|t" = ""\n')
         filed = commit("B's other leg pended")
         got = states(make_plan(root, lanes, "changed", base, filed))
@@ -1769,8 +1894,6 @@ def main() -> int:
     p.add_argument("--reason")
     p.add_argument("--started", default="")
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
-    p.add_argument("--unjudged", type=Path,
-                   help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
     p.add_argument("--narrow-base", metavar="REF",
                    help="the units ran only the tests the change from the merge base with REF moves "
                         "(narrowed_from): their receipts say so, and a pass stands on one there")
@@ -1842,14 +1965,10 @@ def main() -> int:
             kept = keep_log(REPO_ROOT, args.log) if args.log is not None else None
             if args.log is not None and kept is None:
                 print(f"gate-ledger: no log at {args.log}; the receipts name none", file=sys.stderr)
-            unjudged = None
-            if args.unjudged is not None:
-                unjudged = dict(line.split("\t", 1) for line in
-                                args.unjudged.read_text(encoding="utf-8").splitlines() if "\t" in line)
             narrowed = (narrowed_from(REPO_ROOT, provider, args.narrow_base, args.head, ids)
                         if args.narrow_base else None)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now(), log=kept, unjudged=unjudged,
+                          args.reason, args.started or now(), log=kept,
                           narrowed=narrowed)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:

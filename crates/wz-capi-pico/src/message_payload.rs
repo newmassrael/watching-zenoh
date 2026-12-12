@@ -52,11 +52,11 @@ use alloc::sync::Arc;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, size_of};
 
+use crate::lent::Lent;
 use wz_app_frame::message_payload::{Entry, Given, Got, Payload, Refusal, Storage, Wanted};
 use wz_app_frame::proto_decode::SchemaSet;
 use wz_app_frame::proto_types::ProtoDiagnostic;
 use wz_app_frame::proto_write::Narrowing;
-use wz_capi_port::lent::Lent;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{

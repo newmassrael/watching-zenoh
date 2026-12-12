@@ -311,7 +311,11 @@ impl PicoPlaces {
 
     /// A place for the object of one of the session's entities of `kind`: `None` when as many as
     /// the session's limit of the kind admits are lent, or the kind keeps none.
-    #[cfg(any(feature = "advanced", test))]
+    #[cfg(any(
+        feature = "advanced",
+        all(test, feature = "peer", feature = "query", feature = "link-tcp"),
+        all(test, not(feature = "tables-on-use"))
+    ))]
     pub(crate) fn claim_object(&mut self, kind: EntityKind) -> Option<NonNull<u8>> {
         self.claim(Self::row_of(kind)?)
     }
