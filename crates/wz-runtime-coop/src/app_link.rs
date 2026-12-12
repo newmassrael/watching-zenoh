@@ -212,25 +212,36 @@ mod wait_parked {
         }
     }
 
-    /// When a wait of `timeout_ms` ends, on the host's monotonic clock (`wz_host_sync::monotonic_ns`),
-    /// with `std` or without.
-    struct Deadline {
+    /// When a wait of `timeout_ms` ends: on the session's clock when the links were given one
+    /// ([`Waits::count_on`]), else on the host's monotonic clock (`wz_host_sync::monotonic_ns`),
+    /// with `std` or without. A session has one source of time, so a wait on a clock the program
+    /// moves never reads the host's.
+    struct Deadline<'a> {
+        clock: Option<&'a super::OpenBound>,
         at_ns: u64,
     }
 
-    impl Deadline {
-        fn after_ms(timeout_ms: u64) -> Self {
-            Self {
-                at_ns: wz_host_sync::monotonic_ns()
-                    .saturating_add(timeout_ms.saturating_mul(1_000_000)),
-            }
+    impl<'a> Deadline<'a> {
+        fn after_ms(clock: Option<&'a super::OpenBound>, timeout_ms: u64) -> Self {
+            let at_ns = Self::now_ns(clock).saturating_add(timeout_ms.saturating_mul(1_000_000));
+            Self { clock, at_ns }
         }
 
-        /// What is left of the wait, `None` once it has passed. A deadline past what the clock
-        /// counts leaves the longest wait the clock counts.
-        fn left(&self) -> Option<Duration> {
-            let now = wz_host_sync::monotonic_ns();
-            (now < self.at_ns).then(|| Duration::from_nanos(self.at_ns.saturating_sub(now)))
+        fn now_ns(clock: Option<&super::OpenBound>) -> u64 {
+            clock.map_or_else(wz_host_sync::monotonic_ns, |clock| clock.now_ns())
+        }
+
+        /// What is left of the wait, `None` once it has passed: on the host's clock the time
+        /// left, a deadline past what the clock counts leaving the longest wait it counts; on the
+        /// session's, no bound of the host's (`Some(None)`), since each move of that clock wakes
+        /// the wait ([`super::OpenSleep::watch_moves`]) and it reads the clock again.
+        fn left(&self) -> Option<Option<Duration>> {
+            let now = Self::now_ns(self.clock);
+            (now < self.at_ns).then(|| {
+                self.clock
+                    .is_none()
+                    .then(|| Duration::from_nanos(self.at_ns.saturating_sub(now)))
+            })
         }
     }
 
@@ -241,6 +252,9 @@ mod wait_parked {
     pub(super) struct Waits {
         wake: Arc<LinkWake>,
         waker: Waker,
+        /// The session's clock every bounded wait counts on, when it is one the program moves.
+        /// Held here and not in the wake: the clock's watch holds the wake's waker.
+        clock: Option<super::OpenBound>,
     }
 
     impl Waits {
@@ -253,7 +267,18 @@ mod wait_parked {
                 beside: Mutex::new(None),
             });
             let waker = Waker::from(Arc::clone(&wake));
-            Self { wake, waker }
+            Self {
+                wake,
+                waker,
+                clock: None,
+            }
+        }
+
+        /// Count every bounded wait on these, and on each clone made of them from now on, on
+        /// `clock`, the session's, whose every move wakes them.
+        pub(super) fn count_on(&mut self, clock: &super::OpenBound) {
+            clock.watch_moves(self.waker.clone());
+            self.clock = Some(Arc::clone(clock));
         }
     }
 
@@ -293,7 +318,12 @@ mod wait_parked {
             timeout_ms: u64,
             mut pending: impl FnMut(Option<&Waker>) -> bool,
         ) {
-            let deadline = Deadline::after_ms(timeout_ms);
+            // A wait of no time is a look: it makes no deadline and reads no clock.
+            if timeout_ms == 0 {
+                let _ = pending(Some(&self.waker));
+                return;
+            }
+            let deadline = Deadline::after_ms(self.clock.as_ref(), timeout_ms);
             loop {
                 let seen = self.seen();
                 if !pending(Some(&self.waker)) {
@@ -302,7 +332,7 @@ mod wait_parked {
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&self.wake.changed, lock(&self.wake.wakes), seen, Some(left));
+                wait_past(&self.wake.changed, lock(&self.wake.wakes), seen, left);
             }
         }
 
@@ -348,6 +378,9 @@ mod wait_turns {
         pub(super) const fn new() -> Self {
             Self
         }
+
+        /// Nothing to count: an image's wait is bounded by its turns, never by a clock.
+        pub(super) fn count_on(&mut self, _clock: &super::OpenBound) {}
 
         /// No wake: an image's wait looks and returns, and has no thread for one to wake.
         pub(super) fn stack_waker(&self) -> Option<Waker> {
@@ -415,6 +448,13 @@ pub trait OpenSleep: Send + Sync {
 
     /// Let go of the armed sleep: the open it bounded has ended, and it wakes nothing more.
     fn disarm(&self);
+
+    /// The session's clock now, in nanoseconds: what every bounded wait of the links counts on.
+    fn now_ns(&self) -> u64;
+
+    /// Wake `waker` at every move of the session's clock from now on, in place of any waker named
+    /// before, so a wait the clock bounds reads it again ([`AppLinks::with_open_bound`]).
+    fn watch_moves(&self, waker: core::task::Waker);
 }
 
 /// How a session's clock bounds an open over the program's transport ([`OpenSleep`]).
@@ -1964,9 +2004,13 @@ impl<N: CountKind, P> AppLinks<N, P> {
     /// Links whose opens wait for the program to report a link up for `OPEN_WAIT_MS` of the
     /// session's clock, which `bound` sleeps on, in place of the wall clock's: the clock of a
     /// session timed by a time base the program supplies. Every open of the links, its stream
-    /// dial's among them, arms that one sleep.
+    /// dial's among them, arms that one sleep, and every other bounded wait of theirs counts on
+    /// that clock and reads no other.
     #[must_use]
     pub fn with_open_bound(mut self, bound: OpenBound) -> Self {
+        // The links' every other bounded wait counts on the same clock: a session has one.
+        self.waits.wake.count_on(&bound);
+        self.dial.waits = self.waits.clone();
         self.dial.open_bound = Some(Arc::clone(&bound));
         self.open_bound = Some(bound);
         self
@@ -3685,10 +3729,30 @@ mod tests {
         arms: std::sync::atomic::AtomicUsize,
         armed_ms: std::sync::atomic::AtomicU64,
         disarms: std::sync::atomic::AtomicUsize,
+        /// The clock's reading, which only the test moves ([`Until::move_to`]).
+        now_ns: std::sync::atomic::AtomicU64,
+        /// How often the clock was read.
+        reads: std::sync::atomic::AtomicUsize,
+        /// The waker every move of the clock wakes ([`OpenSleep::watch_moves`]).
+        moves: wz_host_sync::Mutex<Option<core::task::Waker>>,
     }
 
     #[cfg(any(unix, windows))]
     impl Until {
+        /// The test's clock reads `ns` from now on, and the waker its moves wake is woken.
+        fn move_to(&self, ns: u64) {
+            self.now_ns.store(ns, std::sync::atomic::Ordering::SeqCst);
+            self.wake_moves();
+        }
+
+        /// The waker the clock's moves wake is woken, the clock left where it stands.
+        fn wake_moves(&self) {
+            let waker = self.moves.lock().clone();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+
         /// The test's clock passes the sleep, and whoever waits on it is woken.
         fn pass(&self) {
             self.passed.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3724,6 +3788,101 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *self.waker.lock() = None;
         }
+
+        fn now_ns(&self) -> u64 {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.now_ns.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn watch_moves(&self, waker: core::task::Waker) {
+            *self.moves.lock() = Some(waker);
+        }
+    }
+
+    /// A wait of no time on links counted on the session's clock is a look: what it waits for is
+    /// asked once and no clock is read, the session's or the host's. Turned red by a look that
+    /// makes a deadline (the early return in `wait_parked::Waits::wait_while` taken away).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_look_reads_no_clock() {
+        let until = Arc::new(Until::default());
+        let mut waits = wait::Waits::new();
+        waits.count_on(&(Arc::clone(&until) as OpenBound));
+        let mut asked = 0;
+        waits.wait_while(0, |_| {
+            asked += 1;
+            true
+        });
+        assert_eq!(asked, 1, "a look asks once");
+        assert_eq!(
+            until.reads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a look reads no clock"
+        );
+    }
+
+    /// A bounded wait on links counted on the session's clock ends when that clock passes its
+    /// bound, however little of the host's time went by: a minute of the session's clock passes
+    /// in a moment of the host's. Turned red by a wait bounded on the host's clock
+    /// (`Deadline::now_ns` reading `wz_host_sync::monotonic_ns` whatever the clock), which
+    /// waits the minute out, or by `count_on` not watching the clock's moves.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_wait_on_the_sessions_clock_ends_when_that_clock_passes_its_bound() {
+        const BOUND_MS: u64 = 60_000;
+        let until = Arc::new(Until::default());
+        let mut waits = wait::Waits::new();
+        waits.count_on(&(Arc::clone(&until) as OpenBound));
+        assert!(
+            until.moves.lock().is_some(),
+            "the waits watch the clock's moves"
+        );
+        let mover = Arc::clone(&until);
+        let moving = std::thread::spawn(move || {
+            std::thread::sleep(core::time::Duration::from_millis(20));
+            mover.move_to((BOUND_MS + 1).saturating_mul(1_000_000));
+        });
+        let started = std::time::Instant::now();
+        waits.wait_while(BOUND_MS, |_| true);
+        let took = started.elapsed();
+        moving.join().expect("the thread that moves the clock");
+        assert!(
+            took < core::time::Duration::from_secs(BOUND_MS / 2_000),
+            "the wait ended when the session's clock passed its bound, after {took:?}"
+        );
+        assert!(
+            until.reads.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "the bound and its end were read on the session's clock"
+        );
+    }
+
+    /// A bounded wait on links counted on the session's clock is not ended by the host's time:
+    /// with the session's clock standing still, a wait bounded at 30 ms of it ends only when what
+    /// it waits for comes, long after 30 ms of the host's. Turned red by a wait bounded on the
+    /// host's clock, which ends at 30 ms with nothing come.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_wait_on_the_sessions_clock_outlasts_the_hosts_time() {
+        let until = Arc::new(Until::default());
+        let mut waits = wait::Waits::new();
+        waits.count_on(&(Arc::clone(&until) as OpenBound));
+        let came = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bringer, brought) = (Arc::clone(&until), Arc::clone(&came));
+        let bringing = std::thread::spawn(move || {
+            std::thread::sleep(core::time::Duration::from_millis(150));
+            brought.store(true, std::sync::atomic::Ordering::SeqCst);
+            // A wake that moves no clock: what the wait waits for came.
+            bringer.wake_moves();
+        });
+        waits.wait_while(30, |_| !came.load(std::sync::atomic::Ordering::SeqCst));
+        let ended_on_what_came = came.load(std::sync::atomic::Ordering::SeqCst);
+        bringing
+            .join()
+            .expect("the thread that brings what the wait waits for");
+        assert!(
+            ended_on_what_came,
+            "the wait outlasted 30 ms of the host's time on a session clock standing still"
+        );
     }
 
     /// Every bounded open of one session's links, its dials of either kind and its listens, made
