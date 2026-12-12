@@ -1273,8 +1273,8 @@ fn two_peers_planning_one_key_compile_it_each_once_and_again_once_after_a_move()
 }
 
 /// The count of moves a plan is read under stops at its last value rather than come round to one
-/// a plan holds: from there on no plan is current, and each message's rows are compiled for it, so
-/// a row declared at the last count is reached. A plan never read before a row was written reaches
+/// a plan holds: from there on no plan is current, and each message's rows are compiled for it at
+/// each read, so a row declared at the last count is reached. A plan never read before a row was written reaches
 /// no row. Turned red by a count that wraps (a plan compiled a whole turn of the moves ago read as
 /// current), or one read as current at the last value (`plans::current`).
 #[cfg(not(feature = "key-set-closed"))]
@@ -1309,9 +1309,11 @@ fn at_the_last_count_of_moves_each_message_is_compiled_for_alone() {
             "the rows declared at and past the last count are reached"
         );
     }
+    // Each message compiles as its plan is read and again as it is delivered: at the last count no
+    // rows read before are current, those just read among them.
     assert_eq!(
         compiles() - start,
-        2,
+        4,
         "each read at the last count compiles"
     );
 }
