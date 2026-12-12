@@ -273,16 +273,26 @@ pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose tables take their memory at the open.
 #[cfg(wz_on_use)]
 pub(crate) type StatePolicy = wz_session_core::bounded::OnUse;
-/// How what a remote peer adds to the session is held: the chains of the messages it fragments,
-/// and a group's members with their fragments' buffers and their rows among the faces' peers. One
-/// choice for all of them, as the peers add them all: the rows the build fixes alone, a peer past
+/// How what a remote peer adds to the session is held past the rows the build fixes: a peer past
 /// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
 /// the session states, whatever policy the tables are of.
 #[cfg(not(feature = "grow-with-peers"))]
-pub(crate) type PeerGrowth = wz_session_core::table_growth::FixedTable;
+type GrowthPastRows = wz_session_core::table_growth::FixedTable;
 /// See the form of a build that holds what the peers add to the build's rows.
 #[cfg(feature = "grow-with-peers")]
-pub(crate) type PeerGrowth = wz_session_core::table_growth::GrowingTable;
+type GrowthPastRows = wz_session_core::table_growth::GrowingTable;
+
+/// How what a remote peer adds to the session is held: the chains of the messages it fragments,
+/// and a group's members with their fragments' buffers and their rows among the faces' peers. One
+/// choice for all of them, as the peers add them all: the rows the build fixes laid out with each
+/// table, and past them as [`GrowthPastRows`] holds them.
+#[cfg(not(wz_on_use))]
+pub(crate) type PeerGrowth = GrowthPastRows;
+/// See the form of a build whose tables take their memory at the open. Where they take it on use,
+/// a group's member rows up to the build's are taken as each member first reaches its own, in the
+/// pages the session's other on-use tables keep their rows in.
+#[cfg(wz_on_use)]
+pub(crate) type PeerGrowth = wz_session_core::table_growth::OnUseTable<GrowthPastRows>;
 
 /// Where the session's reassembly chains take their buffers
 /// (`wz_runtime_coop::reassembly_rx::ChainStore`), as [`PeerGrowth`] holds them.
@@ -304,6 +314,12 @@ impl ChainGrowth for wz_session_core::table_growth::FixedTable {
 #[cfg(feature = "grow-with-peers")]
 impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
     type Policy = wz_session_core::bounded::OnUse;
+}
+
+/// Rows taken on use change where the member rows lie, not where the chains take their buffers.
+#[cfg(wz_on_use)]
+impl<G: ChainGrowth> ChainGrowth for wz_session_core::table_growth::OnUseTable<G> {
+    type Policy = G::Policy;
 }
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;

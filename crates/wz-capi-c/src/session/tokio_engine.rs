@@ -469,7 +469,7 @@ pub(crate) unsafe fn open_session(
     // A router is opened as the router data plane, and a peer or a client that keeps its south
     // apart as the node that places a remote by it. The registry of faces, which forwards between
     // none of the faces it holds, is the open of every other plan, and of every plan in a build
-    // without `router-node`.
+    // without `router-node`, whose reading refused a router's already (`plan_of`).
     #[cfg(wz_tokio_node)]
     let node = plan.node_role(plan.role);
     let choices = abi_choices(shm_clients, &plan.session_policy, &plan.session_limits);

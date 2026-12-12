@@ -13,7 +13,7 @@ committed rows.
         the standard library arm W is built with: STDLIB (std or nostd, PICO_CMP_STDLIB) when given, to
         compare the two forms, else the one form the pico C ABI's release ships
         (`pico_windows_package.RELEASE_STDLIBS`), so a run reads what ships unless told another
-    perf_matrix.py reference --out DIR --engine ENGINE --stdlib STDLIB
+    perf_matrix.py reference --out DIR --engine ENGINE --stdlib STDLIB [--frame-pointers]
         zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset
         (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (coop, what
         `wz_config.py --bench-engine` resolved) with STDLIB (`bench-stdlib`): the build the capability
@@ -25,9 +25,12 @@ committed rows.
         to DIR/lib-P, its headers to DIR/include-P, and what both arms are built as (the reference's pin,
         toolchain, switches, linker arguments and C flags, the wz features and arm W's profile and
         configuration) to DIR/reference.json, the engine (`wz_engine`) and the standard library
-        (`wz_stdlib`) among it, which the run's record and the gate read
+        (`wz_stdlib`) among it, which the run's record and the gate read. --frame-pointers builds it with
+        frame pointers in every frame (FRAME_POINTER_CFLAGS, a C build of its own), which reference.json says
+        (`frame_pointers`): the arms of a run that names the heap's blocks by site, and of no other
+        (`frame_pointer_refusal`)
     perf_matrix.py wz-arm --out DIR --arm ARM --engine ENGINE --stdlib STDLIB [--features F,...]
-                          [--first-link | --run-text LIST]
+                          [--first-link | --run-text LIST] [--frame-pointers]
         arm ARM (W, Wapp with app-transport, or Wudp with udp-listen), wz-capi-pico-lib: zenoh-pico's preset on ENGINE with STDLIB
         and the capabilities F over it (`wz_config.preset_named_features`), built as the size gate builds
         the case of that form
@@ -37,7 +40,10 @@ committed rows.
         feature list (`wz_config.pico_config_header`) in place of the reference's. --first-link builds it without
         the committed run-text list, kept in DIR/first-ARM too; --run-text LIST links that compilation again laid
         out by LIST, put in DIR/lib-ARM only where it holds the first link's functions at their sizes
-        (`run_text.same`) and LIST lays it out (docs/design/rss-parity.md section 7, L4-2)
+        (`run_text.same`) and LIST lays it out (docs/design/rss-parity.md section 7, L4-2). --frame-pointers
+        builds it with frame pointers in every frame (`frame_pointer_env`), in a target directory of its own, and
+        is refused unless the reference in DIR was built so, and refused without it where the reference was
+        (DIR/reference.json, `frame_pointers`): the two arms of a run are built alike
     perf_matrix.py lay-out --out DIR --store STORE [--client-cpus CPUS] [--server-cpus CPUS]
         each of the arms W, Wudp and Wapp laid out by a list of its own run (LAID_ARMS): the list of its first
         link (DIR/first-ARM) kept in STORE by its key, the library's bytes and what its trace runs
@@ -105,7 +111,9 @@ committed rows.
         of its arm's library (in PERF, the arms' build directory: lib-W, lib-Wudp, lib-Wapp, lib-P) that obtained
         it (`held_sites`, `site_of`): what a session keeps of the heap past its open, by name. With --whole, each
         block of BYTES (as the sum of a one-block site prints it) by every frame, the plumbing among them
-        (`whole_sites`): which column or collection it is, where its site names only the caller.
+        (`whole_sites`): which column or collection it is, where its site names only the caller. PERF's arms
+        are refused unless they were built with frame pointers (its reference.json, `frame_pointer_refusal`),
+        the chain the shim names a block's callers by.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
@@ -131,7 +139,10 @@ committed rows.
         (`heap_figures`), the same count for every arm since it stands in front of the C library's allocator that
         both libraries use; the shim's own cost moves the timed figures, so its record says so (`heap_count`) and the
         gate refuses it as it refuses a traced run. With --heap-sites the shim writes beside each probe's output
-        where each of its blocks of 1 KiB or more came from (`probe_env`, HEAP_SITES_FILE), which heap-sites reads.
+        where each of its blocks of 1 KiB or more came from (`probe_env`, HEAP_SITES_FILE), which heap-sites reads,
+        by the chain of frame pointers: such a run is refused unless its reference record says the arms were built
+        with them (`reference --frame-pointers`), and a run of arms built so is refused without it
+        (`frame_pointer_refusal`).
         --run-text-record puts what laid arm W out (`lay-out`'s run-text.json) in the run's record (`run_text`). The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
         <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
@@ -319,7 +330,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -618,6 +629,69 @@ SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbr
                  "wz_session_core::on_use::", "wz_session_core::slot_map::", "<wz_session_core::slot_map::RawSlots>")
 #: The frames of a site's name past its plumbing.
 SITE_DEPTH = 3
+#: What a build whose blocks are named by site is compiled with besides its own flags: every frame keeps its
+#: caller's frame pointer and return address, the chain the heap shim names a block's callers by (heap_peak.c).
+#: The C compiler's words, and rustc's, which keep them in the standard library's code each crate compiles too.
+FRAME_POINTER_CFLAGS = ("-fno-omit-frame-pointer",)
+FRAME_POINTER_RUSTFLAGS = ("-C", "force-frame-pointers=yes")
+
+
+def frame_pointer_env(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` (the gate's, `capability_cost_gate.build_env`) for a build with frame pointers in every frame:
+    FRAME_POINTER_RUSTFLAGS after the rustc flags it gives, in the encoded variable cargo reads first
+    (`capability_cost_gate.with_rustflags`), and FRAME_POINTER_CFLAGS after the C flags the cc crate and CMake
+    read (`build_normalization.C_FLAGS`)."""
+    import build_normalization
+    import capability_cost_gate as cost
+
+    kept = cost.with_rustflags(env, list(FRAME_POINTER_RUSTFLAGS))
+    for name in build_normalization.C_FLAGS:
+        kept[name] = " ".join(word for word in (kept.get(name, ""), *FRAME_POINTER_CFLAGS) if word)
+    return kept
+
+
+def frame_pointer_refusal(builds: Mapping[str, object] | None, heap_sites: bool) -> str | None:
+    """Why a run, or a reading of one, is refused for how its arms were built, or None. `builds` is the arms'
+    record (`reference`'s reference.json; None when the run names none) and `heap_sites` whether the blocks
+    are named by site. A site is the chain of frame pointers, which only arms built with them keep
+    (`reference` and `wz-arm --frame-pointers`); arms built so are a build for that reading alone, whose code
+    is neither the code that ships nor the code timed and sized, so nothing else reads them."""
+    kept = bool(builds) and builds.get("frame_pointers") is True
+    if heap_sites and not kept:
+        return ("the heap's blocks are named by site by the chain of frame pointers, and the arms were not built "
+                "with them (`reference` and `wz-arm --frame-pointers`, as `scripts/pico-compare.sh heap-count` "
+                "builds a run with sites)")
+    if kept and not heap_sites:
+        return ("the arms were built with frame pointers, a build for naming the heap's blocks by site alone "
+                "(--heap-sites): their code is not the code that ships, timed or sized")
+    return None
+
+
+#: The test of the shim's sites: a block obtained where a call that returned left its words on the stack.
+HEAP_SHIM_TEST = HERE / "heap_peak_test.c"
+
+
+def heap_shim_test(work: pathlib.Path) -> tuple[int, str]:
+    """heap_peak_test.c over the heap shim (heap_peak.c), the shim, the test's library and its program built in
+    `work` with frame pointers (FRAME_POINTER_CFLAGS), as a run with sites builds the arms, and run under the shim
+    writing the sites of its blocks: the test's exit (0 when the block's frames are the calls under way, the
+    allocating call innermost; 1 when one is a call that had returned or the innermost is not the allocating
+    call; 2 when the shim wrote no site of it) and what it printed. A build that failed is (2, what the
+    compiler printed)."""
+    shim, library, program = work / "heap_peak.so", work / "libheap_site_test.so", work / "heap_peak_test"
+    words = ["cc", "-O2", *FRAME_POINTER_CFLAGS]
+    for build in ([*words, "-shared", "-fPIC", "-o", str(shim), str(HERE / "heap_peak.c")],
+                  [*words, "-shared", "-fPIC", "-DHEAP_SITE_TEST_LIBRARY", "-o", str(library), str(HEAP_SHIM_TEST)],
+                  [*words, "-o", str(program), str(HEAP_SHIM_TEST), f"-L{work}", "-lheap_site_test",
+                   f"-Wl,-rpath,{work}"]):
+        built = subprocess.run(build, capture_output=True, text=True)
+        if built.returncode != 0:
+            return 2, built.stdout + built.stderr
+    sites = work / "sites"
+    env = {**os.environ, "LD_PRELOAD": str(shim), "HEAP_SITES_FILE": str(sites),
+           "HEAP_SITES_OBJECTS": "libheap_site_test", "HEAP_SITES_MIN": "1"}
+    ran = subprocess.run([str(program), str(sites)], capture_output=True, text=True, env=env)
+    return ran.returncode, ran.stdout + ran.stderr
 
 
 def held_sites(text: str) -> list[tuple[int, list[int]]] | None:
@@ -1963,6 +2037,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     elif args.heap_sites:
         print("perf-matrix: --heap-sites without --heap-shim refused: the shim writes the sites", flush=True)
         return 64
+    built_refusal = frame_pointer_refusal(record.get("builds"), bool(args.heap_sites))
+    if built_refusal is not None:
+        print(f"perf-matrix: refused, {built_refusal}", flush=True)
+        return 64
     print(f"perf-matrix: layout {layout.said()}", flush=True)
     layout.pin_harness()
     if not under_tracer(args):
@@ -2125,9 +2203,10 @@ def built_as(case) -> str:
     return f"-p {cost.artifact_package(case.package)} --features {cost.artifact_features(case.package, case.features)}"
 
 
-def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
+def cmd_reference(out: pathlib.Path, engine: str, stdlib: str, frame_pointers: bool = False) -> int:
     """zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset on `engine` with `stdlib`,
-    by the size gate's rule for arm W's form, into `out`."""
+    by the size gate's rule for arm W's form, into `out`; with `frame_pointers`, with frame pointers in every
+    frame (FRAME_POINTER_CFLAGS), which the reference's key holds, so it is a build of its own."""
     # The gate's builder and resolver, imported here and not at the top: the selftest needs neither.
     import capability_cost_gate as cost
     import wz_config
@@ -2162,6 +2241,8 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
         print(f"perf-matrix: NOT-MEASURED, the limits of arm W's build did not resolve: {error}", flush=True)
         return 2
     link, cflags = cost.reference_build(plan.link_args)
+    if frame_pointers:
+        cflags = (*cflags, *FRAME_POINTER_CFLAGS)
     # At the C level of the image's level, as the gate builds the reference of a case at its level.
     work, pin, toolchain = cost.pico_reference_tree(asked, env, link, cflags, c_level=own_level)
     header = work / "build" / "include" / "zenoh-pico" / "config.h"
@@ -2186,6 +2267,7 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
               "wz_features": sorted(features), "wz_program_transport_features": sorted(program_features),
               "wz_udp_features": sorted(udp_features),
               "wz_engine": engine, "wz_stdlib": stdlib, "wz_preset": wz_config.PICO_BENCH_ORIGINAL,
+              "frame_pointers": frame_pointers,
               "wz_build": {"size_case": shape_name(engine, stdlib), "profile": shape.profile,
                            "cargo_configs": list(shape.cargo_configs), "link_args": list(plan.link_args)}}
     (out / "reference.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -2200,7 +2282,7 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
 
 
 def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: list[str], first: bool = False,
-               run_text_list: pathlib.Path | None = None) -> int:
+               run_text_list: pathlib.Path | None = None, frame_pointers: bool = False) -> int:
     """Arm `arm`, wz-capi-pico-lib: zenoh-pico's preset on `engine` with `stdlib` and the capabilities `asked`,
     built as the size gate builds the case of its form (`bench_case`, `capability_cost_gate.case_build` in the
     gate's `build_env`), its library copied to OUT/lib-ARM and pico's headers to OUT/include-ARM. The headers are
@@ -2212,7 +2294,11 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
     in OUT/first-ARM for its trace and its second link (`cmd_lay_out`). `run_text_list` builds its second link,
     laid out by that list, the first's compilation (`capability_cost_gate.case_build`), and puts it in OUT/lib-ARM
     only where it holds the first link's functions at their sizes (`run_text.same`) and the list lays it out
-    (`run_text.check`): the headers and the first link stay as the first build left them."""
+    (`run_text.check`): the headers and the first link stay as the first build left them.
+
+    `frame_pointers` builds it with frame pointers in every frame (`frame_pointer_env`), in a target directory of
+    its own beside the case's, so the build the size gate and the timed runs read is not made again; an arm built
+    otherwise than the reference in `out` (its reference.json, `frame_pointers`) is refused."""
     import capability_cost_gate as cost
     import wz_config
 
@@ -2226,7 +2312,11 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         if first:
             case = cost.first_link(case)
         env, _ = cost.build_env()
-        plan = cost.case_build(case, env, run_text_list=run_text_list)
+        target_dir = None
+        if frame_pointers:
+            env = frame_pointer_env(env)
+            target_dir = cost.case_target(case).with_name(f"{case.id}-frame-pointers")
+        plan = cost.case_build(case, env, run_text_list=run_text_list, target_dir=target_dir)
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, arm {arm}: {error}", flush=True)
         return 2
@@ -2239,6 +2329,17 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
     if not (reference_include / "zenoh-pico" / "config.h").is_file():
         print(f"perf-matrix: NOT-MEASURED, {reference_include} holds no headers of the reference: run "
               "`reference` first", flush=True)
+        return 2
+    try:
+        reference_kept = json.loads((out / "reference.json").read_text(encoding="utf-8")).get("frame_pointers") is True
+    except (OSError, ValueError, AttributeError) as why:
+        print(f"perf-matrix: NOT-MEASURED, the reference's record in {out} did not read: {why}", flush=True)
+        return 2
+    if reference_kept != frame_pointers:
+        said = {True: "with", False: "without"}
+        print(f"perf-matrix: NOT-MEASURED, arm {arm} asked {said[frame_pointers]} frame pointers beside a reference "
+              f"built {said[reference_kept]} them (`reference --frame-pointers`): the arms of a run are built alike",
+              flush=True)
         return 2
     log = out / f"build-wz-{arm}{'-laid-out' if run_text_list is not None else ''}.log"
     with log.open("w", encoding="utf-8") as stream:
@@ -2269,7 +2370,7 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
           f"{shape_name(engine, stdlib)} (profile {case.profile}, {list(case.cargo_configs) or 'no'} cargo "
           f"configuration, linker arguments {list(plan.link_args)}), {len(named)} feature(s) named, under "
           f"{len(plan.limits)} limit and policy value(s) of its ABI's own preset"
-          f"{', its first link' if first else ''}", flush=True)
+          f"{', its first link' if first else ''}{', with frame pointers' if frame_pointers else ''}", flush=True)
     return 0
 
 
@@ -4625,6 +4726,35 @@ def cmd_selftest() -> int:
            and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.sites")["transport"] == "tcp"
            and SITES_NAME.fullmatch("r2-P-multicast-b-thr-64-paced100.sub.sites")["arm"] == "P"
            and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.heap") is None)
+    with tempfile.TemporaryDirectory(prefix="perf-matrix-heap-shim-") as shim_work:
+        shim_exit, shim_said = heap_shim_test(pathlib.Path(shim_work))
+    expect("the heap shim names a block by the calls under way, the allocating call innermost, and never by a "
+           "call that returned before it (heap_peak_test.c)", shim_exit == 0, shim_said)
+    expect("a run that names blocks by site reads arms built with frame pointers and no others, and arms built so "
+           "are read by that run alone",
+           frame_pointer_refusal({"frame_pointers": True}, True) is None
+           and frame_pointer_refusal({"frame_pointers": False}, False) is None
+           and frame_pointer_refusal({}, False) is None and frame_pointer_refusal(None, False) is None
+           and frame_pointer_refusal({"frame_pointers": False}, True) is not None
+           and frame_pointer_refusal({}, True) is not None and frame_pointer_refusal(None, True) is not None
+           and frame_pointer_refusal({"frame_pointers": "yes"}, True) is not None
+           and frame_pointer_refusal({"frame_pointers": True}, False) is not None)
+    kept_env = frame_pointer_env({"CARGO_ENCODED_RUSTFLAGS": "-C\x1fopt-level=s", "CFLAGS": "-ffile-prefix-map=/a=/b"})
+    expect("a build with frame pointers asks rustc and the C compiler for them after the flags it was given",
+           kept_env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") == ["-C", "opt-level=s", *FRAME_POINTER_RUSTFLAGS]
+           and kept_env["CFLAGS"].split() == ["-ffile-prefix-map=/a=/b", *FRAME_POINTER_CFLAGS]
+           and kept_env["CXXFLAGS"].split() == list(FRAME_POINTER_CFLAGS),
+           kept_env)
+    compare_text = (ROOT / "scripts" / "pico-compare.sh").read_text(encoding="utf-8")
+    heap_count = compare_text[compare_text.index("perf_heap_count() {"):]
+    heap_count = heap_count[:heap_count.index("\n}\n")]
+    expect("a heap-count run with sites builds the arms with frame pointers in a directory of their own, not laid "
+           "out, and the shim with them",
+           'dir="$out/perf-sites"' in heap_count and "perf_frame_pointers=1" in heap_count
+           and 'bench_build_locked perf_build "$dir"' in heap_count
+           and "cc -O2 -fno-omit-frame-pointer -shared -fPIC" in heap_count
+           and "kept=(--frame-pointers)" in compare_text and "kept=(-fno-omit-frame-pointer)" in compare_text,
+           heap_count)
     sites_text = ("a 1000 4096 40,210,300\n"
                   "a 2000 2048 40,300\n"
                   "a 3000 1024 \n"
@@ -6004,7 +6134,17 @@ def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path, whole: int | None = No
     """The heap each role of a run made with --heap-sites held as it ended, by where its blocks were obtained
     (`held_sites`, `sites_report`), each named in the library of its arm in `perf` (`site_library`), and with
     `whole` its blocks of that many bytes by every frame (`whole_sites`): exit 0 when read, 2 when a library's
-    symbols did not read, 3 when the run holds no sites."""
+    symbols did not read or the arms in `perf` were not built with frame pointers (`frame_pointer_refusal`), 3
+    when the run holds no sites."""
+    try:
+        builds = json.loads((perf / "reference.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as why:
+        print(f"perf-matrix: heap-sites refused, the arms' record in {perf} did not read: {why}", flush=True)
+        return 2
+    built_refusal = frame_pointer_refusal(builds if isinstance(builds, dict) else None, True)
+    if built_refusal is not None:
+        print(f"perf-matrix: heap-sites refused, {built_refusal}", flush=True)
+        return 2
     files = sorted(run.glob(f"*{SITES_SUFFIX}"))
     if not files:
         print(f"perf-matrix: heap-sites NOT-MEASURED, {run} holds no {SITES_SUFFIX} file (a run with --heap-sites "
@@ -6104,12 +6244,14 @@ def main(argv: list[str]) -> int:
             linked = build.add_mutually_exclusive_group()
             linked.add_argument("--first-link", action="store_true")
             linked.add_argument("--run-text", default="")
+        build.add_argument("--frame-pointers", action="store_true")
         asked = build.parse_args(argv[2:])
         if argv[1] == "reference":
-            return cmd_reference(pathlib.Path(asked.out), asked.engine, asked.stdlib)
+            return cmd_reference(pathlib.Path(asked.out), asked.engine, asked.stdlib, asked.frame_pointers)
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
-                          run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
+                          run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None,
+                          frame_pointers=asked.frame_pointers)
     if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] == "--profile":
         return cmd_package_include(pathlib.Path(argv[3]), argv[5])
     if len(argv) == 5 and argv[1] == "pair-layout":

@@ -2156,10 +2156,11 @@ pub mod unixpipe_pipeline;
 pub mod quic_config;
 
 // What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. The relay is the router core's, which a routing build carries; the
+// shared-memory slices. The relay is the router core's, held under this engine's locks as the
+// router's engine (`router_forward::router_engine`), so it is built with that router; the
 // buffers, the reader and the auth segment it is built on are `wz_shm_host`'s, the one
 // shared-memory system of the process both engines use.
-#[cfg(all(feature = "transport-shm", feature = "routing-peer"))]
+#[cfg(all(feature = "transport-shm", feature = "routing-router-hat"))]
 pub mod shm_relay;
 
 // The session's use of the shared-memory handoff of a link, over this engine's runtime.

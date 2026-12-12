@@ -452,6 +452,17 @@ The place's notice (`FaceSite::watch_room`, `ask_room`, the waker and its bit) h
 and goes with it. A link's own room is told as before, by the read that wrote what the link owed
 (`Session::owe_router_room`).
 
+### What the router's swap still owes
+
+Found while the client and peer builds of `wz-capi-c` moved onto the cooperative engine (T6 of
+`docs/design/tokio-engine-exit.md`), which leaves the router to this step. Each row is closed by
+the test it names turning green on the cooperative build, or by the code it names leaving.
+
+| Row | What | Closed when |
+|---|---|---|
+| **S1** | a router whose document states an empty `listen/endpoints` and nothing to dial opens on the tokio node (`Z_OK`), as zenoh's does, and is refused on the cooperative node with `Z_ENETWORK` (-4) | the router row of `a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself` (`crates/wz-capi-c/tests/it/files/session_roles.rs`) passes with `os-host,router-node,local-subscriber` |
+| **S2** | the tokio router node's share of the zenoh-c doors, the code under `cfg(wz_tokio_node)` (`router-node` with `engine-tokio`, set by `crates/wz-capi-c/build.rs`): 108 sites in 12 files, `publisher.rs` 22, `session/tokio_engine.rs` 22, `querier.rs` 18, `advanced_plane.rs` 17, `advanced.rs` 11, `group.rs` 5, `keyexpr.rs` 5, `matching.rs` 3, `build.rs` 2, `shm.rs`, `switch_doors.rs` and `get.rs` 1 each | the cfg is gone from the crate, with the tokio arm, at the router's swap |
+
 ## 4. Open questions
 
 - **Where the inbound trait lives.** The router core is the natural home (the router is its only

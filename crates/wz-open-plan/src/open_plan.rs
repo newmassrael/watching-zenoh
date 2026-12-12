@@ -93,7 +93,8 @@ pub struct EngineCarries {
     /// The gossip of a peer's or a router's links. Without it the session holds no gossip policy.
     pub gossip: bool,
     /// A node that forwards between its faces ([`NodeRole`]), which is what carries out a south
-    /// kept apart (`gateway/south`, [`OpenPlan::carries_south`]).
+    /// kept apart (`gateway/south`, [`OpenPlan::carries_south`]) and what `mode: "router"` asks
+    /// for ([`refuse_unrouted_router`]).
     pub router_node: bool,
     /// The node clock that stamps a session's samples. Without it a document that enables
     /// timestamping for the role is [`OpenRefusal::TimestampingNotInBuild`].
@@ -250,6 +251,19 @@ pub fn dial_role<E: EngineBuild>(mode: Option<&str>) -> WhatAmI {
         Some("peer") => WhatAmI::Peer,
         _ if E::CARRIES.peer => WhatAmI::Peer,
         _ => WhatAmI::Client,
+    }
+}
+
+/// Refuse `role` [`WhatAmI::Router`] to a surface that opens every router as a node
+/// ([`OpenPlan::node_role`]) when its build carries none (`carries_node`, the
+/// [`EngineCarries::router_node`] of that build), by the key that asks for it: the session it
+/// would open announces the role and forwards nothing between its faces, which is not what
+/// `mode: "router"` asks for. Every other role, and a router of a build with a node, passes.
+pub fn refuse_unrouted_router(role: WhatAmI, carries_node: bool) -> Result<(), OpenRefusal> {
+    if matches!(role, WhatAmI::Router) && !carries_node {
+        Err(OpenRefusal::RoleNotInBuild)
+    } else {
+        Ok(())
     }
 }
 
@@ -798,7 +812,8 @@ pub enum OpenRefusal {
     /// Multicast scouting is configured with a group this host cannot scout on.
     Scouting,
     /// The document asks for a listener or a role other than the client's, of an engine that does
-    /// not carry the peer role ([`EngineCarries::peer`]).
+    /// not carry the peer role ([`EngineCarries::peer`]), or for the router's, of a surface whose
+    /// build carries no node ([`EngineCarries::router_node`], [`refuse_unrouted_router`]).
     RoleNotInBuild,
     /// The document enables a clock for this role, for an engine without one
     /// ([`EngineCarries::timestamping`]).
@@ -2681,6 +2696,31 @@ mod tests {
             full.describe()
         );
         assert!(!bare.describe().contains("scouting"), "{}", bare.describe());
+    }
+
+    /// A router asked of a build that carries no node is refused by the role's key, and a build
+    /// with one, or any other role, passes. Turned red by a router that opens without a node.
+    #[test]
+    fn a_router_is_refused_by_a_build_that_carries_no_node() {
+        assert_eq!(
+            refuse_unrouted_router(WhatAmI::Router, false),
+            Err(OpenRefusal::RoleNotInBuild)
+        );
+        assert!(OpenRefusal::RoleNotInBuild
+            .key()
+            .split(", ")
+            .any(|key| key == "mode"));
+        // CONTROL: a build with a node opens the router, and no build is refused another role.
+        assert_eq!(refuse_unrouted_router(WhatAmI::Router, true), Ok(()));
+        for role in [WhatAmI::Peer, WhatAmI::Client] {
+            for carries_node in [false, true] {
+                assert_eq!(
+                    refuse_unrouted_router(role, carries_node),
+                    Ok(()),
+                    "{role:?}"
+                );
+            }
+        }
     }
 
     /// An engine without the peer role dials as a client when the document names no mode, and

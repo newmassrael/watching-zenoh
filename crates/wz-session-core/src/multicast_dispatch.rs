@@ -3684,6 +3684,23 @@ mod tests {
         assert_eq!(d.join_refusals(), 2);
     }
 
+    /// Where the member rows are taken on use, a JOIN whose row the allocator refuses is turned
+    /// away as one that finds the table full, and counted, and the member's next JOIN, given its
+    /// row, is admitted to it. Turned red by a member admitted with no row, or a refusal that
+    /// goes uncounted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_join_whose_row_the_heap_refuses_is_turned_away() {
+        let mut d =
+            running_table::<2, crate::table_growth::OnUseTable>(MulticastConfig::new(5_000));
+        let refused = crate::test_heap::refused(|| d.ingest_join(ZID_A, SRC_A, sn0(), 0));
+        assert_eq!(refused, JoinOutcome::Refused(JoinRefuse::PeerTableFull));
+        assert_eq!((d.active_peers(), d.join_refusals()), (0, 1));
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 1), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 1), JoinOutcome::Admitted);
+        assert_eq!(d.active_peers(), 2);
+    }
+
     /// A source address of its own per member, for the tables that hold more than three.
     #[cfg(feature = "alloc")]
     fn member_src(n: u16) -> SocketAddr {

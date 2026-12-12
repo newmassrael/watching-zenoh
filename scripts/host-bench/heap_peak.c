@@ -7,7 +7,7 @@
 // programs above them allocate through the C library's allocator (no crate of either side installs
 // a global allocator of its own), and this file stands in front of it.
 //
-//   cc -O2 -shared -fPIC -o heap_peak.so heap_peak.c
+//   cc -O2 -fno-omit-frame-pointer -shared -fPIC -o heap_peak.so heap_peak.c
 //   HEAP_PEAK_FILE=<file> LD_PRELOAD=heap_peak.so <program> ...
 //
 // What it counts: the bytes of every block the program holds, as the allocator gives them
@@ -34,12 +34,15 @@
 //
 // and each such block it gives back as `f <block, hex>`, one write a line, the file opened to append, so
 // the probe's own `m` line (perf_probe.c) marks where its role ended. The offsets are the return
-// addresses on the allocating thread's stack that lie in the code of an object whose path holds one of
-// the words of HEAP_SITES_OBJECTS (colon-separated: the arm's library) and follow a call instruction,
-// innermost first, each from the object's load address, so `nm` of that object names them. The arm's
-// libraries are linked without unwind tables, so the stack is scanned rather than unwound: a word left
-// on the stack by a call that has returned can be read as a frame, and the innermost frames are the
-// ones to trust.
+// addresses of the calls under way on the allocating thread that lie in the code of an object whose path
+// holds one of the words of HEAP_SITES_OBJECTS (colon-separated: the arm's library), innermost first, each
+// from the object's load address, so `nm` of that object names them. They are read off the chain of frame
+// pointers from the allocator's entry the program called (`site_frames`), never off a scan of the stack,
+// where a word a returned call left reads as a frame of a call under way: the arm's libraries are linked
+// without unwind tables, so a run with sites builds them, their callers and this file with frame pointers
+// (perf_matrix.py reference and wz-arm --frame-pointers, scripts/pico-compare.sh heap-count), a build of
+// its own apart from the ones timed and sized. Code built without them ends the chain or hides the calls
+// it makes, never names another.
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -90,8 +93,8 @@ static void account(int64_t delta) {
 
 // Enough for the allocator's frames and the collections' own before the function that owns a block.
 #define SITE_FRAMES 12
-// How far up the stack a block's frames are looked for, in words.
-#define SITE_SCAN_WORDS 4096
+// How many frames of the chain are walked, those of no object named among them.
+#define SITE_WALK_FRAMES 256
 #define SITE_RANGES 8
 #define SITE_OBJECTS 4
 
@@ -156,29 +159,41 @@ static uintptr_t thread_stack_top(void) {
     return stack_top;
 }
 
-// Whether the bytes before `at` end in a call: `call rel32`, `call [rip+disp32]`, `call reg` (a REX
-// prefix before it or not) or `call [reg+disp8]`.
-static int after_call(const uint8_t *at) {
-    return at[-5] == 0xE8 || (at[-6] == 0xFF && (at[-5] & 0x38) == 0x10) || (at[-2] == 0xFF && (at[-1] & 0x38) == 0x10)
-           || (at[-3] == 0xFF && (at[-2] & 0x38) == 0x10);
-}
+// The frame of the allocator's entry the program called (malloc, calloc, realloc, ...), taken there and
+// handed down, so the chain starts at the record the entry's own call made: the caller's frame pointer,
+// then the return address into the caller. Taking it makes the entry keep a frame pointer of its own,
+// whatever this file is compiled with.
+#define ENTRY_FRAME() ((const uintptr_t *)__builtin_frame_address(0))
 
-static int site_frames(uintptr_t *frames) {
-    volatile uintptr_t here_word = 0;
-    const uintptr_t here = (uintptr_t)&here_word & ~(uintptr_t)(sizeof(uintptr_t) - 1);
+// The calls under way from `entry` (`ENTRY_FRAME`) outward whose return addresses lie in the code of the
+// objects named, innermost first, each from its object's load address. Each frame of a build with frame
+// pointers holds, at its frame pointer, its caller's frame pointer and then the address its call returns
+// to, so a record walked is a call not yet returned. The walk only climbs the thread's stack: a record
+// below the last, past the stack's top or out of alignment ends it, which the thread's first frame (its
+// saved pointer zero) and a frame of code built without frame pointers (whose register holds no record)
+// do. Frames of code not named are walked past and not written.
+static int site_frames(const uintptr_t *entry, uintptr_t *frames) {
     const uintptr_t top = thread_stack_top();
     const int ranges = site_range_total();
+    const uintptr_t *record = entry;
     int n = 0;
-    for (uintptr_t at = here; at + sizeof(uintptr_t) <= top && at < here + SITE_SCAN_WORDS * sizeof(uintptr_t)
-                              && n < SITE_FRAMES;
-         at += sizeof(uintptr_t)) {
-        const uintptr_t word = *(const uintptr_t *)at;
+    for (int walked = 0; walked < SITE_WALK_FRAMES && n < SITE_FRAMES; walked++) {
+        const uintptr_t at = (uintptr_t)record;
+        if (at % sizeof(uintptr_t) != 0 || at > top || top - at < 2 * sizeof(uintptr_t)) {
+            break;
+        }
+        const uintptr_t back = record[1];
         for (int r = 0; r < ranges; r++) {
-            if (word >= site_ranges[r].lo + 6 && word < site_ranges[r].hi && after_call((const uint8_t *)word)) {
-                frames[n++] = word - site_ranges[r].base;
+            if (back > site_ranges[r].lo && back <= site_ranges[r].hi) {
+                frames[n++] = back - site_ranges[r].base;
                 break;
             }
         }
+        const uintptr_t outer = record[0];
+        if (outer <= at) {
+            break;
+        }
+        record = (const uintptr_t *)outer;
     }
     return n;
 }
@@ -205,11 +220,11 @@ static char *put_dec(char *at, size_t value) {
     return at;
 }
 
-static void site_obtained(void *block, size_t bytes) {
+static void site_obtained(void *block, size_t bytes, const uintptr_t *entry) {
     if (sites_fd < 0 || in_site || bytes < sites_min) return;
     in_site = 1;
     uintptr_t frames[SITE_FRAMES];
-    const int n = site_frames(frames);
+    const int n = site_frames(entry, frames);
     char line[32 + 24 + SITE_FRAMES * 20];
     char *at = line;
     *at++ = 'a';
@@ -238,19 +253,19 @@ static void site_given_back(void *block, size_t bytes) {
     (void)!write(sites_fd, line, (size_t)(at - line));
 }
 
-static void *obtained(void *block) {
+static void *obtained(void *block, const uintptr_t *entry) {
     if (block != NULL) {
         const size_t bytes = malloc_usable_size(block);
         atomic_fetch_add_explicit(&figures->blocks, 1, memory_order_relaxed);
         account((int64_t)bytes);
-        site_obtained(block, bytes);
+        site_obtained(block, bytes, entry);
     }
     return block;
 }
 
-void *malloc(size_t size) { return obtained(__libc_malloc(size)); }
+void *malloc(size_t size) { return obtained(__libc_malloc(size), ENTRY_FRAME()); }
 
-void *calloc(size_t count, size_t size) { return obtained(__libc_calloc(count, size)); }
+void *calloc(size_t count, size_t size) { return obtained(__libc_calloc(count, size), ENTRY_FRAME()); }
 
 void free(void *block) {
     if (block != NULL) {
@@ -262,8 +277,9 @@ void free(void *block) {
 }
 
 void *realloc(void *block, size_t size) {
+    const uintptr_t *entry = ENTRY_FRAME();
     if (block == NULL) {
-        return obtained(__libc_realloc(NULL, size));
+        return obtained(__libc_realloc(NULL, size), entry);
     }
     const int64_t before = (int64_t)malloc_usable_size(block);
     // Given back before the C library can hand the place to another thread; obtained again below.
@@ -272,13 +288,13 @@ void *realloc(void *block, size_t size) {
     if (moved != NULL) {
         const size_t after = malloc_usable_size(moved);
         account((int64_t)after - before);
-        site_obtained(moved, after);
+        site_obtained(moved, after, entry);
     } else if (size == 0) {
         // The C library frees the block and returns nothing for a size of zero.
         account(-before);
     } else {
         // A failed realloc leaves the block where it was.
-        site_obtained(block, (size_t)before);
+        site_obtained(block, (size_t)before, entry);
     }
     // A failed realloc leaves the block where it was: nothing moved.
     return moved;
@@ -288,7 +304,7 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
     if (alignment % sizeof(void *) != 0 || (alignment & (alignment - 1)) != 0) {
         return EINVAL;
     }
-    void *block = obtained(__libc_memalign(alignment, size));
+    void *block = obtained(__libc_memalign(alignment, size), ENTRY_FRAME());
     if (block == NULL) {
         return ENOMEM;
     }
@@ -296,13 +312,15 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
     return 0;
 }
 
-void *aligned_alloc(size_t alignment, size_t size) { return obtained(__libc_memalign(alignment, size)); }
+void *aligned_alloc(size_t alignment, size_t size) {
+    return obtained(__libc_memalign(alignment, size), ENTRY_FRAME());
+}
 
-void *memalign(size_t alignment, size_t size) { return obtained(__libc_memalign(alignment, size)); }
+void *memalign(size_t alignment, size_t size) { return obtained(__libc_memalign(alignment, size), ENTRY_FRAME()); }
 
-void *valloc(size_t size) { return obtained(__libc_valloc(size)); }
+void *valloc(size_t size) { return obtained(__libc_valloc(size), ENTRY_FRAME()); }
 
-void *pvalloc(size_t size) { return obtained(__libc_pvalloc(size)); }
+void *pvalloc(size_t size) { return obtained(__libc_pvalloc(size), ENTRY_FRAME()); }
 
 static void open_sites(void) {
     const char *path = getenv("HEAP_SITES_FILE");
