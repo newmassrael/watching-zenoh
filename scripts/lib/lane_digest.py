@@ -344,6 +344,9 @@ SCHEMA = "wz-lane-digest/3"
 #: (`git_tree.ASKED`, in `Analysis.probes`), so a reading that takes it asks the guard alike. A
 #: record of another form does not say what it read and is made again (`COUNTS["unasked"]`).
 ANALYSIS_FORMAT = "wz-lane-analysis/2"
+#: The most the peak memory of a guarded derivation of the selftest's fixture may come to with
+#: what analyses asked their guard recorded, as a multiple of the peak without (`selftest`).
+PEAK_BOUND = 1.0
 #: The schema word of a build's key (`build_record`), apart from a lane's.
 BUILD_SCHEMA = "wz-build-digest/1"
 RUNCI = "scripts/run-ci.sh"
@@ -5909,11 +5912,9 @@ def _asked_again(ctx: Ctx, a: Analysis) -> bool:
     """Whether an analysis taken at ctx's tree says what its making asked the tree's guard; if so,
     asked again here (`git_tree.ask_again`), so a guard hears of an analysis read back what it
     hears of one made. One whose probes are kept no more is not taken."""
-    asked = git_tree.asked_of(a.probes)
-    if asked is None:
+    if not git_tree.ask_again(ctx.tree, a.probes):
         COUNTS["unasked"] += 1
         return False
-    git_tree.ask_again(ctx.tree, asked)
     return True
 
 
@@ -11153,6 +11154,40 @@ def selftest() -> int:
                    made_then == 3 and COUNTS["made"] - made_before == 3 and COUNTS["stored"] - stored_before == 3
                    and heard_back == heard_made and "scripts/lib/gate.py" in heard_made["read"],
                    (made_then, COUNTS["stored"] - stored_before, heard_made, heard_back))
+            # Red if recording what analyses asked their guard costs a derivation that records what
+            # it reads (`dll_lanes.py --check`) more memory at its peak than a reader before it,
+            # beyond the bound: each run forked from here, a fresh store each, the tree guarded.
+            def peak_of(record_asked: bool) -> int:
+                read_fd, write_fd = os.pipe()
+                pid = os.fork()
+                if pid == 0:
+                    os.close(read_fd)
+                    peak = -1
+                    try:
+                        global STORE
+                        import tracemalloc
+
+                        git_tree.RECORD_ASKED = record_asked
+                        with tempfile.TemporaryDirectory(prefix="wz-lane-digest-peak-") as fresh:
+                            STORE = plan_store.store("lane-digest/analyses", {plan_store.ENV: fresh, "WZ_ARTIFACT_ROOT": fresh})
+                            git_tree.PROBES_STORE = Path(fresh) / "probes"
+                            tracemalloc.start()
+                            for rev in revs3:
+                                guard_heard(rev)
+                            peak = tracemalloc.get_traced_memory()[1]
+                            tracemalloc.stop()
+                    finally:
+                        os.write(write_fd, str(peak).encode())
+                        os._exit(0)
+                os.close(write_fd)
+                with os.fdopen(read_fd) as said_by:
+                    got = int(said_by.read() or -1)
+                os.waitpid(pid, 0)
+                return got
+
+            peak_before, peak_now = peak_of(False), peak_of(True)
+            expect("recording what analyses asked their guard holds the derivation's peak within its bound",
+                   0 < peak_before and 0 < peak_now <= peak_before * PEAK_BOUND, (peak_before, peak_now))
             # Red if a change to a file one analysis read makes another again, or not that one.
             touched = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# asked\n"}, None)
             _ANALYSIS.clear()

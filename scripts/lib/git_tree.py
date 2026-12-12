@@ -297,6 +297,8 @@ class Guard:
         self.declaration = declaration
         self.record = record
         self.asked: dict[str, set[str]] = {"read": set(), "glob": set(), "under": set()}
+        #: the names of gathered probes whose questions it was asked (`_ask_guard`)
+        self.heard: set[str] = set()
 
     def ask(self, kind: str, what: str) -> None:
         d = self.declaration
@@ -357,6 +359,9 @@ def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Ite
 
 ALL = ("all",)
 LINKS = ("links",)
+#: Whether a reading's guard questions are among its probes (`ASKED`): off, a reading records what
+#: a reader before them recorded, which is what the selftest measures their cost against.
+RECORD_ASKED = True
 #: The kind of probe that is a guard's question (`ASKED_KINDS`), not a path's presence.
 ASKED = "asked"
 ASKED_KINDS = ("read", "glob", "under")
@@ -403,17 +408,21 @@ def unrecorded() -> Iterator[None]:
 
 
 class Asked(NamedTuple):
-    """Probes gathered under a name: the marks of those of a path, the others, and the names of
-    what other readings asked."""
+    """Probes gathered under a name: the marks of those of a path, the others, the names of what
+    other readings asked, and the name of what the reading asked its guard (`ASKED`, kept apart:
+    `_questions`), "" for nothing and None for a record that does not say."""
 
     marks: array.array
     rest: tuple[tuple, ...]
     of: tuple[str, ...]
+    asked: str | None = ""
 
 
 #: The gathered probes no store keeps, by name, and the names this process saw kept.
 _ASKED: dict[str, Asked] = {}
 _KEPT: set[str] = set()
+#: What readings asked their guards (`_questions`) that no store keeps, by name.
+_QUESTIONS: dict[str, dict[str, list[str]]] = {}
 
 
 def _mark(kind: str, path: str) -> int:
@@ -421,23 +430,14 @@ def _mark(kind: str, path: str) -> int:
     return int.from_bytes(hashlib.blake2b(said, digest_size=8).digest(), "little")
 
 
-def gather(asked: set[tuple]) -> str:
-    """The name of the probes `asked`, kept under it; "" for none."""
-    if not asked:
-        return ""
-    if ALL in asked:
-        # Every path added or removed changes this answer: the other questions of the tree's
-        # paths decide nothing; what the reading asked its guard is no such question.
-        asked = {ALL, *(p for p in asked if p[0] == ASKED)}
-    made = Asked(array.array("Q", sorted({_mark(*p) for p in asked if p[0] in _PATHED})),
-                 tuple(sorted(p for p in asked if p[0] not in _PATHED and p[0] != "of")),
-                 tuple(sorted(p[1] for p in asked if p[0] == "of")))
-    doc = json.dumps({"marks": base64.b64encode(made.marks.tobytes()).decode(), "rest": made.rest, "of": made.of})
+def _keep_doc(doc: str, made: object, memory: dict) -> str:
+    """The name of `doc`, kept under it in `PROBES_STORE`, or in `memory` as `made` where no store
+    keeps it."""
     name = hashlib.sha256(doc.encode()).hexdigest()[:32]
-    if name in _KEPT or name in _ASKED:
+    if name in _KEPT or name in memory:
         return name
     if PROBES_STORE is None:
-        _ASKED[name] = made
+        memory[name] = made
         return name
     path = _asked_file(name)
     try:
@@ -447,8 +447,34 @@ def gather(asked: set[tuple]) -> str:
             _store().write_text(path, doc)
         _KEPT.add(name)
     except OSError:
-        _ASKED[name] = made
+        memory[name] = made
     return name
+
+
+def gather(asked: set[tuple]) -> str:
+    """The name of the probes `asked`, kept under it; "" for none. What they asked a guard is kept
+    apart, once under a name of its own that the probes hold: a reading of where a tree's paths are
+    (`Shift`) never reads it, and two readings that asked alike hold it once."""
+    if not asked:
+        return ""
+    questions: dict[str, list[str]] = {}
+    for p in asked:
+        if p[0] == ASKED:
+            questions.setdefault(p[1], []).append(p[2])
+    said = ""
+    if questions:
+        for paths in questions.values():
+            paths.sort()
+        said = _keep_doc(json.dumps({"questions": questions}, sort_keys=True), questions, _QUESTIONS)
+    if ALL in asked:
+        # Every path added or removed changes this answer: the others decide nothing.
+        asked = {ALL}
+    made = Asked(array.array("Q", sorted({_mark(*p) for p in asked if p[0] in _PATHED})),
+                 tuple(sorted(p for p in asked if p[0] not in _PATHED and p[0] not in ("of", ASKED))),
+                 tuple(sorted(p[1] for p in asked if p[0] == "of")), said)
+    doc = json.dumps({"marks": base64.b64encode(made.marks.tobytes()).decode(), "rest": made.rest, "of": made.of,
+                      "asked": said})
+    return _keep_doc(doc, made, _ASKED)
 
 
 def _store():
@@ -474,38 +500,77 @@ def gathered(name: str) -> Asked | None:
         doc = json.loads(_store().read_text(_asked_file(name)))
         marks = array.array("Q")
         marks.frombytes(base64.b64decode(doc["marks"]))
-        return Asked(marks, tuple(tuple(p) for p in doc["rest"]), tuple(doc["of"]))
+        said = doc.get("asked")
+        return Asked(marks, tuple(tuple(p) for p in doc["rest"]), tuple(doc["of"]),
+                     said if isinstance(said, str) else None)
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def asked_of(probes: str | Iterable[tuple]) -> set[tuple[str, str]] | None:
-    """What a reading that asked `probes` (a gathered name, or the probes) asked a guard of its
-    tree (`ASKED`), as (kind, path); None where a name it holds is kept no more, so what it
-    asked is not known."""
-    name = None
+def _questions(name: str) -> dict[str, list[str]] | None:
+    """What a reading asked its guard, kept under `name` (`gather`), {kind: [path, ...]}; None when
+    nothing keeps it any more."""
+    if not name:
+        return {}
+    if name in _QUESTIONS:
+        return _QUESTIONS[name]
+    if PROBES_STORE is None:
+        return None
+    try:
+        got = json.loads(_store().read_text(_asked_file(name)))["questions"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not (isinstance(got, dict) and all(k in ASKED_KINDS and isinstance(v, list) for k, v in got.items())):
+        return None
+    return got
+
+
+def _each_asked(probes: str | Iterable[tuple], seen: set[str], take: Callable[[dict[str, list[str]]], None]) -> bool:
+    """`take` of each set of questions `probes` (a gathered name, or the probes) asked a guard,
+    a name of `seen` passed over and each name walked added to it; False where a name it holds is
+    kept no more or does not say, so what it asked is not known."""
     if isinstance(probes, str):
-        if not probes:
-            return set()
-        name = probes
-        if probes in _ASKED_OF:
-            return set(_ASKED_OF[probes])
+        if not probes or probes in seen:
+            return True
         got = gathered(probes)
-        if got is None:
-            return None
-        probes = [*got.rest, *(("of", other) for other in got.of)]
-    out: set[tuple[str, str]] = set()
+        if got is None or got.asked is None:
+            return False
+        questions = _questions(got.asked)
+        if questions is None:
+            return False
+        take(questions)
+        if not all(_each_asked(other, seen, take) for other in got.of):
+            return False
+        seen.add(probes)
+        return True
+    inline: dict[str, list[str]] = {}
     for p in probes:
         if p[0] == ASKED:
-            out.add((p[1], p[2]))
-        elif p[0] == "of":
-            inner = asked_of(p[1])
-            if inner is None:
-                return None
-            out |= inner
-    if name is not None:
-        _ASKED_OF.put(name, frozenset(out))
-    return out
+            inline.setdefault(p[1], []).append(p[2])
+        elif p[0] == "of" and not _each_asked(p[1], seen, take):
+            return False
+    if inline:
+        take(inline)
+    return True
+
+
+def asked_of(probes: str | Iterable[tuple]) -> set[tuple[str, str]] | None:
+    """What a reading that asked `probes` (a gathered name, or the probes) asked a guard of its
+    tree (`ASKED`), as (kind, path); None where what it asked is not known (`_each_asked`)."""
+    out: set[tuple[str, str]] = set()
+    known = _each_asked(probes, set(), lambda q: out.update((k, p) for k, paths in q.items() for p in paths))
+    return out if known else None
+
+
+def _ask_guard(guard: Guard, probes: str | Iterable[tuple]) -> bool:
+    """Asks `guard` what `probes` asked a guard (`_each_asked`), a name once a guard: its asks
+    are a set, so a name it heard asks it nothing more."""
+    def take(questions: dict[str, list[str]]) -> None:
+        for kind, paths in questions.items():
+            for what in paths:
+                guard.ask(kind, what)
+
+    return _each_asked(probes, guard.heard, take)
 
 
 def ask(tree: "_Tree", kind: str, what: str) -> None:
@@ -517,14 +582,18 @@ def ask(tree: "_Tree", kind: str, what: str) -> None:
         asker(kind, what)
 
 
-def ask_again(tree: "_Tree", asked: Iterable[tuple[str, str]]) -> None:
-    """Asks `tree`'s guard, and the running reading, what a reading taken again asked
-    (`asked_of`), as it asked them when it was made."""
+#: The names whose questions are known whole (`ask_again`), so a reading taken again unguarded
+#: reads none of them twice.
+_KNOWN: set[str] = set()
+
+
+def ask_again(tree: "_Tree", probes: str) -> bool:
+    """Asks `tree`'s guard what a reading taken again asked it when it was made, by the name of
+    its probes; whether that is known (`_each_asked`). Unguarded, only whether it is known."""
     guard = _GUARDS.get(tree.tree) if tree.tree is not None and _GUARDS else None
-    for kind, what in asked:
-        probe((ASKED, kind, what))
-        if guard is not None:
-            guard.ask(kind, what)
+    if guard is not None:
+        return _ask_guard(guard, probes)
+    return _each_asked(probes, _KNOWN, lambda _q: None)
 
 
 def asks(name: str, question: tuple) -> bool:
@@ -555,12 +624,8 @@ def _ask_guards(asked: Iterable[tuple]) -> None:
     """Each guard asked what a kept reading's making asked of its guard (`ASKED`): a reading that
     takes the value reads what making it read, so a guard hears it whichever reading made it. Read
     of a guarded tree alone (`dll_lanes.py --check` guards one)."""
-    if not _GUARDS:
-        return
-    said = asked_of(list(asked))
     for guard in list(_GUARDS.values()):
-        for kind, what in said or ():
-            guard.ask(kind, what)
+        _ask_guard(guard, asked)
 
 
 def _recorded(make: Callable[[], object]) -> tuple[object, tuple[tuple, ...]]:
@@ -700,7 +765,8 @@ class _Tree:
         if entry is not None and entry.mode in ("160000", "120000"):
             return
         # Recorded guarded or not: a reading kept and taken again under a guard asks it then.
-        probe((ASKED, kind, what))
+        if RECORD_ASKED:
+            probe((ASKED, kind, what))
         guard = _GUARDS.get(self.tree) if self.tree is not None and _GUARDS else None
         if guard is not None:
             guard.ask(kind, what)
@@ -865,9 +931,6 @@ _BLOBS = Bounded(16 << 20)
 #: Their texts: a reader that keys its own work by a text finds the same string while it is held.
 #: Weighed by the bytes they take: a text with a character past Latin-1 takes two for each.
 _TEXTS = Bounded(32 << 20, lambda _oid, text: len(text) * (1 if text.isascii() else 2))
-#: What the probes gathered under a name asked a guard (`asked_of`), by the name, which is of its
-#: content; weighed by the questions held.
-_ASKED_OF = Bounded(1 << 20, lambda _name, said: len(said))
 
 
 class _CatFile:
@@ -1309,12 +1372,13 @@ def selftest() -> int:
     said = asked_of(gather(heard))
     grown = MemoryTree({"crates/a/x.rs": "x\n", "docs/a.md": "a\n", "docs/b.md": "b\n", "Cargo.toml": "[workspace]\n"})
     with guarded(held.tree, Declaration(()), record=True) as again:
-        ask_again(held, said or set())
+        heard_again = ask_again(held, gather(heard))
     expect("what a reading asked its guard is kept with its probes and asked again",
            said == {("read", "docs/a.md"), ("glob", "crates/*"), ("under", "")} and ALL in heard
            and not Shift(held, grown, ["docs/b.md"]).moves({(ASKED, "under", "docs"), (ASKED, "read", "docs/b.md")})
            and asked_of("0" * 32) is None and asked_of("") == set()
-           and again.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {""}}, (said, again.asked))
+           and again.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {""}} and heard_again
+           and ask_again(held, "0" * 32) is False, (said, again.asked))
 
     # Red if a kept scope writes into the repository, loses its objects when it ends, or keeps what
     # a scratch scope inside it made.
