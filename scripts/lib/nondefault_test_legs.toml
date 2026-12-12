@@ -310,6 +310,14 @@
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 os-host" = ""
 "wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 router-node" = ""
 
+# A router with nothing to open, on the cooperative engine without `listen-in-background`, ends
+# its open as zenoh-pico's does: the form that holds the router node and no such policy.
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c" = "wz-capi-c|hook|files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background|"
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c -default" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c local-subscriber" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c os-host" = ""
+"wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c router-node" = ""
+
 # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
 # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
 # goes on (`coop_engine`'s offloaded test), and the offloaded subscriber of a session that
