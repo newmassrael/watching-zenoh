@@ -169,7 +169,8 @@
 #                                             (perf_matrix.py run --heap-shim), each cell's figures printed as it
 #                                             ends; with PICO_CMP_HEAP_SITES=1 the shim writes where each block
 #                                             came from too, and the heap each role held as it ended is printed by
-#                                             site (perf_matrix.py heap-sites). Left under
+#                                             site (perf_matrix.py heap-sites), and with PICO_CMP_HEAP_WHOLE=<bytes>
+#                                             each block of that size by every frame. Left under
 #                                             target/pico-compare/perf-runs/heap-<time>/ (run/); the exit is
 #                                             perf_matrix.py run's, or heap-sites' where the run's was 0
 #   scripts/pico-compare.sh batch [sizes] [count]
@@ -3919,12 +3920,16 @@ perf_text_faults() {
 # the same code; the shim's cost is in the timed figures, so nothing judges them. The cells can be narrowed with
 # PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS, as `perf` narrows them. With
 # PICO_CMP_HEAP_SITES=1 the shim writes where each block came from (run --heap-sites), and the heap each role held as
-# it ended is then printed by the function that obtained it (perf_matrix.py heap-sites).
+# it ended is then printed by the function that obtained it (perf_matrix.py heap-sites); PICO_CMP_HEAP_WHOLE=<bytes>
+# names each block of that size by every frame as well (heap-sites --whole).
 perf_heap_count() {
     local sizes="${1:-8,64,1024}" dir="$out/perf" counted rc=0 sites_rc=0
-    local -a sites_args=()
+    local -a sites_args=() whole_args=()
     if [ "${PICO_CMP_HEAP_SITES:-0}" = 1 ]; then
         sites_args=(--heap-sites)
+    fi
+    if [ -n "${PICO_CMP_HEAP_WHOLE:-}" ]; then
+        whole_args=(--whole "$PICO_CMP_HEAP_WHOLE")
     fi
     bench_build_locked perf_build_laid "$dir"
     counted="$out/perf-runs/heap-$(date -u +%Y%m%dT%H%M%S)-$$"
@@ -3939,7 +3944,8 @@ perf_heap_count() {
         --reference-record "$dir/reference.json" --arms P,W --heap-shim "$counted/heap_peak.so" \
         ${sites_args[@]+"${sites_args[@]}"} || rc=$?
     if [ "${#sites_args[@]}" -gt 0 ]; then
-        python3 -I "$root/scripts/host-bench/perf_matrix.py" heap-sites "$counted/run" "$dir" || sites_rc=$?
+        python3 -I "$root/scripts/host-bench/perf_matrix.py" heap-sites "$counted/run" "$dir" \
+            ${whole_args[@]+"${whole_args[@]}"} || sites_rc=$?
         if [ "$rc" -eq 0 ]; then
             rc="$sites_rc"
         fi

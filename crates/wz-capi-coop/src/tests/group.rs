@@ -2371,7 +2371,7 @@ mod asked {
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
     /// place before the query. Turned red by
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`RecordActions::keeps_finals` of a group, `Session::write_owed`), or by a step
+    /// (`keep_final`, `Session::write_owed`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(
         feature = "threads",
@@ -3973,7 +3973,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`Session::group_sent`).
+    /// (`GroupTx::left`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -4007,6 +4007,37 @@ mod cut {
             first.engine.group_congestion_drops(Priority::DEFAULT),
             0,
             "CONTROL: the put's frame is held, not dropped"
+        );
+        let marked = row_due();
+        assert!(
+            marked.saturating_add(30_000_000) < at_the_beacon,
+            "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
+        );
+        SessionDrive::close(&*first.engine);
+    }
+
+    /// Under the policy on, a declaration the group is told, whose frame the group's socket refused,
+    /// marks the group's row due at once, as a put's does, so the reader offers the frame again on
+    /// the group's tick and not at the next beacon a minute away, whichever form the operation
+    /// tells the group in: a plan's leg to the row or a try of the row's send place. CONTROL: the
+    /// declaration's frame is not on the wire while the socket is full. Turned red by a tell that
+    /// leaves its group's row due as it was (`GroupTx::left`).
+    #[test]
+    fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
+        let network = Arc::new(Network::default());
+        let first = GatedMember::open_with(&network, 1, MulticastSendHold::On, |config| {
+            config.groups[0].profile.lease_ms = 180_000;
+            config.groups[0].profile.join_interval_ms = 60_000;
+        });
+        let row_due = || first.engine.group_row_due_us().expect("the group's row");
+        let at_the_beacon = row_due();
+        first.full.store(true, Ordering::SeqCst);
+        let wrote = first.wire.lock().unwrap().len();
+        let _heard = subscribe(&first.engine, "demo/group/told");
+        assert_eq!(
+            first.wire.lock().unwrap().len(),
+            wrote,
+            "CONTROL: nothing leaves on the wire while the socket is full"
         );
         let marked = row_due();
         assert!(
@@ -7138,7 +7169,7 @@ mod member_interest {
         /// Final with no room does, nothing of it sent or counted as dropped, and leaves by the
         /// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
         /// socket refuses. Turned red by a group's Final the records answer at once
-        /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
+        /// (`keep_final`), by one no walk sends again
         /// (`Session::write_owed`), or by one sent twice.
         #[cfg(feature = "queryable")]
         #[test]

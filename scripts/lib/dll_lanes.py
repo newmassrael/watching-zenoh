@@ -122,19 +122,26 @@ holds none (`pick` says what is never picked).
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
-`--judge` runs the units of `SHA` no receipt judges, and no other: in the fleet, in one `bx --checks
-ci` call as `scripts/postsubmit.sh` makes it (every unit runs, whatever fails), each kept as a
-receipt with the call's log (`postsubmit.record`), and prints the line of `--reds`. `--plan` says how
+`--judge` runs the units of `SHA` no receipt judges, and no other: in the fleet, in `bx --checks ci`
+calls as `scripts/postsubmit.sh` makes one (every unit runs, whatever fails), and prints the line
+of `--reds`. A call holds at most `CALL_WORK_S` of the work bx's timings give its units
+(`calls_of`), and its units are kept as receipts with its log (`postsubmit.record`) when it ends,
+before the next starts: a judging ended part way keeps every call that ended, and the next runs
+only what none kept. Of bx's timings file, which holds a row for every command bx ran, only the
+rows of set `ci` are read (`unit_times.set_rows`). `--plan` says how
 many would run, which, and the time bx's timings give them, and runs nothing. A unit the fleet did
 not measure twice is not run again for six hours unless `--again` asks (`UNMEASURED_RUNS`).
 
 `--lane ID` (once for each lane) asks of those lanes of the commit in place of the DLL's, whatever
 hosted run judges them there (a nightly lane's units are judged and read as any other's): the same
 units, receipts and fleet, so a consumer that judges a lane of wz needs no judge of its own. A name
-the commit's lane declaration does not hold is refused (`named_lanes`).
+the commit's lane declaration does not hold is refused (`named_lanes`). A lane parted by what its
+parts read is judged by its parts' receipts, each keyed by what that part reads: Layer FM's parts
+are the units of its models (`formal_units.py`), and a unit no commit moved is judged by the
+receipt another commit left (`lane_digest.py`).
 
-`--follow` is a pinning service's one command: it fetches main, judges its tip and the pinned
-commit, and prints what `--pick` of the two prints. Once the pinned commit is judged, a call runs
+`--follow` is a pinning service's one command: it fetches main, judges the pinned commit and then
+main's tip, and prints what `--pick` of the two prints. Once the pinned commit is judged, a call runs
 what main's tip moved.
 
 bx sends a checkout, so `--tree` names a worktree of this clone that is the judging's own: a detached
@@ -188,6 +195,10 @@ NOT_OWED = "not owed"
 #: A unit bx ran and did not measure this often at one digest is not run again for this long: what
 #: does not measure it (no machine that can) is seldom gone by the next judging.
 UNMEASURED_RUNS, UNMEASURED_WAIT_S = 2, 6 * 3600
+#: The work one bx call of a judging is given, in seconds on bx's reference machine (`unit_times`):
+#: a call's receipts are kept as it ends, so a judging ended from outside loses one call's work at
+#: most, and the next judging runs only what no call kept.
+CALL_WORK_S = 3600.0
 #: Exit codes.
 ANSWERED, UNJUDGED, USAGE, BUSY = 0, 1, 2, 5
 #: The directory under the user's cache that keeps derivations (`derivation`).
@@ -795,11 +806,44 @@ def plan_said(sha: str, units: list[dict], run: list[dict], wait: list[dict], of
         out.append("dll-lanes: not run again yet, not measured twice: " + " ".join(u["unit"] for u in wait))
     if run:
         out.append("dll-lanes: to run: " + " ".join(u["unit"] for u in run))
-        path = unit_times.timings_path(dict(os.environ))
-        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-        names = [line["name"] for u in run for line in u["plan"]]
-        out += unit_times.plan_lines(unit_times.estimate(text, "ci", names), "ci", None, str(path))
+        est, path = timed(run)
+        out.append(f"dll-lanes: in {len(calls_of(run, est.secs))} bx call(s) of at most {CALL_WORK_S:.0f} s of work, "
+                   "each kept as it ends")
+        out += unit_times.plan_lines(est, "ci", None, str(path))
     return out
+
+
+def timed(run: list[dict]) -> tuple:
+    """(bx's estimate of each plan line of the units `run`, `unit_times.estimate`; the timings file
+    it is read from). Only the rows of set `ci` are read (`unit_times.set_rows`)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import unit_times  # noqa: E402
+
+    path = unit_times.timings_path(dict(os.environ))
+    names = [line["name"] for u in run for line in u["plan"]]
+    return unit_times.estimate(unit_times.set_rows(path, "ci"), "ci", names), path
+
+
+def calls_of(run: list[dict], secs: Mapping[str, float | None], most_s: float = CALL_WORK_S) -> list[list[dict]]:
+    """`run` cut, in its order, into bx calls of at most `most_s` of estimated work each (`secs`, by
+    plan line). A unit's work is its plan lines'; a line never measured counts as the mean of those
+    measured, what a unit nothing is known of is expected to take, or as a presubmit unit's longest
+    when none is (`unit_times.PRESUBMIT_UNIT_SECS`). A unit over `most_s` alone is a call of its own."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import unit_times  # noqa: E402
+
+    known = [s for s in secs.values() if s is not None]
+    unknown = sum(known) / len(known) if known else unit_times.PRESUBMIT_UNIT_SECS
+    calls: list[list[dict]] = []
+    work = 0.0
+    for u in run:
+        own = sum(s if (s := secs.get(line["name"])) is not None else unknown for line in u["plan"])
+        if not calls or work + own > most_s:
+            calls.append([])
+            work = 0.0
+        calls[-1].append(u)
+        work += own
+    return calls
 
 
 @contextlib.contextmanager
@@ -882,16 +926,35 @@ def bx_run(tree: Path, plan: Path, results: Path, log: Path, bx: str | None = No
 
 
 def run_units(root: Path, tree: Path, sha: str, lanes: list[str], run: list[dict]) -> None:
-    """The units `run` of `sha` in the fleet, each a receipt of the clone."""
+    """The units `run` of `sha` in the fleet, each a receipt of the clone, in the calls of
+    `run_calls`."""
     ready_tree(root, tree, sha)
+    run_calls(run, lambda units, which: run_call(tree, sha, lanes, units, which))
+
+
+def run_calls(run: list[dict], call: Callable[[list[dict], str], None],
+              secs: Mapping[str, float | None] | None = None) -> None:
+    """The units `run` in the bx calls `calls_of` cuts them into (by `secs`, or this machine's
+    timings), one after another: `call(units, which)` keeps a call's receipts before the next starts,
+    so what a call measured is kept whatever ends the ones after it, which end the run."""
+    calls = calls_of(run, timed(run)[0].secs if secs is None else secs)
+    for n, units in enumerate(calls, 1):
+        call(units, f"{n} of {len(calls)}")
+
+
+def run_call(tree: Path, sha: str, lanes: list[str], units: list[dict], which: str) -> None:
+    """One bx call of the units `units` of `sha`, the call `which` of a run, each kept as a receipt
+    of the clone when it ends."""
     with tempfile.TemporaryDirectory(prefix="wz-dll-judge-") as tmp:
         plan, results, log = (Path(tmp) / n for n in ("units.jsonl", "results.jsonl", "bx.log"))
-        plan.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for u in run for line in u["plan"]),
+        plan.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for u in units for line in u["plan"]),
                         encoding="utf-8")
         started = utc_now()
+        print(f"dll-lanes: bx --checks ci call {which} at {sha[:12]}: {len(units)} unit(s)", file=sys.stderr, flush=True)
         status = bx_run(tree, plan, results, log)
-        print(f"dll-lanes: bx --checks ci ended {status} at {sha[:12]}; keeping what it measured", file=sys.stderr, flush=True)
-        sys.stderr.write(child(["--keep", sha, "--of-lanes", ",".join(lanes), "--ids", ",".join(u["unit"] for u in run),
+        print(f"dll-lanes: bx --checks ci call {which} ended {status} at {sha[:12]}; keeping what it measured",
+              file=sys.stderr, flush=True)
+        sys.stderr.write(child(["--keep", sha, "--of-lanes", ",".join(lanes), "--ids", ",".join(u["unit"] for u in units),
                                 "--results", str(results), "--log", str(log), "--started", started], tree, tree))
 
 
@@ -900,8 +963,8 @@ def judge(sha: str, read: Callable[[str], tuple[dict, list[dict]]],
           say: Callable[[str], None] = lambda _line: None, now_ns: Callable[[], int] = time.time_ns,
           of: str = "the DLL's lanes") -> tuple[dict, int]:
     """`--judge`: the units of `sha` no receipt judges run (`run(sha, lanes, units)`, None to run none),
-    and (its line then, how many were to run). A run that cannot be made is said, and its units
-    stay not judged."""
+    and (its line then, how many were to run). A run that cannot be made, or is ended part way, is
+    said; its units no call of it kept stay not judged, and those one kept count."""
     line, units = read(sha)
     todo, wait = to_run(units, now_ns(), again)
     for text in plan_said(sha, units, todo, wait, of):
@@ -911,8 +974,7 @@ def judge(sha: str, read: Callable[[str], tuple[dict, list[dict]]],
             run(sha, line["lanes"], todo)
         except (Refusal, OSError) as err:
             say(f"dll-lanes: {sha[:12]} was not judged: {err}")
-        else:
-            line, _ = read(sha)
+        line, _ = read(sha)
     return line, len(todo)
 
 
@@ -1499,6 +1561,49 @@ def selftest() -> int:
         os.environ["BX_TIMINGS"] = held_timings
     expect("what no receipt judges runs once, and the line is the one after it",
            ran == [(sha, ["C1", "E7"], ["E7"])] and debt(after) == 0 and (debt(again_line), again_n) == (0, 0), ran)
+    expect("a plan says the bx calls its units are run in", any("in 1 bx call(s) of at most" in one for one in spoke), spoke)
+
+    # The calls a run is cut into: red if a call is given more work than its bound, a unit never
+    # measured counts as nothing, a unit's plan lines are split, or a long unit takes others along.
+    def lined(name: str, *lines_: str) -> dict:
+        return {**unit(name, None, NOT_RUN), "plan": [{"name": line_} for line_ in lines_ or (name,)]}
+    secs = {"A": 1000.0, "B": 2000.0, "C": None, "BIG": 5000.0, "S.run1": 300.0, "S.run2": 300.0}
+    cut = calls_of([lined("A"), lined("B"), lined("C"), lined("BIG"), lined("S", "S.run1", "S.run2")], secs, 3600.0)
+    expect("units go in calls of their order up to the bound; one never measured counts as the mean of the measured",
+           [[u["unit"] for u in call] for call in cut] == [["A", "B"], ["C"], ["BIG"], ["S"]],
+           [[u["unit"] for u in call] for call in cut])
+    blind = calls_of([lined(f"U{n}") for n in range(13)], {f"U{n}": None for n in range(13)}, 3600.0)
+    expect("with nothing measured a unit counts as a presubmit unit's longest", [len(call) for call in blind] == [12, 1],
+           [len(call) for call in blind])
+
+    # A run ended part way: red if a call runs before the one ahead of it kept its receipts, a call
+    # runs after one was ended, or the receipts the calls that ended kept are not in the line.
+    kept_by: dict[str, str | None] = {"E1": None, "E2": None, "E3": None}
+    calls: list[list[str]] = []
+
+    def read_three(sha_: str) -> tuple[dict, list[dict]]:
+        units = [unit(name, stands, NOT_RUN if stands is None else "") for name, stands in kept_by.items()]
+        return verdict_line(sha_, sha_, {"lanes": list(kept_by), "units": {}}, units), units
+
+    def call_ended(units: list[dict], which: str) -> None:
+        calls.append([u["unit"] for u in units])
+        if which.startswith("2 "):
+            raise Refusal("ended from outside")
+        kept_by.update((u["unit"], "pass") for u in units)
+
+    def run_three(_sha: str, _lanes: list[str], todo: list[dict]) -> None:
+        run_calls(todo, call_ended, {name: 3000.0 for name in kept_by})
+    spoke = []
+    os.environ["BX_TIMINGS"] = os.devnull
+    ended_line, ended_n = judge(sha, read_three, run_three, say=spoke.append)
+    if held_timings is None:
+        del os.environ["BX_TIMINGS"]
+    else:
+        os.environ["BX_TIMINGS"] = held_timings
+    expect("a run ended in its second call keeps the first, runs no third, and its line reads what was kept",
+           calls == [["E1"], ["E2"]] and ended_n == 3 and unjudged_count(ended_line) == 2
+           and [u["unit"] for u in ended_line["unjudged"]] == ["E2", "E3"]
+           and f"dll-lanes: {sha[:12]} was not judged: ended from outside" in spoke, (calls, ended_line, spoke))
 
     # One judging of a clone at a time: red if a second starts beside the first, or the lock outlives it.
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
@@ -1780,7 +1885,7 @@ def selftest() -> int:
     with git_tree.Fixture() as fx:
         bare = fx.commit({"a.txt": "a\n"})
         at = fx.commit({
-            "scripts/lib/lanes.toml": 'schema = "wz-lanes/6"\n[[lane]]\nid = "FM"\n[[lane]]\nid = "C1"\n'
+            "scripts/lib/lanes.toml": 'schema = "wz-lanes/7"\n[[lane]]\nid = "FM"\n[[lane]]\nid = "C1"\n'
                                       '[[lane]]\nid = "Q"\n',
             ".github/workflows/ci.yml": json.dumps({"jobs": {"clippy": {"steps": [step("Layer C1", "C1")]},
                                                              "q": {"steps": [step("Layer Q", "Q")]}}}),
@@ -1793,7 +1898,7 @@ def selftest() -> int:
                and {s[0] for s in named_["units"]["FM"]} == {"formal models (0)", "formal models (1)",
                                                              "formal models (2)"}
                and named_["units"]["C1"] == [["clippy", "Layer C1", False]], named_)
-        line = verdict_line(at, at, named_, [unit("FM", "pass", name="FM:shard-0-of-3"),
+        line = verdict_line(at, at, named_, [unit("FM", "pass", name="FM:root.WzApi.WzApi_samples.cfg"),
                                              unit("Q", "fail")])
         expect("a named nightly lane is judged by its receipts, and a lane not named counts nothing",
                line["lanes"] == ["FM", "C1"] and not line["reds"]
@@ -2054,7 +2159,9 @@ def answer(root: Path, args: argparse.Namespace) -> int:
 
     lock = common_dir(root) / RECEIPTS_DIR / JUDGE_LOCK
     with contextlib.nullcontext() if args.plan else judging(lock, not args.no_wait):
-        for sha in dict.fromkeys([*candidates, pinned]):
+        # The pinned commit first: its digests do not move between follows, so what is kept of it is
+        # read whole by every one after, where a candidate's is read only where main did not move it.
+        for sha in dict.fromkeys([pinned, *candidates]):
             lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
             missing += todo if args.plan else unjudged_count(lines[sha])
     if args.follow:

@@ -1995,22 +1995,29 @@ jobs:
   # median, so the shards read 1,006 to 1,550 s of legs. Eight shards, the weights refreshed from
   # run 46228081925: 979 s of legs each as the plan deals them, near 1,130 s, 63 percent, with the
   # setup each shard read there. PREDICTION, for the next run to judge.
+  # MEASURED, and the table outgrew eight: run 48298372495 had every shard cancelled at 30 minutes,
+  # 303 of its 555 build keys built (10,158 s, 34 s at the median, about twice the build machine's)
+  # and the rest never reached. The plan had read 474 keys with no row at the 8 s median of the
+  # build machine's rows, since a key's id moves with its features. Some 19,000 s of builds and legs
+  # in all, the setup 273 to 704 s a shard. Sixty minutes, the most a change run's job may take,
+  # and twelve shards: 1,600 s of legs each, 2,800 s with the slowest setup on a runner a third
+  # slower, 78 percent. PREDICTION, for the next run to judge.
   #
   # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` MUST list exactly
   # [0 .. WZ_LEGS_SHARDS-1]. A missing shard is legs no job runs while everything stays green;
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   nondefault-legs:
-    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/8)
+    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/12)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
-      WZ_LEGS_SHARDS: "8"
+      WZ_LEGS_SHARDS: "12"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2116,7 +2123,7 @@ jobs:
         # Floor 20, alarm 90, the `nondefault` and `dissect` settings: a job
         # holding ONE lane is the case the floor exists to catch.
         if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()
@@ -2758,9 +2765,10 @@ jobs:
   #
   # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
   # 22 minutes (docs/formal/app-transport 490 s, docs/formal/conn-events 556 s, the rest under 300
-  # s), which a four-core runner takes several times over. The lane judges one run a call and each
-  # job takes one of every 3 of them, from the heaviest down (`layer_fm_formal_models` in
-  # scripts/run-ci.sh). PREDICTION, for the first run to judge: each shard under 45 of its 60
+  # s), which a four-core runner takes several times over. The lane judges one unit, one run, a call;
+  # each job plans the units with the judge it built (`formal models --plan`,
+  # scripts/lib/formal_units.py) and takes one of every 3 of them, from the heaviest down
+  # (`layer_fm_formal_models` in scripts/run-ci.sh). PREDICTION, for the first run to judge: each shard under 45 of its 60
   # minutes with the cold build of sce-codegen; the margin step prints each.
   #
   # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_FM_SHARDS-1]

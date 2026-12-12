@@ -637,6 +637,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."formal_units.py"]
+mem_mb = 512
+where = "local"
+
+[tool."formal_units.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fuzz_seeds.py"]
 mem_mb = 512
 where = "local"

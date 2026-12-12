@@ -1440,7 +1440,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The slots of `table`, where the tables keep the table.
-    fn raw_slots(&mut self, table: ToldTable) -> Option<RawSlots<'_>> {
+    fn raw_slots(&mut self, table: ToldTable) -> Option<RawSlots<'_, P::Layout>> {
         Some(match table {
             ToldTable::Keyexprs => self.keyexprs_mut().into_raw(),
             ToldTable::Entities => self.subscribers_mut().into_raw(),

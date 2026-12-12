@@ -74,6 +74,8 @@ static WINDOW_CALLING_BYTES: AtomicU64 = AtomicU64::new(0);
 static FAIL_AT: AtomicU64 = AtomicU64::new(0);
 /// Whether the window's failing allocation was reached.
 static FIRED: AtomicBool = AtomicBool::new(false);
+/// Whether the failing allocation writes the stack that asked for it (`name_failed_allocation`).
+static NAME_FAILED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Whether this thread is the calling thread, whose allocations a window counts apart. A
@@ -134,9 +136,31 @@ fn count_one(size: usize) -> Counted {
     }
     if n == FAIL_AT.load(Ordering::SeqCst) {
         FIRED.store(true, Ordering::SeqCst);
+        if NAME_FAILED.load(Ordering::SeqCst) {
+            write_failed_site(size);
+        }
         return Counted::Fails;
     }
     Counted::Inside
+}
+
+/// Write the failing allocation's stack to stderr from now on, or not: what tells which part of a
+/// call a point's failure fell in, read one run at a time.
+pub(crate) fn name_failed_allocation(on: bool) {
+    NAME_FAILED.store(on, Ordering::SeqCst);
+}
+
+/// Write the stack of the failing allocation of `size` bytes, with the window shut while it is
+/// written: the capture and the write allocate, and those are no part of the call. Another
+/// thread's allocation in that time is not counted either, so a run that names its site is read
+/// for the site and not for its counts.
+fn write_failed_site(size: usize) {
+    let was_open = pause_window();
+    eprintln!(
+        "allocation-fault-site: {size} bytes\n{}",
+        std::backtrace::Backtrace::force_capture()
+    );
+    resume_window(was_open);
 }
 
 // ---------------------------------------------------------------------------------------------

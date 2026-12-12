@@ -382,7 +382,7 @@ choreography is built once (section 8).
 | GKN-1 | section 6.2: O1, O2 | two interface selectors, `split_receive` and the open's rebuilding of the halves | `wz-runtime-posix`'s `multicast` plan and halves tests, `wz-runtime-coop`'s `open_group` tests and `a_groups_halves_are_held_as_their_own_kind`, `wz-capi-coop`'s `host_group` tests (lane) | 400 to 700 |
 | GK4 | one owed answer: a member's Interest whose answer the socket refused is owed in the row's cells (`RowCells::owed`, an `OwedAnswer` as a link's, kept and gone on with where it lies, reached by the group's notes with the read slot held) and goes on from the refused reply, as a link's does, not written again from its first row; the row's look arms the row's tick while one is owed. Not in the face's records nor in the read slot's pump: `FaceRecords::owed_answer` stays a field of a build that answers a linked peer (`interest-answer`), and a key buffer in the pump would grow every face's read column | `OwedAsk`, `MemberAsk::owed`, `RowCells`' owed flag and its moves (`owe_answer`, `RowCells::owes_answer`, `take_owed`) | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final` (red on the old body, which wrote the answer again whole), `owed::an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk`, `replay::tests::a_member_answer_stops_at_a_refusal_and_goes_on_where_it_stopped`, `replay::tests::a_link_and_a_member_answer_go_on_alike_past_rows_that_came_and_went` | 400 to 800 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value: the join held in its row by the body that makes it, which carries the open by `GroupOpening::after`, and built by its row's turn alone, the seat out of line (`build_answered_join`), which inlined into the look grows the pdef image; the open's first turns stay after every group is joined, so a group whose first step fails is judged with the groups after it held | the open's own seat of a join, `GroupRow::place`'s by-value parts, `hold_group_room`, `GroupFace::carry_opening`, `GroupFace::owe_liveliness_ask`, `GroupFace::room` | `a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row`, `a_groups_place_names_the_row_it_was_placed_for`, `a_lost_group_is_joined_again_at_its_rows_due`, `a_join_again_goes_on_with_the_open_where_the_join_before_left_it`, `a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens` | 800 to 1,500 |
-| GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire, and one door for the group's replies: a query's replies written with the row's send place held before the session's lock, the order of the turn (`s1-link-life-owner.md` 8.11), so none is tried and dropped while another holder has the place | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group`, `RowReplies`, `StageReplies` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,300 to 3,600 |
+| GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire, and one door for the group's replies: a query's replies written with the row's send place held before the session's lock, the order of the turn (`s1-link-life-owner.md` 8.11), so none is tried and dropped while another holder has the place | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group`, `RowReplies`, `GroupReplies` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,300 to 3,600 |
 
 A member's owed answer goes on from where it stopped as a link's does, so the two share the
 rule of section 4.1 and the one scan (`replay::answer_interest`), and differ only in what a row is
@@ -396,8 +396,55 @@ slot before it once. A row told before the stop that went is not told again, and
 reaches the group as every retraction does; a row past the stop that went is not told. The
 group's read does not stop while an answer is owed, as a link's does, since it serves every member:
 a new member's ask finds the owed answer first and, still refused, is answered with nothing and
-counted as one dropped reply. `RowReplies` and `StageReplies` stay until GK2 writes a query's
-replies under the row's send place, held before the session's lock.
+counted as one dropped reply. GK2a (below) deletes `RowReplies`; `StageReplies` stays, the one
+body every reply to a group is written by.
+
+GK2a, one door for a group's replies. No reply is written to a group under the session's lock:
+each is written under the group row's send place, held before that lock, the order of the turn
+(`s1-link-life-owner.md` 8.11). By path, what the writer holds as it waits for the place:
+
+- a program's reply (`Session::send_reply`, `Legs::own_group`): the plan's leg to the row waits
+  for the place once the decision let the session's lock go; a form that writes no plan holds the
+  faces' places before it takes that lock, as every operation of it does;
+- a Final left in its query's row, and a refused Request's Final: nothing of the session; the
+  walk after the record holds the place, then the lock (`Session::send_answers_owed`,
+  `Session::keep_refused_final`);
+- a member's Interest: the row's read slot; the place, then the lock (`GroupNotes::hold_row`);
+- the step's own sends: the read slot; the place is held at the due before the lock and let go
+  of before any record is handed out (`SendsHost::sent`), so a walk that hands a record holds no
+  place of its own when a reply the record causes waits for one.
+
+The read slot comes before the send place on every path (`engine/direct.rs`'s module doc), so
+none waits for a slot while it holds a place. `RowReplies`, the try under the lock that dropped a
+reply while another holder had the place, was reached by one arm alone: the Final of a query no
+row holds, sent at once by `RecordsLent::owe_final`. No query reaches that arm: the walk owes
+the Final only of a query its pin took a row for (`crates/wz-session-core/src/query/pinned.rs` @
+`let arrival = Arrival::answering(&mut *pending_final_rids, request.rid, qos)?;`), a row still
+arriving is taken out by nothing but the Final it owes (`crates/wz-session-core/src/query_rows.rs`
+@ `if hold.holds > 0 || hold.stage != Stage::Held {`), and no body of the engine clears the
+table. The arm now leaves the Final as a refused Request's is (`keep_final`), and a group's
+records hold no sink: `RecordActions::sink` is a link's alone.
+
+GK2b, a group's send part leaves its row due itself, as a link's parts do. The part
+(`GroupTx`) is given, as it is placed in the row's send place (`Session::group_look`), what a
+link's parts are lent: the row's pump entry, the rows' bound and the session's reader's wake
+(`direct::RowWake`). Every holder of the place ends a send through the part with
+`GroupTx::left`, which arms the row and rings the wake where the driver holds a frame its socket
+refused, as a link's holder tells what its writes left (`FaceSite::tell_written`); a JOIN owed
+does the same (`GroupTx::join_now`). The arm writes two words a wait reads with no lock and
+rings the wake a link's parts ring: it takes no lock of the session and calls nothing of the
+program's, so it runs under the place and, in the one-lock form, the session's lock. With that,
+an operation that writes no plan tells a group by a try of the row's place it reaches from the
+group (`GroupFace::tell_now`), and the session's table of the groups' places (`GroupPlaces`,
+`lend_group`, the hold's `groups` field) and `Session::{group_sent, mark_group_due}` go. The
+stop's reader (`driver_loop::Unread`) is handed a step that carries no reading
+(`StepReader::READS`), and `keep_final`'s unreached arm is one cold body
+(`leave_unheld_final`). `LinkRx::leave_group` stays a wrapper of the row's `let_go`: the link's
+let-go holds no key of the place, so the group's arm of it would add a branch to every link's.
+Pinned in three forms (one thread, the send lock, the one lock) and with plans:
+`tests::group_congested::a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once`,
+`tests::group::cut::a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once`,
+red in each form with `left` emptied.
 
 A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
 behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).

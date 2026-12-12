@@ -54,6 +54,7 @@ use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
+#[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::GroupStats;
@@ -61,6 +62,17 @@ use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
     multicast_tx_interest, multicast_tx_publication, GroupDeclare,
 };
+#[cfg(any(
+    feature = "transport-shm",
+    feature = "access-acl-multicast",
+    all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "transport-stats"
+    )
+))]
+use wz_session_core::owned_send::with_send;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
@@ -83,7 +95,7 @@ use {
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
-    wz_session_core::owned_send::{with_send, OwnedSend},
+    wz_session_core::owned_send::OwnedSend,
 };
 #[cfg(wz_on_use)]
 use {crate::arena::ArenaRefused, wz_session_core::bounded::OnUse};
@@ -186,8 +198,8 @@ pub(super) struct GroupSlot<
     /// as it does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`Session::group_look`): what the group's replies are tried through
-    /// (`RowReplies`), and a member's answer is written under, the place waited for
+    /// join names (`Session::group_look`): what a step's own sends are tried through
+    /// (`RowSends`), and a member's answer is written under, the place waited for
     /// (`GroupNotes::hold_row`). `None` before the group's first join is seated. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
     /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
@@ -327,9 +339,17 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     fn row_place(&self) -> Option<&dyn GroupRowPlace<K, C, G>> {
         let place = self.slot().row_place.get()?;
         // SAFETY: the place lies in its row of the face table, which stays where it lies until the
-        // engine's drop (`DirectFace::init_at`); a reply is sent only while the engine stands,
-        // under its session's lock, and none once its drop lets the rows go.
+        // engine's drop (`DirectFace::init_at`); a send is made through it only while the engine
+        // stands, and none once its drop lets the rows go.
         Some(unsafe { place.as_ref() })
+    }
+
+    /// The group as the session's rules judge its current join, `None` where the session does not
+    /// govern its groups: what a member's records are judged by as they are read
+    /// (`direct::RecordActions::ingress_peer`).
+    #[cfg(feature = "access-acl-multicast")]
+    pub(super) fn governed(&self) -> Option<&super::ingress::GroupPeer> {
+        self.row().cells().governed.get()
     }
 }
 
@@ -630,10 +650,6 @@ type RunStats = dyn MulticastStatsRecorder;
 /// keeps for the session's life.
 pub(super) type GroupStage<K, C, G> = InRow<GroupCore<K, C, G>>;
 
-/// Where the read steps each group's session itself, the group's row's send place, tried
-/// (`RowReplies`).
-pub(super) type GroupReplies<K, C, G, Abi> = MulticastReplySink<RowReplies<K, C, G, Abi>>;
-
 /// What the group's current join shares between its face, the read that steps its session and its
 /// receive half, held in the group's row and renewed where it lies by each join made
 /// (`GroupRow::place`): its members, the mark of input its socket may still hold, the stop the
@@ -683,6 +699,10 @@ pub(super) struct RowCells {
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
+    /// How many times an operation's send reached the group's send part through its row's send
+    /// place (`GroupTx::count_told`), which the tests count across the row's joins.
+    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+    told: core::sync::atomic::AtomicUsize,
 }
 
 impl RowCells {
@@ -705,6 +725,8 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
+            #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+            told: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1333,15 +1355,6 @@ pub(super) struct GroupFace<
     /// send place, where the read steps the group's session itself: the transmit state is reached
     /// only through that place, which owns the join's send part (`GroupPump::seat`).
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
-    /// The form the group's session writes a Declare in, which [`Self::reply_stage`] frames an
-    /// owned reply by; held where that is compiled.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "app-transport",
-        feature = "transport-stats"
-    ))]
-    declare_form: DeclareForm,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
     /// read with no hold of the row's send place, and the group's partitions of the session's
     /// registry where its admin space reads them.
@@ -1379,11 +1392,6 @@ pub(super) struct GroupFace<
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     generation: u64,
-    /// The sink a member's query is answered through ([`Self::replies`]); a member's Interest is
-    /// answered from the tables through the group's reads, so a build that answers no query holds
-    /// none.
-    #[cfg(feature = "queryable")]
-    replies: GroupReplies<K, C, G, Abi>,
 }
 
 /// A group's face: made over the column of its join, and each of its members' rows.
@@ -1589,7 +1597,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // reference made through a handle of the join before is live.
         // The members the join's table may hold, which its cells keep as many of.
         let declare_form = params.policy.declare_qos_ext();
-        let err_key = params.policy.reply_err_key();
         let members = members_config.member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
@@ -1658,11 +1665,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             InRow(stats.0),
         );
         let counts = tx.part(Stage::<L, C>::counts);
-        let replies = RowReplies {
-            slot,
-            counts,
-            form: DeclareForm::of(declare_form),
-        };
         let join = GroupJoinPart {
             reads: GroupReads {
                 slot,
@@ -1674,7 +1676,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
             records: FaceRecords {
                 face,
-                actions: MulticastReplySink::new(replies, declare_form, err_key),
+                actions: slot,
                 #[cfg(feature = "queryable")]
                 plane,
                 #[cfg(feature = "queryable")]
@@ -1698,6 +1700,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             declarations,
             link: Some(link),
             cells: shared,
+            wake: None,
             #[cfg(feature = "transport-shm")]
             shm: self.engine.group_shm(row).is_some(),
         };
@@ -1745,16 +1748,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 passed_over: false,
                 #[cfg(feature = "queryable")]
                 generation,
-                #[cfg(feature = "queryable")]
-                replies: MulticastReplySink::new(replies, declare_form, err_key),
                 counts,
-                #[cfg(all(
-                    test,
-                    feature = "std",
-                    feature = "app-transport",
-                    feature = "transport-stats"
-                ))]
-                declare_form: DeclareForm::of(declare_form),
                 #[cfg(feature = "transport-stats")]
                 stats,
                 waiting: None,
@@ -1792,6 +1786,34 @@ impl<
     /// The cells of this join, which the group's row holds: its session's and the face's own.
     fn cells(&self) -> &RowCells {
         self.slot.row().cells()
+    }
+
+    /// Hand `tell` the group's send part by a try of its row's send place under `key`, and end
+    /// the send as every holder of the place ends one (`GroupTx::left`): what an operation that
+    /// writes no plan tells the group through (`super::through_group`). Nothing while another
+    /// holder has the place, or the place holds no group's.
+    pub(super) fn tell_now(&self, key: PlaceKey<'_>, tell: impl FnOnce(&dyn GroupPush)) {
+        let Some(row) = self.slot.row_place() else {
+            return;
+        };
+        let mut tell = Some(tell);
+        row.try_tx(key, &mut |group| {
+            if let Some(tell) = tell.take() {
+                #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+                group.count_told();
+                tell(group);
+                group.left();
+            }
+        });
+    }
+
+    /// How many times an operation's send reached the group's send part through its row's send
+    /// place (`GroupTx::count_told`).
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+    pub(super) fn told(&self) -> usize {
+        self.cells()
+            .told
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of room.
@@ -1859,7 +1881,7 @@ impl<
         self.counts.drops_total()
     }
 
-    /// Name the send place of the group's row in the face table, `row`, which the group's replies
+    /// Name the send place of the group's row in the face table, `row`, which the group's sends
     /// are written through: by the read's turn that seats a join of the group, under the session's
     /// lock (`Session::group_look`). The row stands until the engine's drop.
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
@@ -1910,23 +1932,6 @@ impl<
         self.cells().meter().reading()
     }
 
-    /// What the group's dispatch stages a reply through where the read steps the session itself:
-    /// the row's send place, tried, a reply it refuses dropped and counted. Read only by
-    /// `Session::stage_group_replies`, and compiled where it is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "app-transport",
-        feature = "transport-stats"
-    ))]
-    pub(super) fn reply_stage(&self) -> RowReplies<K, C, G, Abi> {
-        RowReplies {
-            slot: self.slot,
-            counts: self.counts,
-            form: self.declare_form,
-        }
-    }
-
     /// Whether a Final left in its query's row is still this join's to send:
     /// its query came in under this join's generation, and the join's session has not ended
     /// (`Self::answers_as`).
@@ -1943,12 +1948,6 @@ impl<
     #[cfg(feature = "queryable")]
     pub(super) fn answers_as(&self, generation: u64) -> bool {
         self.generation == generation && !self.has_ended()
-    }
-
-    /// The sink a member's query is answered through: the group's stage, which sends each at once.
-    #[cfg(feature = "queryable")]
-    pub(super) fn replies(&self) -> &GroupReplies<K, C, G, Abi> {
-        &self.replies
     }
 
     /// How many members the group holds now, each of which owes a get asked of the group one
@@ -2481,6 +2480,11 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// The cells of the join, where a JOIN the socket had no room for is asked of the session's
     /// next step (`Self::join_or_owe`).
     cells: JoinShared,
+    /// What the part holds of its row to leave the row due where a send through it leaves the
+    /// group work (`Self::left`), given as the part is placed in the row's send place
+    /// (`Self::wake_row`), as a link's parts are lent their row's due word, the rows' bound and
+    /// the reader's waker as they are placed; `None` before.
+    wake: Option<super::direct::RowWake>,
     /// Whether the group is one of shared memory (`EngineHalf::group_shm`), which a put of a
     /// buffer of shared memory is sent the descriptor of.
     #[cfg(feature = "transport-shm")]
@@ -2492,6 +2496,50 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// offers again: what makes the group due on its tick (`GroupFace::due_us`).
     pub(super) fn holds_frame(&self) -> bool {
         self.stage.holds()
+    }
+
+    /// Give the part what it holds of its row (`direct::RowWake`), as it is placed in the row's
+    /// send place.
+    pub(super) fn wake_row(&mut self, wake: super::direct::RowWake) {
+        self.wake = Some(wake);
+    }
+
+    /// End a send through the part, made with the row's send place held: where the group's driver
+    /// holds a frame its socket refused, the row is due at once and the session's reader woken
+    /// (`direct::RowWake::arm`), so the read offers the frame again on the group's tick rather
+    /// than at its next beacon. Every holder of the place that sends through the part ends its
+    /// send with this, as a link's holder tells what its writes left (`FaceSite::tell_written`).
+    #[inline]
+    pub(super) fn left(&self) {
+        if self.holds_frame() {
+            self.arm_row();
+        }
+    }
+
+    /// Send the group its JOIN now (`Self::join_or_owe`) where no step of the group is under
+    /// way: one the socket had no room for leaves the row due at once, as a frame held does
+    /// (`Self::left`), so the session's next step sends it.
+    pub(super) fn join_now(&self) {
+        if self.join_or_owe() {
+            self.left();
+        } else {
+            self.arm_row();
+        }
+    }
+
+    /// The row due at once and the session's reader woken, once the part was placed.
+    fn arm_row(&self) {
+        if let Some(wake) = &self.wake {
+            wake.arm();
+        }
+    }
+
+    /// Count one send of an operation that reached the part through the row's send place.
+    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+    pub(super) fn count_told(&self) {
+        self.cells
+            .told
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the session governs the group and some egress rule judges what it sends, so a
@@ -2682,6 +2730,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// its place where that Err could be written (`MulticastReplySink`).
     pub(super) fn count_unwritable_reply(&self) {
         self.stage.counts().count_unwritable_reply();
+    }
+
+    /// Write `send`, an owned reply framed in the form the group's session writes its Declares
+    /// in, onto the group's stage with no wait for the socket, as a reply is offered there under
+    /// the row's send place: what a test of a full group's drops stages
+    /// (`Session::stage_group_replies`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "transport-stats"
+    ))]
+    pub(super) fn stage_reply(&self, send: &OwnedSend) {
+        let _ = with_send(send, self.stage.declare_form(), |message| {
+            self.stage.admit_reply(&message)
+        });
     }
 
     /// Offer the Final of `rid`, of `qos`, at once: whether it left its query's row, taken by the
@@ -2905,8 +2969,12 @@ struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: Engin
     answering: Answering,
 }
 
-/// The records of a group's replies, a set for each face, that the group's read hands out.
-pub(super) type GroupRecords<K, C, G, Abi> = FaceRecords<GroupReplies<K, C, G, Abi>, Abi>;
+/// The records the group's read hands out, read beside its row, whose cells say how the
+/// session's rules judge the current join: nothing of a record is answered through them, as a
+/// member's query is answered by the program's replies and the Final left in its row, and a
+/// member's Interest through the row's send place (`GroupNotes::answer_member`), each sent with
+/// the session's lock let go of.
+pub(super) type GroupRecords<K, C, G, Abi> = FaceRecords<SlotRef<K, C, G, Abi>, Abi>;
 
 /// Where a join of a group is given its row (`GroupFaces::join_group`), lent by the holder of the
 /// group row's read slot: the place of the group's handles in the row's read column, whether they
@@ -3457,12 +3525,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             chains: &mut *chains,
         };
         let outcome = match step.begin(input, &mut parts, stats) {
-            Ok(begun) => {
+            Ok(begun) if D::READS => {
                 let mut reads = step.reads(begun, most, parts, stats);
                 reader.walk(&mut reads, now_ms);
                 reader.end(&mut |events| reads.settle(events));
                 None
             }
+            // A reader that reads nothing is handed only the stop's step, which ends at its begin
+            // (`StepReader::READS`): one begun for it is left unended, its due read anew at the
+            // next step, as `begin` marked it.
+            Ok(_) => None,
             Err(outcome) => Some(outcome),
         };
         if let Some(outcome) = &outcome {
@@ -3477,6 +3549,11 @@ impl<T: GroupTransport> GroupPlace<T> {
 /// hand, which walks them as a face's reads are walked, or nothing, for the stop of
 /// `GroupPump::leave`, whose step reads nothing.
 pub(super) trait StepReader {
+    /// Whether the reader walks a begun step's reads and ends the step. One that does not, the
+    /// stop's (`GroupPump::leave`), is handed only a step that ends at its begin, which a stop
+    /// asked makes (`GroupStep::begin`), so the step made for it carries no reading.
+    const READS: bool = true;
+
     /// Walk `reads`, the step's reads as a face's receive, at the step's reading `now_ms`.
     fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64);
 
@@ -3500,6 +3577,8 @@ pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
 
 // A stopped step reads nothing and judges nothing: it is begun alone.
 impl StepReader for wz_session_core::driver_loop::Unread {
+    const READS: bool = false;
+
     fn walk<X: FaceRx>(&mut self, _reads: &mut X, _now_ms: u64) {}
 
     fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
@@ -4203,12 +4282,6 @@ impl<
     fn asks_queries(&self) -> bool {
         self.declarations().asks_queries()
     }
-
-    #[cfg(feature = "queryable")]
-    fn answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
-        self.answers_as(generation)
-            .then_some(self.replies() as &dyn ResponseSink)
-    }
 }
 
 /// What a group's driver waits with, held apart from the face so the driver, which the face's
@@ -4246,9 +4319,9 @@ impl<G: GroupTransport> GroupTxPace for DriverPace<G> {
     }
 }
 
-/// The send place of a group's row in the face table, as the group's replies reach it
-/// (`RowReplies`) where the read steps each group's session itself: the group's send part lent by
-/// a try of the place, or with the place waited for.
+/// The send place of a group's row in the face table, as the group's step and a member's answer
+/// reach it where the read steps each group's session itself: the group's send part lent by a
+/// try of the place (`RowSends`), or with the place waited for (`GroupNotes::hold_row`).
 pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// Lend `f` the group's send part by a try of the row's place: whether it was lent, which it
     /// is not while another holder has the place or the place holds no group's.
@@ -4257,111 +4330,6 @@ pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// Lend `f` the group's send part, waiting for whatever holds the row's place now: whether it
     /// was lent, which it is not while the place holds no group's.
     fn hold_tx(&self, key: PlaceKey<'_>, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool;
-}
-
-/// What a group's session's replies are sent through under the session's lock where the read
-/// steps it itself, which may not wait for the group's row's send place: tried through that
-/// place, and dropped and counted as the replies' drop while another holder has it. A Final the
-/// build keeps in its query's row and a member's answer wait for the place
-/// instead, with the session's lock not held (`Session::send_answers_owed`,
-/// `GroupNotes::answer_member`).
-pub(super) struct RowReplies<
-    K: ?Sized + DynSink,
-    C: ClockSource,
-    G: SplitGroup,
-    Abi: EngineCallbacks,
-> {
-    slot: SlotRef<K, C, G, Abi>,
-    /// What the join's transmit state counts, where a reply the held place refused is counted.
-    counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
-    /// The form the group's session writes a Declare in, which an owned reply is framed by before
-    /// the row's send place is tried: a send no framing carries is neither tried nor counted.
-    form: DeclareForm,
-}
-
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Clone
-    for RowReplies<K, C, G, Abi>
-{
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Copy
-    for RowReplies<K, C, G, Abi>
-{
-}
-
-impl<
-        K: ?Sized + DynSink,
-        C: ClockSource + 'static,
-        G: SplitGroup + 'static,
-        Abi: EngineCallbacks,
-    > RowReplies<K, C, G, Abi>
-{
-    /// The group as the session's rules judge the current join, `None` where the session does not
-    /// govern its groups.
-    #[cfg(feature = "access-acl-multicast")]
-    pub(super) fn governed(&self) -> Option<&super::ingress::GroupPeer> {
-        self.slot.row().cells().governed.get()
-    }
-
-    /// Lend `f` the group's send part by a try of the row's send place
-    /// ([`GroupRowPlace::try_tx`]), `false` before the group's first join was seated.
-    fn try_tx(&self, f: &mut dyn FnMut(&GroupTx<K, C, G>)) -> bool {
-        // SAFETY: a group's replies are sent under the session's lock (`RowReplies`), which their
-        // sender holds past this try.
-        let key = unsafe { PlaceKey::held() };
-        self.slot.row_place().is_some_and(|row| row.try_tx(key, f))
-    }
-
-    /// Send `message`, the owned reply `send` framed for the call, through a try of the row's send
-    /// place, or drop it and count it where another holder has the place. One the egress rules of
-    /// a governed group refuse is dropped and counted nowhere, as a link's refused reply is.
-    fn admit(&self, message: &OutboundMessage<'_>, send: &OwnedSend) {
-        #[cfg(not(feature = "access-acl-multicast"))]
-        let _ = send;
-        let tried = self.try_tx(&mut |tx| {
-            #[cfg(feature = "access-acl-multicast")]
-            if !tx.admits_reply(send) {
-                return;
-            }
-            tx.stage.admit_reply(message)
-        });
-        if !tried {
-            self.counts.count_reply_drop();
-        }
-    }
-}
-
-impl<
-        K: ?Sized + DynSink,
-        C: ClockSource + 'static,
-        G: SplitGroup + 'static,
-        Abi: EngineCallbacks,
-    > MulticastReplyEnqueue for RowReplies<K, C, G, Abi>
-{
-    fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, self.form.get(), |message| {
-            self.admit(&message, &send)
-        });
-    }
-
-    // Out of line: tried through the row's send place, the reply is written by the one body
-    // that encodes every kind of reply onto the group (`StageReplies`).
-    #[inline(never)]
-    fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
-        let mut enqueued = Enqueued::Taken;
-        let tried = self.try_tx(&mut |tx| enqueued = StageReplies(tx).enqueue_reply(reply));
-        if !tried {
-            self.counts.count_reply_drop();
-        }
-        enqueued
-    }
-
-    fn count_unwritable_reply(&self) {
-        self.counts.count_unwritable_reply();
-    }
 }
 
 /// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the
@@ -6280,6 +6248,52 @@ mod place_tests {
             Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
+    }
+
+    /// A step made for the reader that reads nothing, the stop's (`GroupPump::leave`), carries no
+    /// reading: one begun for it, no stop asked, beacons as every begun step does and is left
+    /// unended, its next due not held but read anew at the next step; the stop's step made for
+    /// it sends its Close and ends the session. The CONTROL is the same first step made for a
+    /// reader that reads, which ends it and holds the next beacon. Turned red by a step that ends a
+    /// begun step for a reader that reads nothing (`StepReader::READS`), or a stop that sends no
+    /// Close for it.
+    #[test]
+    fn a_step_begun_for_the_reader_that_reads_nothing_is_left_unended() {
+        use wz_session_core::driver_loop::Unread;
+        let shell = Shell::new();
+        let control = Rc::new(RefCell::new(Wire::default()));
+        let control_cells = join_cells();
+        let mut read = GroupPlace::empty();
+        build(&mut read, seed(&control, &control_cells));
+        assert!(shell.step(&mut read).is_none());
+        assert_eq!(
+            held_due(&read),
+            Some(1_000),
+            "CONTROL: a reader that reads ends the step"
+        );
+
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = join_cells();
+        let mut place = GroupPlace::empty();
+        build(&mut place, seed(&wire, &shared));
+        let unread = |place: &mut GroupPlace<Socket>| {
+            place.step(
+                &shell.clock,
+                core::num::NonZeroUsize::MIN,
+                shell.now_us.get(),
+                &mut Beacon,
+                &mut *shell.router.borrow_mut(),
+                &mut Unread,
+            )
+        };
+        assert!(unread(&mut place).is_none());
+        assert_eq!(taken(&wire), ["join"], "the begun step beacons");
+        assert_eq!(held_due(&place), None, "left unended: its due is read anew");
+
+        shared.stop.set(true);
+        assert_eq!(unread(&mut place), Some(MulticastOutcome::Stopped));
+        assert_eq!(taken(&wire), ["join", "close"]);
+        assert!(wire.borrow().closed, "the stop released the link");
     }
 
     /// Each session's step bounds the members' messages in the Router it is lent, the group's

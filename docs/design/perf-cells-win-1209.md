@@ -262,7 +262,7 @@ place with input already queued and queues no packet. The answer is the putting 
 (`send_leg_alone`) or the group row's `sendto`. The session's wake (`post_wake`, one
 `PostQueuedCompletionStatus` while none is queued) is on no message's path in these cells: the engine wakes
 the seat for a face left to a follower, a group made due by a refused send, a get's due and a stop
-(`engine/direct.rs` `leaves_to_follower`, `mark_group_due`, `engine/ledger.rs` `owe_leg_due`). So the
+(`engine/direct.rs` `leaves_to_follower`, `RowWake::arm`, `engine/ledger.rs` `owe_leg_due`). So the
 receive posted again a wake is W5's whole cost a message that waits: the dequeue 1 and the post 1.
 
 **The forms, a message (entries by `win-io-structure.md` 2.1).**
@@ -382,7 +382,7 @@ vendor tree. "Entries" are kernel entries a message on the putting thread.
 | the address | `WindowsUdpSocket::send_to` (`windows/net.rs`) writes the group into a `SOCKADDR_STORAGE` on the stack (`RawAddr::of`) each send | 0 | `_z_send_udp_multicast` passes the endpoint resolved at the open (`udp_multicast_windows.c`) | 0 |
 | the send | `sendto` on the non-blocking send socket (`HostGroupTransport::try_send_to_group`, `crates/wz-runtime-posix/src/multicast.rs`) | 1 | `sendto` on the blocking send socket | 1 |
 | room | a wait on the socket (`room_wait`) only after `WSAEWOULDBLOCK` | 0 | the blocking `sendto` waits in the call | 0 |
-| the wake | `group_sent` makes the row due and wakes the seat only where the driver holds a frame its socket refused (`engine/direct.rs`) | 0 | none | 0 |
+| the wake | `GroupTx::left` makes the row due and wakes the seat only where the driver holds a frame its socket refused (`engine/group.rs`) | 0 | none | 0 |
 | socket options | hop limit, interface, loopback and traffic class set once at the join (`multicast.rs` `sent_from`) | 0 | `IP_MULTICAST_IF` set once at the open | 0 |
 
 What it says:

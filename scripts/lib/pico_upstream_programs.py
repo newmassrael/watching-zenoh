@@ -247,7 +247,7 @@ from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
-from artifact_root import artifact  # noqa: E402  where the checkout's products are
+from artifact_root import artifact, artifact_dir  # noqa: E402  where the checkout's products are
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
@@ -2670,6 +2670,32 @@ def host_triple() -> str:
     raise Refusal("rustc names no host target")
 
 
+def host_target_dir(sanitizer: str = "", env: dict[str, str] | None = None) -> pathlib.Path:
+    """Where the host library's cargo build writes: under `sanitizer` a directory of its own
+    (`crates/target/pico-upstream-<sanitizer>`), else the workspace's target directory
+    (`CARGO_TARGET_DIR`, from `crates/` where it is relative, else `crates/target`), each at the
+    product location of that path (`artifact_root`): under `WZ_ARTIFACT_ROOT` nothing is written into
+    the checkout, which a consumer may mount read-only, and without it the place is cargo's own."""
+    env = dict(os.environ) if env is None else env
+    if sanitizer:
+        return artifact(f"crates/target/pico-upstream-{sanitizer}", env)
+    named = env.get("CARGO_TARGET_DIR")
+    return artifact_dir(CRATES / named if named else CRATES / "target", env)
+
+
+def host_build_command(features: list[str], target: str, sanitizer: str = "",
+                       env: dict[str, str] | None = None) -> list[str]:
+    """The cargo command that builds the host library of `features` for `target`, under `sanitizer`
+    when one is named (`sanitizer_build_args`), always in the target directory `host_target_dir`
+    names for `env`."""
+    target_dir = host_target_dir(sanitizer, env)
+    placed = (sanitizer_build_args(sanitizer, target, target_dir) if sanitizer
+              else ["--target-dir", str(target_dir)])
+    return ["cargo", "build", "-p", pwp.LIB_CRATE, "--lib", *pwp.library_args(features),
+            "--profile", pwp.NOSTD_PROFILE, "--config", pwp.NOSTD_CONFIG,
+            "--target", target, "--message-format=json-render-diagnostics", *placed]
+
+
 def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tuple[Library, list[str]]:
     """The library without `std` of a registered profile, built here for the host's own target, and
     its features, with zenoh-pico's headers carrying the config.h of exactly that build; under
@@ -2688,13 +2714,9 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     features = pwp.library_features(plan["features"], table)
     env = {**os.environ, **plan["env"]}
     target = host_triple()
-    sanitized: list[str] = []
     if sanitizer:
         env["RUSTUP_TOOLCHAIN"] = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
-        sanitized = sanitizer_build_args(sanitizer, target, artifact(f"crates/target/pico-upstream-{sanitizer}"))
-    report = pwp.run(["cargo", "build", "-p", pwp.LIB_CRATE, "--lib", *pwp.library_args(features),
-                      "--profile", pwp.NOSTD_PROFILE, "--config", pwp.NOSTD_CONFIG,
-                      "--target", target, "--message-format=json-render-diagnostics", *sanitized], CRATES, env)
+    report = pwp.run(host_build_command(features, target, sanitizer, env), CRATES, env)
     built = pwp.pick(pwp.artifact_files(report, pwp.LIBRARY), ".so")
     if built is None:
         raise Refusal(f"cargo reported no single shared library of {pwp.LIBRARY}")
@@ -5372,6 +5394,27 @@ def selftest() -> int:
         whole = cut.timed(perf, 2, 900.0)
     expect("a timed play the run's deadline leaves no time for is not started, nor any after it",
            not whole and cut.tags == [] and "not started" in cut.lines[0], (cut.tags, cut.lines))
+    # Red if the host library's build writes into the checkout under WZ_ARTIFACT_ROOT, which a consumer
+    # may mount read-only, or leaves the place cargo would write in without one.
+    def target_of(cmd: list[str]) -> pathlib.Path | None:
+        at = [i for i, word in enumerate(cmd) if word == "--target-dir"]
+        return pathlib.Path(cmd[at[0] + 1]) if len(at) == 1 else None
+
+    rooted = {"WZ_ARTIFACT_ROOT": "/art"}
+    triple = "x86_64-unknown-linux-gnu"
+    expect("the host library's build under WZ_ARTIFACT_ROOT names one target directory, under the root where the "
+           "checkout's would be, with a sanitizer and without",
+           target_of(host_build_command([], triple, "", rooted)) == pathlib.Path("/art/crates/target")
+           and target_of(host_build_command([], triple, "address", rooted))
+           == pathlib.Path("/art/crates/target/pico-upstream-address"),
+           (host_build_command([], triple, "", rooted), host_build_command([], triple, "address", rooted)))
+    expect("a CARGO_TARGET_DIR in the checkout moves under the root and one outside it is kept; without a root "
+           "the build writes where cargo would",
+           host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "t2"}) == pathlib.Path("/art/crates/t2")
+           and host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t")
+           and host_target_dir("", {}) == CRATES / "target"
+           and host_target_dir("", {"CARGO_TARGET_DIR": "/elsewhere/t"}) == pathlib.Path("/elsewhere/t"),
+           [host_target_dir("", e) for e in ({**rooted, "CARGO_TARGET_DIR": "t2"}, {})])
     # Red if a program that did not build is said without the compiler's own words, or with more of
     # them than the tail, on the library or on the control.
     cl_said = "\n".join(f"cl line {i}" for i in range(1, 26))
