@@ -5770,6 +5770,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5564": {
+      "decision_summary": "Let a limit that follows a value switch differ by arm in the package check, and state that group-role gates no public path.",
+      "changes_bullets": [
+        "fix(session-core): State that group-role gates no public path.",
+        "fix(config): Let a limit that follows a value switch differ by arm."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK and --check rc 0; feature_public_surface_census --check rc 0; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "feature_gate_diagnostic C1bn runs in its lane"
+      ]
     }
   },
   "inventory_entries": {
