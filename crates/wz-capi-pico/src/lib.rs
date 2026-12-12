@@ -608,6 +608,9 @@ pub mod key_ids;
 pub mod key_set;
 pub mod keyexpr;
 mod last_timestamp;
+// Memory a program lends through a door, named `crate::lent` so a door compiled into the doors'
+// library too reads it by one path; that library compiles the same file for itself.
+pub(crate) use wz_capi_port::lent;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
 // Which end opened each link of a session and whether its declarations are synced: wz doors
