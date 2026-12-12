@@ -28,7 +28,7 @@ use super::{
     RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
-use crate::session_init_params::OutboundKeyGate;
+use crate::outbound_key_gate::OutboundKeyGate;
 
 /// How an order's key is named on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -485,7 +485,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if declared.new
             && self
                 .keyexpr(declared.handle)
-                .is_some_and(|row| self.declare_rules.outbound.judge(row.key()).is_err())
+                .is_some_and(|row| self.declare_rules.outbound.refuses(row.key()))
         {
             self.undeclare_keyexpr(declared.handle);
             return Err(Unnamed::Outbound);
