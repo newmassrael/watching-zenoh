@@ -176,7 +176,7 @@ pub enum SendWireError {
     /// A message that may not be dropped found no room on its link within its deadline
     /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
     /// `tx-expiry-keeps-session` policy kept the session
-    /// ([`TxExpiry::Kept`](crate::tx_deadline::TxExpiry::Kept)): the message was dropped, no byte
+    /// (`TxExpiry::Kept`): the message was dropped, no byte
     /// of it was emitted, and its sender is told so. Distinct from [`Self::TransportUnavailable`],
     /// a link that is not up, which a sender that fans out over several links skips: this message
     /// was refused by a link that is up, and a sender that read it as a link that is down would

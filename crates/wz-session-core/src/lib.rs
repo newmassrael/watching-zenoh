@@ -396,6 +396,10 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
+// What a session holds a key it declares to before a face is told it. Unconditional: the tables'
+// own declaration step reads it in every build. Documented from inside.
+pub mod outbound_key_gate;
+
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]

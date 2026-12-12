@@ -526,7 +526,7 @@ pub use wz_session_core::locality;
 /// R311pk — the locator parse seam (`parse_any_locator` + the `AnyLocator`
 /// sum type its scheme-dispatch produces). Re-exported so a facade consumer
 /// (wz-ap-demo's `establish_link`) can turn a `--connect ws/...` argument
-/// into the typed locator that [`session_open::dial_locator`] dials — the
+/// into the typed locator that `session_open::dial_locator` dials — the
 /// same parse path `ws_e2e.rs` exercises in-process. Ungated (the locator
 /// leaves parse-always regardless of which transport BACKEND is compiled),
 /// so naming it never depends on a `transport-link-*` feature.
@@ -559,7 +559,7 @@ pub use wz_session_core::qos;
 
 /// The policies of a build (behaviour beyond upstream, each defaulting to upstream's), so a
 /// caller names the value it wants, for example `policy::MulticastLoopback::On` in
-/// [`McastSocketConfig::loopback`]. Ungated, like the re-exports above.
+/// `McastSocketConfig::loopback`. Ungated, like the re-exports above.
 pub use wz_session_core::policy;
 #[cfg(any(
     feature = "scouting-active",
@@ -581,7 +581,7 @@ pub use wz_session_core::limits;
 /// session-extqos (R311y506) — the `init::ext::QoSLink` establishment codec:
 /// [`extqos::QosLinkState`] (the priority band + reliability a link declares),
 /// its z64 packing, and [`extqos::QosLinkError`], which
-/// [`session_open::OpenError::QosLinkRejected`] carries. Re-exported so an AP
+/// `session_open::OpenError::QosLinkRejected` carries. Re-exported so an AP
 /// caller can BUILD the metadata it stages through
 /// `SessionOffer::with_qos_link` without depending on wz-session-core directly.
 #[cfg(feature = "session-extqos")]
@@ -2223,7 +2223,7 @@ pub mod udp_reliable_pipeline;
 pub mod session_open;
 
 /// The link schemes THIS BUILD can bind and dial — the always-compiled way to
-/// ask [`session_open::COMPILED_IN_LINK_SCHEMES`], which lives behind the same
+/// ask `session_open::COMPILED_IN_LINK_SCHEMES`, which lives behind the same
 /// gate as the arms it is derived from.
 ///
 /// R2070 (open-debt item 487) — a caller that judges a config does not

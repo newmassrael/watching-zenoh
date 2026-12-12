@@ -532,7 +532,12 @@ impl TypeSet {
                 self.check_from(inner, inside)?;
             }
         }
-        inside.pop();
+        let left = inside.pop();
+        debug_assert_eq!(
+            left.as_deref(),
+            Some(name),
+            "the walk leaves the definition it entered"
+        );
         Ok(())
     }
 }

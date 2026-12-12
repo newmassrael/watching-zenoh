@@ -147,6 +147,52 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
     });
 }
 
+/// A turn of the keep-alives, put by the world's schedule between the read that told a face the
+/// listener's declarations and the program's next declaration, reaches what the read recorded, and
+/// the declaration after it still reaches the peer: in a build that keeps them for a reopen
+/// (`wz-session-core/session-reconnect`) the turn takes the retractions owed from them
+/// (`send_owed_retractions`) on a path that holds neither the session's lock nor the face's place,
+/// so they keep a lock of their own (`OwnLocked`), which the bound in `wz-session-core`'s
+/// `link` tests holds. Red where the turn leaves the face's declarations unreachable to the read
+/// after it, and stopped by a take of them nested inside another.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_lease_turn_between_two_reads_reaches_the_declarations_the_read_told_a_face() {
+    use super::client_config;
+    use super::transport_mode::{dialler, hear, listener};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(
+            &sim,
+            CoopConfig {
+                lease_ms: LEASE_MS,
+                lease_beside_read: Some(LeaseBesideRead),
+                ..client_config()
+            },
+        );
+        let first = hear(&listener, "lab/first/**");
+        let client = dialler(&sim, &listener, &endpoint, client_config());
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        sim.turns_until(
+            "the client's put to reach the listener's declaration",
+            || {
+                let _ =
+                    client.publish_on_wire_all("lab/first/a", &WireKey::literal(), b"1", &remote);
+                !first.lock().unwrap().is_empty()
+            },
+        );
+        let turned = listener.lease_turn().map(|turn| turn.next_in_ms);
+        assert!(turned.is_ok(), "a turn between two reads: {turned:?}");
+        let second = hear(&listener, "lab/second/**");
+        sim.turns_until("the client's put to reach the second declaration", || {
+            let _ = client.publish_on_wire_all("lab/second/b", &WireKey::literal(), b"2", &remote);
+            !second.lock().unwrap().is_empty()
+        });
+        assert_eq!(listener.faces_up(), 1, "the client's face stays up");
+    });
+}
+
 /// The key the paced windows' tests put on.
 const PACED: &str = "demo/paced";
 

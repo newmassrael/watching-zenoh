@@ -312,7 +312,8 @@ fn values(
 
 /// What `key` says on each record of a values document, in order.
 fn on_records(doc: &str, key: &str) -> Vec<Json5Value> {
-    let records = all(doc, "records").remove(0);
+    let [records] = <[Json5Value; 1]>::try_from(all(doc, "records"))
+        .unwrap_or_else(|found| panic!("{} records members in {doc}", found.len()));
     let Json5Value::Array(records) = records else {
         panic!("{doc}");
     };
@@ -403,12 +404,14 @@ fn pin_capture() -> (Wire, String) {
         r#""control":{"protobuf":[{"name":"kind","number":1},{"name":"id","number":2},"#,
         r#"{"name":"by","number":3},{"name":"to","number":4},{"name":"about","number":5},"#,
         r#"{"name":"bytes","number":6},{"name":"cut","number":7},{"name":"lease","number":8},"#,
-        r#"{"name":"word","number":9},{"name":"again","number":10},{"name":"who","number":11}]},"#,
+        r#"{"name":"word","number":9},{"name":"again","number":10},{"name":"who","number":11},"#,
+        r#"{"name":"inst","number":12},{"name":"ver","number":13}]},"#,
         r#""chunk":{"record":[{"name":"id","bytes":1},{"name":"at","bytes":2},"#,
         r#"{"name":"end","bytes":1},{"name":"len","bytes":1}]}},"#,
         r#""channels":{"control":{"layout":"control","classes":{"#,
         r#""offer":{"when":{"kind":1},"roles":{"id":"id","sender":"by","receiver":"to","#,
-        r#""target":"about","total":"bytes","piece_bytes":"cut","lease_ms":"lease"}},"#,
+        r#""target":"about","total":"bytes","piece_bytes":"cut","lease_ms":"lease","key":"inst","#,
+        r#""version":"ver"}},"#,
         r#""answer":{"when":{"kind":2},"roles":{"id":"id","result":"word","room":"bytes","#,
         r#""retry_ms":"again"}},"#,
         r#""end":{"when":{"kind":3},"roles":{"id":"id","moved":"bytes"}},"#,
@@ -418,7 +421,7 @@ fn pin_capture() -> (Wire, String) {
         r#""pieces":{"layout":"chunk","classes":{"piece":{"roles":{"id":"id","index":"at","#,
         r#""last":"end","chunk_bytes":"len"}}}}},"#,
         r#""pieces":{"size":"first"},"results":{"accepted":1},"reasons":{"late":4},"#,
-        r#""target":{"keys":"keys-e"},"total_max":64}}"#
+        r#""target":{"keys":"keys-e"},"version":1,"total_max":64}}"#
     );
     const PLAIN: &str = concat!(
         r#"{"name":"flat","transfer":{"layouts":{"chunk":{"record":[{"name":"id","bytes":1},"#,
@@ -441,7 +444,8 @@ fn pin_capture() -> (Wire, String) {
         }
         wire.put(from_low, None, "demo/ctl", &bytes);
     };
-    say(true, &[1, 1, 3, 4, 5, 11, 4, 100]);
+    // The first offer states which instance it moves and the protocol's version.
+    say(true, &[1, 1, 3, 4, 5, 11, 4, 100, 0, 0, 0, 2, 1]);
     say(false, &[2, 1, 0, 0, 0, 64, 0, 0, 1, 0]);
     say(true, &[3, 1, 0, 0, 0, 11]);
     say(false, &[4, 1, 0, 0, 0, 0, 0, 0, 1]);
