@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! What a session's close hands the peer of each of its links, through the exported `z_*`
+//! symbols: with `close-tells-peers` a Close on every link before the link is let go, as zenoh's
+//! close tells every link; without it nothing, as zenoh-pico's close writes nothing on its
+//! transport. The sessions are sessions of the simulated world (`crate::world`) over streams of
+//! the program's transport (`crate::streams`), whose program records what the closing session's
+//! transport is handed, so the outcome is the same on every host.
+
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+
+use wz_capi_pico::app_transport::zext_link_t;
+use wz_capi_pico::{z_config_default, z_owned_config_t, Z_OK};
+use wz_codecs::wire_const::T_MID_CLOSE;
+
+use crate::streams::{Handed, Streams};
+use crate::world::World;
+
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
+}
+
+/// The id of the first message of each batch `bytes` carry, a stream's batches one after the
+/// other, each behind its length in two bytes, little-endian: a transport message's id is the low
+/// five bits of its header.
+fn batch_heads(bytes: &[u8]) -> Vec<u8> {
+    let mut heads = Vec::new();
+    let mut rest = bytes;
+    while let [low, high, tail @ ..] = rest {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        let (batch, after) = tail.split_at(length.min(tail.len()));
+        if let Some(head) = batch.first() {
+            heads.push(head & 0x1f);
+        }
+        rest = after;
+    }
+    heads
+}
+
+/// A listener that two sessions dialled closes: each of its two links is let go, and with
+/// `close-tells-peers` the last batch the link carried before it went is a Close, where without
+/// it the link carries no Close at all. The CONTROL is what the links carried before the close,
+/// the two handshakes, which names the links the close is read on. Turned red by a close that
+/// tells the peers whatever the build, or tells none with the capability (`pico_link_policy` in
+/// `src/session.rs`), and by one that leaves a link held.
+#[test]
+fn a_close_tells_the_peer_of_each_link_as_the_build_says() {
+    let _program = crate::programs::admit();
+    let tells = cfg!(feature = "close-tells-peers");
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: fresh configs and sessions of this frame, each closed before it returns.
+    unsafe {
+        streams.record_next();
+        let listener = streams.open_listening(&world, &mut config());
+        let first = streams.open_dialling(&world, &mut config());
+        let second = streams.open_dialling(&world, &mut config());
+        world.until("the listener holds a link to each dialler", || {
+            world.faces_up(&listener) == 2
+        });
+        let before = streams.handed();
+        let mut links: Vec<zext_link_t> = Vec::new();
+        for (link, what) in &before {
+            if matches!(what, Handed::Bytes(_)) && !links.contains(link) {
+                links.push(*link);
+            }
+        }
+        assert_eq!(
+            links.len(),
+            2,
+            "CONTROL: each of the listener's links carried its handshake"
+        );
+
+        world.close(listener);
+        let after = streams.handed().split_off(before.len());
+        for link in links {
+            let on_link: Vec<&Handed> = after
+                .iter()
+                .filter(|(at, _)| *at == link)
+                .map(|(_, what)| what)
+                .collect();
+            assert_eq!(
+                on_link.last(),
+                Some(&&Handed::Closed),
+                "the close lets link {link} go: {on_link:?}"
+            );
+            let carried: Vec<u8> = on_link
+                .iter()
+                .filter_map(|what| match what {
+                    Handed::Bytes(bytes) => Some(bytes.as_slice()),
+                    Handed::Closed => None,
+                })
+                .flatten()
+                .copied()
+                .collect();
+            let heads = batch_heads(&carried);
+            if tells {
+                assert_eq!(
+                    heads.last(),
+                    Some(&T_MID_CLOSE),
+                    "link {link} is told the close before it goes: {heads:?}"
+                );
+            } else {
+                assert!(
+                    !heads.contains(&T_MID_CLOSE),
+                    "link {link} is told nothing of the close: {heads:?}"
+                );
+            }
+        }
+
+        world.close(first);
+        world.close(second);
+    }
+}
