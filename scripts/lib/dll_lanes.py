@@ -1844,8 +1844,8 @@ def selftest() -> int:
            and [u["unit"] for u in ended_line["unjudged"]] == ["E2", "E3"]
            and f"dll-lanes: {sha[:12]} was not judged: ended from outside" in spoke, (calls, ended_line, spoke))
 
-    # A judging holds the worktree it moves and nothing of the clone: red if two judgings in two
-    # worktrees of one clone cannot hold theirs at once and both end, or a second judging in one
+    # A judging holds the worktree it moves and nothing of the clone: red if a --judge cannot hold its
+    # worktree and end while a --follow of the same clone holds another, or a second judging in one
     # worktree holds it beside the first, is not told which judging holds it while it waits, or
     # waits past its bound.
     import threading
@@ -1857,18 +1857,18 @@ def selftest() -> int:
         both = threading.Barrier(2, timeout=30)
         ended: list[str] = []
 
-        def hold(tree: Path, name: str) -> None:
-            with tree_held(tree, sha, "judge", 0.0, lambda _line: None):
+        def hold(tree: Path, mode: str) -> None:
+            with tree_held(tree, sha, mode, 0.0, lambda _line: None):
                 both.wait()
-                ended.append(name)
+                ended.append(mode)
 
-        threads = [threading.Thread(target=hold, args=(tree, name)) for tree, name in ((fx.root, "main"), (linked, "linked"))]
+        threads = [threading.Thread(target=hold, args=(tree, mode)) for tree, mode in ((fx.root, "follow"), (linked, "judge"))]
         for t in threads:
             t.start()
         for t in threads:
             t.join(60)
-        expect("two judgings in two worktrees of one clone hold theirs at once, and both end",
-               sorted(ended) == ["linked", "main"], ended)
+        expect("a judge holds its worktree and ends while a follow of the same clone holds another",
+               sorted(ended) == ["follow", "judge"], ended)
         now = [0.0]
         heard: list[str] = []
 
