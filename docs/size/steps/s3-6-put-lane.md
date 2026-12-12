@@ -139,8 +139,9 @@ Read against `docs/c-abi-architecture.md` section 5 item 6:
   (`every_write_of_a_table_a_prepared_put_reads_makes_it_stale`).
 - **The two schedules.** A hold that writes what a plan stands on leaves none for the put after
   it (`a_write_in_a_hold_leaves_no_plan_for_the_put_after_it`; a decision after a write in the
-  same hold does not compile), and a put after another thread's hold that wrote
-  (`a_put_after_another_threads_hold_that_wrote_takes_the_session`).
+  same hold does not compile), and a put after another thread's hold that wrote, under every
+  schedule the model checker runs of the two threads
+  (`searches::a_put_after_another_threads_hold_that_wrote_takes_the_session`, `model`).
 - **The kinds of write.** On that, one test a kind: a face up, down and let go; a link given to a
   place; a filter's way and verdict; a declaration owed; a subscriber of the session; a waiter
   standing in and leaving a line; a conduit's drop flag.
