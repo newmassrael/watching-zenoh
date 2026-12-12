@@ -1477,6 +1477,11 @@ impl FaceLife {
         self.0.hold_dial_until(deadline_us);
     }
 
+    /// [`UnicastLink::end_retry`].
+    pub fn end_retry(&mut self) {
+        self.0.end_retry();
+    }
+
     /// [`UnicastLink::bound_dial`].
     #[cfg(feature = "link-settings")]
     pub fn bound_dial(&mut self, open_ms: Option<u64>) {

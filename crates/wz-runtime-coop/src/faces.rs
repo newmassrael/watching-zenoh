@@ -272,6 +272,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// session keeps.
     fn life<'a>(&'a self, row: &'a Self::Row) -> Option<&'a UnicastLink>;
 
+    /// End the open's retry of the face's link, in its row `row` ([`UnicastLink::end_retry`]):
+    /// a setting beside the life's moves, which moves no count of them.
+    fn end_retry(&mut self, row: &mut Self::Row);
+
     /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
     fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
@@ -4176,9 +4180,7 @@ impl<
                 // A refusal no retry answers ends the open's retry, where a link of these links'
                 // kind can meet one at all.
                 if N::MEMORY_REFUSES && !why.retries() {
-                    if let Some(life) = face.life_mut(row) {
-                        life.end_retry();
-                    }
+                    face.end_retry(row);
                 }
                 LinkInput::DialRefused
             }
@@ -5546,6 +5548,10 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -7134,6 +7140,10 @@ mod tests {
             Some(&self.life)
         }
 
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
+        }
+
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
@@ -7397,6 +7407,10 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
@@ -9176,6 +9190,10 @@ mod tests {
 
         fn life<'a>(&'a self, _: &'a ()) -> Option<&'a UnicastLink> {
             Some(&self.life)
+        }
+
+        fn end_retry(&mut self, _: &mut ()) {
+            self.life.end_retry();
         }
 
         fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}

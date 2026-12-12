@@ -157,7 +157,7 @@ impl Refusal {
             Refusal::Locator(why) => why.as_str(),
             Refusal::Link(why) => why.as_str(),
             Refusal::HandshakeClosed(reason) => reason.as_str(),
-            Refusal::HandshakeEnded => "handshake_ended",
+            Refusal::HandshakeEnded(_) => "handshake_ended",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
             Refusal::LinkLost => "link_lost",
@@ -381,6 +381,7 @@ impl LinkOpenError {
             LinkOpenError::Refused => "link_refused",
             LinkOpenError::AddressInUse => "address_in_use",
             LinkOpenError::GroupPortShared => "group_port_shared",
+            LinkOpenError::NoMemory => "link_no_memory",
         }
     }
 }
@@ -521,7 +522,7 @@ mod tests {
     #[test]
     fn a_refusal_is_told_by_its_cause_in_one_word() {
         let mut causes = std::vec![
-            Refusal::HandshakeEnded,
+            Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::LinkLost,
@@ -561,6 +562,7 @@ mod tests {
                 LinkOpenError::Refused,
                 LinkOpenError::AddressInUse,
                 LinkOpenError::GroupPortShared,
+                LinkOpenError::NoMemory,
             ]
             .map(Refusal::Link),
         );

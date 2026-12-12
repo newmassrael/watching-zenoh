@@ -7900,6 +7900,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         Some(life)
     }
 
+    fn end_retry(&mut self, row: &mut registry::RowHold) {
+        row.life.end_retry();
+    }
+
     /// The made link waits in the record for its handshake.
     fn hold_made(&mut self, opened: OpenedLink<L::Pump, LinkCount>, named: DialNamed) {
         self.opened = Some((opened, named));
