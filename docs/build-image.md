@@ -148,9 +148,11 @@ both places at once, and the plan line of every other unit is what it was.
    `bash scripts/image/build.sh --twice --print-lock-line`. It fails unless the two builds agree.
 3. Commit the line it prints into `scripts/image/image.lock` with the change. Layer C0 fails the change
    until the line is the recipe's.
-4. On main, `.github/workflows/image.yml` builds the same recipe twice on a hosted runner and fails
-   unless it gets the digest of the line, then hands the image to the record store's incoming
-   repository (`incoming/images/watching-zenoh`) with its OIDC token.
+4. Once it lands, dispatch `.github/workflows/image.yml` on main (`gh workflow run image.yml --ref
+   main`; a push does not start it, since two builds hold a runner longer than a push run may). It
+   builds the same recipe twice on a hosted runner and fails unless it gets the digest of the line,
+   then hands the image to the record store's incoming repository (`incoming/images/watching-zenoh`)
+   with its OIDC token.
 5. The record store's reconciler checks the image against the lock line, signs it with the fleet's
    key, moves it under `images/`, and copies it byte for byte to the hosted registry.
 
