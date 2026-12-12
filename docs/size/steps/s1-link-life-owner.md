@@ -783,3 +783,21 @@ Test: wz-capi-coop `faces`'
 read in that window (`Takes::close_window`): it finds the session closed with both links held
 and closes both rows; each link is lost once (`Takes::links_lost_by_lives`), none counted
 (`Takes::losses_noted`), and nothing is written on either link.
+
+A close that finds the reader's seat taken by a reader of another thread cannot close the rows
+there. The reader closes them as it stands up instead of leaving them to the engine's drop:
+
+4. A reader that stands up reads `closed` (Acquire) and, where it is set, closes the rows
+   (`Session::hand_over_close`, at the stand-up of a read, of a driven reader's wait and of a
+   wait's due). The close sets `closed` (Release) before it takes the lock it drains under and
+   sets `released` under, and then tries the seat, whose mark is read and cleared under that
+   lock: either the close finds the seat free and closes the rows itself, or the reader stood
+   up after the close's try and reads the session closed and its links drained. No mark of its
+   own is kept: a row closed already is closed again to no effect, as a read's end on a closed
+   session (`read_ends`) closes it again. The read task stops before the close tries the seat,
+   and a close from inside a read is that read's to finish.
+
+Test: wz-capi-coop `faces`'
+`a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_up` holds the
+seat on another thread while the close runs: the close leaves both links held, and the reader's
+stand-up closes both rows, each link lost once, no loss counted, nothing written.

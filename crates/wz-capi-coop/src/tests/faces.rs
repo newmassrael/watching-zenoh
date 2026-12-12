@@ -590,3 +590,72 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
         assert_eq!(engine.links_held(), 0, "seed {seed:#x}");
     });
 }
+
+/// A close made while a reader of another thread sits in the reader's seat cannot close the rows
+/// there: the reader closes them as it stands up (`Session::hand_over_close`), before anything
+/// drops the session, by the one body the close's own pass runs. CONTROL: the close found the
+/// seat taken and left both links held. Turned red by a stand-up that reads nothing of the close
+/// (the rows wait for the engine's drop), and by a hand-over that counts a loss or ends a link
+/// twice.
+#[cfg(all(feature = "listen", feature = "threads"))]
+#[test]
+fn a_close_that_finds_the_seat_taken_leaves_the_rows_to_the_reader_as_it_stands_up() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = open_to_both(&sim);
+        assert_eq!(
+            engine.faces_up(),
+            2,
+            "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        sim.turns_to_rest();
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        let before = (sent(&first), sent(&second));
+        // The reader sits on its thread and stands up only once the close on this one returned.
+        let seated = std::sync::Barrier::new(2);
+        let closed = std::sync::Barrier::new(2);
+        let held_after_the_close = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                engine.sit_as_reader(|| {
+                    seated.wait();
+                    closed.wait();
+                });
+            });
+            seated.wait();
+            wz_capi_port::SessionDrive::close(&*engine);
+            let held = engine.links_held();
+            closed.wait();
+            reader.join().expect("the reader stood up");
+            held
+        });
+        assert_eq!(
+            held_after_the_close, 2,
+            "CONTROL: seed {seed:#x}: the close found the seat taken and left the rows"
+        );
+        assert_eq!(
+            engine.links_held(),
+            0,
+            "seed {seed:#x}: the reader closed the rows as it stood up"
+        );
+        assert_eq!(
+            engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+            2,
+            "seed {seed:#x}: each face's link ended once"
+        );
+        assert_eq!(
+            engine.takes.losses_noted.load(SeqCst),
+            noted,
+            "seed {seed:#x}: no loss counted"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
+    });
+}

@@ -25731,7 +25731,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Each row's life is closed under its read slot, as a read's look takes it, and the row's
         // link goes with it: here, or at the end of the read whose callback closed the session,
-        // or of a read that held a row's slot (`direct`). The session was closed before its lock
+        // or of a read that held a row's slot, or by a reader of another thread that held the
+        // seat, as it stands up (`direct`). The session was closed before its lock
         // was taken, and the close let go of the lock once it drained the links: a read in between
         // reads the session closed and its link's loss with it, and closes its rows as the close
         // does (`Session::close_row`).
