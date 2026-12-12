@@ -9578,12 +9578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let place = face.at();
         let over = group_at(&state.faces, &state.engine.groups, place)
             .is_none_or(|group| group.passed_over());
-        let life_due = state
-            .faces
-            .get(place)
-            .and_then(|place| place.row.life.wake_at(now_us))
-            .is_some_and(|wake_us| wake_us <= now_us);
-        let moves = !over && (input != LinkInput::Tick || life_due);
+        let moves = !over && (input != LinkInput::Tick || now_us >= face.read.due.life_us());
         let took_row = look.after == Some(true)
             || moves
             || (over && !matches!(input, LinkInput::Tick | LinkInput::Open));
@@ -9619,15 +9614,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The rest of a look at the group's row `face` under the session's lock (`state`), once
-    /// its life's look left it, `read` what the group brought it at `now_us`, `slot` the row's
-    /// read slot and `after` what the step before the look left: a rest the life came to read as
+    /// its life's look left it, `read` what the group brought it, `slot` the row's read slot and `after` what the step before the look left: a rest the life came to read as
     /// the group passed over (`Groups::group_rested`); the session of a join the stack answered
     /// built by the row's pump column (`build_answered_join`), its send part given what it leaves
     /// its row due by, as a link's parts are lent their row's due word; whether a group is joined,
     /// which changes only with what the look changes under the row's send place or with a join
     /// whose session went past its first step, kept where the session's transport is read with no
-    /// take of its lock (`Session::has_transport`); and the row's due, the next step of its
-    /// session or when its life looks again. A look that a step follows, one before any step of
+    /// take of its lock (`Session::has_transport`); and the row's pump due, the next step of its
+    /// session, its life's wake armed as a face's is (`Self::after_look`). A look that a step follows, one before any step of
     /// the session it finds running, arms none: the look after the step arms what the step left,
     /// and an arm lowers the timers' bound for good until a walk settles it, so a due of the step
     /// about to be made would end the next wait at once. What the step left is read here
@@ -9642,7 +9636,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
         state: &mut EngineState<L, C, Abi>,
-        now_us: u64,
         after: Option<bool>,
         read: GroupInput,
     ) -> (Option<GroupTxOf<L, C>>, bool) {
@@ -9666,16 +9659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if after.is_some() || !pump.is_some_and(|pump| pump.holds_session()) {
             let owes_answer = pump.is_some_and(super::group::GroupPump::owes_answer);
             let due_us = group.and_then(|group| group.due_us(owes_answer));
-            let life_wake = state
-                .faces
-                .get(place)
-                .and_then(|place| place.row.life.wake_at(now_us));
-            self.arm_pump(
-                face,
-                due_us
-                    .unwrap_or(u64::MAX)
-                    .min(life_wake.unwrap_or(u64::MAX)),
-            );
+            self.arm_pump(face, due_us.unwrap_or(u64::MAX));
         }
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(wz_one_lock)]
@@ -10718,10 +10702,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.engine.besides.look_at(place.row.life.phase());
                     }
                 }
-                // A group's life is looked at by its row's pump due, armed with the life's wake
-                // (`Self::group_after`): no life due of its own.
-                #[cfg(feature = "group")]
-                let looked = looked.map(|wake_us| wake_us.filter(|_| group.is_none()));
                 self.after_look(face, looked, placed.between.then_some(now_us))
             } else {
                 // A look the ledger alone is owed, where the dial role's face serves the session's
@@ -10793,7 +10773,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let group_seated = group
             .zip(group_read)
             .filter(|(_, read)| !read.owed && !ended)
-            .map(|(look, read)| self.group_after(face, slot, core, now_us, look.after, read));
+            .map(|(look, read)| self.group_after(face, slot, core, look.after, read));
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
             retracts: core.faces.retracting(),
