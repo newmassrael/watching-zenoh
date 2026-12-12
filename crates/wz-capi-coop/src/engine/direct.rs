@@ -6133,8 +6133,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LoseIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
-    // Never inlined: the look's carry and the row's close reach this one body.
-    #[inline(never)]
     fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
         #[cfg(test)]
         self.engine
@@ -6242,8 +6240,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// A row's close lets go of the dial under way of its face, or of the link its handshake held,
-/// as of a link the life lost (`LoseIo::lose`) before: the record's first, then the row's parts.
+/// A row's close lets go of the dial under way of its face, or of the record's link, which the
+/// row's parts follow once the look is done (`Session::close_row`).
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LetGoIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
@@ -6253,12 +6251,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .links
             .let_go_face(&mut state.faces, at);
-        self.face.drop_recorded_link(
-            state,
-            self.slot,
-            #[cfg(wz_place_waits)]
-            self.placing.as_mut(),
-        );
     }
 }
 
@@ -9046,41 +9038,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Err(SessionClosed)
     }
 
-    /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat:
-    /// once the close drained the session's links (`EngineHalf::released`), the face's life is
-    /// told the session closes under the session's lock, with the I/O of a read's look
-    /// (`DirectIo`), so an established link is lost by the body a read's loss runs and what its
-    /// handshake or its dial held is let go of; its place goes with it. Then whatever of the row's
-    /// link is left (a group's, a link that joined another row's face, or any where the session a
-    /// step ended is not closed yet) goes with the lock let go of (`DirectFace::let_go`). A life
-    /// closed already is told nothing more, so a row closed by a read and again by the close
-    /// ends once.
+    /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat or
+    /// the session's drop: once the close drained the session's links (`EngineHalf::released`),
+    /// the face's life is looked at under the session's lock with [`LinkInput::Close`] and the
+    /// I/O of a read's look (`DirectIo`), so an established link is lost by the body a read's loss
+    /// runs and the record's link or dial is let go of; its place goes with it. Then whatever of
+    /// the row's link is left goes (`DirectFace::let_go`): what the life let go of, a group's, or
+    /// any where a step ended the session and no close drained it yet. A life closed already is
+    /// told nothing more, so a row closed by a read and again by the close ends once.
     fn close_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         #[cfg(wz_joins_apart)]
         let mut lost_joined = false;
-        {
-            let mut held = self.lock_called();
-            let core = &mut held.0;
-            if core.engine.released {
-                #[cfg(wz_place_waits)]
-                let mut placing = None;
-                core.close_face(
-                    face.at(),
-                    &mut DirectIo {
-                        engine: self,
-                        face,
-                        slot: &mut *slot,
-                        #[cfg(wz_place_waits)]
-                        placing: &mut placing,
-                        #[cfg(wz_joins_apart)]
-                        lost_joined: &mut lost_joined,
-                    },
-                );
-                FacePlaces::let_go_place(&mut core.faces, face.at());
-            }
+        let mut held = self.lock_called();
+        let core = &mut held.0;
+        if core.engine.released {
+            #[cfg(wz_place_waits)]
+            let mut placing = None;
+            // A close asks no dial and no handshake and ends no session: nothing to read of it.
+            let _ = core.look(
+                face.at(),
+                LinkInput::Close,
+                0,
+                &mut DirectIo {
+                    engine: self,
+                    face,
+                    slot: &mut *slot,
+                    #[cfg(wz_place_waits)]
+                    placing: &mut placing,
+                    #[cfg(wz_joins_apart)]
+                    lost_joined: &mut lost_joined,
+                },
+            );
+            FacePlaces::let_go_place(&mut core.faces, face.at());
         }
-        let turn = self.let_go_turn();
-        face.let_go(slot, turn.key());
+        #[cfg(not(wz_joins_apart))]
+        face.let_go(slot, PlaceKey::under(core));
+        // A link that joined another row's face goes under that face's send place, which is
+        // waited for, so never under the session's lock.
+        #[cfg(wz_joins_apart)]
+        {
+            drop(held);
+            let turn = self.let_go_turn();
+            face.let_go(slot, turn.key());
+        }
     }
 
     /// Close each row the session made, at the close, its caller in the reader's seat

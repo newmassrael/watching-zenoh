@@ -752,12 +752,14 @@ slot, as a read's look is:
   and each wire is ended (`LinkSupervisor::tell_end`: a table of one face's own end tells its
   peer there). `EngineHalf::released` is set in the same hold of the lock.
 - The lock is let go of. Under the reader's seat, each row's slot is taken, then the lock
-  (`Session::close_row`): where `released` is set, the life is told `Close`
-  (`SessionState::close_face`) with the read's I/O (`DirectIo`): its loss is the read's loss's
-  body, with no loss counted or logged, and its let-go (`LetGoIo`, new on `DirectIo`) lets
-  go of the dial under way and the record's link; the place goes with it
+  (`Session::close_row`): where `released` is set, the life is looked at with
+  `LinkInput::Close` through the look every input takes (`SessionState::look`, whose carry now
+  carries the let-go: `FaceIo: LoseIo + LetGoIo`, and `close_face` is gone) with the read's
+  I/O (`DirectIo`): its loss is the read's loss's body, with no loss counted or logged, and
+  its let-go lets go of the dial under way and the record's link; the place goes with it
   (`FacePlaces::let_go_place`, in place of `keep_dial_only`). What is left of the row's
-  link goes with the lock let go of (`DirectFace::let_go`).
+  parts goes under the same lock (`DirectFace::let_go`), or, where a link that joined another
+  row's face goes under that face's place (`wz_joins_apart`), with the lock let go of.
 - A group's tables go with its group (`Registry::group_ended`, from `drop_groups`), not with
   the whole table.
 - The engine's drop closes a session never closed the same way: the drain, then each row's

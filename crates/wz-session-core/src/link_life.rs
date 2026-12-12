@@ -1251,8 +1251,8 @@ pub trait FaceLives: SessionParts {
 }
 
 /// What an engine does when the life of one of its session's faces loses its established link
-/// ([`Effects::lose`]): asked by a look ([`SessionState::look`]) and by a close
-/// ([`SessionState::close_face`]) alike, so a face is lost by one body whatever ended its link.
+/// ([`Effects::lose`]): asked by a look ([`SessionState::look`]) whatever its input, a close
+/// ([`LinkInput::Close`]) among them, so a face is lost by one body whatever ended its link.
 pub trait LoseIo<P: SessionParts> {
     /// Lose the established link of the face at `at`; `ends_session` when no link follows it
     /// ([`Effects::lose`]), which the look keeps as the session's refusal.
@@ -1260,8 +1260,8 @@ pub trait LoseIo<P: SessionParts> {
 }
 
 /// What an engine does when a close asks the life of one of its session's faces to let go of the
-/// dial under way or of its link ([`Effects::let_go`]): asked by a close alone
-/// ([`SessionState::close_face`]), as no look tells a life it closes.
+/// dial under way or of its link ([`Effects::let_go`]): asked by a look told
+/// [`LinkInput::Close`] alone, after the loss of an established link.
 pub trait LetGoIo<P: SessionParts> {
     /// Let go of the dial under way or of the link of the face at `at`.
     fn let_go(&mut self, state: &mut SessionState<P>, at: usize);
@@ -1269,11 +1269,11 @@ pub trait LetGoIo<P: SessionParts> {
 
 /// What an engine does for a look at one of its session's faces ([`SessionState::look`]): the
 /// I/O of each effect the face's life asks for (its dial, its handshake, the link it brought up
-/// or lost, the loss shared with the close through [`LoseIo`]), each handed the session's state
+/// or lost, the let-go a close asks for), each handed the session's state
 /// the look holds and the face's place. The state is lent to each call whole, the face's life
 /// and the engine's part ([`SessionParts::Engine`], its links and its clock) among it, so an
 /// engine reaches the face's row as the look does.
-pub trait FaceIo<P: SessionParts>: LoseIo<P> {
+pub trait FaceIo<P: SessionParts>: LoseIo<P> + LetGoIo<P> {
     /// Whether the session holds faces taken beside the dial role's, which go with their link
     /// ([`Effects::removes`]): a constant, so an engine that holds none compiles no removal.
     const TAKES_FACES: bool;
@@ -1350,25 +1350,6 @@ impl<P: FaceLives> SessionState<P> {
         carried.map_err(|SessionEnded| self.ended_by(at))
     }
 
-    /// The close of the face at `at`: its life told the session closes, and what that asks
-    /// carried out with `io` in the order [`Effects`] names: an established link lost, what its
-    /// peer declared going with it ([`LoseIo::lose`]), then the dial under way or the link let
-    /// go of ([`LetGoIo::let_go`]); nothing for a life that holds neither, or a place no face
-    /// holds. The one way a close reaches a face's life, so the end of each link is the life's to
-    /// name. A close reads no time and asks no dial, no handshake and no wait.
-    pub fn close_face<I: LoseIo<P> + LetGoIo<P>>(&mut self, at: usize, io: &mut I) {
-        let Some(life) = P::life_mut(&mut self.faces, at) else {
-            return;
-        };
-        let effects = life.input(LinkInput::Close, 0);
-        if effects.lose() {
-            io.lose(self, at, effects.ends_session());
-        }
-        if effects.let_go() {
-            io.let_go(self, at);
-        }
-    }
-
     /// Carry out `effects`, what the life of the face at `at` answered an input reported at
     /// `now_us`, with the engine's I/O `io`, in the order [`Effects`] names, and tell the life
     /// what the dial or the handshake it asked for came to as its next input, at the time read
@@ -1376,9 +1357,9 @@ impl<P: FaceLives> SessionState<P> {
     /// its last answer names it ([`Effects::wake_at`]), `None` where a taken face went or the
     /// face is gone. [`SessionEnded`] once the life ends the session. The life is read again off
     /// the state before each input, as the I/O may take its face out; what an endpoint came to
-    /// is kept in the face's place.
-    ///
-    /// A close is not carried: it reaches a life through [`Self::close_face`] alone.
+    /// is kept in the face's place. A close is carried as any input: an established link lost,
+    /// what its peer declared going with it, then the dial under way or the link let go of; it
+    /// reads no time and asks no dial, no handshake and no wait.
     // Always inlined: the look is its one caller.
     #[inline(always)]
     fn carry<I: FaceIo<P>>(
@@ -1390,7 +1371,6 @@ impl<P: FaceLives> SessionState<P> {
     ) -> Result<Option<u64>, SessionEnded> {
         let (mut effects, mut now_us) = (effects, now_us);
         loop {
-            debug_assert!(!effects.let_go(), "a close told to the life is not carried");
             if let Some(row) = effects.gives_up_dial() {
                 if let Some(endpoint) = io.give_up_dial(self, at, row) {
                     self.keep(at, endpoint, Refusal::NoAnswerInTime);
@@ -1407,6 +1387,9 @@ impl<P: FaceLives> SessionState<P> {
                 if effects.ends_session() {
                     self.keep(at, EndpointAt::Unnamed, Refusal::LinkLost);
                 }
+            }
+            if effects.let_go() {
+                io.let_go(self, at);
             }
             if effects.bring_up() {
                 io.bring_up(self, at, now_us);
@@ -1696,6 +1679,12 @@ mod state_look_tests {
     impl LoseIo<Parts> for Io {
         fn lose(&mut self, state: &mut SessionState<Parts>, at: usize, _ends_session: bool) {
             self.note(state, "lose", at, 0);
+        }
+    }
+
+    impl LetGoIo<Parts> for Io {
+        fn let_go(&mut self, state: &mut SessionState<Parts>, at: usize) {
+            self.note(state, "let_go", at, 0);
         }
     }
 
@@ -2079,7 +2068,7 @@ mod state_look_tests {
     /// A close carries what the life asks of it and nothing more: an established link lost with
     /// no end of the session asked, then let go of; a dial under way let go of alone; nothing for
     /// a closed life or a place no face holds. Turned red by a close whose loss is not carried
-    /// (`SessionState::close_face` not reading `Effects::lose`), or carried after the let-go.
+    /// (`SessionState::carry` not reading `Effects::lose`), or carried after the let-go.
     #[test]
     fn the_close_of_a_face_loses_an_established_link_before_it_lets_go() {
         let mut up = state(1, 1);
@@ -2091,17 +2080,17 @@ mod state_look_tests {
             "CONTROL: the link is up"
         );
         io.asked.clear();
-        up.close_face(0, &mut io);
+        assert_eq!(io.give(&mut up, LinkInput::Close), Ok(None));
         assert_eq!(io.asked, [Asked::Lose(false), Asked::LetGo]);
         assert_eq!(phase(&mut up), Some(LinkPhase::Closed));
         io.asked.clear();
-        up.close_face(0, &mut io);
+        let _ = io.give(&mut up, LinkInput::Close);
         assert!(
             io.asked.is_empty(),
             "a closed life asks nothing: {:?}",
             io.asked
         );
-        up.close_face(3, &mut io);
+        assert_eq!(up.look(3, LinkInput::Close, 0, &mut io), Ok(None));
         assert!(io.asked.is_empty(), "no face at the place: {:?}", io.asked);
 
         let mut dialing = state(1, 1);
@@ -2115,7 +2104,7 @@ mod state_look_tests {
             "CONTROL: a dial is under way"
         );
         io.asked.clear();
-        dialing.close_face(0, &mut io);
+        assert_eq!(io.give(&mut dialing, LinkInput::Close), Ok(None));
         assert_eq!(io.asked, [Asked::LetGo]);
     }
 
