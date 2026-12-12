@@ -480,6 +480,11 @@ impl<const N: usize> ChunkTable<N> {
         self.bytes
     }
 
+    /// The first byte of the table's span; dangling for a table of no chunk.
+    pub const fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
     /// The bytes of a chunk of class `class`; 0 past the classes.
     pub fn size(&self, class: usize) -> usize {
         self.pools.get(class).map_or(0, ChunkPool::size)

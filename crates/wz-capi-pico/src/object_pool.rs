@@ -15,7 +15,9 @@
 //! A program that states its own counts reserves the pools before its first object: from the heap
 //! in one allocation (`zext_object_pool_reserve`) or, with the `object-pool-region` capability,
 //! over memory it hands over (`zext_object_pool_place`), whose size `zext_object_pool_storage_size`
-//! answers. A reservation is all or nothing: a refused one leaves no pool and touches no memory.
+//! answers. The block holds the library's context at its head, the pools after it, so a program
+//! that hands its memory over holds every byte the library keeps for the process outside a
+//! session. A reservation is all or nothing: a refused one leaves no pool and touches no memory.
 //! The counts are read as the pools' module says: the entity counts per session, bounded by the
 //! limits a session opens under; every other count as stated, zero being none, so a program that
 //! reserves its own pools states the configs it makes, the hellos it keeps and the bytes its
@@ -440,8 +442,8 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
     Ok((plan, stated.sessions))
 }
 
-/// The bytes the pools of `counts` take, in `out` (zero on every error): what memory a
-/// program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
+/// The bytes the pools of `counts` take with the library's context at their head, in `out` (zero
+/// on every error): what memory a program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
 /// (`clock-source`) the region holds, after the pools, the slots of the process's event log and the
 /// places of its registry as many as the process's runtime limits lend them now
 /// (`EVENT_RING_SLOTS`, `CLOCK_SOURCES`, which `zext_runtime_limits_apply_document` states before

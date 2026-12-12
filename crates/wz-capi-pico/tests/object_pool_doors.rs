@@ -334,11 +334,12 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
         let pools = laid + (1 - configs_reported) * config_slot;
-        assert_eq!(
-            pools + instruments_after(pools),
-            bytes,
-            "the reservation is the bytes the door answered"
-        );
+        // The reservation is the bytes the door answered: the library's context at its head, on a
+        // slot's alignment, then the pools and the tail after them.
+        let head = bytes
+            .checked_sub(pools + instruments_after(pools))
+            .expect("the door answers the pools' bytes at least");
+        assert!(head > 0 && head.is_multiple_of(16), "{head}");
 
         // ARM 4: four payloads fit, each a block; the fifth is refused, counted, and left null.
         let (mut first, code) = payload(c"first");
@@ -531,19 +532,22 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         assert_eq!(slots(), 0);
 
         #[cfg(feature = "object-pool-region")]
-        region_arms();
+        region_arms(head);
+        #[cfg(not(feature = "object-pool-region"))]
+        let _ = head;
     }
 }
 
-/// The pools laid over memory the program hands over.
+/// The pools laid over memory the program hands over, after the library's context of `head`
+/// bytes.
 #[cfg(feature = "object-pool-region")]
-unsafe fn region_arms() {
+unsafe fn region_arms(head: usize) {
     use wz_capi_pico::object_pool::zext_object_pool_place;
 
     #[repr(C, align(16))]
-    struct Region([u8; 4096]);
+    struct Region([u8; 8192]);
 
-    let mut region = Region([0; 4096]);
+    let mut region = Region([0; 8192]);
     let base = region.0.as_mut_ptr();
     let counts = zext_object_pool_counts_t {
         small_payload_blocks: 2,
@@ -571,6 +575,12 @@ unsafe fn region_arms() {
 
     // ARM R2: placed, the payloads' bytes lie in the program's memory, and the third is refused.
     assert_eq!(zext_object_pool_place(base.cast(), needed, &counts), Z_OK);
+    let laid: usize = classes().iter().map(|class| class.bytes).sum();
+    assert_eq!(
+        needed,
+        head + laid + instruments_after(laid),
+        "the context's head is the same whatever the counts"
+    );
     assert_eq!(
         zext_object_pool_reserve(&counts),
         Z_EINVAL,
