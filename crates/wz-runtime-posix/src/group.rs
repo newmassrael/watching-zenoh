@@ -152,19 +152,19 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     const RECEIVES_BURSTS: bool = false;
 
     /// Up to [`GROUP_RX_SLOTS`] datagrams queued on the socket in one call of the host: the `i`th
-    /// into the `i`th of the slots of `width` bytes `buf` is cut into, told in `got[i]` as
-    /// [`Self::try_recv_to`] tells one. How many were taken, 0 when none is queued. `wait`: the
-    /// first waits as [`Self::recv_waiting_to`] does, the rest are taken only where queued
-    /// already. The provided form takes one, into the first slot.
+    /// into the `i`th of the slots of `width` bytes `buf` is cut into, told to `each` with `i` as
+    /// [`Self::try_recv_to`] tells one, in the order taken. How many were taken, 0 when none is
+    /// queued. `wait`: the first waits as [`Self::recv_waiting_to`] does, the rest are taken only
+    /// where queued already. The provided form takes one, into the first slot.
     #[cfg(feature = "host-multicast")]
     fn recv_burst(
         &self,
         buf: &mut [u8],
         width: usize,
-        got: &mut [Arrival; GROUP_RX_SLOTS],
         wait: bool,
+        mut each: impl FnMut(usize, Arrival),
     ) -> Result<usize, Self::Error> {
-        let (Some(slot), Some(first)) = (buf.get_mut(..width), got.first_mut()) else {
+        let Some(slot) = buf.get_mut(..width) else {
             return Ok(0);
         };
         let one = if wait {
@@ -173,7 +173,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
             self.try_recv_to(slot)?
         };
         Ok(one.map_or(0, |arrival| {
-            *first = arrival;
+            each(0, arrival);
             1
         }))
     }
@@ -456,10 +456,10 @@ impl MulticastSocket for PosixUdpSocket {
         &self,
         buf: &mut [u8],
         width: usize,
-        got: &mut [Arrival; GROUP_RX_SLOTS],
         wait: bool,
+        each: impl FnMut(usize, Arrival),
     ) -> Result<usize, PosixNetError> {
-        self.receive_burst(buf, width, got, wait)
+        self.receive_burst(buf, width, wait, each)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's

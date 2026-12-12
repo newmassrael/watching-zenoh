@@ -1522,15 +1522,17 @@ impl Burst {
         own: Option<SocketAddr>,
         wait: bool,
     ) -> Result<usize, S::Error> {
-        *self = Self::EMPTY;
-        let none = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let mut got = [Arrival::untold(0, none, false); GROUP_RX_SLOTS];
-        let taken = socket.recv_burst(buf, width, &mut got, wait)?;
-        for (slot, arrival) in self.taken.iter_mut().zip(&got).take(taken) {
-            *slot = (keeping.keeps(arrival)
-                && !own.is_some_and(|own| sent_by_own(own, arrival.from)))
-            .then_some((arrival.len, arrival.from));
-        }
+        // Slots past `filled` are never read: only the ones this burst takes are written.
+        self.filled = 0;
+        self.next = 0;
+        let slots = &mut self.taken;
+        let taken = socket.recv_burst(buf, width, wait, |at, arrival| {
+            if let Some(slot) = slots.get_mut(at) {
+                *slot = (keeping.keeps(&arrival)
+                    && !own.is_some_and(|own| sent_by_own(own, arrival.from)))
+                .then_some((arrival.len, arrival.from));
+            }
+        })?;
         self.filled = taken.min(GROUP_RX_SLOTS);
         Ok(taken)
     }
