@@ -43,9 +43,15 @@ manifest states it, each with the words of the refusal, so a form is built as on
     together = ["os-host", "os-zephyr"]  # no build holds two of these
     says = "each name the system the library is for"
 
+    [[package.metadata.wz.each-feature.refused]]
+    features = ["os-zephyr"]        # no build this lane makes holds one of these (a target's own)
+    says = "WZ_TICKS_PER_SEC is not set"
+
 A name is a feature of the member or `dependency/feature` of a dependency it names. A form that
 leaves a need unmet takes the first feature of it that breaks no exclusion; a feature an exclusion
-keeps out of the default set has no form over it (its form over none is built). The declarations
+keeps out of the default set has no form over it (its form over none is built), and a feature
+whose own build breaks an exclusion or holds a refused name (an aggregate of alternatives) has no
+form at all. The declarations
 are held to the code both ways: each one's refused build (`refusals`) is built too, and must fail
 with its words, so a declaration whose refusal the code no longer makes fails, as a refusal no
 declaration states fails in the form that meets it.
@@ -111,6 +117,14 @@ class Excludes(NamedTuple):
     says: str
 
 
+class Refused(NamedTuple):
+    #: the names no build of the lane holds one of
+    features: tuple[str, ...]
+    #: the words of the refusal of a build that holds one
+    says: str
+
+
+
 class Member(NamedTuple):
     #: the `[features]` table, in the manifest's order
     table: dict[str, tuple[str, ...]]
@@ -121,13 +135,14 @@ class Member(NamedTuple):
     #: the builds the manifest declares its code refuses
     needs: tuple[Needs, ...] = ()
     excludes: tuple[Excludes, ...] = ()
+    refused: tuple[Refused, ...] = ()
 
 
 DECLARED = "[package.metadata.wz.each-feature]"
 
 
 def declarations_of(doc: dict, table: dict[str, tuple[str, ...]], deps: dict[str, bool],
-                    where: str) -> tuple[tuple[Needs, ...], tuple[Excludes, ...]]:
+                    where: str) -> tuple[tuple[Needs, ...], tuple[Excludes, ...], tuple[Refused, ...]]:
     """The refused builds `doc` declares. SystemExit for a declaration that does not read as one."""
 
     def fail(what: str):
@@ -136,9 +151,9 @@ def declarations_of(doc: dict, table: dict[str, tuple[str, ...]], deps: dict[str
     metadata = (doc.get("package") or {}).get("metadata") or {}
     declared = (metadata.get("wz") or {}).get("each-feature") if isinstance(metadata, dict) else None
     if declared is None:
-        return (), ()
-    if not isinstance(declared, dict) or set(declared) - {"needs", "excludes"}:
-        fail("holds `needs` and `excludes` alone")
+        return (), (), ()
+    if not isinstance(declared, dict) or set(declared) - {"needs", "excludes", "refused"}:
+        fail("holds `needs`, `excludes` and `refused` alone")
 
     def entries(key: str, keys: set[str]) -> list[dict]:
         value = declared.get(key, [])
@@ -170,7 +185,9 @@ def declarations_of(doc: dict, table: dict[str, tuple[str, ...]], deps: dict[str
                   for e in entries("needs", {"when", "one-of", "says"}))
     excludes = tuple(Excludes(names(e, "together", 2), says(e))
                      for e in entries("excludes", {"together", "says"}))
-    return needs, excludes
+    refused = tuple(Refused(names(e, "features", 1), says(e))
+                    for e in entries("refused", {"features", "says"}))
+    return needs, excludes, refused
 
 
 def features_of(manifest_text: str, workspace_text: str, where: str) -> tuple[str, Member]:
@@ -185,8 +202,8 @@ def features_of(manifest_text: str, workspace_text: str, where: str) -> tuple[st
     for dep in model.deps:
         optional[dep.name] = optional.get(dep.name, True) and dep.optional
     table = dict(model.features)
-    needs, excludes = declarations_of(doc, table, optional, where)
-    return name, Member(table, optional, frozenset(), needs, excludes)
+    needs, excludes, refused = declarations_of(doc, table, optional, where)
+    return name, Member(table, optional, frozenset(), needs, excludes, refused)
 
 
 def sources_read(directory: Path, table: dict[str, tuple[str, ...]]) -> frozenset[str]:
@@ -262,29 +279,32 @@ def holds(member: Member, asked: list[str]) -> set[str]:
     return own | {f"{d}/{f}" for d, f in strong}
 
 
-def _broken(member: Member, held: set[str], shown: Excludes | Needs | None) -> bool:
+def _broken(member: Member, held: set[str], shown: Needs | Excludes | Refused | None) -> bool:
     return any(rule is not shown and sum(f in held for f in rule.together) > 1
-               for rule in member.excludes)
+               for rule in member.excludes) or any(
+        rule is not shown and any(f in held for f in rule.features) for rule in member.refused)
 
 
-def _unmet(member: Member, held: set[str], shown: Excludes | Needs | None) -> list[Needs]:
+def _unmet(member: Member, held: set[str], shown: Needs | Excludes | Refused | None) -> list[Needs]:
     return [rule for rule in member.needs
             if rule is not shown and (not rule.when or any(f in held for f in rule.when))
             and not any(f in held for f in rule.one_of)]
 
 
 def complete(member: Member, asked: list[str],
-             shown: Excludes | Needs | None = None) -> list[str] | None:
+             shown: Needs | Excludes | Refused | None = None) -> list[str] | None:
     """`asked` with what each need it leaves unmet takes: the first name of the need that breaks no
     exclusion (and, where `shown` is a need, leaves it unmet). None where an exclusion is broken
     or a need has no such name. `shown` is the declaration whose refusal the build is to show,
-    which the completion leaves as it is."""
+    which the completion leaves as it is, and a need only what it leaves out meets stays unmet
+    beside it (its refusal is made too)."""
     asked = list(asked)
+    left: list[Needs] = []
     for _ in range(len(member.needs) + 1):
         held = holds(member, asked)
         if _broken(member, held, shown):
             return None
-        unmet = _unmet(member, held, shown)
+        unmet = [rule for rule in _unmet(member, held, shown) if rule not in left]
         if not unmet:
             return asked
         for name in unmet[0].one_of:
@@ -294,7 +314,9 @@ def complete(member: Member, asked: list[str],
                 asked.append(name)
                 break
         else:
-            return None
+            if shown is None:
+                return None
+            left.append(unmet[0])
     return None
 
 
@@ -317,9 +339,11 @@ def forms(member: Member) -> list[tuple[str, list[str]]]:
         for feature in features:
             asked = complete(member, base + [feature])
             if asked is None:
-                if base:
-                    # Refused beside the default set by a declaration; its form over none is built.
+                if base or _broken(member, holds(member, [feature]), None):
+                    # Refused beside the default set by a declaration, whose form over none is
+                    # built, or refused by its own build, which the declaration's refusal shows.
                     continue
+                # A need no name meets: the form is built as it is, and fails.
                 asked = [feature]
             form = form_of(member, asked)
             if form in seen:
@@ -336,8 +360,9 @@ def refusals(member: Member, where: str) -> list[tuple[str, str]]:
     need's first `when` (or nothing) and an exclusion's first two names, over none, with what the
     other needs take. SystemExit for a declaration no build shows."""
     out: list[tuple[str, str]] = []
-    for rule in (*member.needs, *member.excludes):
-        start = list(rule.when[:1]) if isinstance(rule, Needs) else list(rule.together[:2])
+    for rule in (*member.needs, *member.excludes, *member.refused):
+        start = (list(rule.when[:1]) if isinstance(rule, Needs) else
+                 list(rule.together[:2]) if isinstance(rule, Excludes) else list(rule.features[:1]))
         asked = complete(member, start, rule)
         held = holds(member, asked) if asked is not None else set()
         if asked is None or (isinstance(rule, Needs) and any(f in held for f in rule.one_of)):
@@ -372,13 +397,16 @@ def selftest() -> int:
             ("b2", '[package]\nname = "pc"\n[features]\nh = []\n'),
             ("b-out", '[package]\nname = "pd"\n[features]\ni = []\n'),
             ("e", '[package]\nname = "pe"\n[features]\ndefault = ["host"]\nhost = []\nzephyr = []\n'
-                  'rt = []\nheap = []\nslot = []\npeer = ["rt"]\nlone = []\n'
+                  'rt = []\nheap = []\nslot = []\npeer = ["rt"]\nlone = []\nboard = []\n'
+                  'every = ["host", "zephyr"]\n'
                   '[[package.metadata.wz.each-feature.needs]]\none-of = ["host", "zephyr"]\n'
                   'says = "names a system"\n'
                   '[[package.metadata.wz.each-feature.needs]]\nwhen = ["rt"]\none-of = ["slot", "heap"]\n'
                   'says = "needs a pool"\n'
                   '[[package.metadata.wz.each-feature.excludes]]\ntogether = ["host", "zephyr"]\n'
-                  'says = "names one system"\n'),
+                  'says = "names one system"\n'
+                  '[[package.metadata.wz.each-feature.refused]]\nfeatures = ["board"]\n'
+                  'says = "set by the board"\n'),
         ):
             (crates / directory).mkdir()
             (crates / directory / "Cargo.toml").write_text(text, encoding="utf-8")
@@ -391,7 +419,8 @@ def selftest() -> int:
         (crates / "b2" / "h.rs").write_text('#[cfg(feature = "h")]\nfn h() {}\n', encoding="utf-8")
         (crates / "e" / "lib.rs").write_text(
             "".join(f'#[cfg(feature = "{f}")]\nmod m{i};\n'
-                    for i, f in enumerate(("host", "zephyr", "rt", "heap", "slot", "peer", "lone")))
+                    for i, f in enumerate(("host", "zephyr", "rt", "heap", "slot", "peer", "lone",
+                                           "board", "every")))
             , encoding="utf-8")
         found = members(crates)
         expect("a member with no feature is no part", "pb" not in found)
@@ -445,6 +474,12 @@ def selftest() -> int:
                shown.get("--no-default-features --features rt,host") == "needs a pool")
         expect("an exclusion is shown by its first two names together",
                shown.get("--no-default-features --features host,zephyr") == "names one system")
+        expect("a refused name is shown by its build, the needs met",
+               shown.get("--no-default-features --features board,host") == "set by the board")
+        # Turned red by building a feature whose own build a declaration refuses.
+        expect("a refused name has no form", not any("board" in a for a in shaped))
+        expect("an aggregate that breaks an exclusion by itself has no form",
+               not any("every" in a for a in shaped))
     pe_text = '[package]\nname = "pe"\n[features]\nf = []\ng = []\n'
     for what, extra, says in (
             ("a name of no feature", 'one-of = ["nope"]\nsays = "x"\n', "names nope"),
