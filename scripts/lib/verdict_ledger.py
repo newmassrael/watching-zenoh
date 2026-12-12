@@ -768,10 +768,19 @@ def digest_unit(r: Row, d: Declared) -> str | None:
     return r.lane or None
 
 
-def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str, str], str]) -> None:
-    """Gives each failed row `moved`: `unmoved` when the digest of what it reads is the same at its
-    verdict's commit and at `tip` (it fails there still, as far as a verdict can say), `moved` when
-    it differs (no verdict yet of what is there), or `no digest: <why>`."""
+def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str, str], str],
+               reads_of: Callable[[str, str], "set[str] | None"] | None = None,
+               changed: Callable[[str, str], set[str]] | None = None) -> None:
+    """Gives each failed row `moved`: `unmoved` when what it reads is the same at its verdict's
+    commit and at `tip` (it fails there still, as far as a verdict can say), `moved` when it differs
+    (no verdict yet of what is there), or `cannot judge: <why>`, which is neither.
+
+    What it reads is the digest of its unit (`digest_of`, the old commit's read with the tip's
+    declaration). Where the old commit's tree cannot be read by today's reader, the paths the unit
+    reads at the tip (`reads_of`, None for a unit that reads the whole tree) are held to the paths
+    that changed between the two (`changed`): every path that decides what a unit reads (the
+    dispatch script, the declaration, a manifest) is one of them, so a unit none of whose paths
+    changed read the same there. A job that runs no lane step declares no reads, and is not judged."""
     by_id = {r.id: r for r in d.rows}
     memo: dict[tuple[str, str], str] = {}
 
@@ -780,19 +789,67 @@ def mark_moved(rows: list[dict], d: Declared, tip: str, digest_of: Callable[[str
             memo[rev, unit] = digest_of(rev, unit)
         return memo[rev, unit]
 
+    def why(err: Exception) -> str:
+        return f"{type(err).__name__}: {str(err)[:160]}"
+
     for row in rows:
         if row["state"] != FAIL:
             continue
         unit = digest_unit(by_id[row["id"]], d)
         if unit is None:
-            row["moved"] = "no digest: a job that runs no lane step"
+            row["moved"] = "cannot judge: a job that runs no lane step declares no paths it reads"
             continue
         try:
-            then, now = of(row["sha"], unit), of(tip, unit)
+            now = of(tip, unit)
         except Exception as err:  # noqa: BLE001 -- the digest's reader names what it could not read
-            row["moved"] = f"no digest: {type(err).__name__}: {str(err)[:120]}"
+            row["moved"] = f"cannot judge: the tip's digest: {why(err)}"
+            continue
+        try:
+            then = of(row["sha"], unit)
+        except Exception as err:  # noqa: BLE001 -- the old tree's reading failed; the paths decide
+            if reads_of is None or changed is None:
+                row["moved"] = f"cannot judge: its commit's digest: {why(err)}"
+                continue
+            try:
+                reads = reads_of(tip, unit)
+                moved = changed(row["sha"], tip)
+            except Exception as err2:  # noqa: BLE001
+                row["moved"] = f"cannot judge: its commit's digest: {why(err)}; its paths: {why(err2)}"
+                continue
+            if reads is None:
+                row["moved"] = f"cannot judge: it reads the whole tree, and its commit's digest: {why(err)}"
+            elif reads & moved:
+                row["moved"] = f"moved: {len(reads & moved)} path(s) it reads changed, e.g. {sorted(reads & moved)[0]}"
+            else:
+                row["moved"] = f"unmoved: none of the {len(reads)} path(s) it reads at the tip changed"
             continue
         row["moved"] = "unmoved" if then == now else "moved"
+
+
+def unit_reads(root: Path, rev: str, unit: str) -> set[str] | None:
+    """The paths a unit's record reads at `rev` (`lane_digest.record`), and those that decide its
+    key beside them: the dispatch script and the declaration, whose definitions it holds, the
+    toolchain pin, and every lock where it builds a locked package; None for an opaque record."""
+    import lane_digest
+
+    rec = lane_digest.record(root, rev, unit)
+    if rec["opaque"]:
+        return None
+    inputs = rec["inputs"]
+    out = {str(row[0]) for row in inputs["files"]} | {str(p) for p, _ in inputs["gitlinks"]}
+    out |= {str(p) for p, _ in rec["spec"]["scripts"]}
+    out |= {lane_digest.RUNCI, LANES_TOML, "rust-toolchain.toml"}
+    if inputs["lock"]:
+        out |= {p for p in lane_digest.context(root, rev).tree.paths() if p.endswith("Cargo.lock")}
+    return out
+
+
+def changed_paths(root: Path, a: str, b: str) -> set[str]:
+    import subprocess
+
+    done = subprocess.run(["git", "-C", str(root), "diff", "--no-renames", "--name-only", a, b],
+                          capture_output=True, text=True, check=True)
+    return set(done.stdout.split())
 
 
 def red_unit(r: Row) -> str:
@@ -1408,8 +1465,29 @@ def selftest() -> int:
           by.get("leg:b:t:::00000003") == "unmoved" and by.get("ci.yml:ci/C1") == "moved", by)
     check("a leg's digest is its part's", (("t" * 40), f"{LEG_LANE}:{row_table.leg_part('b:t:::00000003')}")
           in seen_units, seen_units)
-    check("a job with no lane has no digest", all(v.startswith("no digest") for k, v in by.items()
-                                                    if k.startswith("ci.yml:other")), by)
+    check("a job with no lane step is not judged", all(v.startswith("cannot judge") for k, v in by.items()
+                                                        if k.startswith("ci.yml:other")), by)
+
+    # An old commit today's reader cannot read is judged by the paths the unit reads at the tip.
+    def old_unread(at: str, unit: str) -> str:
+        if at != "t" * 40:
+            raise KeyError("WZ_GONE_REQUIRE")
+        return "d"
+
+    for touched, want in ((set(), "unmoved"), ({"scripts/run-ci.sh"}, "moved")):
+        again = [dict(r) for r in failed]
+        mark_moved(again, d, "t" * 40, old_unread, lambda _at, _unit: {"scripts/run-ci.sh", "crates/a/src/lib.rs"},
+                   lambda _a, _b, touched=touched: touched)
+        check(f"an unreadable old tree is {want} by the paths its unit reads at the tip",
+              {r["id"]: r["moved"].split(":")[0] for r in again}.get("ci.yml:ci/C1") == want, again)
+    whole = [dict(r) for r in failed]
+    mark_moved(whole, d, "t" * 40, old_unread, lambda _at, _unit: None, lambda _a, _b: set())
+    check("a unit that reads the whole tree is not judged by paths",
+          {r["id"]: r["moved"] for r in whole}["ci.yml:ci/C1"].startswith("cannot judge"), whole)
+    bare = [dict(r) for r in failed]
+    mark_moved(bare, d, "t" * 40, old_unread)
+    check("nor is one with no reader of paths, and never unmoved",
+          {r["id"]: r["moved"] for r in bare}["ci.yml:ci/C1"].startswith("cannot judge"), bare)
     check("the counts say which failed rows moved",
           counts(failed).get("legs", {}).get("fail:unmoved") == 1, counts(failed))
 
@@ -1554,7 +1632,9 @@ def main(argv: list[str]) -> int:
     if args.moved:
         import lane_digest
 
-        mark_moved(rows, d, rev, lambda at, unit: lane_digest.digest(root, at, unit))
+        mark_moved(rows, d, rev, lambda at, unit: lane_digest.digest(root, at, unit,
+                                                                     decls_from=None if at == rev else rev),
+                   lambda at, unit: unit_reads(root, at, unit), lambda a, b: changed_paths(root, a, b))
         lane_digest.keep_stores()
     if args.fresh:
         lines, n = fresh_report(rows, dt.datetime.now(dt.timezone.utc),
