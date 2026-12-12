@@ -1020,6 +1020,10 @@ impl UnicastLink {
 
     /// What `input`, reported at `now_us`, comes to: the link moves on, and the owner is told
     /// what to do. An input the link has no use for where it stands moves nothing.
+    // Never inlined: an engine tells its lives through one call that reads each life's standing
+    // on either side of this body (`FaceLife::input`), and this body inlined there makes a larger
+    // image than one shared copy and a call.
+    #[inline(never)]
     pub fn input(&mut self, input: LinkInput, now_us: u64) -> Effects {
         // Read before the input moves the link: the endpoint whose dial or handshake it ends.
         let from = self.data.row;

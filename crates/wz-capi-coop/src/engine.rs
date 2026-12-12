@@ -8266,7 +8266,7 @@ impl FaceUp {
     fn new() -> Self {
         Self {
             replay: Replay::idle(),
-            facts: HeldFacts::NONE,
+            facts: HeldFacts::none(),
             #[cfg(feature = "access-downsampling")]
             ingress_rate: None,
         }
@@ -28535,7 +28535,7 @@ mod up_facts_tests {
     fn the_faces_standing_are_counted_as_their_facts_move() {
         use super::{FacesStanding, HeldFacts};
         let mut standing = FacesStanding::NONE;
-        let (mut first, mut second) = (HeldFacts::NONE, HeldFacts::NONE);
+        let (mut first, mut second) = (HeldFacts::none(), HeldFacts::none());
         first.end(&mut standing);
         assert_eq!(
             standing.count(),
@@ -28639,7 +28639,7 @@ mod up_facts_tests {
     #[test]
     fn facts_of_an_ended_session_no_longer_stand() {
         let mut standing = super::FacesStanding::NONE;
-        let mut up = super::HeldFacts::NONE;
+        let mut up = super::HeldFacts::none();
         up.bring_up(facts(4, 1), &mut standing);
         assert!(up.standing().is_some());
         up.end(&mut standing);

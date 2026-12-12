@@ -46,10 +46,14 @@ pub(super) struct HeldFacts {
 
 impl HeldFacts {
     /// The facts of a face whose link has not come up.
-    pub(super) const NONE: Self = Self {
-        facts: None,
-        ended: false,
-    };
+    // A function and not a constant: a constant of this size is copied from the image's read-only
+    // data wherever it is written, where this writes the two fields alone.
+    pub(super) fn none() -> Self {
+        Self {
+            facts: None,
+            ended: false,
+        }
+    }
 
     /// The facts, while the link is up, whether or not its session stands.
     pub(super) fn get(&self) -> Option<&UpFacts> {
@@ -87,7 +91,8 @@ impl HeldFacts {
     /// Let go of the facts with the link they were said over.
     pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
         let was = self.standing().is_some();
-        *self = Self::NONE;
+        self.facts = None;
+        self.ended = false;
         standing.moved(was, false);
     }
 }
