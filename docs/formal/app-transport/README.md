@@ -177,10 +177,17 @@ Run by hand before the judge ran them, base, step and implies held at the first 
 ### TLAPS
 
 ```sh
-cd docs/formal/app-transport/proof
-ls *.tla | grep -v Base | sed 's/\.tla$//' |
-  xargs -P 2 -I{} sh -c 'tlapm -I .. --method smt --threads 4 {}.tla > {}.log 2>&1; tail -1 {}.log'
+bx --command tlaps-proofs              # every module, on a machine that holds the prover
+python3 scripts/lib/tlaps_proofs.py --module AppTransportRefStepConnected   # one, where it is held
+bx --explain-versions --tool tlaps     # the prover each machine holds
 ```
+
+The prover is the TLAPS of SCE's toolchain (`tlaps` in `vendor/sce/sce-build/src/formal/toolchain.json`),
+built by SCE's installer at `~/.local/tlaps/<version>` (`[platform.linux.tools.tlaps]` of bx.toml).
+`scripts/lib/tlaps_proofs.py` takes it and the z3 of its build from that place alone, never a
+`tlapm` or `z3` on PATH, which no pin names; where it is absent the run gives no verdict. It runs
+each module that states a theorem on its own, two at a time with four threads each, in a copy of
+the modules, so tlapm's cache stays out of the checkout, and prints where each module's output is.
 
 Every module must end `[INFO]: All N obligations proved.`: the 25 step modules of `IndInv` and
 `AppTransportProof.tla`, and the 25 step modules of the refinement and `AppTransportRefinement.tla`.
@@ -201,29 +208,24 @@ budget goes a rule: no obligation needs more than 3,000,000, a tenth of the budg
 change of z3 or of the order of the hypotheses has room before it fails. A cell that needs more
 is narrowed, not given a larger budget: it cites only the definitions it reads (the action, the
 conjunct, the parts of `TypeOK` and of the invariant its step uses), and a cell that still needs
-more is split into `<3>`/`<4>` steps, the action's frame first and then each case. Counting an
-obligation, with a solver that logs what z3 reports:
+more is split into `<3>`/`<4>` steps, the action's frame first and then each case. Counting each
+obligation's work, with the pinned z3 as the solver and its statistics logged:
 
 ```sh
-cat > z3st <<'EOF'
-#!/bin/sh
-out=$("$(tlapm --where)/../backends/bin/z3" -smt2 -v:0 AUTO_CONFIG=false smt.MBQI=true -st "$1")
-echo "$(printf '%s\n' "$out" | grep -o 'rlimit-count *[0-9]*' | grep -o '[0-9]*$') $1" >> z3st.log
-printf '%s\n' "$out" | head -1
-EOF
-chmod +x z3st
-tlapm -I .. --nofp --debug tempfiles --method smt --solver "$PWD/z3st \"\$file\"" M.tla
-sort -n z3st.log | tail -3                # the largest three
-grep -m1 'Generated from' <file>.smt      # names its step: "line N" of M.tla
+python3 scripts/lib/tlaps_proofs.py --measure --module M
 ```
+
+It prints the three largest of each module with the step each comes from ("line N" of M.tla), and
+fails a module one of whose obligations needs more than a tenth of the budget the module declares,
+or that declares none.
 
 Measured 2026-12-10, one run at a time: the 52 modules prove 14,883 obligations, and the largest
 needs 2,980,098 (`AppTransportProofStepCoopSendAnswered.tla`); before the cells were narrowed,
 `G5'` of `BeginSend` needed 27,816,998 and `R5'` of the refinement's `Connected` ran out of the
 budget.
 
-The tlapm used is built from source (tlapm 1.6.0-pre at 8759f9cb): its release binary needs a
-newer glibc than this machine's.
+The prover is built from source, at the commit the pin names (tlapm 1.6.0-pre at 8759f9cb): its
+release binary needs a newer glibc than this machine's.
 
 No gate runs these proofs yet. SCE's judge of theorems (`sce-codegen formal theorems`, SCE ADR
 0179) proves only the skeleton it prints from a `theorems` entry of the manifest, one cell per
