@@ -4975,6 +4975,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5521": {
+      "decision_summary": "Judge an image's size by its sections and name the machine that built each side, so a verdict across two machines says so.",
+      "changes_bullets": [
+        "fix(size-verdict): Compare only images built by one set of tools.",
+        "fix(size-verdict): Judge an image by its sections, not its symbols."
+      ],
+      "verification_bullets": [
+        "size_verdict --selftest rc0; size-verdict on this tip read sections: nostd +0, pdef +0, api -24 (text -16, rodata -8)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
