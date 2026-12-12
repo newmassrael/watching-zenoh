@@ -4002,21 +4002,18 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     keyexpr_rules: KeyexprRules,
     /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
     declare_rules: own_key::DeclareRules,
-    /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
-    /// ([`crate::pubsub::LocalSubscribers::epoch`]).
-    subscriber_epoch: u64,
+    /// The epoch of the subscribers' rows and where their moves are told, moved and told by one
+    /// call ([`rows_door::RowsDoor`]).
+    moves: rows_door::RowsDoor<F::Published<Subscriber<F, P>>>,
     /// Moves after every row of the one table of entities or of the write filters declared or
     /// undeclared ([`Self::declared_epoch`]).
     declared_epoch: u64,
-    /// Which subscribers the keys delivered lately reached, valid at one `subscriber_epoch`: the
+    /// Which subscribers the keys delivered lately reached, valid at one epoch of `moves`: the
     /// subscriber table's receive match cache, over these rows' places.
     memo: MatchMemo<P>,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
-    /// Where the subscribers' rows are told as they are written and before they go, and the key
-    /// gate as it is replaced ([`Self::publish_rows_to`]): no one until the session names where.
-    published: F::Published<Subscriber<F, P>>,
     /// Whether a peer's subscriber Interest is answered without a row of it kept (the session's
     /// `interest-future` policy off, [`Self::keep_interests`]): `false`, keeping them, for tables
     /// told nothing, as their zero bytes are.
@@ -4792,9 +4789,8 @@ impl RowFacts {
 pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     place: EntityPlace<'a, kind::Subscriber, Subscriber<F, P>, P>,
     facts: RowFacts,
-    epoch: &'a mut u64,
+    rows: &'a mut rows_door::RowsDoor<F::Published<Subscriber<F, P>>>,
     declared: &'a mut u64,
-    published: &'a mut F::Published<Subscriber<F, P>>,
 }
 
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
@@ -4842,9 +4838,8 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         let Self {
             place,
             facts,
-            epoch,
+            rows,
             declared,
-            published,
         } = self;
         let RowFacts {
             kind,
@@ -4871,10 +4866,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             callback: Latched::new(callback),
         });
         if kind == ListenerKind::Samples {
-            *epoch = epoch.wrapping_add(1);
-            if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
-                published.written(written.handle.place(), row);
-            }
+            rows.written(written.handle.place(), row);
         }
         *declared = declared.wrapping_add(1);
         written
@@ -4935,11 +4927,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
-            subscriber_epoch: 0,
+            moves: rows_door::RowsDoor::new(),
             declared_epoch: 0,
             memo,
             key_gate: KeyGate::of_build(),
-            published: Default::default(),
             #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             drops_interests: false,
             keyexprs: SlotMap::new(),
@@ -4980,10 +4971,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its generated table. The counts of the gate it replaces are not carried over. The rows hold
     /// no entity of the image's, so a key of the set reaches the rows its pattern meets.
     pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
-        self.published.gated(!gate.is_closed());
-        self.key_gate = gate;
         // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
-        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        self.moves.gated(!gate.is_closed());
+        self.key_gate = gate;
     }
 
     /// Tell `to` of every subscriber's row the tables hold and of their key gate, and from here on
@@ -4997,15 +4987,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 "a row read on another thread while the tables are held lies out of every &mut of them: handed shared alone, apart from the tables"
             );
         }
-        self.published = to;
+        self.moves.publish_to(to);
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_entity(&mut cursor) {
             if row.callback.kind() == ListenerKind::Samples {
                 let row = core::ptr::NonNull::from(row);
-                self.published.written(handle.place(), row);
+                self.moves.written(handle.place(), row);
             }
         }
-        self.published.gated(!self.key_gate.is_closed());
+        self.moves.gated(!self.key_gate.is_closed());
     }
 
     /// Whether the key gate admits a peer's message without asking anything of it, as what
@@ -5217,7 +5207,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let rules = self.keyexpr_rules;
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        let published = &mut self.published;
+        let moves = &mut self.moves;
         // What the tables do once the row went is read off the row in the one look the
         // undeclaration takes of it, before it is retired: a read of its own would find the row's
         // slot again.
@@ -5230,12 +5220,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let kind = row.callback.kind();
                 // A reader apart from the tables reads a subscriber's row until it is told the
                 // row goes, so it is told before the row is retired or leaves its slot.
-                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
-                    && row.callback.samples().is_some())
-                .then(|| core::ptr::NonNull::from(row));
-                if told.is_some() {
-                    published.withdrawn(handle.place());
-                }
+                let told = row
+                    .callback
+                    .samples()
+                    .is_some()
+                    .then(|| core::ptr::NonNull::from(row));
+                moves.going::<Subscriber<F, P>>(handle.place(), told.is_some());
                 ListenerGoing {
                     filter: listener_of::<F, P>(row).map(|listener| listener.filter),
                     table: DeclaredTable::of_listener(kind),
@@ -5249,7 +5239,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // Refused, the row stands where it was read: it is told again, so no reader misses
             // it.
             if let Some(row) = going.told {
-                self.published.written(handle.place(), row);
+                self.moves.written(handle.place(), row);
             }
             return None;
         };
@@ -5263,7 +5253,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for keyexpr in [&gone.keyexpr, &gone.named].into_iter().flatten() {
             self.owe_keyexpr_retraction(keyexpr);
         }
-        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         // A listener is counted on its filter's row.
         if let Some(row) = going
@@ -5783,9 +5772,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(SubscriberPlace {
             place,
             facts,
-            epoch: &mut self.subscriber_epoch,
+            rows: &mut self.moves,
             declared: &mut self.declared_epoch,
-            published: &mut self.published,
         })
     }
 
@@ -8491,7 +8479,8 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
         // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.
         self.memo.make_slots(0);
         self.key_gate = KeyGate::of_build();
-        self.published.gated(!self.key_gate.is_closed());
+        self.moves
+            .gated::<Subscriber<F, crate::bounded::OnUse>>(!self.key_gate.is_closed());
         self.keyexprs.count_to(rows.keyexprs);
         self.subscribers.count_to(Self::subscriber_rows(rows));
         self.subscriber_bounds = SubscriberBounds::of(rows);
@@ -8789,7 +8778,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     }
 
     fn epoch(&self) -> u64 {
-        self.subscriber_epoch
+        self.moves.epoch()
     }
 
     fn next_subscription_id(&self) -> u64 {
@@ -8858,7 +8847,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         fire_into_memoized(
             &mut self.subscribers.lend(lend),
             &mut self.memo,
-            self.subscriber_epoch,
+            self.moves.epoch(),
             key,
             HeardFrom::remote_through(!local, FaceLink::UNNAMED),
             repeats_previous,
@@ -8890,7 +8879,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         fire_into_memoized(
             &mut self.subscribers.lend(lend),
             &mut self.memo,
-            self.subscriber_epoch,
+            self.moves.epoch(),
             key,
             heard,
             how.repeats_previous,
@@ -8911,7 +8900,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         fire_into_marked(
             &mut self.subscribers.lend(lend),
             mark,
-            self.subscriber_epoch,
+            self.moves.epoch(),
             key,
             &mut self.key_gate,
             PeerOf { class, face },
@@ -9649,6 +9638,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 }
 
 pub mod own_key;
+mod rows_door;
 pub mod told;
 
 #[cfg(test)]

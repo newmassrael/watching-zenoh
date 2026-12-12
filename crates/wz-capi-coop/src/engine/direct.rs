@@ -409,6 +409,22 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) owed_answer: Option<super::replay::OwedAnswer>,
 }
 
+/// Whether a record of `kind` leaves standing what a link's read keeps of the Pushes before it
+/// (`pinned`'s `PushApart`, `repeats`): a Push writes nothing of the peer's naming, and every
+/// other kind may. Every kind is named, so a kind added is placed here before it compiles.
+#[cfg(any(wz_pushes_apart, wz_push_runs))]
+const fn keeps_pushes_known(kind: RecordKind) -> bool {
+    match kind {
+        RecordKind::Push => true,
+        RecordKind::Request
+        | RecordKind::Response
+        | RecordKind::ResponseFinal
+        | RecordKind::Declare
+        | RecordKind::Interest
+        | RecordKind::Oam => false,
+    }
+}
+
 /// The records of a link, answered by its session's actions.
 pub(super) type LinkRecords<C, D, Abi> = FaceRecords<LinkHandle<C, D>, Abi>;
 
@@ -1034,12 +1050,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
         // Only the link's own records write its peer's naming, and a Push writes none of it.
+        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        let keeps = keeps_pushes_known(kind);
         #[cfg(wz_pushes_apart)]
-        if kind != RecordKind::Push {
+        if !keeps {
             self.records.apart.forget();
         }
         #[cfg(wz_push_runs)]
-        if kind != RecordKind::Push {
+        if !keeps {
             self.records.repeats.forget();
         }
         // A Push is one of the run; any other record ends it.

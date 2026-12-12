@@ -1431,6 +1431,44 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
     );
 }
 
+/// Each move of the subscribers' rows is told to the readers apart from the tables as it moves the
+/// epoch their match cache is read under, by the one door both lie behind (`rows_door`): a
+/// subscriber declared is told written, one undeclared withdrawn, a key gate replaced gated, each
+/// with the epoch moved once; a queryable declared moves and tells nothing. Turned red by a row's
+/// write or going that leaves the door out (`write_listener`, `undeclare_listener`), or a gate
+/// replaced past it (`set_key_gate`).
+#[test]
+fn each_move_of_the_rows_is_told_as_it_moves_their_epoch() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    tables.publish_rows_to(Board::told(&board));
+    let open = board.borrow().open;
+    assert!(open.is_some(), "CONTROL: the gate is told as the rows are");
+    let seen = |tables: &LatchedTables| {
+        let board = board.borrow();
+        (
+            crate::pubsub::LocalSubscribers::epoch(tables),
+            board.rows.len(),
+            board.withdrawn.len(),
+        )
+    };
+    let (start, ..) = seen(&tables);
+    let row = tables
+        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    assert_eq!(seen(&tables), (start.wrapping_add(1), 1, 0), "declared");
+    tables
+        .declare_queryable("k", Locality::Any, false, KeyForm::default(), latched(2))
+        .unwrap();
+    assert_eq!(seen(&tables), (start.wrapping_add(1), 1, 0), "a queryable");
+    assert!(tables.undeclare_subscriber(row.handle).is_some());
+    assert_eq!(seen(&tables), (start.wrapping_add(2), 0, 1), "undeclared");
+    board.borrow_mut().open = None;
+    tables.set_key_gate(KeyGate::of_build());
+    assert_eq!(seen(&tables), (start.wrapping_add(3), 0, 1), "a gate");
+    assert_eq!(board.borrow().open, open, "the gate told");
+}
+
 /// A filter holds its entity's writes until its entity lifts it, and lifting one says nothing of
 /// another, nor of a row let go of. Turned red by `SessionTables::lift_write_filter` writing
 /// another row, or answering for one that went.
