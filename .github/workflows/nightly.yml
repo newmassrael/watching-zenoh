@@ -529,8 +529,12 @@ jobs:
   # units no longer listed. The join names any unit that did not reach it, and
   # the `c1cn_part_binding` gate holds the join to the shards. Change the list and
   # the count together.
+  #
+  # The name is counted as written, `${{ }}` and all, since a run records a job
+  # skipped whole by that text; `lane_verdicts.py --check` holds it to the 100
+  # characters a run keeps of a name.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: non-default feature census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
     runs-on: ubuntu-22.04

@@ -1252,6 +1252,111 @@ mod tests {
             }
         }
 
+        /// A link closed while its stack still holds bytes its peer has not read, the peer sending
+        /// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
+        /// still sends), loses none of them: the close ends the sending half behind the last byte
+        /// and reads the peer to its end within its linger before it lets go of the socket, so
+        /// the peer reads every frame and then the end of the stream. The peer starts reading
+        /// well past the keep-alive interval the close is told, where a close that let go of the
+        /// socket then left the stack's bytes to a connection the peer's send resets. Its two
+        /// PRECONDITIONS fail it as a premise that does not hold, never pass it: the build's linger
+        /// (`LINK_CLOSE_LINGER_US`) outlasts the peer's delay, and the stack held bytes for the
+        /// peer when the close began. No step races another: the peer ends its stream only after
+        /// it read this end's, and this end's close ends only at the peer's end. Turned red by a
+        /// close that lets go of its peer at the keep-alive interval once all is written, or tells
+        /// the loss as anything but its peer's end
+        /// (`wz_runtime_coop::stream_link::StreamFlow::close_turn`).
+        #[cfg(all(feature = "alloc", target_os = "linux"))]
+        #[test]
+        fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
+            use std::os::fd::AsRawFd;
+            use std::time::{Duration, Instant};
+            use wz_runtime_coop::link_body::LinkBody;
+            use wz_runtime_coop::link_storage::TxRegion;
+            use wz_runtime_coop::session_drive::SessionDatagramLink;
+            use wz_runtime_coop::stream_link::StreamFlow;
+            use wz_session_core::link::{
+                BoxedLinkDriver, LinkSendOutcome, LostCause, TxPipeline, TxQueueShape,
+            };
+            use wz_session_core::reliability::Reliability;
+
+            const FRAMES: usize = 100;
+            const PEER_DELAY: Duration = Duration::from_millis(600);
+            let linger = Duration::from_micros(wz_session_core::caps::LINK_CLOSE_LINGER_US as u64);
+            assert!(
+                linger >= 4 * PEER_DELAY,
+                "PRECONDITION: the build's linger ({linger:?}) outlasts the peer's delay with room"
+            );
+            let (near, mut far) = pair();
+            // A peer whose stack holds little, so most of what is sent waits in this end's.
+            set_buffer(far.as_raw_fd(), libc::SO_RCVBUF, 4096);
+            set_buffer(near.fd, libc::SO_SNDBUF, 1 << 20);
+            let fd = near.fd;
+            let link: LinkBody<wz_runtime_coop::erased_socket::OneStream<PosixTcpSocket>> =
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).into();
+            link.shape_tx_queue(TxQueueShape {
+                sizes: [TxQueueShape::DEFAULT_SIZE; wz_session_core::qos::Priority::NUM],
+                qos: false,
+                batch_bytes: 1024,
+                queue_unit_bytes: 1024,
+                pipeline: TxPipeline {
+                    close_wait_us: 50_000,
+                    ..TxPipeline::DEFAULT
+                },
+            });
+            let frame = [0x5au8; 1000];
+            for _ in 0..FRAMES {
+                assert_eq!(
+                    link.send_blocking(&frame, Reliability::Reliable),
+                    LinkSendOutcome::Sent
+                );
+            }
+            assert!(!link.owes_write(), "every frame is in the stack");
+            let mut queued: c_int = 0;
+            // SAFETY: `queued` is a live, writable `c_int`, which the request writes.
+            let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut queued as *mut c_int) };
+            assert_eq!(rc, 0, "the stack reports what it holds");
+            assert!(
+                queued > 0,
+                "PRECONDITION: the stack holds bytes the peer has not read ({queued})"
+            );
+
+            let total = FRAMES * (2 + frame.len());
+            let started = Instant::now();
+            let peer = std::thread::spawn(move || {
+                std::thread::sleep(PEER_DELAY);
+                far.write_all(b"k").expect("the peer's send");
+                far.set_read_timeout(Some(Duration::from_secs(20)))
+                    .expect("a bounded read");
+                let mut got = std::vec::Vec::with_capacity(total);
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match far.read(&mut chunk) {
+                        Ok(0) => return Ok(got),
+                        Ok(n) => got.extend_from_slice(&chunk[..n]),
+                        Err(error) => return Err((got.len(), error.kind())),
+                    }
+                }
+            });
+            link.close_blocking();
+            let took = started.elapsed();
+            assert_eq!(link.lost(), Some(LostCause::PeerClosed), "the peer ended");
+            drop(link);
+            let got = peer
+                .join()
+                .expect("the peer")
+                .expect("the peer read to the end of the stream, nothing reset");
+            assert_eq!(got.len(), total, "every byte reached the peer");
+            for (i, written) in got.chunks(2 + frame.len()).enumerate() {
+                assert_eq!(&written[..2], &1000u16.to_le_bytes(), "frame {i}'s length");
+                assert!(written[2..].iter().all(|&b| b == 0x5a), "frame {i}'s bytes");
+            }
+            assert!(
+                took >= PEER_DELAY,
+                "the close waited for its peer, past the keep-alive interval: {took:?}"
+            );
+        }
+
         /// A wait for room on the handle the stream names answers as the socket's own wait does:
         /// it has room while the stream takes bytes, and none once the peer has stopped reading.
         #[test]
