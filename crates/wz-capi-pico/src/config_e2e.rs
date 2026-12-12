@@ -66,7 +66,8 @@ impl E2eStatement {
             }
         };
         let Some(node_index) = catalog.node_index(node) else {
-            wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {:?}", node);
+            // The node's own text, so the log takes no `Debug` form of a string.
+            wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {node}");
             return None;
         };
         Some(Self {

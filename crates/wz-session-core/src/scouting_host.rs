@@ -431,6 +431,20 @@ pub enum ScoutingLocatorRefusal<'a> {
     UnreadKey(&'a str),
 }
 
+impl<'a> ScoutingLocatorRefusal<'a> {
+    /// The refusal as a log writes it: its cause in one word, and the pair or the key of the
+    /// locator it names, empty where it names none. A word and the locator's own text, so a log
+    /// of it carries no text form of the refusal.
+    pub const fn cause(&self) -> (&'static str, &'a str) {
+        match *self {
+            Self::NotAGroup => ("not_a_group", ""),
+            Self::NoValue(pair) => ("no_value", pair),
+            Self::NoInterface => ("no_interface", ""),
+            Self::UnreadKey(key) => ("unread_key", key),
+        }
+    }
+}
+
 /// Hand the window's peers to `on_hello` in UPSTREAM'S DELIVERY ORDER, which is the REVERSE of
 /// arrival, and return how many were delivered.
 ///
