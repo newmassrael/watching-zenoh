@@ -21671,6 +21671,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 })
             },
         );
+        // What the tables left of the order is let go of here, after the lock. A build whose
+        // write filter's key owns nothing has only a borrow left in it, which the lint reads as a
+        // drop that does nothing; in the others it lets go of what the order owns.
+        #[allow(clippy::drop_non_drop)]
         drop(unmade);
         drop(refused);
         let (declared, refused_at_write) = match declared {
