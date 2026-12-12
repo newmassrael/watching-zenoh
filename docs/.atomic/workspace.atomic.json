@@ -12681,6 +12681,23 @@
       "carry_forward_bullets": [
         "The multilink join red follows upstream: a declaration with no room after the wait closes its link, next commit of the legs lane."
       ]
+    },
+    "Round 5436": {
+      "decision_summary": "A group takes its member rows on use in pages, and a paged column takes its pages from one row doubling to a full page, so a session holds the rows it uses and not a full page per table.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an on-use group row to no member row inline.",
+        "feat(session-core): Take a group's member rows on use in pages.",
+        "feat(session-core): Double a paged column's pages from one row."
+      ],
+      "verification_bullets": [
+        "size vs 8bba6dd09a at 3d0b402e75: nostd +0, pdef +483, api -154, accepted under the owner direction of 2026-12-12 (a fixed code cost for a per-session heap saving); pc5 heap held at role end tcp ping 31,280 -> 21,720, pong 37,560 -> 28,000, multicast 51,560 -> 34,352; on_use 25, slot_map 81, taken_on_use 5, face_table 25, an_on_use_group_row_holds 1 at the merge tip; clippy four forms; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two page geometries remain (slot map chunks and doubling columns), to be made one next; remaining held blocks to be read by their sites after item 1836."
+      ]
     }
   },
   "inventory_entries": {
