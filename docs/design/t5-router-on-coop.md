@@ -459,7 +459,7 @@ The swap moves every zenoh-c build with `router-node` onto `os-host`: the `[engi
 `capic-router-node`, `capic-default`, `capic-default-ext` and `statement-capic-shm-arm` are
 graded there; `capic-router-node-coop`, the build beside `capic-router-node` until then, goes;
 `engine-tokio` leaves `wz-capi-c` with the code under `cfg(wz_tokio_node)` (row S2 below). It
-waits for row S1 and for the router swap of `deploy/engine_swap_perf.json` read whole, every cell
+waits for the router swap of `deploy/engine_swap_perf.json` read whole, every cell
 won (decision 5 of `docs/design/tokio-engine-exit.md`); `engine_swap_perf_gate.py` fails a router
 build on the cooperative engine while a cell is neither read nor marked `unread`, and holds the
 swap short of WINNING while one is marked.
@@ -499,7 +499,7 @@ the test it names turning green on the cooperative build, or by the code it name
 
 | Row | What | Closed when |
 |---|---|---|
-| **S1** | a router whose document states an empty `listen/endpoints` and nothing to dial opens on the tokio node (`Z_OK`), as zenoh's does, and is refused on the cooperative node with `Z_ENETWORK` (-4) | the router row of `a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself` (`crates/wz-capi-c/tests/it/files/session_roles.rs`) passes with `os-host,router-node,local-subscriber` |
+| **S1** | a router whose document states an empty `listen/endpoints` and nothing to dial opens on the tokio node (`Z_OK`), as zenoh's does, and was refused on the cooperative node with `Z_ENETWORK` (-4) | closed, by the build and not the node: the form read had no `listen-in-background`, under whose policy alone the cooperative engine starts a peer or a router with nothing to open, as zenoh's does (`starts_alone`, `crates/wz-capi-coop/src/engine.rs`); the zenoh-c default carries it. The router row of `a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself` runs where the build carries the policy, and `a_router_with_nothing_to_open_ends_its_open_without_listen_in_background` holds the form without it to zenoh-pico's refusal |
 | **S2** | the tokio router node's share of the zenoh-c doors, the code under `cfg(wz_tokio_node)` (`router-node` with `engine-tokio`, set by `crates/wz-capi-c/build.rs`): 108 sites in 12 files, `publisher.rs` 22, `session/tokio_engine.rs` 22, `querier.rs` 18, `advanced_plane.rs` 17, `advanced.rs` 11, `group.rs` 5, `keyexpr.rs` 5, `matching.rs` 3, `build.rs` 2, `shm.rs`, `switch_doors.rs` and `get.rs` 1 each | the cfg is gone from the crate, with the tokio arm, at the router's swap |
 
 ## 4. Open questions
