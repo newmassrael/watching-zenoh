@@ -244,26 +244,19 @@ name them. On a lane tree that holds pending records, `--check` judges these rul
 in place of reading the difference as a stale baseline; `--write` writes nothing when they fail,
 so a landing whose record misnames its change is refused.
 
-**Proposal: judge a profile's change of the ABI before it lands.** Layer C0, which runs
-`capi_abi_baseline_gate.py --check`, is a postsubmit lane, so a landing that turns a capability on
-in a registered profile without a pending record reaches main, and the next filing that runs
-`--write` for another record writes the change into that record's revision; the rule above refuses
-that filing, which returns an unrelated item for another lane's missing record. The proposal is a
-pre-push gate beside 1b (the pending records) and 1 (the pins), run on the integrator's candidate
-only when the pushed range changes a file of `configs/profiles/`: `capi_abi_baseline_gate.py
---check --against <main's tip>` on the commit for main, read from that commit as gate 1b reads
-it. The gate resolves each arm from the profile text with the pinned kconfiglib and probes it with
-the pinned zig, the same derivation the package script ships (`pico_windows_package.arm_header`),
-so what it judges is the header the profile builds; a run takes one to two minutes. Its exit
-follows `_prepush_judged`: 1 when a profile moves an arm's ABI that no pending record of the
-candidate declares (the landing is narrowed to the item and returned), 2 when zig or kconfiglib is
-absent on the integrator's machine (not judged, so judged again rather than passed). The
-integrator's machine needs both tools, which `bx.toml` already places for the `abi-file` action,
-and the memory the run takes (`tool_budgets.toml` holds 2 GB for this command, 1.1 GB measured on
-2026-12-10), which is why it does not run on a session's machine. The
-inputs that decide an arm's header beyond the profile text (`deploy/Kconfig*`,
-`deploy/wz-config.toml`, the shipped include trees) move it the same way and are the same class;
-the first trigger is the profiles, where a change of the ABI is least expected by its author.
+**A profile's change of the ABI before its record.** The unit of Layer C0 that runs
+`capi_abi_baseline_gate.py --check` (`C0:zig`) is already keyed by the profiles: the reader of a
+lane's reads follows the gate through `abi_register.py` to `wz_config.py`, which reads
+`configs/profiles/` (`lane_digest.py --explain C0:zig` on a commit that changed one profile alone
+selects it). Layer C0 is postsubmit, so a profile that turns a capability on without its record
+lands and the unit is red on main after it; the rule above keeps the next filing from writing that
+change into another record's revision, since `--write` refuses a turn-on no record names.
+
+Folded alternative: a pre-push gate beside 1b, run on the integrator's candidate when the pushed
+range changes a profile, judging the same header with zig and kconfiglib on the integrator's
+machine (one to two minutes, 2 GB). Folded on 2026-12-13: the lane's key already selects the unit
+for a profile change, and the filing refuses an unnamed turn-on, so the hook would repeat both at
+the cost of a tool and its memory on every integrator.
 
 ## 8. Acceptance criteria
 

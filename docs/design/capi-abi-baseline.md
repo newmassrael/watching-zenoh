@@ -99,9 +99,8 @@ The probe is compiled once for each pair of arm and target.
   - `scripts/provision-zig.sh` installs it from ziglang.org's release archive, pinned by the
     SHA-256 ziglang.org publishes, in the checkout's products (`target/zig-0.16.0`), where the gate
     looks first; a zig on PATH serves when it is the same version.
-  - The gate runs in Layer C0, which provisions the compiler first; running it in the pre-push
-    hook on a landing that changes a profile is a proposal (docs/design/abi-revision-at-landing.md,
-    section 7).
+  - The gate runs in Layer C0, which provisions the compiler first; a change of a profile selects
+    its unit (docs/design/abi-revision-at-landing.md, section 7).
     Where zig, `readelf` or kconfiglib is absent it defers out loud, which is not a pass; under
     `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE` it fails instead, because that job provisions them.
   - DWARF is read with `readelf`, which reads an ELF object of any architecture.
