@@ -115,9 +115,27 @@ place, one copy, as the tables are.
 A plan is its owner (the face's place), its key (a handle of the key arena on the policies that
 keep plans), a bit for each place of the one table of entities (`PlannedRows`, `SUBSCRIBER_ROWS`
 rounded up to a word of 64), and the gate's answer for one class. The tables keep `SESSION_MAX_PEER_KEYEXPR_ALIASES`
-of them, laid out with the tables' other rows (`RowCount::Plans`); a build that states fewer
-subscribers keeps fewer words a plan. The test `a_plan_row_is_its_owner_key_rows_and_gate` holds
+of them for the aliases and the seen keys' rows beside them (`PLAN_ROWS`, the sum), laid out with
+the tables' other rows (`RowCount::Plans`); a build that states fewer subscribers keeps fewer
+words a plan. The test `a_plan_row_is_its_owner_key_rows_and_gate` holds
 a plan to the sum of its parts; what the images carry is read off the size verdict.
+
+### A key no declaration named
+
+A message that names its key by its text, the session's own put, a token and a query have no
+alias whose plan holds them. Their key is compiled at the message into a plan of its own, the
+same plan an alias's would be, and the message is delivered by it: there is one delivery, by
+plan, and no walk of the rows beside it. Where the tables keep rows for seen keys
+(`MATCH_MEMO_SLOTS`, `MATCH_MEMO_FIXED_SLOTS` for fixed tables, none where the rows are lent at
+open) the plan is kept and written at each declaration as the aliases' are, so the next message
+on the key is read off it; a key past them takes the row of the plan the clock's hand finds
+unread since it last passed (CLOCK, Corbato, "A Paging Experiment with the Multics System",
+1968), so a key read often stays. A message on a key whose plan is not kept, or was let go
+between two of its pins, is compiled again: no message is refused for want of a row. The tables
+count the messages no plan held and the plans let go (`plan_misses`, `plan_evictions`). The
+aliases' rows are theirs alone: a seen key never takes one, and the clock never lets an alias's
+plan go. A delivery that may not allocate (the in-place receive path on a growing policy) keeps no
+seen key's plan, its key being an allocation.
 
 ### Why compiled, and not a cache of what was seen
 
@@ -139,14 +157,19 @@ a plan to the sum of its parts; what the images carry is read off the size verdi
   (McKenney and Slingwine, "Read-Copy Update", 1998): readers take no lock and the writer, which
   is the control plane alone, waits for them, never the other way.
 - zenoh-pico keeps the last keys it matched in an LRU cache (`vendor/zenoh-pico/src/session/subscription.c`
-  @ `_z_subscription_lru_cache_get`), cleared at every declaration: the shape this replaces.
+  @ `_z_subscription_lru_cache_get`), cleared at every declaration: the shape this replaces. The
+  seen keys' plans are a cache too, but one the control plane writes at each declaration as it
+  writes the aliases', so a declaration clears none of them, and a miss costs the one compile a
+  message with no cache pays.
 
 ### What goes
 
 The per-link keeping of repeated Pushes (`engine/repeats.rs`, `RepeatedPush`, the count of the
 rows' moves, the walk that asks its host for repeats) and the run of calls begun once go: the
 plan answers every Push on a declared key, the first and the hundredth alike, and needs no memory of
-the Push before it. The reading kept for a read team's Pushes apart (`PushApart`'s naming) is the
+the Push before it. The session tables' receive match cache (`MatchMemo`) and the walks of the
+rows a message took beside its plan go with it: a seen key's plan is what it kept. The reading
+kept for a read team's Pushes apart (`PushApart`'s naming) is the
 plan's too. A face that joins a second link to its peer keeps one table, as it keeps one naming
 table, so the joined links' Pushes are planned as the first's.
 
