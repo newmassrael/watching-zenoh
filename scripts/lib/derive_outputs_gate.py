@@ -29,8 +29,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       token names its record, and the revision is written into a shipped copy alone
       (capi_headers.py).
   python3 -I scripts/lib/test_sets.py --file-pending <dir>
-      each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR) and
-      the pending files it folds in and deletes (<dir>, its GONE_DIR and its times).
+      each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR), the
+      census's count of jobs those timings derive (test_sets.SHARDS_DIR) and the pending files it
+      folds in and deletes (<dir>, its GONE_DIR and its times).
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
@@ -239,7 +240,7 @@ def test_sets_writes(run: str) -> Writes:
         raise Unreadable(f"{run!r} is not `python3 -I scripts/lib/test_sets.py --file-pending <dir>`")
     pending = m.group(1).rstrip("/")
     return writes([(f"{rel(test_sets.RECORD_DIR)}/*.txt", WHOLE), (f"{rel(test_sets.TIMES_DIR)}/*.txt", WHOLE),
-                   (f"{pending}/*.txt", CONSUMED), (f"{pending}/{test_sets.GONE_DIR}/*.txt", CONSUMED),
+                   (f"{rel(test_sets.SHARDS_DIR)}/*.txt", WHOLE), (f"{pending}/*.txt", CONSUMED), (f"{pending}/{test_sets.GONE_DIR}/*.txt", CONSUMED),
                    (f"{pending}/{test_sets.TIMES_DIR.name}/*.txt", CONSUMED)])
 
 
@@ -501,8 +502,10 @@ def selftest() -> int:
            minimal(["d/*.json", "d/r.toml", "d/a.json"]) == ["d/*.json", "d/r.toml"])
 
     run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
-    expect("the test records' filing writes the records, their timings and the pending files",
+    expect("the test records' filing writes the records, their timings, the census's count and the "
+           "pending files",
            sorted(test_sets_writes(run)) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
+                                            "deploy/test-sets/shards/*.txt",
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
                                             "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
