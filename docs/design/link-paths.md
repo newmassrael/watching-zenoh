@@ -1,0 +1,109 @@
+# Link paths: one settings model for listeners, links, nodes and groups of links
+
+`zext_config_set_link_settings` states what one endpoint's link is opened with apart from the
+session's (`docs/design/zext-link-settings.md`, `docs/design/link-settings-pace.md`). This note
+extends that one statement into the model every per-link setting of the configuration is read
+from: how long a link's handshake may take, what is made of a link that crossed it, what a node
+is answered with, and a named bundle of endpoints (a path) with tasks of its own.
+
+## 1. What upstream does
+
+- **Handshake time is one value per node.** zenoh holds every open of an endpoint to
+  `transport/unicast/open_timeout` and every accept to `accept_timeout`
+  (`commons/zenoh-config/src/defaults.rs` @ `open_timeout: 10_000,` and
+  `accept_timeout: 10_000,`); zenoh-pico's TCP endpoint carries a `tout` key of its own
+  (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h`), the socket's, not the handshake's.
+- **Two links that crossed** are settled by the node's transport manager, one rule per node: a
+  link to a node it holds a transport to is handed to that transport
+  (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`).
+- **No statement per node** exists in either upstream.
+- **Each link has a receive task and a transmit task of its own** in zenoh, spawned on the
+  process's runtimes (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), and its keep-alives are written by the
+  transmit task, apart from the receive (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `.spawn_with_rt(zenoh_runtime::ZRuntime::TX, task);`). zenoh-pico runs one read task and one
+  lease task per session (`zp_task_read_options_t`, `zp_task_lease_options_t`).
+- **A handler with a bounded queue** between the receive and the program's callback is zenoh's
+  FIFO channel, which blocks the receive while it is full
+  (`zenoh/src/api/handlers/fifo.rs` @ `let (sender, receiver) = flume::bounded(self.capacity);`).
+
+## 2. Four layers, one rule
+
+A link reads each member from the innermost layer that states it:
+
+    session    the configuration's value
+    path       a named bundle of endpoints (section 4)
+    endpoint   the endpoint dialled, listened on or joined
+    node       the node the link reached, once its handshake names it
+
+`LinkSettings::within` is the one rule: a member an inner layer states wins, and one it leaves
+unstated is the outer layer's. `LinkStatements::of` reads an endpoint inside its path;
+`LinkStatements::of_node` reads a node inside that. A link taken on a listener reads its
+listener's statement (inside the listener's path) until its handshake names its node; from the
+InitSyn on it answers with the node's statement read inside that.
+
+What bounds a member is unchanged: a value that sizes memory or the wire is at most the layer
+outside it, a value of time is any but zero. The open judges every endpoint a statement or a path
+names, and every node, before anything is bound or dialled.
+
+## 3. The members this note adds
+
+| member | of | what it governs |
+|---|---|---|
+| `handshake_ms` | a link | how long a dialled link's dial and handshake, or a taken link's handshake, may take; the session's `open_timeout` and `accept_timeout` where unstated |
+| `crossing` | a link | `keep-each` or `tie-by-zid` for a link and one that went the other way to the same node: the session's `crossing-links` where unstated; the order two zids are tied by stays the session's `link-tie-order`, which both ends must read alike |
+
+A node's statement is a link's: no carrier (the stack is chosen before the node is known), no
+beacon interval and no member cap. A crossing pair is one dialled link and one taken link; the
+pair is judged by the crossing its dialled link reads, the one the configuration names the peer
+by.
+
+## 4. Paths
+
+A path is a name and the endpoints it bundles (`zext_config_set_path`): an endpoint belongs to
+one path at most, a path holds one at least, and its name, at most 32 bytes with no `/`, is
+neither empty nor `read`, the session's own read task. A path gives its links:
+
+- **a layer of statements** between the session's and each endpoint's;
+- **a name a set of links may use** (`zext_link_set_of_path`), the slots of its links as they
+  come up, so an entity declared on the path's set reaches those links alone;
+- **tasks of its own** (`PathTasks`, the `link-tasks` capability), each a row of the session's
+  task doors (`zext_session_get_task_count`, `zext_session_get_task_name`, arm, run, cancel):
+  - `receive`: a task named as the path reads the path's links and no other reader of the
+    session reads them, so a link that floods, or a callback that blocks on one of them, delays
+    no link outside the path; the path's groups' beacons and leases are kept by it too;
+  - `lease_apart`: a task `<path>/lease` sends the keep-alives of the path's links and ends a
+    link whose peer's lease passed, apart from the path's read, as upstream's transmit task does;
+  - `dispatch_bytes` (`link-dispatch`): what the path's links deliver is copied into a bounded
+    lane and the callbacks run on a task `<path>/dispatch`, in order; once the bytes waiting
+    reach the bound the path's links are not read until the task caught up, so a slow callback
+    holds back its path's peers by flow control and loses nothing sent reliably.
+
+A listener's own task is a path that bundles the listener alone; a link's own task, a path that
+bundles its endpoint alone; a designated group of dialled links, a path that bundles their
+endpoints; several groups under one name, a path that bundles the groups' endpoints. Each of the
+five asks is one statement of the same model.
+
+## 5. Switches
+
+| switch | default | what it adds | a build without it |
+|---|---|---|---|
+| `link-settings` | off | every statement and path above, their judgement at the open | refuses each door by its key (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-tasks` | off | a path's `receive` and `lease_apart` tasks; implies `link-settings` and `read-team` | refuses a path that asks a task (`ZEXT_ERR_UNSUPPORTED`) |
+| `link-dispatch` | off | a path's `dispatch_bytes`; implies `link-tasks` | refuses a path that asks it |
+
+Each is off in every preset, so an image built as upstream is costs nothing for them.
+
+## 6. Order
+
+1. The model and its judgement in the session core, with its tests.
+2. `handshake_ms` and `crossing`: the link's life and handshake deadlines, the faces' judge of
+   a crossing pair, the door's appended members.
+3. A node's statement: the dialled link that names its node reads it before its handshake, the
+   taken link answers its InitSyn with it.
+4. Paths: the door, the layer, the set of links a path names.
+5. The path's receive task, then its lease task, then its dispatch task, each with a test that a
+   link outside the path is read while the path's task is held in a callback.
+
+No gain is claimed until it is counted: the delay of one link's samples while another floods, one
+task against one per path, both ends read.

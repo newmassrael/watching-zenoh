@@ -199,18 +199,22 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         keep_alive: (raw.keep_alive != 0).then_some(raw.keep_alive),
         join_interval_ms: (raw.join_interval_ms != 0).then_some(raw.join_interval_ms),
         max_members,
+        handshake_ms: None,
+        crossing: None,
     })
 }
 
 /// The code the door answers a refusal of the session core's with.
 fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
     match refused {
-        LinkSettingsRefused::WidthOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
+        LinkSettingsRefused::WidthOutsideDomain { .. }
+        | LinkSettingsRefused::CrossingOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
         LinkSettingsRefused::OriginPastRing { .. } => Z_EINVAL,
         LinkSettingsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         LinkSettingsRefused::Zero(_)
         | LinkSettingsRefused::NotOfItsKind(_)
-        | LinkSettingsRefused::PastOuter { .. } => Z_EINVAL,
+        | LinkSettingsRefused::PastOuter { .. }
+        | LinkSettingsRefused::NoNode => Z_EINVAL,
     }
 }
 

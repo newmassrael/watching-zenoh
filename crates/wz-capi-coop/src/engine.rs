@@ -1832,22 +1832,21 @@ pub(crate) fn group_policy_notice<E>(
     )
 }
 
-/// Whether a session may run the widths of sequence numbers `config` states, its own and each
-/// group's: each is held to the build's `sn-resolution` domain
-/// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
 /// The layer an endpoint's statement is judged against at the open: the group the config joins
-/// by `endpoint`, or else the session's links.
+/// by `endpoint`, or else the session's links, which a node's statement is judged against too
+/// (`None`).
 #[cfg(feature = "link-settings")]
 fn outer_layer_of<E>(
     config: &CoopConfig<E>,
-    endpoint: &str,
+    endpoint: Option<&str>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
-    match config
-        .groups
-        .iter()
-        .find(|group| group.endpoint == endpoint)
-    {
+    match endpoint.and_then(|endpoint| {
+        config
+            .groups
+            .iter()
+            .find(|group| group.endpoint == endpoint)
+    }) {
         Some(group) => OuterLayer {
             sn_resolution: group.profile.seq_num_res,
             batch_size: group.profile.batch_size,
@@ -1863,6 +1862,9 @@ fn outer_layer_of<E>(
     }
 }
 
+/// Whether a session may run the widths of sequence numbers `config` states, its own and each
+/// group's: each is held to the build's `sn-resolution` domain
+/// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
 fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     sn_resolution_admitted(config.sn_resolution).map_err(OpenError::SnResolution)?;
     config.groups.iter().try_for_each(|group| {
