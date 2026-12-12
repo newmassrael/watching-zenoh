@@ -6144,6 +6144,15 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
+    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask) -> None:
+        """One cargo call's build: the packages it names, each asked `ask`, in one feature
+        resolution (`Analysis.why` "forms", `lane_forms`)."""
+        held: dict[str, set[str]] = {}
+        for root, key in got:
+            held.setdefault(root, set()).add(key)
+        for root, keys in held.items():
+            self.forms.add((root, sub, tuple(sorted(keys)), ask.features, ask.default, ask.dev))
+
     def build(self, root: str, key: str, ask: lane_graph.Ask, tests: bool = False) -> None:
         """A package a cargo call builds, and what the call asks of it (merged with every other's);
         `tests` when the call runs the tests of the targets it builds (`cargo test`)."""
@@ -6167,6 +6176,10 @@ class _Reach:
         #: one), by workspace
         self.tested: dict[str, dict[str, frozenset[str] | None]] = {}
         self.unresolved: list[str] = []
+        #: each cargo call this reader read, as (workspace, subcommand, packages, features or None
+        #: for every one, with the default set, dev) (`form`): each is one resolution of features,
+        #: which the lane's merged `asks` are not
+        self.forms: set[tuple] = set()
         #: why the dispatch script is an input whole
         self.whole: list[str] = [] if whole is None else whole
         #: whether a text names the dispatch script as a script it runs, not only one it reads
@@ -6483,6 +6496,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                             pairs, built_links = _every_package(ctx)
                         for root, key in pairs:
                             r.build(root, key, lane_graph.EVERY_FEATURE)
+                        if pairs:
+                            r.form("argv", pairs, lane_graph.EVERY_FEATURE)
                         for link in built_links:
                             r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
@@ -6523,6 +6538,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     continue
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
+                if got and not why:
+                    r.form(call.sub, got, call.ask())
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6755,6 +6772,8 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                     continue
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
+                if got and not why:
+                    r.form(call.sub, got, call.ask())
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6968,6 +6987,10 @@ def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if r.tested:
         why["tests"] = sorted([root, key, None if t is None else sorted(t)]
                               for root, ran in r.tested.items() for key, t in ran.items())
+    if r.forms:
+        why["forms"] = sorted(([root, sub, list(keys), None if feats is None else sorted(feats), default, dev]
+                               for root, sub, keys, feats, default, dev in r.forms),
+                              key=lambda f: json.dumps(f, sort_keys=True))
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built) | {p for p in named if p.endswith((".rs", ".py"))},
                     why, dict(r.via))
@@ -7843,6 +7866,26 @@ EXPLAIN_STORE: Path | None = plan_store.store("lane-digest/explanations")
 #: The sentences of each pair of trees as named, by (checkout, names, commits, reader), with the
 #: file they are kept in and whether this process added one.
 _EXPLAINED: dict[tuple, tuple[Path | None, dict[str, str], list[bool]]] = {}
+
+
+class Form(NamedTuple):
+    """One cargo call of a lane, as one resolution of features (`lane_forms`)."""
+    root: str
+    sub: str
+    keys: tuple[str, ...]
+    ask: lane_graph.Ask
+
+
+def lane_forms(ctx: Ctx, lane: str) -> list[Form]:
+    """Each cargo call lane `lane` makes that this reader reads, the workspace and packages it
+    names and what it asks of them: a build compiles each package with the features one call's
+    resolution gives it, so the calls are kept apart where the lane's `asks` merge them. A call
+    this reader cannot read is in none (the analysis's `opaque` and its unresolved calls)."""
+    out: list[Form] = []
+    for root, sub, keys, feats, default, dev in analyse(ctx, lane).why.get("forms", []):
+        out.append(Form(root, sub, tuple(keys), lane_graph.Ask(None if feats is None else frozenset(feats),
+                                                                bool(default), None, bool(dev))))
+    return out
 
 
 def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None = None) -> str:
@@ -10763,8 +10806,12 @@ def selftest() -> int:
                                                        ((), True), (("m",), True)], fcalls)
     feat_runci = _RUNCI_FIXTURE.replace(
         'exit "$overall"', 'layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\n'
-        'run_layer F layer_f_feat || overall=1\nexit "$overall"')
-    feat_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+        'layer_f_forms() {\n    (cd feat && cargo test -p top) || return 1\n'
+        '    (cd feat && cargo build -p top --no-default-features --features x) || return 1\n'
+        '    (cd feat && cargo build -p top --features "$F") || return 1\n}\n'
+        'run_layer F layer_f_feat || overall=1\nrun_layer FF layer_f_forms || overall=1\nexit "$overall"')
+    feat_decl = (_DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_feat"\nclass = "D"\n'
+                 '\n[[lane]]\nid = "FF"\nfn = "layer_f_forms"\nclass = "D"\n')
     with Fixture() as fx6:
         frevs = [fx6.commit({**FIXTURE, **lane_graph.FEATURE_FIXTURE, RUNCI: feat_runci, lane_decl.DECL_PATH: feat_decl,
                              "feat/never/src/lib.rs": "pub fn n() {}\n", "feat/deep/src/lib.rs": "pub fn d() {}\n",
@@ -10782,6 +10829,16 @@ def selftest() -> int:
                not fmoved({"feat/imp/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/imp/Cargo.toml"] + "# note\n"}, "F"))
         expect("the workspace's own manifest does",
                fmoved({"feat/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/Cargo.toml"] + "# note\n"}, "F"))
+        # Red if a lane's calls are merged into one form (`_Reach.asks`), or a computed value is
+        # read as no feature: each call is its own resolution of features.
+        forms = sorted(((f.root, f.sub, f.keys, f.ask.features, f.ask.default, f.ask.dev)
+                        for f in lane_forms(context(fx6.root, frevs[-1]), "FF")),
+                       key=lambda f: (f[1], f[3] is not None, sorted(f[3] or ())))
+        top = sorted({k for f in lane_forms(context(fx6.root, frevs[-1]), "FF") for k in f.keys})
+        expect("each cargo call of a lane is one form, its features and default set as it asks them",
+               len(top) == 1 and [(s, fs, d, dev) for _, s, _, fs, d, dev in forms]
+               == [("build", None, True, False), ("build", frozenset({"x"}), False, False),
+                   ("test", frozenset(), True, True)] and all(r == "feat" for r, *_ in forms), forms)
     with Fixture() as fx7:
         core_src = ('pub fn f() {}\nconst G: &str = include_str!("../../../gen/core.txt");\n'
                     '#[cfg(test)]\nmod t {\n    fn t() {}\n}\n')

@@ -6257,6 +6257,12 @@ layer_c0_test_discipline() {
 #     the gate says where else it runs and the row's evidence still holds. The census
 #     of that table counts tests, so a feature that changes what a default test reads,
 #     or one with no test at all, was in no leg and no census said so. A text read.
+#   * form_coverage_gate -- every arm a feature gates in a local crate, on and off, is
+#     compiled by one declared build: a lane's cargo call, a leg, or a case of the size
+#     gate, each its own resolution of features. A crate a whole-workspace build compiles
+#     with a feature on that its dependents ask had its `cfg(not(..))` arm compiled by no
+#     run (2026-12-12). Its gaps are a list that only shrinks; reading the cases' profiles
+#     needs the pinned Kconfig interpreter, provisioned by the lane's first leg.
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
@@ -6276,6 +6282,9 @@ layer_c0s_test_lane_discipline() {
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
+    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    _runci_leg form_coverage_gate.selftest -- python3 scripts/lib/form_coverage_gate.py --selftest
+    _runci_leg form_coverage_gate --after form_coverage_gate.selftest,kconfig -- python3 scripts/lib/form_coverage_gate.py --check
     _runci_legs_close
 }
 
