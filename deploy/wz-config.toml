@@ -2127,7 +2127,7 @@ id = "layout-doors"
 kconfig = "WZ_CAP_LAYOUT_DOORS"
 # Off by default: zenoh-c has no layout report, its program reads a type's size from
 # zenoh_opaque.h at compile time, and the table and its walk cost the client library about 1.5 KB
-# of code (nm, capic-client-coop). The gates that hold this library's types to upstream's read the
+# of code (nm, capic-client). The gates that hold this library's types to upstream's read the
 # report out of a build that turns it on (Layer C1ch's and C1cc's plane, the opaque arms).
 default = "off"
 os_needs = []
@@ -2141,7 +2141,7 @@ id = "config-surface"
 kconfig = "WZ_CAP_CONFIG_SURFACE"
 # Off by default: zenoh-c has no such doors, its program hands its document to z_open, and the
 # doors' copy of the key list and their walks cost the client library about 4 KB of code (nm,
-# capic-client-coop). The tools that classify a config document or compare two builds' surfaces
+# capic-client). The tools that classify a config document or compare two builds' surfaces
 # read a build that turns it on (Layer C1ch's and C1cc's plane).
 default = "off"
 os_needs = []

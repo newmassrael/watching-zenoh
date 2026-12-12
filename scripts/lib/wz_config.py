@@ -10305,8 +10305,8 @@ def cmd_selftest() -> int:
            and not any("wz-capi-core" in x for xs in good.values() for x in xs))
     # The Kconfig path reaches the very builds the size gate grades: a config whose only
     # capability is the pico ABI's tcp/ link derives the features of `pico-client`, one that
-    # selects nothing those of `capic-client-coop`, whose zenoh-c opens tcp/ in every build, and one
-    # that adds `peer` those of `pico-peer` and `capic-peer-coop`. Were the two to part, the budget
+    # selects nothing those of `capic-client`, whose zenoh-c opens tcp/ in every build, and one
+    # that adds `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget
     # would grade a build nobody can ask for.
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import capability_cost_gate as cost
@@ -10321,13 +10321,13 @@ def cmd_selftest() -> int:
 
     expect("the tcp/ link alone is the graded pico-client",
            derived("pico", {"link-tcp"}) == graded_features("pico-client"))
-    expect("an empty selection is the graded capic-client-coop",
-           derived("c", set()) == graded_features("capic-client-coop"))
+    expect("an empty selection is the graded capic-client",
+           derived("c", set()) == graded_features("capic-client"))
     expect("the tcp/ link and peer are the graded pico-peer",
            derived("pico", {"link-tcp", "peer"}) >= graded_features("pico-peer"))
     expect("peer is the graded capic-peer",
            derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
-           and graded_features("capic-peer-coop") == {"os-host", "peer"})
+           and graded_features("capic-peer") == {"os-host", "peer"})
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
