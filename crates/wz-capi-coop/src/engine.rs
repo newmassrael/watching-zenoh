@@ -16389,6 +16389,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
                     LinkRole::Taken => false,
+                    // A group's row dials no endpoint of the session's own.
+                    #[cfg(feature = "group")]
+                    LinkRole::Group => false,
                 };
                 dialled && place.face.facts(place.row).is_some()
             })
