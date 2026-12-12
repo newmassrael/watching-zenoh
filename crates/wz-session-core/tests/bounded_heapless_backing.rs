@@ -269,8 +269,10 @@ fn local_token_table_refuses_the_token_past_max_local_tokens_without_allocating(
 
 // Compiled where one of the tables below is: each table's module brings the imports it alone reads,
 // so a build with the declare codec and none of those tables holds no fixture that nothing calls.
+// Each table is fed the owned `Declare` a peer sends, which only a build with the heap decodes.
 #[cfg(all(
     feature = "codec-declare",
+    feature = "alloc",
     any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
