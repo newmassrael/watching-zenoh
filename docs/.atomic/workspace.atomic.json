@@ -5412,6 +5412,23 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5544": {
+      "decision_summary": "Repay main's image growth from the remote declaration bind: bind tells refusal only, one token-view body, oversize counted with the rows' refusals.",
+      "changes_bullets": [
+        "refactor(session-core): Count a too-long key with the rows' refusals.",
+        "refactor(session-core): Take a declaration's miss where it is applied.",
+        "refactor(session-core): Mark a peer's miss once, where it is learned."
+      ],
+      "verification_bullets": [
+        "session-core named 8; clippy session-core two forms; pico no-alloc check; static gates 14; agent size-verdict vs af7b979295 nostd -16 pdef -16 api -48"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
