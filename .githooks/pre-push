@@ -148,7 +148,8 @@ if [[ ${#queue_pushes[@]} -gt 0 ]]; then
     for queue_push in "${queue_pushes[@]}"; do
         read -r q_kind q_remote q_tip <<<"$queue_push"
         if ! q_range="$(wz_queue_push_range "$q_kind" "$q_remote" "$q_tip" "$zero_sha" "$queue_trunk")"; then
-            echo "pre-push: [gate 0q]no range for a $q_kind push (no origin/main);" >&2
+            echo "pre-push: [gate 0q]no range for a $q_kind push (no origin/main, or no commit" >&2
+            echo "          the item shares with it);" >&2
             echo "          what it publishes cannot be graded, so it is refused." >&2
             exit 1
         fi
