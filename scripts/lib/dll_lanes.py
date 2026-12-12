@@ -88,6 +88,15 @@ path, "opaque": true}} (each key only where it holds: "packages" is (a), the fil
 ...]}}. `job` and `step` are the workflow's names, a matrix value
 written `${{ ... }}` where the plan writes it.
 
+The running reader reads a commit's declaration as it stands, not by its own rules: a derivation's
+process is started with `DECL_UNJUDGED_ENV`, under which every `wz_config.load_decl` reads it
+unjudged. Whether a declaration holds is for the reader of the commit that wrote it to say, since
+a rule added after the commit would refuse what the commit never had to state. That reader, the
+commit's own `scripts/lib`, judges it in the commit's projection (`own_verdict`), its verdict kept
+under the cache's `own` by the projection's tree and that reader's tree. A commit its own reader
+refuses has no definition: it is answered as no build and no lane, with the reader's words as its
+`underivable`, and that is no failure of the derivation.
+
 ## The reds (`--reds SHA`)
 
 What judges a commit's lane here is this clone's own run of it, never a hosted run: a push's run is
@@ -109,16 +118,26 @@ the SHAs of one call that share `REV` share its derivation:
 the ci.yml job (or jobs) the lane is a step of. `why` is `not run`, `not measured: <why>` (bx ran
 it and gave no verdict: no machine that can, a machine lost), or `not owed`. `hosted` names the runs of
 ci.yml that judged the commit, to be read by a person: nothing here is decided by them. A commit
-whose tree has no lane declaration has no lane to count, and says why in `predates`. Each unit that
-counts is said by name on stderr, with the seconds of the derivation and of the receipts.
+whose tree has no lane declaration has no lane to count, and says why in `predates`. A commit that
+cannot be derived holds no lane either, and its line carries the reader's words in `underivable`.
+Each unit that counts is said by name on stderr, with the seconds of the derivation and of the
+receipts.
 
 `--pick PINNED CANDIDATE...` prints one JSON line: the line of the commit picked (or of the newest
 candidate, when none is), and `"pinned"`, `"pick": SHA or null`, `"because"`, `"pin_reds"` and
 `"pin_unjudged"` (the pinned commit's two lists), `"lines": [{"sha", "reds": N, "unjudged": N}]` of every
-commit read. The candidates are given newest first, and the one picked holds the fewest reds and
-units not judged, counted alike, when that is fewer than the pinned commit's counted so; of several
-that hold as few, the newest. A pinned commit that holds none moves to the newest candidate that
-holds none (`pick` says what is never picked).
+commit read, each with `"underivable"` too where it cannot be derived. The candidates are given
+newest first, and the one picked holds the fewest reds and units not judged, counted alike, when
+that is fewer than the pinned commit's counted so; of several that hold as few, the newest. A pinned
+commit that holds none moves to the newest candidate that holds none. A commit that cannot be
+derived has no verdict: as the pinned commit, any candidate a receipt judges holds fewer; as a
+candidate, it is passed and the reading goes on (`pick` says what is never picked). Every commit
+is counted by this reader's judgement of its receipts (`gate_ledger.judged`), the pinned commit's
+and the candidates' alike. A unit whose newest receipt is a pass this reader cannot read the tests
+of (its run kept no log, or a log that does not show them) is in `"rejudge"`, counted neither as
+judged nor as a red, and `--judge` runs it again as it runs a unit not judged: while the pinned
+commit holds one the answer is `"pick": null`, `"held": true` and why, since its count would hold
+a red the code never measured; a candidate that holds one is passed.
 
 ## The judging (`--judge SHA`, `--follow PINNED`)
 
@@ -149,11 +168,14 @@ HEAD and no changes (`ready_tree`), moved to each commit judged. The receipts ar
 (`<git common directory>/wz-receipts`): run it in a worktree of the clone whose receipts count. One
 judging of a clone runs at a time: a second waits for the first and then finds its receipts, or with
 `--no-wait` ends at once. It ends with the process that started it, and its bx job a while after
-nobody waits for it (`--orphan cancel`).
+nobody waits for it (`--orphan cancel`). Each call asks bx for a passing unit's output too
+(`--show-passing`): a pass whose output shows no block of the tests its layer ran is no verdict
+(`gate_ledger.record`), and `test_sets.py --pend-kept` pends the rows the kept logs hold.
 
-Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged (`--plan`:
-one is to run); 2 a usage error, a definition that cannot be derived, or a commit whose units cannot be
-read (the reason on stderr, and no line); 5 another judging runs (`--no-wait`).
+Exit codes: 0 answered (`--judge`: and every unit is judged); 1 `--judge`: a unit is not judged, or the
+commit cannot be derived (`--plan`: one is to run); 2 a usage error, a derivation that fails other than
+by the commit's declaration (`underivable` is an answer), or a commit whose units cannot be read (the
+reason on stderr, and no line); 5 another judging runs (`--no-wait`).
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -166,6 +188,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -192,6 +215,10 @@ RECEIPTS_DIR, JUDGE_LOCK = "wz-receipts", "dll-judge.lock"
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
+#: Why a unit is judged again: its newest receipt is a pass whose tests this reader cannot read
+#: from what its run kept (`gate_ledger.judged`, `unread`), so it is counted neither as judged
+#: nor as a red.
+REJUDGE = "passed, but its tests cannot be read from what its run kept; to be judged again"
 #: A unit bx ran and did not measure this often at one digest is not run again for this long: what
 #: does not measure it (no machine that can) is seldom gone by the next judging.
 UNMEASURED_RUNS, UNMEASURED_WAIT_S = 2, 6 * 3600
@@ -211,6 +238,9 @@ HELD_ENV = "WZ_TOOL_MEMORY_HELD"
 INSIDE = HELD_ENV in os.environ
 #: The variable a traced measurement gives what it runs (`tool_memory.SITES_ENV`).
 SITES_ENV = "WZ_TOOL_MEMORY_SITES"
+#: The variable that tells a derivation's process to read the declaration as it stands, its
+#: commit's own reader judging it (`wz_config.UNJUDGED_ENV`, `own_verdict`).
+DECL_UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
 
 
 class Refusal(Exception):
@@ -264,11 +294,12 @@ def commit_of(root: Path, rev: str) -> str:
     return git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
 
 
-def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = None) -> None:
-    """`commit`'s tree written into `into`, streamed from `git archive` through `tar` (as
-    `lane_digest` unpacks one; this process imports no module of a tree), git run with `env`."""
+def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = None, paths: tuple[str, ...] = ()) -> None:
+    """`commit`'s tree, or its `paths` alone, written into `into`, streamed from `git archive`
+    through `tar` (as `lane_digest` unpacks one; this process imports no module of a tree), git run
+    with `env`."""
     with tempfile.TemporaryFile() as said:
-        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit, *paths],
                                    stdout=subprocess.PIPE, stderr=said, env=env or _git_env())
         try:
             untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
@@ -355,7 +386,7 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
         script = tree / SELF
         # A store named by the caller (`plan_store.ENV`) is the one it means.
         store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
-        env = {**apart(os.environ), PLAN_STORE_ENV: store}
+        env = {**apart(os.environ), PLAN_STORE_ENV: store, DECL_UNJUDGED_ENV: "1"}
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
@@ -445,27 +476,93 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
 OBJECTS = "objects"
 
 
-def derive_projection(root: Path, commit: str, projection) -> dict:
-    """`derive_at` of `commit`'s `projection` (`derive_inputs`), written as a commit into an object
-    directory beside the clone's (`OBJECTS` under `cache_dir`, kept: one projection is written once
-    a machine; a temporary one when the cache cannot be written)."""
+def written(root: Path, commit: str, projection, scope: contextlib.ExitStack) -> tuple[str, Path]:
+    """(the commit `commit`'s `projection` (`derive_inputs`) is written as, the object directory
+    beside the clone's that holds it): `OBJECTS` under `cache_dir`, kept, so one projection is
+    written once a machine; a temporary one of `scope` when the cache cannot be written."""
     derive_inputs, git_tree = _projector()
-    with contextlib.ExitStack() as scope:
-        kept = cache_dir()
-        objects = kept / OBJECTS if kept is not None else None
-        if objects is not None:
-            try:
-                objects.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                objects = None
-        if objects is None:
-            objects = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-objects-")))
+    kept = cache_dir()
+    objects = kept / OBJECTS if kept is not None else None
+    if objects is not None:
         try:
-            with git_tree.objects_beside(root, objects):
-                made = derive_inputs.write(root, projection)
-        except (git_tree.GitError, OSError) as err:
-            raise Refusal(f"the projection of {commit}: {err}") from err
+            objects.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            objects = None
+    if objects is None:
+        objects = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-objects-")))
+    try:
+        with git_tree.objects_beside(root, objects):
+            return derive_inputs.write(root, projection), objects
+    except (git_tree.GitError, OSError) as err:
+        raise Refusal(f"the projection of {commit}: {err}") from err
+
+
+def derive_projection(root: Path, commit: str, projection) -> dict:
+    """`derive_at` of `commit`'s `projection`, written beside the clone's objects (`written`)."""
+    with contextlib.ExitStack() as scope:
+        made, objects = written(root, commit, projection, scope)
         return derive_at(root, made, objects=objects, named=commit)
+
+
+#: The directory under the cache (`cache_dir`) that keeps each commit's own reader's verdict on its
+#: declaration (`own_verdict`).
+OWN = "own"
+#: The commit's own reader's module that judges its declaration (`wz_config.load_decl`).
+OWN_JUDGE = "scripts/lib/wz_config.py"
+#: What runs that judging in the commit's tree: one JSON line, {"refused": its words or null}. A
+#: reader from before `DeclarationRefused` says every refusal as a ValueError; a reader that fails
+#: otherwise ends with its traceback.
+OWN_CHECK = (
+    "import json, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import wz_config\n"
+    "try:\n"
+    "    wz_config.load_decl()\n"
+    "except getattr(wz_config, 'DeclarationRefused', ValueError) as err:\n"
+    "    print(json.dumps({'refused': str(err)}))\n"
+    "else:\n"
+    "    print(json.dumps({'refused': None}))\n")
+
+
+def own_verdict(root: Path, commit: str, projection, directory: Path | None = None) -> str | None:
+    """The words in which `commit`'s own reader (its `scripts/lib`) refuses the commit's
+    declaration, None when it holds it or the commit has no such reader: judged in the commit's
+    projection with that reader in place of the running one, and kept in `OWN` under `directory`
+    (by default `cache_dir`) by the projection's tree and the reader's. A reader that cannot judge
+    is a Refusal."""
+    lib = str(Path(OWN_JUDGE).parent)
+    has = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{commit}:{OWN_JUDGE}"],
+                         capture_output=True, env=_git_env())
+    if has.returncode != 0:
+        return None
+    reader_tree = git(root, "rev-parse", f"{commit}:{lib}")
+
+    def judge_own() -> dict:
+        with contextlib.ExitStack() as scope:
+            made, objects = written(root, commit, projection, scope)
+            tree = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-own-")))
+            unpack(root, made, tree, _objects_env(root, objects))
+            unpack(root, commit, tree, paths=(lib,))
+            judging = {k: v for k, v in apart(os.environ).items() if k != DECL_UNJUDGED_ENV}
+            status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_CHECK], tree, judging)
+        if status != 0:
+            raise Refusal(f"the reader of {commit[:12]} could not judge its declaration ({status}): "
+                          f"{stderr.strip()[-2000:]}")
+        try:
+            refused = json.loads(stdout.strip().splitlines()[-1])["refused"]
+        except (IndexError, KeyError, TypeError, ValueError) as err:
+            raise Refusal(f"the reader of {commit[:12]} printed no verdict on its declaration: {err}") from err
+        return {"schema": SCHEMA, "refused": refused}
+
+    base = directory or cache_dir()
+    got, _ = cached(base / OWN if base is not None else None, f"{projection.tree}-{reader_tree}", judge_own)
+    return got["refused"]
+
+
+def underivable(at: str, words: str) -> dict:
+    """The derivation of a commit its own reader refuses (`own_verdict`): no build and no lane."""
+    return {"schema": SCHEMA, "spent": {}, "at": at, "builds": [], "crates": {}, "reached": [], "gitlinks": {},
+            "read": [], "lanes": [], "why": {}, "not": {}, "units": {}, "underivable": words}
 
 
 def derivation_key(root: Path, commit: str) -> tuple[str, object]:
@@ -484,8 +581,12 @@ def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None,
     """`derive_projection(root, commit, projection)` (or `make`'s), kept in `directory` (by
     default `cache_dir`) by what it is a function of: the commit's projection onto what a
     derivation reads, and the running reader, which reads it (`derivation_key`). `at` is
-    `commit` whichever commit of the projection made it."""
+    `commit` whichever commit of the projection made it. A commit its own reader refuses
+    (`own_verdict`) is not derived (`underivable`)."""
     key, projection = derivation_key(root, commit)
+    refused = own_verdict(root, commit, projection, directory)
+    if refused is not None:
+        return underivable(commit, refused)
     if memo is not None and key in memo:
         return {**memo[key], "at": commit}
     got, kept = cached(directory or cache_dir(), key, lambda: (make or derive_projection)(root, commit, projection))
@@ -559,7 +660,8 @@ def named_lanes(root: Path, rev: str, lanes: list[str]) -> dict:
 def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
     """The line of a commit (module docstring): the DLL lanes of the definition `derived`, and what
     the receipts say of each of `units` (`units_at`). A lane no unit of the commit runs is not owed
-    there; a commit whose lanes cannot be read (`undeclared`) says so in `predates`."""
+    there; a commit whose lanes cannot be read (`undeclared`) says so in `predates`, and one whose
+    declaration the reader refuses in `underivable`."""
     lanes = derived["lanes"]
     jobs = {lane: ", ".join(sorted({step[0] for step in derived["units"].get(lane, [])})) for lane in lanes}
     mine = [u for u in units if u["lane"] in jobs]
@@ -567,12 +669,16 @@ def verdict_line(sha: str, at: str, derived: dict, units: list[dict]) -> dict:
              "conclusion": "flaky" if u["stands"] == "flaky" else "failure", "judged_at": u["judged_at"]}
             for u in mine if u["stands"] in ("fail", "flaky")]
     unjudged = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]], "why": u["why"]}
-                for u in mine if u["stands"] is None]
+                for u in mine if u["stands"] is None and u["why"] != REJUDGE]
+    rejudge = [{"lane": u["lane"], "unit": u["unit"], "job": jobs[u["lane"]]}
+               for u in mine if u["stands"] is None and u["why"] == REJUDGE]
     owed = {u["lane"] for u in mine}
     unjudged += [{"lane": lane, "unit": "", "job": jobs[lane], "why": NOT_OWED} for lane in lanes if lane not in owed]
     return {"sha": sha, "at": at, "lanes": lanes, "jobs": sorted({step[0] for lane in lanes for step in derived["units"].get(lane, [])}),
             "digests": {u["unit"]: u["digest"] for u in mine}, "reds": reds, "unjudged": unjudged,
-            **({"predates": derived["predates"]} if derived.get("predates") else {})}
+            **({"rejudge": rejudge} if rejudge else {}),
+            **({"predates": derived["predates"]} if derived.get("predates") else {}),
+            **({"underivable": derived["underivable"]} if derived.get("underivable") else {})}
 
 
 def unjudged_count(line: dict) -> int:
@@ -587,7 +693,7 @@ def debt(line: dict) -> int:
 
 def judged_any(line: dict) -> bool:
     """Whether a receipt judges any unit of the line."""
-    return len(line["digests"]) > unjudged_count(line)
+    return len(line["digests"]) > unjudged_count(line) + len(line.get("rejudge", []))
 
 
 def named(line: dict) -> list[str]:
@@ -595,13 +701,15 @@ def named(line: dict) -> list[str]:
     judged with why, then the lanes that are not owed, which count nothing."""
     out = [f"red {r['unit']} ({r['conclusion']}), judged at {str(r['judged_at'])[:12]}" for r in line["reds"]]
     out += [f"not judged {u['unit']} ({u['why']})" for u in line["unjudged"] if u["why"] != NOT_OWED]
+    out += [f"to judge again {u['unit']} ({REJUDGE})" for u in line.get("rejudge", [])]
     return out + [f"not owed {u['lane']}" for u in line["unjudged"] if u["why"] == NOT_OWED]
 
 
 def said_of(line: dict, word: str, took: tuple[float, float] | None = None) -> list[str]:
     """What is said of a line on stderr: its counts under `word`, and each unit by name."""
     cost = f"; derive {took[0]:.1f} s, receipts {took[1]:.1f} s" if took else ""
-    state = f", {line['predates']}" if line.get("predates") else ""
+    state = (f", {line['predates']}" if line.get("predates")
+             else f", cannot be derived: {line['underivable']}" if line.get("underivable") else "")
     head = f"dll-lanes: {line['sha'][:12]}: {word}, reds {len(line['reds'])}, not judged {unjudged_count(line)}{state}{cost}"
     return [head, *(f"dll-lanes:   {one}" for one in named(line))]
 
@@ -612,8 +720,9 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     counted as a red, are the fewest, when they are fewer than the pinned commit's counted so; the
     newest of several that hold as few. A pinned commit that holds none moves to the newest candidate
     that holds none. None, and why, otherwise. Never picked: the pinned commit itself, a commit that
-    predates the lane declaration (its count is of nothing), and one no receipt judges any unit of
-    (its count is what the lanes are, not what it is).
+    predates the lane declaration (its count is of nothing), one that cannot be derived, and one no
+    receipt judges any unit of (its count is what the lanes are, not what it is). A pinned commit that
+    cannot be derived has no verdict, which any candidate a receipt judges improves on.
 
     `lines` is read lazily, the pinned commit's first and then the candidates' in their order, and
     no further than a candidate that holds none, below which nothing is. `say` is given each line as
@@ -633,7 +742,16 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
 
     base = line_of(pinned)
     tell(pinned, "pinned")
-    held = debt(base)
+    if base.get("rejudge"):
+        # A pass whose tests cannot be read would count as a red here, so the pinned commit would
+        # lose to any candidate for a red nothing measured.
+        return {**base, "pinned": pinned, "pick": None, "held": True,
+                "because": f"decision held, the pinned commit is being judged again: {len(base['rejudge'])} "
+                           "unit(s) of it passed with tests that cannot be read",
+                "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
+                "lines": [{"sha": base["sha"], "reds": len(base["reds"]), "unjudged": unjudged_count(base),
+                           "rejudge": len(base["rejudge"])}]}
+    held = math.inf if base.get("underivable") else debt(base)
     best: dict | None = None
     newest: dict | None = None
     for sha in dict.fromkeys(candidates):
@@ -641,7 +759,8 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
             continue
         line = line_of(sha)
         newest = newest or line
-        barred = line.get("predates") or base.get("predates") or not judged_any(line)
+        barred = (line.get("predates") or line.get("underivable") or base.get("predates") or line.get("rejudge")
+                  or not judged_any(line))
         if not barred and (debt(line) < held or held == debt(line) == 0) and (best is None or debt(line) < debt(best)):
             best = line
             tell(sha, "qualifies")
@@ -652,6 +771,10 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     counts = f"reds {len(base['reds'])} + not judged {unjudged_count(base)}"
     if base.get("predates"):
         because = f"the pinned commit cannot be counted: {base['predates']}"
+    elif base.get("underivable"):
+        because = f"the pinned commit cannot be derived: {base['underivable']}; " + (
+            "no candidate is judged" if best is None
+            else f"reds {len(best['reds'])} + not judged {unjudged_count(best)} are judged")
     elif best is None:
         because = ("the pinned commit is green and no candidate is" if held == 0
                    else f"no candidate holds fewer than the pinned commit's {counts}")
@@ -662,7 +785,8 @@ def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
     shown = best or newest or base
     return {**shown, "pinned": pinned, "pick": best["sha"] if best is not None else None, "because": because,
             "pin_reds": base["reds"], "pin_unjudged": base["unjudged"],
-            "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line)}
+            "lines": [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": unjudged_count(line),
+                       **({"underivable": line["underivable"]} if line.get("underivable") else {})}
                       for line in by.values()]}
 
 
@@ -761,7 +885,9 @@ def standing_of(recs: list[dict], ledger) -> dict:
     judged = [r for r in recs if r.get("verdict") in ("pass", "fail")]
     ours = [r for r in recs if r.get("verdict") == "unmeasured" and r.get("mode") == JUDGE_MODE]
     why = ""
-    if stands is None:
+    if stands is None and recs and recs[-1].get("unread"):
+        why = REJUDGE
+    elif stands is None:
         why = f"not measured: {recs[-1].get('unmeasured_why') or 'no reason kept'}" if recs else NOT_RUN
     return {"stands": stands, "judged_at": str(judged[-1].get("commit") or "") if judged else "", "why": why,
             "unmeasured": len(ours), "last_ns": int(ours[-1].get("recorded_ns") or 0) if ours else 0}
@@ -913,7 +1039,10 @@ def bx_run(tree: Path, plan: Path, results: Path, log: Path, bx: str | None = No
     import tool_memory  # noqa: E402
 
     mine = os.getpid()
-    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--results", str(results), "--", "cat", str(plan)]
+    # A passing unit's output is where its layer prints the tests it ran: without it the receipt of
+    # a pass is no verdict (`gate_ledger.record`).
+    argv = [bx or tool_of("bx"), "--checks", "ci", "--orphan", "cancel", "--show-passing", "--results", str(results),
+            "--", "cat", str(plan)]
     with log.open("wb") as kept:
         proc = subprocess.Popen(argv, cwd=tree, env=apart(os.environ), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1009,7 +1138,9 @@ def utc_now() -> str:
 
 
 def shipped_builds(pwp, wz_config) -> list[tuple[str, list[str]]]:
-    """(profile, the library's features) of every build of the DLL (module docstring, step 1)."""
+    """(profile, the library's features) of every build of the DLL (module docstring, step 1), of
+    the declaration as it stands in a derivation's process (`DECL_UNJUDGED_ENV`): the commit's own
+    reader judges it (`own_verdict`)."""
     profiles = list(dict.fromkeys([*pwp.RELEASE_PROFILES, *(p for pair in pwp.THREAD_ARMS.items() for p in pair)]))
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
@@ -1164,6 +1295,7 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
         mark[0] = now
 
     tree = git_tree.GitTree(root, rev)
+    name = named or tree.commit
     here = Path(__file__).resolve().parents[2]
     # Only a tree this program unpacked is written into; a checkout holds its own submodules.
     if not (here / ".git").exists():
@@ -1185,7 +1317,6 @@ def derive(root: Path, rev: str, named: str | None = None) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
-    name = named or tree.commit
     predates = undeclared(tree, name, lane_decl.DECL_PATH)
     if predates is not None:
         return {"schema": SCHEMA, "spent": spent, "at": name,
@@ -1485,6 +1616,25 @@ def selftest() -> int:
     expect("a candidate that predates the declaration is never picked", picked([pin, early])[0] == "")
     expect("a pinned commit that does picks none and says why",
            picked([early, line("f", "pppp")]) == ("", f"the pinned commit cannot be counted: {reason}"))
+    # A commit whose declaration the reader refuses: red if it is picked, if as the pinned commit it
+    # holds a candidate back, or if its reason is lost from its line or the answer.
+    refusal = "policy `p`: its upstream note says zenoh-pico runs `x`"
+    broken = verdict_line("b" * 40, "b" * 40, {"lanes": [], "units": {}, "underivable": refusal}, [])
+    expect("a commit that cannot be derived keeps the reader's words in its line, and is said with them",
+           broken["underivable"] == refusal and debt(broken) == 0
+           and said_of(broken, "pinned")[0] == f"dll-lanes: {'b' * 12}: pinned, reds 0, not judged 0, cannot be derived: {refusal}",
+           (broken, said_of(broken, "pinned")))
+    expect("a candidate that cannot be derived is never picked, and the answer names it with why",
+           picked([pin, broken])[0] == ""
+           and pick([pin, broken], pin["sha"], [broken["sha"]])["lines"][1]
+           == {"sha": "b" * 40, "reds": 0, "unjudged": 0, "underivable": refusal})
+    expect("the reading goes on past a candidate that cannot be derived",
+           picked([pin, broken, line("e", "fppp")])[0] == "e")
+    expect("a pinned commit that cannot be derived moves to a judged candidate, however red, and to none unjudged",
+           [picked([broken, line("e", "ffff")]), picked([broken, line("e", "uuuu")])]
+           == [("e", f"the pinned commit cannot be derived: {refusal}; reds 4 + not judged 0 are judged"),
+               ("", f"the pinned commit cannot be derived: {refusal}; no candidate is judged")],
+           [picked([broken, line("e", "ffff")]), picked([broken, line("e", "uuuu")])])
     expect("a lane not owed counts nothing",
            picked([line("d", "fppp"), verdict_line("e" * 40, "e" * 40, pin_def, [unit(n, "pass") for n in lanes4[:3]])])[0] == "e")
     expect("a green pin moves to the newest green candidate alone",
@@ -1505,6 +1655,36 @@ def selftest() -> int:
     expect("a candidate that holds none ends the reading",
            answer["pick"] == "f" * 40 and taken == ["d", "e", "f"]
            and heard == [("d", "pinned"), ("e", "qualifies"), ("f", "qualifies")], (answer, taken, heard))
+    # Red if a pass whose tests the reader cannot read counts as a red or as judged, or is told
+    # from a run bx did not measure by anything but the reading; or if a pinned commit that holds
+    # one is compared with a candidate.
+    import gate_ledger  # noqa: PLC0415
+
+    unread = {"verdict": "unmeasured", "unread": "its output holds no closing line", "mode": "changed",
+              "recorded_ns": 5, "commit": other}
+    skipped = {"verdict": "unmeasured", "unmeasured_why": "bx says skipped", "mode": JUDGE_MODE,
+               "recorded_ns": 6, "commit": other}
+    expect("a unit whose newest receipt is a pass with unread tests is to be judged again",
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])]
+           == [{"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 0, "last_ns": 0},
+               {"stands": None, "judged_at": "", "why": REJUDGE, "unmeasured": 1, "last_ns": 5},
+               {"stands": None, "judged_at": "", "why": "not measured: bx says skipped", "unmeasured": 1,
+                "last_ns": 6}],
+           [standing_of(r, gate_ledger) for r in ([unread], [{**unread, "mode": JUDGE_MODE}], [unread, skipped])])
+
+    def schema_line(name: str, stands: str) -> dict:
+        words = {"p": ("pass", ""), "f": ("fail", ""), "s": (None, REJUDGE)}
+        return verdict_line(name * 40, name * 40, pin_def,
+                            [unit(lane, *words[w]) for lane, w in zip(lanes4, stands)])
+    old_pin = schema_line("d", "fsss")
+    held_answer = pick([old_pin, schema_line("e", "fppp")], "d" * 40, ["e" * 40])
+    expect("a pinned commit with a pass of unread tests holds the decision until it is judged again",
+           (held_answer["pick"], held_answer.get("held"), unjudged_count(old_pin), debt(old_pin),
+            len(old_pin["rejudge"])) == (None, True, 0, 1, 3)
+           and held_answer["because"].startswith("decision held, the pinned commit is being judged again: 3 unit(s)")
+           and "to judge again L1" in " ".join(named(old_pin)), (held_answer, old_pin))
+    expect("a candidate with a pass of unread tests is passed",
+           picked([pin, schema_line("e", "pssp")])[0] == "" and picked([pin, schema_line("e", "pppp")])[0] == "e")
     answer = pick([pin, line("e", "ffup")], "d" * 40, ["e" * 40])
     expect("the answer is the candidate's line, with the pinned commit's reds and units not judged",
            (answer["sha"], answer["pick"], answer["pinned"], answer["pin_reds"], answer["pin_unjudged"], answer["lines"])
@@ -1680,7 +1860,7 @@ def selftest() -> int:
             status = bx_run(own, sent, results, log, bx=str(fake_bx))
         expect("the units go to one bx --checks ci call, its output said and kept",
                status == 7 and log.read_text(encoding="utf-8")
-               == f"--checks ci --orphan cancel --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
+               == f"--checks ci --orphan cancel --show-passing --results {results} -- cat {sent}\n" + '{"name":"P"}\n'
                and echoed.getvalue() == log.read_text(encoding="utf-8"), (status, log.read_text(encoding="utf-8")))
     expect("a run's reservation is its own, in place of inside this process's",
            (HELD_ENV in apart({HELD_ENV: "1", "x": "y"}), apart({"x": "y"})) == (INSIDE, {"x": "y"}))
@@ -1794,6 +1974,15 @@ def selftest() -> int:
         expect("a profile that does not resolve refuses the derivation", False)
     except Refusal as err:
         expect("a profile that does not resolve refuses the derivation", "bad" in str(err), err)
+    import wz_config  # noqa: E402
+
+    try:
+        wz_config.decl_of({"schema_version": 0})
+        refused_by = ""
+    except wz_config.DeclarationRefused as err:
+        refused_by = str(err)
+    expect("the reader's verdict on a declaration is a DeclarationRefused, a ValueError",
+           issubclass(wz_config.DeclarationRefused, ValueError) and "schema_version is 0" in refused_by, refused_by)
 
     # A derivation is kept by its key and read back; a record that is not one is made again, and
     # a directory that cannot be written keeps nothing and answers all the same.
@@ -1985,6 +2174,25 @@ def selftest() -> int:
             time.sleep(0.02)
     expect("a derivation that dies is refused at once, what it left running ended with it",
            "failed (-9)" in refused_as and "some" in refused_as and took < 60 and gone, (refused_as, took, gone))
+    # A derivation reads the commit's declaration as it stands: red if its process, and so what it
+    # calls and starts, is not told that another reader judges it.
+    told_env = (f"import json, os\nprint(json.dumps({{'schema': {SCHEMA!r}, "
+                f"'unjudged': os.environ.get({DECL_UNJUDGED_ENV!r})}}))\n")
+    with git_tree.Fixture() as fx:
+        at = fx.commit({"a.txt": "a\n"})
+
+        def env_overlay(_lib: Path, tree: Path) -> int:
+            (tree / SELF).parent.mkdir(parents=True, exist_ok=True)
+            (tree / SELF).write_text(told_env, encoding="utf-8")
+            return 1
+
+        overlay = env_overlay
+        try:
+            env_said = derive_at(fx.root, at).get("unjudged")
+        finally:
+            overlay = held_overlay
+    expect("a derivation's process reads the declaration unjudged, by wz_config's own switch",
+           env_said == "1" and DECL_UNJUDGED_ENV == wz_config.UNJUDGED_ENV, env_said)
     traced = subprocess.run(
         [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dll_lanes, os, pathlib; "
          "print(dll_lanes.run_whole(['sh', '-c', 'echo lines >&2'], pathlib.Path('/'), os.environ))", str(running_lib())],
@@ -1997,6 +2205,60 @@ def selftest() -> int:
                             capture_output=True, text=True)
     expect("a derivation whose reader is gone ends", (orphan.returncode, orphan.stderr) == (1, ""),
            (orphan.returncode, orphan.stderr[-300:]))
+
+    # A commit's declaration is judged by the commit's own reader, in its projection: red if the
+    # running reader's rules judge it, its own reader's refusal is lost or reworded, or a reader that
+    # fails is taken for a refusal.
+    def refuses(words: str) -> str:
+        return ("class DeclarationRefused(ValueError):\n    pass\n\n\ndef load_decl():\n"
+                f"    raise DeclarationRefused({words!r})\n")
+    own_readers = [None, "def load_decl():\n    return {}\n", refuses("policy `p`: its own rule refuses it"),
+                   "def load_decl():\n    raise ValueError('an older reader refuses it')\n",
+                   "class DeclarationRefused(ValueError):\n    pass\n\n\ndef load_decl():\n"
+                   "    raise KeyError('a fault of the reader')\n"]
+    verdicts: list[str] = []
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        for n, own in enumerate(own_readers):
+            # The running reader refuses this declaration: it states no section it requires.
+            at = fx.commit({"deploy/wz-config.toml": f"schema_version = {n}\n", **({OWN_JUDGE: own} if own else {})})
+            try:
+                verdicts.append(repr(own_verdict(fx.root, at, derivation_key(fx.root, at)[1], Path(tmp))))
+            except Refusal as err:
+                verdicts.append(f"Refusal: {err}")
+    expect("a declaration is judged by its commit's own reader alone, a refusal in that reader's words",
+           verdicts[:4] == ["None", "None", "'policy `p`: its own rule refuses it'", "'an older reader refuses it'"]
+           and verdicts[4].startswith("Refusal: the reader of ") and "a fault of the reader" in verdicts[4], verdicts)
+
+    # --follow over commits whose own reader refuses their declaration: red if the pick ends with
+    # exit 2 and no line, in place of answering with each commit and its reader's words.
+    pin_words, tip_words = "policy `p`: the pinned commit's own rule refuses it", "policy `q`: the tip's own rule"
+    held_cache, here_cwd = os.environ.get("XDG_CACHE_HOME"), Path.cwd()
+    said_out, said_err = io.StringIO(), io.StringIO()
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        refused_pin = fx.commit({"deploy/wz-config.toml": "schema_version = 0\n", OWN_JUDGE: refuses(pin_words)})
+        refused_tip = fx.commit({OWN_JUDGE: refuses(tip_words)})
+        git(fx.root, "branch", "-M", "main")
+        git(fx.root, "remote", "add", "origin", str(fx.root))
+        os.environ["XDG_CACHE_HOME"] = tmp
+        try:
+            os.chdir(fx.root)
+            with contextlib.redirect_stdout(said_out), contextlib.redirect_stderr(said_err):
+                followed = main(["--follow", refused_pin, "--plan"])
+        finally:
+            os.chdir(here_cwd)
+            if held_cache is None:
+                del os.environ["XDG_CACHE_HOME"]
+            else:
+                os.environ["XDG_CACHE_HOME"] = held_cache
+    printed = said_out.getvalue().strip().splitlines()
+    answered = json.loads(printed[-1]) if printed else {}
+    why_of = {one["sha"]: one.get("underivable", "") for one in answered.get("lines", [])}
+    expect("--follow answers over commits their own reader refuses, each named in that reader's words",
+           followed == ANSWERED and answered.get("pick") is None
+           and why_of == {refused_pin: pin_words, refused_tip: tip_words}
+           and answered["because"] == f"the pinned commit cannot be derived: {pin_words}; no candidate is judged"
+           and f"{refused_tip[:12]}: passed, reds 0, not judged 0, cannot be derived: {tip_words}" in said_err.getvalue(),
+           (followed, answered, said_err.getvalue()[-2000:]))
 
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
@@ -2085,12 +2347,26 @@ def main(argv: list[str]) -> int:
         return BUSY
 
 
+def judged_derive(root: Path, rev: str) -> dict:
+    """`derive` once this reader has judged the declaration (`--check`, where it is the commit's own
+    reader): what judging it reads is measured with what deriving reads, since `own_verdict` judges
+    a commit's declaration in its projection."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import wz_config  # noqa: E402
+
+    try:
+        wz_config.load_decl(validate=True)
+    except wz_config.DeclarationRefused as err:
+        raise Refusal(f"the declaration of {rev[:12]} is refused by its own reader: {err}") from err
+    return derive(root, rev)
+
+
 def part(args: argparse.Namespace) -> int:
     """The part of a mode this program runs in a process of its own (`derive_at`, `child`)."""
     root = Path(args.root)
     if args.derive:
         if args.record:
-            derived, asked = recorded(root, args.derive)
+            derived, asked = recorded(root, args.derive, judged_derive)
             Path(args.record).write_text(json.dumps(asked, sort_keys=True), encoding="utf-8")
         elif args.objects:
             derived = held(root, args.derive, Path(args.objects), args.of or args.derive)
@@ -2163,7 +2439,8 @@ def answer(root: Path, args: argparse.Namespace) -> int:
         # read whole by every one after, where a candidate's is read only where main did not move it.
         for sha in dict.fromkeys([pinned, *candidates]):
             lines[sha], todo = judge(sha, read, None if args.plan else run, args.again, note, of=of)
-            missing += todo if args.plan else unjudged_count(lines[sha])
+            missing += todo if args.plan else (unjudged_count(lines[sha]) + len(lines[sha].get("rejudge", []))
+                                               + bool(lines[sha].get("underivable")))
     if args.follow:
         chosen = pick([lines[pinned], *(lines[sha] for sha in candidates)], pinned, candidates, say=told)
         out(chosen, [pinned, chosen["sha"]])

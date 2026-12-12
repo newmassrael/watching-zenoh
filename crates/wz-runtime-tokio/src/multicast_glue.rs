@@ -2043,12 +2043,26 @@ pub const GROUP_FACE_ROWS: usize = 32;
 /// The dispatcher of one join of a group face of `params`: a table of [`GROUP_FACE_ROWS`] rows
 /// that grows ([`GrowingTable`]) to the cap the profile states, and holds those rows when it
 /// states none; each member's declarations kept apart when `scope_members` says so. Its config
-/// is the session core's for a group (`MulticastConfig::of_group`), the cooperative engine's too.
+/// is the session core's for a group (`MulticastConfig::of_group`), the cooperative engine's too,
+/// and its index of the members hashes under `member_keys`, drawn of the runtime's source
+/// ([`member_keys`]).
 pub fn group_face_dispatcher(
     params: &MulticastParams,
     scope_members: bool,
+    member_keys: wz_session_core::table_hasher::TableHasher,
 ) -> MulticastDispatcher<GROUP_FACE_ROWS, GrowingTable> {
-    MulticastDispatcher::new(MulticastConfig::of_group(params, scope_members))
+    MulticastDispatcher::new_keyed(
+        MulticastConfig::of_group(params, scope_members),
+        member_keys,
+    )
+}
+
+/// The keys a group face's index of its members hashes under, drawn once for the face of the
+/// runtime's one source (`OsEntropy`), which every dispatcher of its joins is built with.
+pub fn member_keys() -> Result<wz_session_core::table_hasher::TableHasher, std::io::Error> {
+    wz_session_core::table_hasher::TableHasher::draw(&mut crate::runtime_impl::OsEntropy).map_err(
+        |_| std::io::Error::other("the system gave no entropy for the group's member index"),
+    )
 }
 
 /// R2850 / open-debt item 913 — run ONE group face on the caller's executor until
@@ -2117,7 +2131,15 @@ where
         return None;
     }
     let clock = TokioTime::new();
-    let new_dispatcher = || group_face_dispatcher(params, scope_members);
+    let member_keys = match member_keys() {
+        Ok(keys) => keys,
+        Err(refused) => {
+            log::error!("{label}: {refused}; face absent");
+            on_open(Err(&refused));
+            return None;
+        }
+    };
+    let new_dispatcher = || group_face_dispatcher(params, scope_members, member_keys.clone());
     let mut rejoin = GroupRejoin::new();
     let mut link = MulticastLink::new(bind);
     let mut dispatcher = new_dispatcher();
@@ -4332,7 +4354,11 @@ mod tests {
                 max_sessions: cap,
                 ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
             };
-            let mut dispatcher = group_face_dispatcher(&profile, false);
+            let mut dispatcher = group_face_dispatcher(
+                &profile,
+                false,
+                wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
+            );
             assert!(dispatcher.create().open());
             let _ = dispatcher.notify_link_ready();
             assert!(dispatcher.is_running());

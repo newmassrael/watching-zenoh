@@ -1475,6 +1475,10 @@ pub mod atomic64;
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
+// The counts, which only rise, that a put's plan is checked against under the lock.
+// Unconditional, no_std and no_alloc.
+pub mod rising_count;
+
 // The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
 // from their documents, each proved by `sce-codegen formal seams`
 // (docs/formal/transport/seams.json). No runtime path calls them yet. Unconditional, no_std and
@@ -3170,6 +3174,11 @@ mod multicast_peer_rows;
 // face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
 // growth links nothing of it.
 pub mod table_growth;
+
+// The hasher of a session's tables whose keys a remote chooses, seeded from the session's entropy
+// source and not the process's. Only an allocator holds a hashed table.
+#[cfg(feature = "alloc")]
+pub mod table_hasher;
 
 // Open-debt item 913 — each multicast member's declarations kept apart for the session's
 // observer: the walk of a group's records scopes their ids by member, and the observer walks what

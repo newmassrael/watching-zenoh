@@ -37,13 +37,13 @@ const NOBODY: usize = 0;
 /// The word of the calling thread as the seat notes its sitter: the thread's own where threads
 /// call the session, and the one thread's, never [`NOBODY`], where one does.
 #[cfg(feature = "threads")]
-fn this_thread() -> usize {
+pub(super) fn this_thread() -> usize {
     wz_platform::os::current_word()
 }
 
 /// [`this_thread`] in a build of one thread.
 #[cfg(not(feature = "threads"))]
-const fn this_thread() -> usize {
+pub(super) const fn this_thread() -> usize {
     1
 }
 
@@ -105,6 +105,13 @@ pub(crate) trait SeatMonitor {
     /// before that hold lets the lock go.
     #[cfg(feature = "threads")]
     fn tell(&self, held: &Self::Held<'_>);
+
+    /// Note `waiting`, how many readers wait for the seat now, by the hold that changed it: what a
+    /// reader in the seat reads with no lock where it decides whether a face is left to the reader
+    /// that leads next. A lock that reads nothing of it notes nothing.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn note_waiting(&self, _waiting: u32) {}
 }
 
 /// Tell the readers that wait for the seat that the reason one of them waits for may have ended
@@ -224,8 +231,16 @@ impl<T> ReaderSeat<T> {
     /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
+    #[cfg(any(test, wz_behind_waiters))]
     pub(crate) fn sits_here(&self) -> bool {
-        self.sitter.load(Ordering::Relaxed) == this_thread()
+        self.sits(this_thread())
+    }
+
+    /// [`Self::sits_here`] for the thread whose word (`this_thread`) its caller read already, to
+    /// ask more than the seat of it.
+    #[inline(always)]
+    pub(crate) fn sits(&self, me: usize) -> bool {
+        self.sitter.load(Ordering::Relaxed) == me
     }
 
     /// The seat is taken by the calling thread, its mark set: its word noted.
@@ -269,8 +284,10 @@ impl<T> ReaderSeat<T> {
         let mut mark = monitor.hold();
         while mark.seated && keep() {
             mark.waiting = mark.waiting.saturating_add(1);
+            monitor.note_waiting(mark.waiting);
             mark = monitor.wait(mark);
             mark.waiting = mark.waiting.saturating_sub(1);
+            monitor.note_waiting(mark.waiting);
         }
         if mark.seated {
             return None;

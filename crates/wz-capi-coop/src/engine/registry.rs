@@ -2036,24 +2036,19 @@ impl Departed {
         tables.forget_face_legs(face.at());
     }
 
-    /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
-    /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
-    /// session's own stay.
-    pub(super) fn faces_ended<
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] Abi: EngineCallbacks,
-    >(
+    /// A group's face went with its group at the close, its tables with it: nothing they owed is
+    /// owed any more, and no get's column keeps its place `at`. A unicast face's went with the
+    /// loss of its link (`Self::lose_face`).
+    #[cfg(feature = "group")]
+    pub(super) fn group_ended<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        tables: &mut super::CoopTables<Abi>,
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        gone: core::ops::Range<usize>,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
+        #[cfg(feature = "query")] at: usize,
         matching: &MatchingRead,
     ) {
         matching.wrote();
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        for at in gone {
-            tables.forget_face_legs(at);
-        }
+        #[cfg(feature = "query")]
+        tables.forget_face_legs(at);
     }
 }
 
@@ -2237,6 +2232,40 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         );
         sink.end_burst(burst);
         owed
+    }
+
+    /// A linked client's Interest of face `face`, lent where its frame lies, which the session
+    /// answers none of: its FUTURE half kept, as `Self::answer_link_interest` keeps one, and
+    /// nothing answered, for the router the session may make to hold with the face
+    /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
+    /// table no longer holds keeps nothing.
+    #[cfg(feature = "keeps-client-interests")]
+    pub(super) fn keep_client_interest(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
+        let Some(interest) = record.interest() else {
+            return;
+        };
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        ) else {
+            return;
+        };
+        set.peer.subscribers_mut().take_link_interest(
+            &mut app.tables,
+            interest,
+            record.sender(),
+            true,
+            &mut |_, _| false,
+        );
     }
 
     /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where

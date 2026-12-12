@@ -955,6 +955,7 @@ mod handle_tests {
     /// own filter and leaves the other standing. Turned red by a declaration body that hands both
     /// entities one filter, or an undeclaration that leaves its filter's row behind.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn each_filtered_entity_declares_with_its_own_filter() {
         use crate::pubsub::{
             publisher_filter, z_declare_publisher, z_owned_publisher_t, z_publisher_loan,

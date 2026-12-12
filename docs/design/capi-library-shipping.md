@@ -541,18 +541,28 @@ dependent (its build is refused).
 
 `pico_windows_package.py` composes its builds with `cargo_command`, and `wz_package.py` builds the
 library of a GNU/Linux platform in the form `form_items` gives, the one the size gate's release cases
-and `--release-form` read, less the packed relocations (`wz_package.PACKAGE_FORM_WITHOUT`): they need
-glibc 2.36, and the aarch64 board wz packages for runs 2.35. So the form a product ships, the form
+and `--release-form` read, less the packed relocations where the platform cannot have them
+(`wz_package.packed_relocs_refusal`): they need glibc 2.36, so the platform's row states the oldest
+glibc its devices run (`libc_floor`; the aarch64 board wz packages for runs 2.35, and a row that states
+none is not assumed to have it), and a probe link shows the platform's linker writes them. So the form
 wz's package ships and the form the gate measures are one list; on any other target the form is
 empty and the package's build is its profile's alone. It needs Python 3 and the pinned Kconfig
 interpreter, as `wz_config.py` does now.
 
 ### 5.6 The fixture
 
-`examples/pinned-library/`, a workspace of its own (an empty `[workspace]` table, as the images
-under `deploy/` have) with its own lock: a manifest whose `[lib] name` is not wz's, a dependency on
-`wz-capi-pico` and a build dependency on `wz-cdylib-build` by path (in this repository the path
-stands for the git pin), the build script of 5.3 and the root of 5.4, a `rust-toolchain.toml` naming wz's
+`examples/pinned-library/`, a workspace of its own with its own lock, whose one member is the
+library's crate, `library/`: a manifest whose `[lib] name` is not wz's, a dependency on
+`wz-capi-pico` and a build dependency on `wz-cdylib-build` by path under `wz/` (in this repository
+the path stands for the git pin), the build script of 5.3 and the root of 5.4. A pinning repository
+holds wz under the workspace's root, at `wz/` (its submodule), excluded from the members: cargo names
+a path package outside the workspace's root by its absolute path in every crate's `-C metadata`,
+which the library's symbols carry and no remap reaches, so a checkout in another directory would
+build other bytes. This repository does not carry `wz/` there, since a link to the checkout's own
+root is a cycle for every tool that follows links; a tool that has cargo read the workspace lays it
+out outside the checkout first, with `wz` a link to the checkout (`scripts/lib/pinning_layout.py`:
+the lane, Layer L, the pre-commit lock check, the merge driver of the lock and the Windows package
+leg). The workspace also has a `rust-toolchain.toml` naming wz's
 channel and a `.cargo/config.toml` whose one key is `net.git-fetch-with-cli = true`, and nothing
 else: no `[profile]`, no `[patch]`, no build or target setting, no linker script. A lane (on Linux, and the Windows package
 leg of section 4):
@@ -561,8 +571,11 @@ leg of section 4):
 2. holds the two to the same exported names, the same imports and the size check of the same case,
    their texts equal up to the difference of the library names' lengths, and both to the check of
    3.4;
-3. lints the fixture: the files above are all it has, its build script is the one call, its root
-   the three items.
+3. lints the fixture: the files above are all it has, its workspace the one member with wz
+   excluded and not carried, its build script the one call, its root the three items;
+4. builds the fixture once more as a repository checked out in another directory, laid out under a
+   path of another length with wz under it cloned from the git source below, and holds its library
+   to the same bytes as the first.
 
 The lane also builds it once through a git source (owner, Q3), so the remap of a cargo git
 checkout is exercised, not only the generator's selftest of that layout. Two things a pinning

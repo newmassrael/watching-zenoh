@@ -505,6 +505,7 @@ router = [
     # A node's south partition, which the open plan reads from `gateway/south` and this router
     # places its remotes by.
     "wz-open-plan?/routing-router-hat",
+    "keeps-client-interests",
 ]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the
@@ -648,8 +649,10 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # Interest, whose answer resolves through the kept row, and a link carries no declaration to a
 # peer that did not ask for it. A link answers only while the session's policy of the same name is
 # on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
-# drops its peer's Interest unread, as a build without the feature does. The feature puts `on` in
-# the policy's domain (`wz-session-core`'s `carries-interest-answer`).
+# drops its peer's Interest unread, as a build without the feature does, which is the choice of a
+# build that does not route: one that routes keeps a client's FUTURE Interest with the policy off
+# too (`keeps-client-interests`). The feature puts `on` in the policy's domain
+# (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
     "wz-session-control/interest-answer",
@@ -667,6 +670,15 @@ interest-answer = [
 # keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer`
 # is).
 interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-interest-future"]
+# A session that routes keeps each FUTURE subscriber Interest a client asks it, whatever its
+# `interest-answer` policy says, unanswered where that policy is off: the router it makes holds
+# the client's face from then on, and answers it by what the client asked, as upstream's dispatcher
+# registers every FUTURE Interest a face sends whatever the node's configuration
+# (`zenoh/src/net/routing/dispatcher/interests.rs` @
+# `hats[region].register_interest(ctx.reborrow(), msg, res);`), so the session hands what it
+# kept to the router with the face. Turned on by `router`, never asked for by itself; the row is
+# the session core's, which keeps it under its `interest-answer` and `interest-future`.
+keeps-client-interests = ["wz-session-core/interest-future", "wz-session-core/interest-answer"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
@@ -1531,3 +1543,17 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 
 [lints]
 workspace = true
+
+# The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
+# one-feature forms to builds by them and builds each refusal to see it made
+# (scripts/lib/each_feature.py).
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["event-ring", "time-base"]
+one-of = ["std"]
+says = "take the host's lock: name"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["timestamping"]
+one-of = ["std"]
+says = "`time-hlc` reads the wall clock and takes a lock"

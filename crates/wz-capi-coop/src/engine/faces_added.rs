@@ -625,13 +625,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session would refuse a face now for holding as many as `max_faces` admits
     /// (`AddedFaces::faces_full`), as a link taken off a port asks. Compiled where its readers are, the
-    /// tests of members stepped by their read tasks (`tests::group`).
+    /// tests of members stepped by their read tasks (`tests::group`) and of a listener that takes a
+    /// peer into the face another left (`tests::listen_host`).
     #[cfg(all(
         test,
         feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads"
+        any(
+            all(feature = "group", feature = "app-transport", feature = "threads"),
+            all(
+                wz_push_runs,
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            )
+        )
     ))]
     pub(crate) fn faces_full_now(&self) -> bool {
         self.live().is_some_and(|mut core| core.0.faces_full())

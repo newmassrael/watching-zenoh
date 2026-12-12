@@ -1,15 +1,34 @@
 # A pinning repository's pico C library
 
 This directory is what a repository that pins wz writes to ship the pico C library under its own
-name (`pinned_pico` here): `Cargo.toml`, `rust-toolchain.toml` (wz's toolchain),
-`.cargo/config.toml` (one key: fetch git sources with the git program), `build.rs` (one call) and
-`src/lib.rs` (three items).
+name (`pinned_pico` here):
+
+```
+Cargo.toml            the workspace: one member, library/, and wz excluded from its members
+Cargo.lock            wz's lock, kept to the library's graph (below)
+rust-toolchain.toml   wz's toolchain
+.cargo/config.toml    one key: fetch git sources with the git program
+library/Cargo.toml    the library's crate, depending on wz's crates by path under wz/
+library/build.rs      one call
+library/src/lib.rs    three items
+wz/                   wz, the repository's submodule (not carried in this tree)
+```
+
 Everything else of the build is wz's and is read from the pinned checkout by path; nothing is
 copied (docs/design/capi-library-shipping.md, section 5).
 
+Put wz under the workspace's root: cargo names a path dependency outside the root by its absolute
+path in every crate's `-C metadata`, so the library's bytes would differ with the directory it is
+built in.
+
+This tree does not carry `wz/` here (a link to the checkout's own root would be a cycle for tools
+that follow links); `python3 scripts/lib/pinning_layout.py --lay-out examples/pinned-library DIR`
+lays the directory out at `DIR` with `wz` a link to this checkout, and wz's gate builds it there and
+in a second place and holds the two libraries to the same bytes (`pinned_library_gate.py --run`).
+
 ## Building it
 
-From this directory, with the pinned toolchain and Python 3 with wz's Kconfig interpreter:
+From the repository's root, with the pinned toolchain and Python 3 with wz's Kconfig interpreter:
 
 ```sh
 wz=$(cargo metadata --format-version 1 --manifest-path Cargo.toml \
@@ -48,8 +67,9 @@ The manifest states the ABI major and revision the library is of apart from it.
 
 ## What it may not hold
 
-`scripts/lib/pinned_library_gate.py --lint` holds this directory to the files above, the build
-script to its one call, the root to its three items and `.cargo/config.toml` to its one key: a
+`scripts/lib/pinned_library_gate.py --lint` holds this directory to the files above, the workspace to
+its one member with wz under its root, the build script to its one call, the root to its three items
+and `.cargo/config.toml` to its one key: a
 profile, a patch table, a build or target setting or a linker script here would be a second
 definition of wz's, which drifts.
 

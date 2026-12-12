@@ -163,6 +163,7 @@ wz-capi-coop:tests::key_set:::86cab9f8 0  # wz-capi-coop --features <1> tests::k
 wz-capi-coop:tests::lease_turn:::9baef017 0  # wz-capi-coop --features <2> tests::lease_turn::
 wz-capi-coop:tests::link_accessors:fe7ffef6 0  # wz-capi-coop --features <2> tests::link_accessors
 wz-capi-coop:tests::link_facts:::dd3f2373 0  # wz-capi-coop --features <2> tests::link_facts::
+wz-capi-coop:tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read:aafb6e74 0  # wz-capi-coop --features <3> tests::link_facts::a_routing_listener_reads_its_link_synced_by_the_final_its_router_read
 wz-capi-coop:tests::link_facts_host:::dd3f2373 0  # wz-capi-coop --features <2> tests::link_facts_host::
 wz-capi-coop:tests::link_peer:::0a35d6ac 0  # wz-capi-coop --features <5> tests::link_peer::
 wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e 0  # wz-capi-coop --features <3> tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy
@@ -175,6 +176,9 @@ wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_session
 wz-capi-coop:tests::multilink_join:::38d3bbf4 26  # wz-capi-coop --features <3> tests::multilink_join::
 wz-capi-coop:tests::multilink_join:::47c847bd 24  # wz-capi-coop --features <4> tests::multilink_join::
 wz-capi-coop:tests::multilink_join:::e962b14e 29  # wz-capi-coop --features <4> tests::multilink_join::
+wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:490f18f0 3  # wz-capi-coop --features <10> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
+wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:d20155fe 3  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <6> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
+wz-capi-coop:tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first:f0a313fa 3  # wz-capi-coop --features <5> tests::multilink_join::a_face_a_refused_get_takes_out_of_the_view_tells_its_joined_link_went_first
 wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee 2  # wz-capi-coop --features <5> tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks
 wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb 2  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <6> tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks
 wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a 3  # wz-capi-coop --features <3> tests::multilink_join::links_lost_count_a_joined_faces_links_once_each
@@ -193,6 +197,7 @@ wz-capi-coop:tests::router_role:::240be29a 7  # wz-capi-coop --features <11> tes
 wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 0  # wz-capi-coop --features <2> tests::router_role::a_node_opens_under_every_key_wire_form
 wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 1  # wz-capi-coop --features <2> tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other
 wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 0  # wz-capi-coop --features <3> tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links
+wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc 0  # wz-capi-coop --features <2> tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router
 wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f 1  # wz-capi-coop --features <2> tests::router_role::node_autoconnect::
 wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 1  # wz-capi-coop --features <5> tests::router_role::node_shared_key_ids::
 wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e 0  # wz-capi-coop --features <2> tests::router_role::node_traffic_policy::

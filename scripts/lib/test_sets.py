@@ -39,15 +39,18 @@ the gone ones to `pending/gone/`, in place of an earlier run's rows of the label
 rows of a label it did not run, another part of the layer, stay), and the verification run
 commits them.
 
-## A unit whose tests cannot be read is refused (`--unjudged`)
+## A pass whose tests cannot be read is no verdict (`unread_tests`)
 
 The log is bx's report of a set (`[<state>] <name>` a unit, its output under it). bx keeps the
 start and the end of a long output and of its middle only the lines that say a verdict, so a
-block can lose rows. A unit whose block lost a line or never closed, or whose output bx cut and
-kept no closing line, is named by `--unjudged`, and `scripts/verify-once.sh` writes its pass as
-no verdict (`gate_ledger.py record --unjudged`): a pass is not run again, and nothing would
-compare the tests it ran with the record. The blocks of every other unit are judged, those of a
-layer's parts together. The landing
+block can lose rows, and without `--show-passing` it prints no output of a passing unit at all.
+`gate_ledger.judged`, through which every receipt is read, reads the log its run kept with it
+(`unread_of`), so the code that reads a pass judges it: a pass is no verdict when its unit's block lost a line
+or never closed, when bx cut its output and kept no closing line, or, for a lane whose layer has
+a guarded leg (`gate_ledger.guarded_layers`), when the output holds no whole closed block of
+that layer, the report not holding the output or no log being kept. A pass is not run again, so
+a pass whose tests nothing compared with the record would stand unjudged for good. The blocks
+of every other unit are judged, those of a layer's parts together. The landing
 queue's `test-sets` action (`--file-pending`), a function of the candidate's tree alone, refuses
 a gone row with no removed row, and makes each record its rows and the grown ones less the
 names removed.toml lets the layer drop: a union and a difference, so two landings whose pending
@@ -64,24 +67,44 @@ read as tests gone (a label with an expansion is held when it runs, by `test_leg
 It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
+## A test run no judge reads is refused (`--check`)
+
+`cargo test` exits 0 when its filter selects no test, so a run of it whose exit is the verdict
+passes by silence when a rename or a cfg leaves its filter nothing. `--check` reads every `cargo
+test` a shell script or a workflow runs and refuses one that is not the command of a
+`_runci_guarded_test` on its line, which holds the run to the names its listing gives and to at
+least one. A build of the tests (`--no-run`) and a listing (`-- --list`) run no test and are not
+read; nor is a `cargo test` a quoted message or a step's name only mentions.
+
 ## A hosted run's tests (`--harvest`)
 
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
 the fleet, so a record is gathered from that run rather than from running the lanes again:
 `--harvest RUN` reads the logs of the run's jobs (`gh api`), takes the rows of each layer that
-passed, judges and pends them as `--pend` does, and commits the pending files, each with a line
+passed and every timing a job printed, judges and pends them as `--pend` does, and commits the pending files, each with a line
 and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
 job that failed holds the layers before its red, passed. A layer is taken when its block is whole
-and closed (the rule `--unjudged` reads a unit by) and its log holds the line `run_layer` prints
+and closed (the rule `unit_readings` reads a unit by) and its log holds the line `run_layer` prints
 after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
 completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
-commit is an ancestor of `--base`.
+commit is an ancestor of `--base`. A timing is taken from a failed or cancelled job too, since a
+lane prints one only for a piece that finished (below).
+
+## The runs of a lane runner of its own tree (`--pend-kept`)
+
+`scripts/lib/dll_lanes.py` and `scripts/postsubmit.sh` run the lanes in a tree of their own and
+keep each bx call's report in the store beside the receipts (`gate_ledger.keep_log`), asking bx
+for the output of a passing unit too (`--show-passing`). `--pend-kept REV` pends the rows the
+logs the receipts of runs at REV keep, as `--pend` pends a log, into the branch that lands them;
+REV must be HEAD or an ancestor of it, since rows of a commit off that line could name tests the
+landing tree never had.
 
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
 (the tier is the class of machine, `[a-z0-9][a-z0-9.-]*`; a key holds no space; the stamp is
-ISO 8601 UTC to the second). `--pend` writes them beside the grown names (`pending/times/`),
+ISO 8601 UTC to the second), and only for a piece that finished: one that stopped early says
+nothing of its cost. `--pend` writes them beside the grown names (`pending/times/`),
 keyed `<tier>/<key>`, `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
 and `--timed <layer> --tier <tier>` prints the record and its pending files folded,
 `<key> <seconds rounded up>` a line, for a planner that weighs the keys: a key read on the tier
@@ -89,11 +112,28 @@ at its reading, any other scaled from the tier sharing the most keys with it, by
 ratio over those keys (`--same-tier`: the tier's own readings alone, for a count of shards). The fold keeps every key and, of two values, the
 larger, which is the later reading: as with the names, order and repetition do not change it.
 
+## The census's jobs
+
+The census of Layer C1cn runs as one hosted job a shard, each dealt its units by measured cost
+(`census_shard_plan --units`), and how many there are is derived, never chosen:
+`deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
+`--file-pending` writes it again from the record it has just filed, in the same landing. The count
+is the least whose heaviest job, dealt as the jobs deal the units the legs and the record name,
+fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
+kind, so a record that some units never reached does not give a count that leaves them unreached
+again. A count in force is kept while it lies between the least that fits the budget and the
+least that fits `CENSUS_SHRINK` of it, so a reading's jitter does not move it. `--check` holds the
+file to that rule and the workflow's census job to the file: its `WZ_CENSUS_SHARDS`, its shard list
+and the timeout the budget is of. A change of the legs that moves the count writes it with
+`--census-shards --write` and gives the job the same count.
+
 Usage:
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
     test_sets.py --harvest RUN [--base REF] [--pending DIR]
+    test_sets.py --pend-kept REV [--pending DIR]
     test_sets.py --timed LAYER --tier TIER [--same-tier]
+    test_sets.py --census-shards [--write]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
     test_sets.py --selftest
@@ -102,7 +142,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import math
 import pathlib
@@ -119,6 +161,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import row_table  # noqa: E402
 from test_legs import (CLOSED, RAN, SEP, binaries, binary_key, escape, leg_argv,  # noqa: E402
                        listed, package_of, ran_lines, row_key, rows_digest)
+import census_shard_plan  # noqa: E402  (the deal a census job plans its units by)
 import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -286,25 +329,72 @@ def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
     return blocks, partial | set(open_), closed_any
 
 
-def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
-    """The rows each layer ran, over every unit whose output holds them whole, and why each other
-    unit's tests cannot be judged: a block that lost a line or never closed, or an output bx cut
-    that kept no closing line (every layer that passes closes its block, `test_legs.py --close`).
-    Such a unit's pass is no verdict (`gate_ledger.py record --unjudged`): it runs again."""
-    blocks: dict[str, set[str]] = {}
-    unjudged: dict[str | None, str] = {}
+class UnitReading(NamedTuple):
+    """What one unit of a bx set's report shows of the tests its layers ran."""
+
+    blocks: dict[str, set[str]]           # the rows of each layer whose block it holds whole and closed
+    unread: str | None                    # why its tests cannot be read, or None
+
+
+def unit_readings(text: str) -> dict[str | None, UnitReading]:
+    """Each unit's reading of a bx set's report: the layers it holds a whole block of, and why
+    its tests cannot be read, a block that lost a line or never closed, or an output bx cut that
+    kept no closing line (every layer that passes closes its block, `test_legs.py --close`)."""
+    out: dict[str | None, UnitReading] = {}
     for unit, (lines, cut) in unit_outputs(text).items():
         got, partial, closed_any = _blocks(lines)
         if partial:
-            unjudged[unit] = (f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
-                              f"({'bx left out its middle' if cut else 'a block lost a line'})")
+            out[unit] = UnitReading({}, f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
+                                        f"({'bx left out its middle' if cut else 'a block lost a line'})")
+        elif cut and not closed_any:
+            out[unit] = UnitReading({}, "bx left out the middle of its output and kept no layer's closing line")
+        else:
+            out[unit] = UnitReading(got, None)
+    return out
+
+
+def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
+    """The rows each layer ran, over every unit whose output holds them whole, and why each other
+    unit's tests cannot be judged (`unit_readings`)."""
+    blocks: dict[str, set[str]] = {}
+    unjudged: dict[str | None, str] = {}
+    for unit, reading in unit_readings(text).items():
+        if reading.unread is not None:
+            unjudged[unit] = reading.unread
             continue
-        if cut and not closed_any:
-            unjudged[unit] = "bx left out the middle of its output and kept no layer's closing line"
-            continue
-        for layer, rows in got.items():
+        for layer, rows in reading.blocks.items():
             blocks.setdefault(layer, set()).update(rows)
     return blocks, unjudged
+
+
+def unread_tests(text: str | None, units: list[str], guarded: set[str]) -> dict[str, str]:
+    """Why the tests each unit of `units` ran cannot be read from a bx set's report `text` (None:
+    the run kept no log), by unit; a unit left out can be read. A unit is `<layer>[:<part>]`; one
+    whose layer is in `guarded` (it has a guarded leg) must hold its layer's block whole and
+    closed, since a pass that shows no block is one whose tests nothing compared."""
+    return unread_of(unit_readings(text) if text is not None else None, units, guarded)
+
+
+def unread_of(readings: dict[str | None, UnitReading] | None, units: list[str],
+              guarded: set[str]) -> dict[str, str]:
+    """`unread_tests` over a report's `unit_readings` (None: the run kept no log), so a reader
+    of many receipts of one run parses its report once."""
+    out: dict[str, str] = {}
+    for unit in units:
+        layer = unit.partition(":")[0]
+        reading = (readings or {}).get(unit)
+        if reading is not None and reading.unread is not None:
+            out[unit] = reading.unread
+        elif layer not in guarded:
+            continue
+        elif readings is None:
+            out[unit] = f"the run kept no log, so the tests Layer {layer}'s legs ran were not read"
+        elif reading is None:
+            out[unit] = (f"bx's report holds no output of it, so the tests Layer {layer}'s legs ran "
+                         "were not read (a passing unit's output is shown with --show-passing)")
+        elif layer not in reading.blocks:
+            out[unit] = f"its output holds no closing line of the tests Layer {layer}'s legs ran"
+    return out
 
 
 def pending_name(layer: str, rows: set[str]) -> str:
@@ -390,7 +480,7 @@ PASSED = "test-sets passed"
 
 def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
     """The rows of each layer a log shows passed, and why each other layer that printed rows is
-    not taken. A layer is taken when its block is whole and closed (the rule `--unjudged` reads a
+    not taken. A layer is taken when its block is whole and closed (the rule `unit_readings` reads a
     unit by) and the log holds its `PASSED` line; a failed layer of the same run is not taken."""
     lines = text.splitlines()
     blocks, partial, _ = _blocks(lines)
@@ -412,15 +502,15 @@ class Harvest(NamedTuple):
     """What a hosted run's logs give the records."""
 
     blocks: dict[str, set[str]]           # the rows of each layer some job shows passed
-    times: dict[str, dict[str, str]]      # the timings those layers printed
+    times: dict[str, dict[str, str]]      # the timings every job printed
     said: list[str]                       # each layer or job left out, and why
     refused: str | None                   # why the whole run is not read; None when it is
 
 
 def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
-    """The rows and timings of the layers a hosted run's jobs show passed (`layer_passes`), the
-    unit of a verdict being the layer and not its job: a job that failed holds the layers before
-    its red, passed. Only a completed push or schedule run of main is read, and only when its
+    """The rows of the layers a hosted run's jobs show passed (`layer_passes`), the unit of a
+    verdict being the layer and not its job: a job that failed holds the layers before its red,
+    passed; and the timings every job printed, a failed or cancelled one's too. Only a completed push or schedule run of main is read, and only when its
     commit is an ancestor of the target."""
     sha = str(run.get("head_sha") or "")
     if run.get("status") != "completed":
@@ -441,9 +531,12 @@ def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bo
         taken, refused = layer_passes(text)
         for layer, rows in taken.items():
             blocks.setdefault(layer, set()).update(rows)
+        # A time is printed for a piece that finished and for no other, so it is taken from every
+        # job whatever its layers' verdicts: a census shard cancelled at its timeout hands on the
+        # times of the units it finished, and the next plan weighs them by what they cost instead
+        # of guessing them again.
         for layer, table in times_from_log(text).items():
-            if layer in taken:
-                times[layer] = fold_times(times.get(layer, {}), table)
+            times[layer] = fold_times(times.get(layer, {}), table)
         said += [f"job {job.get('name')}: layer {layer} not read, {why}" for layer, why in sorted(refused.items())]
     return Harvest(blocks, times, said, None)
 
@@ -506,6 +599,37 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
             return 2
         print(f"test-sets: committed the pending files of run {run_id}; the landing files them")
     return 1 if findings else 0
+def pend_kept(root: pathlib.Path, rev: str, records: pathlib.Path, pending: pathlib.Path) -> int:
+    """Pend the tests the logs the clone's receipts of runs at `rev` keep (`gate_ledger.kept_logs`)
+    printed, as `--pend` pends a log: a lane runner that keeps its call's log (`dll_lanes.py`,
+    `scripts/postsubmit.sh`) runs in a tree of its own, so its rows are pended here, in the branch
+    that lands them. `rev` must be HEAD or an ancestor of it: the records are of the tree that
+    lands, and rows of a commit off its line could name tests it never had."""
+    import gate_ledger  # noqa: PLC0415 -- the store is read only here
+
+    try:
+        sha = gate_ledger.resolve(root, rev)
+        if not gate_ledger.is_ancestor(root, sha, gate_ledger.resolve(root, "HEAD")):
+            print(f"test-sets: {rev} is not HEAD or an ancestor of it; its rows are not this line's",
+                  file=sys.stderr)
+            return 2
+        logs = gate_ledger.kept_logs(root, sha)
+    except gate_ledger.LedgerError as err:
+        print(f"test-sets: {err}", file=sys.stderr)
+        return 2
+    if not logs:
+        print(f"test-sets: no receipt of a run at {sha[:12]} keeps a log", file=sys.stderr)
+        return 1
+    findings, written = pend_logs([log.read_text(encoding="utf-8", errors="replace") for log in logs],
+                                  records, pending)
+    print(f"test-sets: {len(logs)} kept log(s) of runs at {sha[:12]} read")
+    for path in written:
+        print(f"test-sets: pending {path}")
+    for line in findings:
+        print(f"test-sets: FAIL {line}")
+    return 1 if findings else 0
+
+
 def time_value(value: str) -> bool:
     """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
     stamp, _, seconds = value.partition(" ")
@@ -573,7 +697,11 @@ def timed(records: pathlib.Path, layer: str) -> dict[str, dict[str, float]]:
     files, folded."""
     texts = [records / "times" / f"{layer}.txt",
              *sorted((records / "pending" / "times").glob(f"{layer}.*.txt"))]
-    rows = fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file()))
+    return tiers_of(fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file())))
+
+
+def tiers_of(rows: dict[str, str]) -> dict[str, dict[str, float]]:
+    """The seconds of each key of timing rows (`<tier>/<key>` = `<stamp> <seconds>`) by tier."""
     out: dict[str, dict[str, float]] = {}
     for row_key, value in rows.items():
         tier, _, key = row_key.partition("/")
@@ -624,6 +752,221 @@ def timed_report(records: pathlib.Path, layer: str, tier: str,
         f"test-sets: {layer}: {other} scaled to {tier} by {r:.3f} over {n} shared key(s)\n"
         for other, (r, n) in sorted(ratios(by_tier, tier).items()))
     return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
+
+
+# ---------------------------------------------------------------------------
+# the count of the census's jobs
+# ---------------------------------------------------------------------------
+
+#: The census whose count of jobs is derived: its layer, the tier its jobs run on (`hosted-$ImageOS`
+#: of the job's `runs-on: ubuntu-22.04`), the table of its legs and the crate rows it is weighed
+#: over (`census_weights` in nondefault-tests-gate.sh).
+CENSUS_LAYER = "C1cn"
+CENSUS_TIER = "hosted-ubuntu22"
+LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
+CENSUS_WEIGHTS = "scripts/lib/c1cn_census_weights.tsv"
+#: What one census job holds: its timeout, less its own steps before the census lists anything (up
+#: to 391 s in run 48848967821), on a runner a third slower than the one the record measured.
+CENSUS_JOB_SECONDS = 1800
+CENSUS_SETUP_SECONDS = 400
+CENSUS_BUDGET = (CENSUS_JOB_SECONDS - CENSUS_SETUP_SECONDS) * 3 / 4
+#: A count in force is kept while it is no more than the least count that fits this share of the
+#: budget, so a reading's jitter does not move the count, and with it the workflow, at each filing.
+CENSUS_SHRINK = 0.85
+SHARDS_DIR = RECORD_DIR / "shards"
+SHARDS_HEADER = ("# How many jobs the census of a layer runs on a tier: \"<tier>\" = \"<jobs>\"",
+                 "# (scripts/lib/test_sets.py, \"The census's jobs\"). Written by the landing queue's",
+                 "# test-sets action; the workflow's census job states the same count.")
+_SHARDS_FILE = f"deploy/test-sets/shards/{CENSUS_LAYER}.txt"
+_WORKFLOWS = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+_CENSUS_COUNT = re.compile(r'^\s+WZ_CENSUS_SHARDS:\s*"?([^"\s]*)"?\s*$')
+
+
+def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
+                 ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
+    """The census's units and the weights a census job deals them by, as nondefault-tests-gate.sh
+    lists them (`census_units`) and weighs them (`census_weights`): a population a crate and a unit
+    each set of one crate's legs that name one feature set, named by its first leg's index; each
+    key's time on CENSUS_TIER, rounded up, before the crate rows. The crates are those the legs, the
+    record's populations and the crate rows name: the members are cargo's to say, and the one way a
+    member is missed here is a crate with a non-default feature that none of the three names yet."""
+    legs = row_table.legs(row_table.parse(legs_text))
+    crate_rows = census_shard_plan.read_weights(weights_text)
+    seconds = {key: math.ceil(value) for key, value in
+               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()}
+    rows = dict(seconds)
+    for name, row in crate_rows.items():
+        rows.setdefault(name, row)
+    population = census_shard_plan.POPULATION
+    crates = ({leg.package for leg in legs}
+              | {key[:-len(population)] for key in seconds if key.endswith(population)}
+              | {name for name in crate_rows if ":" not in name})
+    units: list[tuple[str, str, list[str]]] = [(f"pop-{crate}", crate, [f"{crate}{population}"])
+                                               for crate in sorted(crates)]
+    group: dict[tuple[str, str], int] = {}
+    for index, leg in enumerate(legs):
+        at = group.setdefault((leg.package, ",".join(leg.tokens)), len(units))
+        if at == len(units):
+            units.append((f"legs-{leg.package}-{index}", leg.package, []))
+        units[at][2].append(leg.name)
+    return units, rows
+
+
+def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
+                 held: int | None) -> tuple[int, float]:
+    """How many jobs the census runs, and the seconds its heaviest job is planned at, dealt as the
+    jobs deal (`census_shard_plan.plan_units`). The least count whose heaviest job fits a budget
+    is `least` of it, and when one unit alone is past the budget, the least that gives that unit a
+    job of its own, the most a count can do for it. `held`, the count in force, is kept while it
+    is no fewer than the least for CENSUS_BUDGET and no more than the least for CENSUS_SHRINK of
+    it; any other count gives way to the least for CENSUS_BUDGET."""
+    if not units:
+        return 1, 0.0
+    cost = census_shard_plan.unit_costs(units, rows, [])
+    alone = max(cost.values())
+
+    def heaviest(count: int) -> float:
+        return max(sum(cost[name] for name in part)
+                   for part in census_shard_plan.plan_units(units, rows, count, []))
+
+    def least(budget: float) -> int:
+        # No job of `count` carries less than their mean, so no count below this one fits.
+        count = max(1, math.ceil(sum(cost.values()) / max(budget, alone)))
+        while heaviest(count) > max(budget, alone):
+            count += 1
+        return count
+
+    fits = least(CENSUS_BUDGET)
+    count = held if held and fits <= held <= least(CENSUS_SHRINK * CENSUS_BUDGET) else fits
+    return count, heaviest(count)
+
+
+def census_jobs(path: str, text: str) -> list[tuple[str, str, int | None, str | None, int | None]]:
+    """The jobs of a workflow that state a census count: (job, its `WZ_CENSUS_SHARDS`, its
+    `timeout-minutes`, its matrix's `shard` list as written, its first line), read from the text."""
+    lines = text.split("\n")
+    out = []
+    for number, line in enumerate(lines):
+        stated = _CENSUS_COUNT.match(line)
+        if not stated:
+            continue
+        start = next((n for n in range(number, -1, -1) if _JOB.match(lines[n])), 0)
+        end = next((n for n in range(number + 1, len(lines)) if _JOB.match(lines[n])
+                    or (lines[n][:1].strip() and not lines[n].startswith("#"))), len(lines))
+        block = lines[start:end]
+        minutes = next((int(m.group(1)) for b in block
+                        if (m := re.match(r"^\s+timeout-minutes:\s*(\d+)\s*$", b))), None)
+        listed = next((m.group(1) for b in block if (m := re.match(r"^\s+shard:\s*\[([^\]]*)\]\s*$", b))),
+                      None)
+        job = _JOB.match(lines[start])
+        out.append((job.group(1) if job else "?", stated.group(1), minutes, listed, start + 1))
+    return out
+
+
+def census_shards_of(files: dict[str, str]) -> tuple[int, float, int] | str:
+    """(the count derived, its heaviest job's seconds, the number of units) from the texts `files`
+    holds, held to the count the shards file states; or why it cannot be derived."""
+    for rel in (LEGS_TABLE, CENSUS_WEIGHTS):
+        if rel not in files:
+            return f"{rel} is not there to derive the census's count from"
+    held = None
+    if _SHARDS_FILE in files:
+        try:
+            held_text = row_table.parse(files[_SHARDS_FILE]).values().get(CENSUS_TIER, "")
+        except ValueError:
+            held_text = ""
+        held = int(held_text) if held_text.isdigit() and held_text.isascii() else None
+    timed_rows = fold_times(*(times_rows(text) for rel, text in sorted(files.items())
+                              if rel == f"deploy/test-sets/times/{CENSUS_LAYER}.txt"
+                              or (rel.startswith(f"deploy/test-sets/pending/times/{CENSUS_LAYER}.")
+                                  and rel.endswith(".txt"))))
+    try:
+        units, rows = census_units(files[LEGS_TABLE], files[CENSUS_WEIGHTS], timed_rows)
+    except ValueError as err:
+        return f"the census's units do not read: {err}"
+    count, heaviest = census_count(units, rows, held)
+    return count, heaviest, len(units)
+
+
+def render_shards(count: int) -> str:
+    return row_table.render(row_table.Table(SHARDS_HEADER, (row_table.Row(CENSUS_TIER, str(count)),)))
+
+
+def census_shard_findings(files: dict[str, str]) -> list[str]:
+    """The census's count of jobs: the shards file states the count its derivation keeps
+    (`census_count`, held to the count it states), and the one workflow job that states a census
+    count states the same, lists exactly that many shards and has the timeout the budget is of."""
+    jobs = [(rel, *job) for rel in sorted(files) if _WORKFLOWS.match(rel)
+            for job in census_jobs(rel, files[rel])]
+    if _SHARDS_FILE not in files and not jobs:
+        return []
+    write = "run `python3 scripts/lib/test_sets.py --census-shards --write`"
+    if _SHARDS_FILE not in files:
+        return [f"{jobs[0][0]}:{jobs[0][5]}: the census job {jobs[0][1]} states a count of shards and "
+                f"{_SHARDS_FILE} derives none: {write}"]
+    findings = []
+    try:
+        table = row_table.parse(files[_SHARDS_FILE])
+    except ValueError as err:
+        return [f"{_SHARDS_FILE}: {err}"]
+    stated = table.values()
+    if [row.key for row in table.rows] != [CENSUS_TIER] or not stated[CENSUS_TIER].isdigit() \
+            or not stated[CENSUS_TIER].isascii() or int(stated[CENSUS_TIER]) < 1:
+        return [f"{_SHARDS_FILE}: its one row is \"{CENSUS_TIER}\" = \"<jobs>\", a count of at least one: "
+                f"{write}"]
+    count = int(stated[CENSUS_TIER])
+    derived = census_shards_of(files)
+    if isinstance(derived, str):
+        findings.append(f"{_SHARDS_FILE}: {derived}")
+    else:
+        want, heaviest, units = derived
+        if want != count:
+            findings.append(f"{_SHARDS_FILE}: states {count} census job(s), and the record and the legs "
+                            f"derive {want}, the heaviest planned at {heaviest:.0f} s of the "
+                            f"{CENSUS_BUDGET:.0f} s a job holds ({units} units): {write}, and give the "
+                            "census job that count")
+        elif heaviest > CENSUS_BUDGET:
+            findings.append(f"{_SHARDS_FILE}: a census unit alone is planned at {heaviest:.0f} s, past the "
+                            f"{CENSUS_BUDGET:.0f} s a job holds, and no count of jobs fits it: split its legs")
+    if len(jobs) != 1:
+        findings.append(f"{len(jobs)} workflow job(s) state a census count (WZ_CENSUS_SHARDS), and "
+                        f"{_SHARDS_FILE} is the count of one")
+    for rel, job, shards, minutes, listed, line in jobs:
+        where = f"{rel}:{line}: the census job {job}"
+        if shards != str(count):
+            findings.append(f"{where} states WZ_CENSUS_SHARDS {shards!r}, and {_SHARDS_FILE} states "
+                            f"{count}: set it, and its matrix's shard list, to that count")
+        if listed is None or [w.strip() for w in listed.split(",")] != [str(n) for n in range(count)]:
+            shown = "no shards" if listed is None else f"its shards as [{listed}]"
+            findings.append(f"{where} lists {shown}, not the {count} of {_SHARDS_FILE}, "
+                            f"0 to {count - 1}")
+        if minutes is None or minutes * 60 != CENSUS_JOB_SECONDS:
+            findings.append(f"{where} has timeout-minutes {minutes}, and the count is derived for a job "
+                            f"of {CENSUS_JOB_SECONDS // 60} minutes (CENSUS_JOB_SECONDS)")
+    return findings
+
+
+def census_texts(root: pathlib.Path) -> dict[str, str]:
+    """The files the census's count is derived from, as the checkout at `root` holds them."""
+    paths = [root / LEGS_TABLE, root / CENSUS_WEIGHTS, root / _SHARDS_FILE,
+             root / "deploy" / "test-sets" / "times" / f"{CENSUS_LAYER}.txt",
+             *sorted((root / "deploy" / "test-sets" / "pending" / "times").glob(f"{CENSUS_LAYER}.*.txt"))]
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in paths if p.is_file()}
+
+
+def write_census_shards(root: pathlib.Path) -> str:
+    """Write the census's count of jobs, derived from the checkout at `root`; what was written."""
+    derived = census_shards_of(census_texts(root))
+    if isinstance(derived, str):
+        raise ValueError(derived)
+    count, heaviest, units = derived
+    target = root / _SHARDS_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_shards(count), encoding="utf-8")
+    return (f"{CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest planned at "
+            f"{heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+
 
 def file_pending(pending: pathlib.Path, records: pathlib.Path) -> tuple[list[str], list[str]]:
     """File every pending file into its layer's record and delete it: (what it filed, findings).
@@ -798,9 +1141,19 @@ def bootstrap(layer: str, plan: bool = False) -> int:
 # ---------------------------------------------------------------------------
 
 def _code(line: str) -> str:
-    """A shell or python line without its comment (a `#` at a word's start)."""
-    m = re.search(r"(?:^|\s)#", line)
-    return line if m is None else line[:m.start()]
+    """A shell or python line without its comment: a `#` at a word's start outside quotes (a label
+    `"M a #join= b"` holds one and goes on)."""
+    single = double = False
+    for i, c in enumerate(line):
+        if single:
+            single = c != "'"
+        elif c == "'" and not double and (i == 0 or line[i - 1] != "\\"):
+            single = True
+        elif c == '"' and (i == 0 or line[i - 1] != "\\"):
+            double = not double
+        elif c == "#" and not double and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
 
 
 def code_lines(text: str) -> list[tuple[int, str]]:
@@ -904,6 +1257,101 @@ def label_findings(path: str, text: str) -> list[str]:
     return out
 
 
+#: The texts whose shell runs are read for a `cargo test` no judge reads.
+SHELL_FILES = ("scripts/*.sh", "scripts/lib/*.sh", ".github/workflows/*.yml", ".githooks/*")
+#: `cargo test`, also through a function whose name ends in `cargo` and that runs cargo with its
+#: words (`_c1c_cargo test ...`).
+_CARGO_TEST = re.compile(r"(?<![\w-])[\w-]*cargo(?:\s+\+\S+)?\s+test(?![\w-])")
+_STEP_NAME = re.compile(r"^\s*(?:-\s+)?name:")
+
+
+def _quoted_at(code: str, end: int) -> bool:
+    """Whether `code[end]` stands inside a quoted string that the shell does not run: single
+    quotes, or double quotes with no command substitution open in them."""
+    single = double = False
+    opened: list[bool] = []  # for each open `$(`: whether it was opened inside double quotes
+    i = 0
+    while i < end:
+        c = code[i]
+        if single:
+            single = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        elif code.startswith("$(", i):
+            opened.append(double)
+            double = False
+            i += 1
+        elif c == ")" and opened and not double:
+            double = opened.pop()
+        i += 1
+    return single or double
+
+
+def _command_end(code: str, start: int) -> int:
+    """Where the simple command that starts at `start` ends: an operator, a separator or a closing
+    parenthesis outside quotes, or the end of the line."""
+    single = double = False
+    depth = 0
+    i = start
+    while i < len(code):
+        c = code[i]
+        if single:
+            single = c != "'"
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        elif not double:
+            if code.startswith("$(", i):
+                depth += 1
+                i += 1
+            elif c == ")":
+                if depth == 0:
+                    return i
+                depth -= 1
+            elif depth == 0 and (c in ";&|" or code.startswith(">", i)):
+                return i
+        i += 1
+    return len(code)
+
+
+def unjudged_runs(text: str) -> list[tuple[int, str]]:
+    """(line, command) of each `cargo test` a shell text runs that no `_runci_guarded_test` on its
+    line judges and that runs tests: not a build (`--no-run`) or a listing (`--list`), not words a
+    quoted message or a workflow step's name holds. The command is its words from `cargo` to its
+    end, its spaces collapsed."""
+    out = []
+    for n, code in code_lines(text):
+        if _STEP_NAME.match(code):
+            continue
+        for m in _CARGO_TEST.finditer(code):
+            if _quoted_at(code, m.start()) or "_runci_guarded_test" in code[:m.start()]:
+                continue
+            end = _command_end(code, m.start())
+            words = code[m.start():end].split()
+            if words and words[-1].isdigit() and code.startswith(">", end):
+                words.pop()  # the descriptor of a redirection (`2>&1`)
+            if "--no-run" in words or "--list" in words:
+                continue
+            out.append((n, " ".join(words)))
+    return out
+
+
+def unjudged_findings(files: dict[str, str]) -> list[str]:
+    """Every run of a shell script or a workflow that no judge reads (`unjudged_runs`)."""
+    shells = tuple(_glob(p) for p in SHELL_FILES)
+    return [f"{rel}:{n}: a `cargo test` whose exit is its verdict passes when it selects no test; "
+            f"run it through _runci_guarded_test ({command})"
+            for rel in sorted(files) if any(rx.match(rel) for rx in shells)
+            for n, command in unjudged_runs(files[rel])]
+
+
 def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
     try:
         table = row_table.parse(text)
@@ -934,7 +1382,8 @@ def _times_findings(rel: str, text: str) -> list[str]:
 
 RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
                 "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/times/*.txt",
-                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
+                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml",
+                "deploy/test-sets/shards/*.txt", LEGS_TABLE, CENSUS_WEIGHTS)
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -950,9 +1399,9 @@ def worktree_texts(root: pathlib.Path) -> dict[str, str]:
     records = root / "deploy" / "test-sets"
     paths = [p for pattern in GUARDED_FILES for p in root.glob(pattern)]
     for directory in (records, records / "pending", records / "pending" / GONE_DIR, records / "times",
-                      records / "pending" / "times"):
+                      records / "pending" / "times", records / "shards"):
         paths += directory.glob("*.txt")
-    paths.append(records / "removed.toml")
+    paths += [records / "removed.toml", root / LEGS_TABLE, root / CENSUS_WEIGHTS]
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
             for p in paths if p.is_file()}
 
@@ -1016,6 +1465,8 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
     if "deploy/test-sets/removed.toml" in files:
         findings += _table_findings("deploy/test-sets/removed.toml",
                                     files["deploy/test-sets/removed.toml"], True)
+    findings += unjudged_findings(files)
+    findings += census_shard_findings(files)
     return findings
 
 
@@ -1154,6 +1605,60 @@ def selftest() -> int:
     blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1x", block))
     expect("the last report of a unit stands for it",
            (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
+    # Red when a pass whose tests no block shows is read as judged: a report without a passing
+    # unit's output, a unit of a guarded layer whose output closes no block of its layer, a run that
+    # kept no log, or a cut block; or when a layer with no guarded leg is asked for a block.
+    shown = unit("pass", "C1x:a", block) + unit("pass", "C1z", "Layer C1z pass\n")
+    unread = unread_tests(shown, ["C1x:a", "C1y:b", "C1z", "A"], {"C1x", "C1y", "C1z"})
+    expect("each pass of a guarded layer whose block is not in the report is named, and no other",
+           sorted(unread) == ["C1y:b", "C1z"] and "no output of it" in unread["C1y:b"]
+           and "--show-passing" in unread["C1y:b"] and "no closing line" in unread["C1z"], unread)
+    unread = unread_tests(None, ["C1x", "A"], {"C1x"})
+    expect("a run that kept no log reads no test of a guarded layer",
+           list(unread) == ["C1x"] and "kept no log" in unread["C1x"], unread)
+    unread = unread_tests(unit("pass", "A", lost), ["A"], set())
+    expect("a cut block is unread whatever the layer",
+           list(unread) == ["A"] and "bx left out" in unread["A"], unread)
+    expect("a block another layer closed is not this layer's",
+           list(unread_tests(unit("pass", "C1x", y_block), ["C1x"], {"C1x"})) == ["C1x"])
+    # Red when the logs the receipts of a commit keep are not pended, a commit off HEAD's line is
+    # pended, or a commit no receipt keeps a log of reads as pended.
+    import gate_ledger  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as scratch:
+        clone = pathlib.Path(scratch) / "clone"
+        clone.mkdir()
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                                  check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+        run_git("init", "-q", "-b", "main")
+        run_git("commit", "-q", "--allow-empty", "-m", "a")
+        first = run_git("rev-parse", "HEAD")
+        run_git("commit", "-q", "--allow-empty", "-m", "b")
+        tip = run_git("rev-parse", "HEAD")
+        run_git("checkout", "-q", "-b", "side", first)
+        run_git("commit", "-q", "--allow-empty", "-m", "c")
+        side = run_git("rev-parse", "HEAD")
+        run_git("checkout", "-q", "main")
+        report = clone.parent / "report.log"
+        report.write_text(unit("pass", "C1x", block), encoding="utf-8")
+        kept = gate_ledger.keep_log(clone, report)
+        for lane_id, commit in (("C1x", tip), ("C1y", side)):
+            gate_ledger.write_receipt(clone, {"lane": lane_id, "lane_id": lane_id, "digest": "d" * 64,
+                                             "commit": commit, "verdict": "pass", "log_ref": kept["ref"]})
+        records, pending = clone.parent / "records", clone.parent / "pending"
+        records.mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rcs = (pend_kept(clone, tip, records, pending), pend_kept(clone, side, records, pending),
+                   pend_kept(clone, first, records, pending))
+        pended = {row for path in pending.glob("C1x.*.txt") for row in record_rows(path.read_text(encoding="utf-8"))}
+        expect("a commit's kept logs are pended, one off HEAD's line is refused, and one with none says so",
+               rcs == (0, 2, 1) and pended == rows(legs) and "not HEAD or an ancestor" in out.getvalue()
+               and "keeps a log" in out.getvalue(), (rcs, pended, out.getvalue()))
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         records, pending = base / "records", base / "pending"
@@ -1406,6 +1911,64 @@ def selftest() -> int:
                len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
                and "'n'" in found[2], found)
 
+    legs_text = row_table.render(row_table.Table(("# h",), tuple(row_table.Row(k, v) for k, v in (
+        ("wz-a:*:00000001", "wz-a|hook||"), ("wz-a:*:00000001 f1", ""),
+        ("wz-a:*:00000003", "wz-a|hook||"), ("wz-a:*:00000003 f2", ""),
+        ("wz-a:x:::00000002", "wz-a|hook|x::|"), ("wz-a:x:::00000002 f1", ""),
+        ("wz-b:*:00000004", "wz-b|hook||"), ("wz-b:*:00000004 g", "")))))
+    at = "2026-12-08T10:00:00Z "
+    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-a:*:00000001": at + "500",
+                    f"{CENSUS_TIER}/wz-a:*:00000003": at + "500", f"{CENSUS_TIER}/wz-b:*:00000004": at + "100.2"}
+    units, rows = census_units(legs_text, "wz-c 30\n", census_times)
+    expect("the census's units are a population a crate the legs, the record or the crate rows name, "
+           "and a unit each feature set of a crate's legs, named by its first leg",
+           units == [("pop-wz-a", "wz-a", ["wz-a:population"]), ("pop-wz-b", "wz-b", ["wz-b:population"]),
+                     ("pop-wz-c", "wz-c", ["wz-c:population"]),
+                     ("legs-wz-a-0", "wz-a", ["wz-a:*:00000001", "wz-a:x:::00000002"]),
+                     ("legs-wz-a-1", "wz-a", ["wz-a:*:00000003"]), ("legs-wz-b-3", "wz-b", ["wz-b:*:00000004"])]
+           and rows == {"wz-a:population": 600, "wz-a:*:00000001": 500, "wz-a:*:00000003": 500,
+                        "wz-b:*:00000004": 101, "wz-c": 30}, (units, rows))
+    # 600 for each population (the one measured is the largest of its kind), 1000 for legs-wz-a-0
+    # (its unmeasured leg takes wz-a's largest), 500 and 101: four jobs load one past 1050 s, and
+    # five hold the 1000 s unit alone, which no more jobs can lighten.
+    counted = [census_count(units, rows, held) for held in (None, 4, 5, 9)]
+    expect("the census's count is the least whose heaviest job fits the budget, and a count past the "
+           "least that fits the tighter share gives way to it",
+           counted == [(5, 1000.0)] * 4, counted)
+    even = [(f"u{n}", "c", [f"c:k{n}"]) for n in range(10)]
+    even_rows = {f"c:k{n}": 300 for n in range(10)}
+    held_counts = [census_count(even, even_rows, held)[0] for held in (None, 3, 4, 5, 6)]
+    expect("a count in force is kept from the least that fits the budget (4 jobs, 900 s) to the least "
+           "that fits its tighter share (5); any other gives way to the least",
+           held_counts == [4, 4, 4, 5, 4], held_counts)
+    workflow = ("jobs:\n  census:\n    name: census\n    timeout-minutes: 30\n    strategy:\n      matrix:\n"
+                "        shard: [0, 1, 2, 3, 4]\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"
+                "      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n  other:\n    runs-on: x\n")
+    census_files = {LEGS_TABLE: legs_text, CENSUS_WEIGHTS: "wz-c 30\n",
+                    f"deploy/test-sets/times/{CENSUS_LAYER}.txt": render_times(census_times),
+                    _SHARDS_FILE: render_shards(5), ".github/workflows/n.yml": workflow}
+    expect("a census count its derivation keeps, stated alike by its one job, is no finding",
+           census_shard_findings(census_files) == [], census_shard_findings(census_files))
+    expect("a tree with no census count and no job that states one has nothing to hold",
+           census_shard_findings({LEGS_TABLE: legs_text}) == [])
+    drifted = [census_shard_findings(dict(census_files, **change)) for change in (
+        {_SHARDS_FILE: render_shards(4)},
+        {".github/workflows/n.yml": workflow.replace("2, 3, 4]", "2, 3]")},
+        {".github/workflows/n.yml": workflow.replace("timeout-minutes: 30", "timeout-minutes: 20")},
+        {".github/workflows/n.yml": workflow + "  again:\n    env:\n      WZ_CENSUS_SHARDS: \"5\"\n"})]
+    expect("a count the derivation does not keep, a job that states another, a shard list that is "
+           "not the count's, another timeout and a second job are each named",
+           len(drifted[0]) == 3 and "derive 5" in drifted[0][0] and "states WZ_CENSUS_SHARDS '5'" in drifted[0][1]
+           and "not the 4 of" in drifted[0][2]
+           and len(drifted[1]) == 1 and "lists its shards as [0, 1, 2, 3]" in drifted[1][0]
+           and len(drifted[2]) == 1 and "timeout-minutes 20" in drifted[2][0]
+           and any(f.startswith("2 workflow job(s)") for f in drifted[3]), drifted)
+    unwritten = {k: v for k, v in census_files.items() if k != _SHARDS_FILE}
+    expect("a job that states a census count with no count derived is named, with the command",
+           len(census_shard_findings(unwritten)) == 1
+           and "--census-shards --write" in census_shard_findings(unwritten)[0],
+           census_shard_findings(unwritten))
+
     stamp = "2026-12-09T07:00:00.1234567Z "
 
     def hosted(*parts: str) -> str:
@@ -1418,6 +1981,12 @@ def selftest() -> int:
     run = {"id": 7, "status": "completed", "head_branch": "main", "event": "push", "head_sha": "ab"}
     jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"}]
     got = hosted_blocks(run, jobs, {1: hosted(cut_c), 2: hosted(passed_h, refused_r)}, True)
+    timed_cut = timed_lines("C1cn", "hosted-ubuntu22", {"wz-a:population": "2026-12-09T07:00:00Z 12"})
+    cancelled = hosted_blocks(run, [{"id": 3, "name": "three", "conclusion": "cancelled"}],
+                              {3: hosted(timed_cut, cut_c)}, True)
+    expect("a job cancelled before its layer closed hands on the timings of the pieces it finished",
+           cancelled.blocks == {} and cancelled.times
+           == {"C1cn": {"hosted-ubuntu22/wz-a:population": "2026-12-09T07:00:00Z 12"}}, cancelled)
     expect("a layer that passed in a failed job is taken, its lines' stamps and all; a layer its last "
            "reading refused and one whose block lost a line are not",
            got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
@@ -1444,6 +2013,34 @@ def selftest() -> int:
            re.search(r'_runci_read_lane "\$name" \|\| reading=\$\?\n(?:.*\n){1,12}?\s*echo "' + PASSED
                      + r': \$name"', runci_text) is not None)
 
+    # Red if a `cargo test` whose exit is its verdict is not found, if a judged run, a build, a
+    # listing, a message or a step's name is, or if the list's rows are not held both ways.
+    shell = ('  - name: Layer X -- cargo test -p a\n'
+             '    run: |\n'
+             '      (cd crates && cargo test -p a --lib) && ok=PASS\n'
+             '      _runci_guarded_test "X b" cargo test -p b --lib x\n'
+             '      cargo test -p c --no-run\n'
+             '      out="$(cd crates && cargo test -p d -- --list 2>&1)"\n'
+             '      echo "  X FAIL: cargo test -p e exited 1"\n'
+             '      got="$(cd crates && cargo test -p f --lib y 2>&1)"\n'
+             '      _x_cargo test -p wz-session-core \\\n'
+             '          --features storage-profile\n'
+             '      (cd crates && cargo test -p a --lib) && again=PASS\n')
+    expect("a run no judge reads is found, through a wrapper and a substitution, and nothing else",
+           unjudged_runs(shell) == [(3, "cargo test -p a --lib"), (8, "cargo test -p f --lib y"),
+                                    (9, "_x_cargo test -p wz-session-core --features storage-profile"), (11, "cargo test -p a --lib")],
+           unjudged_runs(shell))
+    wf = ".github/workflows/x.yml"
+    found = unjudged_findings({wf: shell, "deploy/test-sets/C1x.txt": shell})
+    expect("each site of a workflow is refused by its line, and a file no shell reads is not read",
+           [f.split(": ", 1)[0] for f in found] == [f"{wf}:{n}" for n in (3, 8, 9, 11)], found)
+    expect("a quoted `#` starts no comment, so a label that holds one judges the command after it",
+           unjudged_runs('_runci_guarded_test "M a #join= b" \\\n    cargo test -p q x\n') == []
+           and _code("a 'b # c' # d") == "a 'b # c' ", _code("a 'b # c' # d"))
+    expect("a script is read as a workflow is",
+           [f.split(": ", 1)[0] for f in unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"})]
+           == ["scripts/x.sh:1"], unjudged_findings({"scripts/x.sh": "cargo test -p q x\n"}))
+
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -1459,9 +2056,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pend", action="store_true")
-    mode.add_argument("--unjudged", action="store_true",
-                      help="print '<unit>\\t<why>' for each unit of the --log reports whose tests "
-                           "cannot be judged, for `gate_ledger.py record --unjudged`")
+    mode.add_argument("--pend-kept", metavar="REV",
+                      help="pend the tests the logs the receipts of runs at REV keep printed (--pending DIR)")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
     mode.add_argument("--timed", metavar="LAYER",
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
@@ -1471,6 +2067,10 @@ def main(argv: list[str]) -> int:
                    help="with --harvest: the target the run's commit must be an ancestor of")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
+    mode.add_argument("--census-shards", action="store_true",
+                      help="print the count of jobs the census derives, held to the count in force")
+    p.add_argument("--write", action="store_true",
+                   help="with --census-shards: write that count to its file")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
     p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
@@ -1494,20 +2094,8 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
-    if args.unjudged:
-        if not args.log:
-            print("test-sets: --unjudged takes --log FILE (one or more)", file=sys.stderr)
-            return 2
-        refused = 0
-        for log in args.log:
-            for unit, why in sorted(judge_report(log.read_text(encoding="utf-8", errors="replace"))[1].items(),
-                                    key=lambda item: str(item[0])):
-                if unit is None:
-                    print(f"test-sets: FAIL {log} names no unit, and {why}", file=sys.stderr)
-                    refused = 1
-                else:
-                    print(f"{unit}\t{why}")
-        return refused
+    if args.pend_kept:
+        return pend_kept(ROOT, args.pend_kept, RECORD_DIR, args.pending or PENDING_DIR)
     if args.timed:
         if not args.tier or not _TIER.match(args.tier):
             print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
@@ -1520,8 +2108,27 @@ def main(argv: list[str]) -> int:
         return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
+    if args.census_shards:
+        derived = census_shards_of(census_texts(ROOT))
+        if isinstance(derived, str):
+            print(f"test-sets: FAIL {derived}", file=sys.stderr)
+            return 1
+        if args.write:
+            print(f"test-sets: {write_census_shards(ROOT)}, written to {_SHARDS_FILE}")
+        else:
+            count, heaviest, units = derived
+            print(f"test-sets: {CENSUS_LAYER}: {count} census job(s) on {CENSUS_TIER}, the heaviest "
+                  f"planned at {heaviest:.0f} s of {CENSUS_BUDGET:.0f} s ({units} units)")
+        return 0
     if args.file_pending is not None:
         said, findings = file_pending(args.file_pending, RECORD_DIR)
+        if not findings:
+            # The record the census's jobs are counted by may have moved: the count moves with it,
+            # in the same landing.
+            try:
+                said.append(write_census_shards(ROOT))
+            except ValueError as err:
+                findings.append(str(err))
         for line in said:
             print(f"test-sets: {line}")
         for line in findings:
@@ -1533,7 +2140,8 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         if findings:
             return 1
-        print("test-sets: PASS -- no count guard, a label to each leg, and the records are in their form")
+        print("test-sets: PASS -- no count guard, a label to each leg, no test run no judge reads, "
+              "the records are in their form, and the census runs the count its record derives")
         return 0
     return 2
 

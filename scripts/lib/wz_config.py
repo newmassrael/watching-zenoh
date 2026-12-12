@@ -626,17 +626,43 @@ def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list
     raise ValueError(f"line {opened}: an array that runs over lines is never closed")
 
 
-def load_decl(path: pathlib.Path = DECL) -> dict:
-    return decl_of(read_decl_toml(path.read_text(encoding="utf-8")))
+class DeclarationRefused(ValueError):
+    """A declaration this reader's rules refuse, the findings in its words: what the declaration
+    says, not a fault of the reader, so a reader of many commits can tell the two apart."""
+
+
+#: Set in a process that reads a declaration another reader judges (an older commit's, judged by
+#: that commit's own reader): `load_decl` reads it as it stands there, in every call of this process
+#: and of what it starts, the ones the code it calls makes included.
+UNJUDGED_ENV = "WZ_DECL_JUDGED_ELSEWHERE"
+
+
+def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
+    """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
+    data = read_decl_toml(path.read_text(encoding="utf-8"))
+    if validate is None:
+        validate = not os.environ.get(UNJUDGED_ENV)
+    return decl_of(data) if validate else decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
     """A read declaration, validated, in the shape the derivations take; `sources` as
-    `validate_decl` takes them."""
+    `validate_decl` takes them. One the rules refuse is `DeclarationRefused`."""
     problems = validate_decl(data, sources)
     if problems:
-        raise ValueError("; ".join(problems))
+        raise DeclarationRefused("; ".join(problems))
+    return decl_shape(data)
+
+
+def decl_shape(data: dict) -> dict:
+    """A read declaration in the shape the derivations take, not judged by this reader's rules: a
+    reader of an older commit's declaration reads it so, and leaves whether it holds to that
+    commit's own reader. A key a rule added since requires is read as absent, which is what the
+    declaration meant before the rule: a section it lacks declares none, and a policy with no
+    `original_default` runs its `default` in every original."""
     caps = {c["id"]: c for c in data["capability"]}
+    os_ = data.get("os", {})
     return {
         "catalog_version": data["catalog_version"],
         "base": data["base"],
@@ -653,14 +679,14 @@ def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
         "options": list(data.get("axis_option", [])),
         "rules": list(data.get("cargo_rule", [])),
         "switches": list(data.get("upstream_switch", [])),
-        "os_base": list(data["os"]["base"]),
-        "os_always": list(data["os"]["always"]),
-        "platforms": list(data["platform"]),
-        "artifacts": list(data["artifact"]),
-        "roles": list(data["role"]),
-        "assessed_packages": list(data["assessed_package"]),
-        "package_features": list(data["package_feature"]),
-        "parity": list(data["parity"]),
+        "os_base": list(os_.get("base", [])),
+        "os_always": list(os_.get("always", [])),
+        "platforms": list(data.get("platform", [])),
+        "artifacts": list(data.get("artifact", [])),
+        "roles": list(data.get("role", [])),
+        "assessed_packages": list(data.get("assessed_package", [])),
+        "package_features": list(data.get("package_feature", [])),
+        "parity": list(data.get("parity", [])),
         "engine": dict(data.get("engine", {})),
     }
 
@@ -1273,7 +1299,7 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "help",
+    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1286,7 +1312,7 @@ PLATFORM_KEYS = {
 SONAME_RE = re.compile(r"^[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$")
 # What identifies the SDK a cross build used (docs/target-build-contract.md T2): the entry knows how
 # to read each kind, and a platform that names one the entry cannot read is refused by the entry.
-SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp")
+SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp", "gcc-multilib")
 PLATFORM_REQUIRED = {"id", "triple", "os", "libc", "std", "lane", "support", "help"}
 # What is known of a build for the platform, in words a person reads (docs/target-build-contract.md
 # T11). `lane` says the strongest lane that is green; `support` says why it is `none` when it is:
@@ -1299,6 +1325,11 @@ SUPPORTS = ("untried", "built", "blocked", "verified")
 # (`docs/target-build-contract.md` T11): `none` until a lane exists and has passed.
 LANES = ("none", "build", "run", "interop")
 LIBCS = ("glibc", "bionic", "nto", "msvc")
+# The oldest C library a device of the platform runs, in the words its C library is released in: a
+# glibc release (`2.35`), and for bionic the API level of the oldest Android. A row that leaves it out
+# does not know it, and nothing that needs a newer loader is built for it (`wz_package.py`,
+# `packed_relocs_refusal`). A C library that is not listed here states no floor.
+LIBC_FLOOR_RE = {"glibc": re.compile(r"^[0-9]+\.[0-9]+$"), "bionic": re.compile(r"^[0-9]+$")}
 STD_KINDS = ("prebuilt", "build-std")
 NETWORK_STACKS = ("io-sock", "io-pkt")
 PLATFORM_ID_RE = re.compile(r"^[a-z0-9]+([-_][a-z0-9]+)*$")
@@ -1373,6 +1404,14 @@ def validate_platforms(data: dict) -> list[str]:
             out.append(f"{who}: lane is `{p.get('lane')}`, not one of {', '.join(LANES)}")
         if "sdk_kind" in p and p["sdk_kind"] not in SDK_KINDS:
             out.append(f"{who}: sdk_kind is `{p['sdk_kind']}`, not one of {', '.join(SDK_KINDS)}")
+        if "libc_floor" in p:
+            floor_re = LIBC_FLOOR_RE.get(p.get("libc"))
+            if floor_re is None:
+                out.append(f"{who}: libc_floor is stated, and a {p.get('libc')} C library states no floor "
+                           f"({', '.join(LIBC_FLOOR_RE)} do)")
+            elif not isinstance(p["libc_floor"], str) or not floor_re.match(p["libc_floor"]):
+                out.append(f"{who}: libc_floor `{p['libc_floor']}` is not a {p['libc']} release "
+                           f"({'a release such as 2.35' if p['libc'] == 'glibc' else 'an API level such as 30'})")
         if p.get("support") not in SUPPORTS:
             out.append(f"{who}: support is `{p.get('support')}`, not one of {', '.join(SUPPORTS)}")
         elif (p.get("support") == "verified") != (p.get("lane") not in ("none", None)):
@@ -11201,6 +11240,41 @@ Close early.
            own_refused("wire-mode", {"zenoh-c": "on"}, "says zenoh-pico runs `off`", picooff)
            and any("says zenoh-pico runs `off`, and zenoh-pico's own value is `os-default`" in p
                    for p in validate_decl(read_decl_toml(picooff))))
+    try:
+        decl_of(read_decl_toml(picooff))
+        refused_words = ""
+    except DeclarationRefused as err:
+        refused_words = str(err)
+    unjudged = next(p for p in decl_shape(read_decl_toml(picooff))["policies"] if p["id"] == "wire-mode")
+    expect("a declaration the rules refuse is DeclarationRefused; read unjudged, it says what it said "
+           "before the rule: an original that states no own value runs the default",
+           "says zenoh-pico runs `off`" in refused_words
+           and original_policy_default(unjudged, "zenoh-pico") == "os-default")
+    import tempfile
+
+    held_unjudged = os.environ.pop(UNJUDGED_ENV, None)
+    with tempfile.TemporaryDirectory(prefix="wz-config-selftest-") as tmp:
+        noted_path = pathlib.Path(tmp) / "wz-config.toml"
+        noted_path.write_text(picooff, encoding="utf-8")
+        try:
+            load_decl(noted_path)
+            judged_by_default = "held"
+        except DeclarationRefused:
+            judged_by_default = "refused"
+        os.environ[UNJUDGED_ENV] = "1"
+        read_there: list[str] = []
+        try:
+            read_there = [p["id"] for p in load_decl(noted_path)["policies"]]
+            judged_when_asked = "held"
+            load_decl(noted_path, validate=True)
+        except DeclarationRefused:
+            judged_when_asked = "refused"
+        finally:
+            del os.environ[UNJUDGED_ENV]
+            if held_unjudged is not None:
+                os.environ[UNJUDGED_ENV] = held_unjudged
+    expect("a process another reader judges the declaration for reads it as it stands, unless asked",
+           (judged_by_default, judged_when_asked) == ("refused", "refused") and "wire-mode" in read_there)
     expect("a note whose original runs the value its `original_default` states validates",
            validate_decl(with_own(picooff, "wire-mode", {"zenoh-pico": "off"})) == [])
     expect("a note that says an original runs a value its `original_default` contradicts is refused",
@@ -12721,6 +12795,17 @@ Close early.
            caps_refused('support = "built"', 'support = "built"\nsdk_kind = "gcc"', "sdk_kind is `gcc`"))
     expect("an sdk kind of the list validates",
            validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "android-ndk"'))) == [])
+    expect("the host's multilib compiler validates as an sdk kind",
+           validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nsdk_kind = "gcc-multilib"'))) == [])
+    expect("a glibc floor stated as a release validates",
+           validate_decl(read_decl_toml(SAMPLE.replace('support = "built"', 'support = "built"\nlibc_floor = "2.35"'))) == [])
+    expect("a glibc floor that is not a release is refused",
+           caps_refused('support = "built"', 'support = "built"\nlibc_floor = "2.35.1"', "is not a glibc release")
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = 2', "is not a glibc release"))
+    expect("a floor on a C library that states none is refused",
+           any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
+               'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
+           and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
     yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(

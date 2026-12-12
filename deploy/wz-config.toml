@@ -289,6 +289,12 @@ always = ["threads", "entropy"]
 # (a build was attempted and fails, the row's help says why) or `verified` (a lane is green,
 # which is exactly when `lane` is not `none`).
 #
+# `libc_floor` is the oldest C library a device of the platform runs: a glibc release, or for bionic the
+# API level of the oldest Android. A row that leaves it out does not know it, and nothing that needs a
+# newer loader is built for it: a C library packs its relative relocations (DT_RELR) only where this
+# floor's loader reads them and the platform's linker writes them (`wz_package.py`,
+# `packed_relocs_refusal`).
+#
 # `std = "build-std"` is a platform whose standard library has no prebuilt copy (a tier-3 target).
 # The variables a build reads for the triple are derived from it (`toolchain_env`); a platform
 # adds the ones its SDK needs on top in `toolchain_env_extra`.
@@ -301,6 +307,9 @@ std = "prebuilt"
 lane = "build"
 support = "verified"
 sdk_kind = "yocto"
+# The board's image (Yocto kirkstone) carries glibc 2.35, older than the 2.36 whose loader reads packed
+# relative relocations, so its C library links them unpacked.
+libc_floor = "2.35"
 # What a Linux kernel and a glibc 2.35 give a process: pthreads, TCP and UDP sockets, multicast
 # membership, AF_UNIX, files, getrandom, getifaddrs, the wall clock. `raw-ethernet` is the kernel's
 # packet socket and needs CAP_NET_RAW, so a build that asks for it needs a service that holds it.
@@ -395,6 +404,25 @@ support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
+
+# The 32-bit width of the same Linux: the pico C library and the crates it links are built and
+# tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
+# the C library are the host row's, so it provides what that row does; `system_assumed` is the
+# host row's set with the i386 dynamic loader in place of the x86_64 one, which only an executable
+# names (its PT_INTERP), so a package of libraries alone leaves it not measured. The SDK is the
+# host's own GCC at that width (`CC_i686_unknown_linux_gnu="cc -m32"`, the multilib packages).
+[[platform]]
+id = "linux-x86-glibc"
+triple = "i686-unknown-linux-gnu"
+os = "linux"
+libc = "glibc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+sdk_kind = "gcc-multilib"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
+help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
 
 # The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
 # tests the package; the entry does not package for it, so its lane is none and it is `built`).
@@ -2341,6 +2369,23 @@ implies = ["unstable-api"]
 help = "A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors)."
 
 [[capability]]
+id = "entropy-source"
+kconfig = "WZ_CAP_ENTROPY_SOURCE"
+# Off by default: zenoh-pico draws its random bytes from the operating system, and so does a build
+# made as it is. A program that runs its sessions in a simulation of
+# its own (seeded, replayed, or with the system's generator made to fail so that a hidden draw
+# shows) turns it on and hands each config the source its session draws every random byte from:
+# its zid, its cookie key, its handshake nonces and its first sequence numbers. It asks nothing of
+# the operating system. The pico ABI's doors are zext_* and part of its unstable surface; the
+# cooperative engine draws through the one source it is handed at the open.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "An entropy source the program supplies in place of the system's generator: every random byte of a session opened from a config that names it (its zid, its cookie key, its handshake nonces and its first sequence numbers) is drawn from the program's fill (zext_entropy_* and zext_config_set_entropy, wz-own doors)."
+
+[[capability]]
 id = "object-pool"
 kconfig = "WZ_CAP_OBJECT_POOL"
 # Off by default, as zenoh-pico has no such doors. The pools themselves are not this capability's:
@@ -3448,7 +3493,7 @@ switch = "Z_FEATURE_LINK_WS"
 class = "maps"
 anchor = "wz-capi-pico/transport-link-ws"
 note = "the ws/ link, dial and accept; upstream allows it only on emscripten, wz on its host runtime"
-upstream_absent_on = ["linux-aarch64-glibc", "android-arm64", "qnx710-iosock-aarch64", "qnx710-iopkt-aarch64", "linux-x86_64-glibc", "windows-x86_64-msvc", "windows-x86-msvc"]
+upstream_absent_on = ["linux-aarch64-glibc", "android-arm64", "qnx710-iosock-aarch64", "qnx710-iopkt-aarch64", "linux-x86_64-glibc", "linux-x86-glibc", "windows-x86_64-msvc", "windows-x86-msvc"]
 absent_reason = "zenoh-pico's WebSocket socket layer is emscripten's alone (`vendor/zenoh-pico/src/link/transport/upper/ws_emscripten.c` @ `#if defined(ZENOH_EMSCRIPTEN) && Z_FEATURE_LINK_WS == 1`), and its CMake refuses the switch on any other system"
 
 [[upstream_switch]]
@@ -9065,7 +9110,9 @@ On, the peer is answered the session's declarations its Interest reaches and
 its DeclareFinal, and for a future Interest the ones declared later, kept
 current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
-interest-answer capability has only off.
+interest-answer capability has only off. Off is the choice of a build that
+does not route: a build that routes keeps a client's future Interest with it
+off too, unanswered, for its router to answer once it holds the client's face.
 '''
 
 [policy.original_default]
@@ -9103,6 +9150,28 @@ session starts again after the loss, over sockets its arena holds.
 # `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`), which scouts again for a config
 # that names no locator (`ret = _z_locators_by_scout(config, zid, &connect_locators);`).
 zenoh-pico = "on"
+
+[[policy]]
+id = "no-redial"
+kind = "bool"
+kconfig = "WZ_POLICY_NO_REDIAL"
+default = "off"
+upstream = "A session whose link to an endpoint its config connects to is lost dials that endpoint again on the `connect/retry` schedule, a peer and a router as a client does (`zenoh/src/net/runtime/orchestrator.rs` @ `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`). zenoh-pico's lease task drops a lost peer, and its reopen task is spawned for a client's transport (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+What a session does once its link to an endpoint its config connects to is
+lost, whatever its mode. Off, as zenoh's sessions and zenoh-pico's client, it
+dials the endpoint again on its reconnect schedule until a dial answers, so a
+program's transport is asked to open the stream again. On, as zenoh-pico's
+peer, it dials the lost endpoint no more and goes on with its other links and
+its listener, and a node that comes back reaches it only by dialling it; a
+config states it for a peer that is to behave as zenoh-pico's. The
+cooperative engine reads it; the tokio engine dials again as zenoh does.
+'''
 
 [[policy]]
 id = "listen-in-background"
@@ -9780,6 +9849,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9873,6 +9943,7 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 lookup-after-loss = "off"
+no-redial = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9963,6 +10034,7 @@ interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
 lookup-after-loss = "on"
+no-redial = "off"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"

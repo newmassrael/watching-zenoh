@@ -189,6 +189,7 @@ members = [
   "wz-plugin-example",
   "wz-volume-example",
   "wz-ap-demo",
+  "wz-footprint-probe",
 ]
 chooses = true
 
@@ -619,6 +620,10 @@ package = "wz-volume-example"
 [[form]]
 name = "wz-ap-demo"
 package = "wz-ap-demo"
+
+[[form]]
+name = "wz-footprint-probe"
+package = "wz-footprint-probe"
 
 [[form]]
 name = "wz-analyze"
