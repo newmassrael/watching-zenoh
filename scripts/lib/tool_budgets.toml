@@ -853,10 +853,10 @@ where = "local"
 mem_mb = 12288
 where = "local"
 
-# Reads each lane's parts through lane_digest: 1,811,908 KB at most with one worker (bx envelope,
-# 2026-12-10), taken twice.
+# Reads the parts of the lanes its workflows' dynamic matrices take through lane_digest, and makes
+# no product: 934,144 KB at most (bx envelope, 2026-12-12), taken twice and rounded up to 512 MB.
 [tool."lane_verdicts.py --check"]
-mem_mb = 3584
+mem_mb = 2048
 where = "bx"
 
 [tool."lane_verdicts.py --selftest"]
