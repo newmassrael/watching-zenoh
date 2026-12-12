@@ -5508,7 +5508,8 @@ def _units(ctx: Ctx, lane: str) -> list[formal_units.Unit]:
     except GitError as err:
         raise DigestError(f"lane {lane} at {commit[:12]}: its units: {err}") from err
     try:
-        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE)
+        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE,
+                                     formal_units.LAY)
     except formal_units.Refused as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: its units: {err}") from err
 
