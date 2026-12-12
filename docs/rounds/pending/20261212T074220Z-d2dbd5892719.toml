@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Dial a lost endpoint again from a peer by default, at the preset's pace.
+'''
+changes = '''
+- test(capi-pico): Show a lost stream dialled again in the sim world.
+- fix(capi-pico): Dial a lost endpoint again from a peer by default.
+- docs(census): Place the sim world's redial tests as test-only.
+- docs(abi): Record that a peer dials a lost endpoint again.
+- fix(capi-pico): Choose the redial by the no-redial policy alone.
+- refactor(coop): Hold the redial wait in a NonZeroU64.
+- fix(session-core): Keep a link life's waits in the row's layout.
+- test(capi-pico): Time a lost stream's dials against the reopen period.
+'''
+verification = '''
+- size-verdict -21 / -110 / -126; redial_world 4 passed incl. the dial timing test; pico redial 5 and 2, entropy 5, coop redial 26, link_life 48, statement vector digest 1 passed; wz_config --check rc0; clippy pico forms rc0
+'''
+carry = '''
+- none
+'''
