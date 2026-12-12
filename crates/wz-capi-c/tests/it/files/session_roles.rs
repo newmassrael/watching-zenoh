@@ -246,7 +246,9 @@ unsafe fn put_exactly(publisher: &z_owned_session_t, hits: &Arc<AtomicUsize>, n:
 /// nothing binds `tcp/[::]:0` and takes the kernel's port, and a router would bind the fixed
 /// `tcp/[::]:7447`, a port a second router or a running daemon on the host holds. The router's row
 /// STATES an empty `listen/endpoints`, which is what "nothing to listen on" means to the real
-/// library and keeps this row off a port it does not own.
+/// library and keeps this row off a port it does not own. A session hears its own puts only where
+/// the build carries `local-subscriber`.
+#[cfg(feature = "local-subscriber")]
 #[test]
 fn a_peer_or_router_with_no_endpoint_opens_alone_and_hears_itself() {
     // A build without the router node refuses a router (the test below).
