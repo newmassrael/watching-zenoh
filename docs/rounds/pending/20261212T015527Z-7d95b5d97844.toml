@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+T6: zenoh-c client and peer builds run on the coop engine (tokio held to the router node); every swap cell won, which closes debt-engine-swap-cells-not-won.
+'''
+changes = '''
+- test(host-bench): Time a C family's round trips in nanoseconds.
+- test(host-bench): Hold each shipped zenoh-c build to upstream.
+- test(wz-capi-c): Refuse a router to a build without the node.
+- fix(wz-capi-c): Refuse mode router to a build without router-node.
+- test(wz-capi-c): Hold the alone-open test to local-subscriber.
+- fix(capi-coop): Let the lint read the order's release after the lock.
+- fix(zenoh): Refuse a router by the open plan's one rule on both engines.
+- docs(design): List what the router's swap still owes the C library.
+- refactor(capi-coop): Let a declaration's leftovers go by scope.
+- build(wz-config): Choose a zenoh-c build's engine by its router node.
+- test(ci): Point two tokio legs at tests that are still there.
+- test(capi-c): Grade the zenoh-c client and peer cases on os-host.
+'''
+verification = '''
+- size-verdict vs merge-base 434dbdc633: nostd +0, pdef +0, api +0; engine_swap_perf_gate --check WINNING (pc5 24v24 boots, ns rtt 0.948 [0.918,0.955]); pico-compare selftest pass; perf_landings --check OK; clippy capi-c/capi-coop forms rc0
+'''
+carry = '''
+- T5 router onto coop next; it retires capic-router-node, whose budget overrun it repays.
+'''

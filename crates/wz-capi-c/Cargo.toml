@@ -590,14 +590,14 @@ lifecycle-doors = []
 # zenoh-c type it lays out, with the type's name, which the gates that hold the types to upstream's
 # read out of the library. OFF by default: zenoh-c has no such doors, a program learns a type's size
 # from its header, and the doors' table and its walk cost the client library about 1.5 KB of code
-# (nm, capic-client-coop); the builds those gates read turn it on. The doors read the crate's own types and reach no session, so it selects neither
+# (nm, capic-client); the builds those gates read turn it on. The doors read the crate's own types and reach no session, so it selects neither
 # engine.
 layout-doors = []
 # `wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured` and `wz_capi_c_config_disposition`
 # (`src/config_surface.rs`): which keys of a stock zenoh config this build honours, and what it does
 # with one asked by name. OFF by default: zenoh-c has no such doors, a program hands its document to
 # `z_open`, and the doors' NUL-terminated copy of the key list and their walks cost the client
-# library about 4 KB of code (nm, capic-client-coop); the tools that classify a document or compare
+# library about 4 KB of code (nm, capic-client); the tools that classify a document or compare
 # two builds' surfaces read a build that turns it on. The doors read the build's own tables and
 # reach no session, so it selects neither engine.
 config-surface = []

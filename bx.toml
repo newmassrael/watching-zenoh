@@ -580,21 +580,6 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
-# What a received message costs on each engine of the zenoh-c ABI (`subprofile-c-engines`): the subscriber's legs of
-# `pico-subprofile` run on the engine pair `parity c-engines` builds, so a cell of an engine swap the cooperative
-# engine loses (deploy/engine_swap_perf.json) is read by the functions each engine spends a message in.
-[commands.subprofile-c-engines]
-run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
-artifacts = ["target/pico-compare/last/subprofile"]
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
 # What one operation costs in instructions (`opprofile`: put, get with its queryable, declare and undeclare,
 # open and close, the paced loop), and the host side of the parity matrix for each family
 # (docs/upstream-parity.md section 5b, 24 boots of each arm). callgrind counts instructions and is not disturbed
@@ -643,17 +628,7 @@ alone_starve_cycles = 4
 
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-[commands.pico-parity-c-engines]
-run = "bash scripts/pico-compare.sh parity c-engines 24"
+artifacts = ["target/pico-compare/last/parity-c"]
 alone = true
 only_on = ["measure"]
 capabilities = ["quiet-measurement"]
