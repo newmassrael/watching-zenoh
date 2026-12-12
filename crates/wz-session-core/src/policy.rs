@@ -1102,6 +1102,11 @@ mod tests {
             } else {
                 LeaseExpiry::AfterLastReceipt
             };
+            assert_eq!(
+                <LeaseExpiry as PolicyValue>::DEFAULT,
+                opens,
+                "the build default, zenoh-pico alone: {alone}"
+            );
             assert_eq!(defaults.lease_expiry(), opens);
         }
         if !HeldRepliesAtDeadline::STATED && !HeldRepliesAtDeadline::own_allowance_stated(pico) {
