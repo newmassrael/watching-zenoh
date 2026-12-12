@@ -507,7 +507,8 @@ impl TxBuf for To<'_> {
         }
     }
 
-    #[inline]
+    // Out of line: the handle's write and a window's both end here.
+    #[inline(never)]
     fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
         match self {
             Self::Slice { storage, len } => slice_append(storage, len, bytes),
@@ -700,15 +701,7 @@ impl TxBuf for EncodeBuf<'_> {
 
     #[inline(never)]
     fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            feature = "transport-tx-lend",
-            feature = "storage-profile"
-        ))]
-        if let Some(window) = self.window.as_deref_mut() {
-            return window.pass(&[byte], &mut self.to);
-        }
-        self.to.append_byte(byte)
+        self.append(core::slice::from_ref(&byte))
     }
 
     #[inline(never)]

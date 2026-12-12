@@ -17370,10 +17370,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
-        if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
-            .is_err()
-        {
+        // A build that lends a slot writes it through the encoders' one handle, so the reply's
+        // writer is the one every other sender calls, not a copy of it over the slot's own type.
+        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::new(&mut buf));
+        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+        let written = writer.encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf));
+        if written.is_err() {
             return Ok(None);
         }
         Ok(Some(WrittenReply {
