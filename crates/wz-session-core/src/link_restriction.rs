@@ -554,7 +554,11 @@ impl EntityLinks {
     /// This statement read on `set` in place of its own, its rule kept: the set a table gives an
     /// entity that stated none, read as the entity stated.
     pub const fn with_set(self, set: LinkRestriction) -> Self {
-        Self { set, ..self }
+        Self {
+            set,
+            #[cfg(feature = "entity-link-rules")]
+            rule: self.rule,
+        }
     }
 
     /// The rule the set is read by.
