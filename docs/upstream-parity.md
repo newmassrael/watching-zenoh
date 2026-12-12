@@ -806,7 +806,7 @@ the other side.
 |---|---|---|
 | `text` | `size` of the arm's file | lower |
 | `file_bytes` | bytes of the file stripped (`strip --strip-unneeded`) | lower |
-| `rtt_us` | median of 20,000 round trips of 8 B (`z_ping` / `z_pong`, after a 3 s warm-up) | lower |
+| `rtt_us` | median of 20,000 round trips of 8 B (`z_ping` / `z_pong`, after a 3 s warm-up); a C family's timed in nanoseconds by `scripts/host-bench/rtt_clock.c` preloaded into `z_ping`, the nearest-rank median | lower |
 | `throughput_nodrop_<n>B` | the no-drop rate (RFC 2544, `scripts/host-bench/nodrop.py`'s search: the highest rate OFFERED at which every message is delivered, doubled from 20,000 a second and bisected to 5 percent, trials of 3 s), of `paced_pub` and `count_sub` built against the arm as the examples are, n = 8 and 1024; the C families only | higher |
 | `cpu_ns_per_msg_nodrop_<n>B` | the CPU of both processes (their reaped resource use) in a trial at that rate with the publisher sleeping between its slots (`paced_pub -w`), per message put | lower |
 | `rss_kib_<workload>` | peak resident set of the workload's two processes, summed: the maxrss each program's launcher (`scripts/host-bench/fork_rss.c`) reads of the program it forked, since the maxrss of a child the Python runner reaps itself is at least the runner's own resident set, which Linux keeps across the child's exec | lower |

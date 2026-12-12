@@ -76,7 +76,9 @@
 #                                             layout arm of the installed
 #                                             zenoh-c's headers, on the tokio engine (arm P) and on the cooperative
 #                                             engine (arm W), upstream's z_ping, z_pong and z_pub_thr and
-#                                             scripts/host-bench/work_sub.c built from one source against each. Unless
+#                                             scripts/host-bench/work_sub.c built from one source against each, z_ping's
+#                                             round trips read in nanoseconds by scripts/host-bench/rtt_clock.c
+#                                             preloaded into it, as in every C family's parity run. Unless
 #                                             PICO_CMP_STEPS and PICO_CMP_FAN_IN say otherwise its boots run the round
 #                                             trip and three fan-ins (1:0,4:0,4:1: publishers and microseconds of work
 #                                             in the subscriber's callback), the cells of an engine swap
@@ -3027,11 +3029,21 @@ parity_zenoh_c_original() {
         || parity_fail "zenoh-c's default arm did not build (see $dir/build-zenoh-c.log)"
 }
 
+# parity_build_rtt_clock <dir> <prefix>: the shim that times z_ping's round trips in nanoseconds
+# (scripts/host-bench/rtt_clock.c), built against the zenoh-c headers under <prefix> whose clock doors it stands in
+# front of, into <dir>/bin for parity.py --rtt-clock-shim.
+parity_build_rtt_clock() {
+    cc -O2 -shared -fPIC -I"$2/include" -o "$1/bin/rtt_clock.so" "$root/scripts/host-bench/rtt_clock.c" \
+        2>"$1/build-rtt-clock.log" \
+        || parity_fail "the round trip's clock shim did not build (see $1/build-rtt-clock.log)"
+}
+
 parity_build_c() {
     local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local args env_lines example variant name
     local -a build_env=()
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
+    parity_build_rtt_clock "$dir" "$prefix"
     args="$(parity_preset_args zenoh-c)" || exit 2
     args="$(parity_c_cargo_words "$args" "$prefix/include/zenoh_configure.h")" || parity_fail "$args"
     env_lines="$(parity_preset_env zenoh-c)" || exit 2
@@ -3091,6 +3103,7 @@ parity_build_c_engines() {
     local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
+    parity_build_rtt_clock "$dir" "$prefix"
     for variant in P W; do
         engine="engine-tokio"
         [ "$variant" = W ] && engine="os-host"
@@ -3208,7 +3221,7 @@ parity_build_arms() {
 # parity <family> [boots] [sizes]; c-engines runs parity.py's zenoh-c family on the engine pair.
 parity() {
     local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc runner steps fan spec
-    local -a fan_args=() specs=()
+    local -a fan_args=() specs=() clock_args=()
     case "$family" in
         pico | c | rust)
             runner="$family"
@@ -3228,6 +3241,10 @@ parity() {
     done
     dir="$out/parity/$family"
     bench_build_locked parity_build_arms "$dir" "$family"
+    # The C families' round trips are read in nanoseconds by the shim their build made beside the programs.
+    if [ "$runner" = c ]; then
+        clock_args=(--rtt-clock-shim "$dir/bin/rtt_clock.so")
+    fi
     tag="host-$family-$(date -u +%Y%m%dT%H%M%S)-$$"
     run="$out/parity-runs/$tag"
     python3 -I "$root/scripts/host-bench/parity.py" --family "$runner" --bin-dir "$dir/bin" --run "$run" \
@@ -3236,7 +3253,8 @@ parity() {
         --pings "${PICO_CMP_PINGS:-20000}" --warmup-s "${PICO_CMP_WARMUP_S:-3}" --window-s "${PICO_CMP_WINDOW_S:-10}" \
         --nodrop-trial-s "${PICO_CMP_NODROP_TRIAL_S:-3}" \
         --heap-shim "$dir/bin/heap_peak.so" --rss-wrapper "$dir/bin/fork_rss" \
-        --size-binary "P=$PARITY_SIZE_P" --size-binary "W=$PARITY_SIZE_W" --steps "$steps" "${fan_args[@]}"
+        --size-binary "P=$PARITY_SIZE_P" --size-binary "W=$PARITY_SIZE_W" --steps "$steps" "${fan_args[@]}" \
+        "${clock_args[@]}"
     rc=$?
     [ -d "$run" ] || parity_fail "the boots did not start (parity.py exit $rc)"
     {
