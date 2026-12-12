@@ -13857,6 +13857,21 @@
       "carry_forward_bullets": [
         "--locked on the pinned-library and Windows package metadata reads."
       ]
+    },
+    "Round 5500": {
+      "decision_summary": "Derive packed relative relocations from a row's libc floor and a probe link.",
+      "changes_bullets": [
+        "feat(wz-package): Derive packed relocations from libc floor and linker."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest rc0 (host cc packs); wz_config --selftest 908/908, --check rc0; build_normalization 95/95; capi_library_build 53/53; merged with main after the artifact-root items, no row turns packing on today so no built artifact, image or fixture moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A floor on the host x86_64 row is for the owner to state."
+      ]
     }
   },
   "inventory_entries": {
