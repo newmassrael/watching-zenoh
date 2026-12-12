@@ -5738,6 +5738,21 @@
       "carry_forward_bullets": [
         "perf_matrix selftest runs in its lane"
       ]
+    },
+    "Round 5562": {
+      "decision_summary": "Assert the minor-5 caller's tail bytes without binding the test to the tail's length, so the library form of the it target compiles again.",
+      "changes_bullets": [
+        "test(capi-pico): Hold the minor-five caller's facts past its end."
+      ],
+      "verification_bullets": [
+        "it the_core_reports_a_session_s_facts_through_the_extension_interface ran=1 in the library form; clippy same form --all-targets; static gates 14"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
