@@ -4975,6 +4975,134 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5521": {
+      "decision_summary": "Judge an image's size by its sections and name the machine that built each side, so a verdict across two machines says so.",
+      "changes_bullets": [
+        "fix(size-verdict): Compare only images built by one set of tools.",
+        "fix(size-verdict): Judge an image by its sections, not its symbols."
+      ],
+      "verification_bullets": [
+        "size_verdict --selftest rc0; size-verdict on this tip read sections: nostd +0, pdef +0, api -24 (text -16, rodata -8)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5522": {
+      "decision_summary": "Give a group's row a link life of its own role and turn it by the row's one turn and look, the group found by its place through one body.",
+      "changes_bullets": [
+        "build(out): Derive the link life with the group role's event.",
+        "test(capi-coop): State a group test's redial as a non-zero wait.",
+        "refactor(capi-coop): Find a group by its place through one body.",
+        "refactor(capi-coop): Take a group's look arms into the one look.",
+        "refactor(capi-coop): Arm a group's life wake as a face's is.",
+        "test(capi-coop): Read a joined group's row life as up after the open.",
+        "refactor(capi-coop): Turn a group's row by the row's one turn and look.",
+        "refactor(capi-coop): Pass over every group whose row's life rests.",
+        "feat(capi-coop): Drive a group's upkeep by its row's link life.",
+        "feat(session-core): Give a group's row a link life of its own role.",
+        "build(session-core): Add the group role's event to the link life."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-249/-299; clippy wz-capi-coop group and send-lock forms and session-core group-role rc0; group life_input tests 174/174, 147/147, 163/163"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5523": {
+      "decision_summary": "Build the drop-in pairs once into a relocatable directory and replay them from it, refusing a directory built from other inputs.",
+      "changes_bullets": [
+        "feat(pico-upstream): Build the programs once and play them in parts.",
+        "feat(pico-upstream): Say the seconds each scenario's plays took.",
+        "feat(pico-upstream): Name each library relative to its program."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 280/280 incl. a real build moved to another path and run; only scripts/lib/pico_upstream_programs.py changes, so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5524": {
+      "decision_summary": "Hold a closing stream link open past its last write for the keep-alive or the linger, whichever is longer, so the peer reads every byte.",
+      "changes_bullets": [
+        "build(config): Pack the names of the build's constants as capacities'.",
+        "refactor(coop): End a link through one body out of line.",
+        "refactor(coop): Start a close's linger where its due is set.",
+        "refactor(coop): End a close's sending half at one place.",
+        "fix(coop): Fold the close's linger into its one due and one end.",
+        "build(fixtures): Write the package fixtures with the close's linger.",
+        "feat(config): Declare a limit that is a constant of the build.",
+        "fix(coop): Hold the close's linger as a limit of the build.",
+        "fix(package): Hold each cargo metadata reading to its lock.",
+        "fix(coop): Read a slow peer to its end within the close's linger."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api -31/-90/-90; clippy runtime-coop (default and switchboard,held-sessions,codec-close), runtime-posix, session-core rc0; 16 close tests and the posix byte test pass; wz_config --selftest 921/921 and --check rc0; prose_feature_gate, facade_forward_gate --check rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5525": {
+      "decision_summary": "List only the ids a library's run plays, read from its profile or a prebuilt directory.",
+      "changes_bullets": [
+        "feat(pico-upstream): List the ids a library's run plays."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 282/282; --list --host-library host-peer-ext-admin printed the played ids, rc 0; only scripts/lib/pico_upstream_programs.py changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5526": {
+      "decision_summary": "Name the census shards within what a run records, and follow a script a Python file runs, not one it mentions.",
+      "changes_bullets": [
+        "fix(census): Follow a script a Python file runs, not one it mentions.",
+        "fix(ci): Name the census shards within what a run records."
+      ],
+      "verification_bullets": [
+        "lane_verdicts --check: 0 findings; apt_package_census --check: 294 pairs across 42 jobs adjudicated, rc 0; selftests pass; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5527": {
+      "decision_summary": "Read a Python file's strings as the commands they open in every census check, not only in following scripts.",
+      "changes_bullets": [
+        "fix(census): Read a Python file's strings as the commands they open."
+      ],
+      "verification_bullets": [
+        "apt_package_census --check rc 0 (42 jobs, 25 cmake sites) and --selftest rc 0; no Rust changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
