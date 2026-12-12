@@ -225,7 +225,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unmeasured": {
+            "why": "no reading of the router pair holds it yet; `bx --command ap-router-engines` reads it on any host the routed plan's smallest tier fits"
+          }
         },
         "core-scaling-2-cores": {
           "unit": "messages/s",
@@ -314,7 +317,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unmeasured": {
+            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          }
         },
         "fan-in-one-way-latency": {
           "unit": "us",
@@ -329,7 +335,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unmeasured": {
+            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          }
         },
         "fan-in-put-time": {
           "unit": "us",
@@ -344,7 +353,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unmeasured": {
+            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          }
         },
         "fan-in-subscriber-peak-rss": {
           "unit": "KiB",
@@ -359,7 +371,10 @@
           "ratio": null,
           "interval": null,
           "boots": null,
-          "run": null
+          "run": null,
+          "unmeasured": {
+            "why": "the swap is T7's, and its reading (`scripts/pico-compare.sh fanin` with pairs WW,CC) has not been taken"
+          }
         }
       }
     }
