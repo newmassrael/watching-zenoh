@@ -385,6 +385,11 @@ impl OpenClosures {
     }
 }
 
+wz_session_core::thin_fn_mut! {
+    /// One of the program's callbacks as [`InCallback::run`] hands it to the mark of the thread.
+    struct CallbackBody: FnMut();
+}
+
 /// The program's callbacks, run with the calling thread marked as inside one for as long as each
 /// runs: what a question that names no session asks of the thread (an interface run in a
 /// callback, a supervision hook replaced from inside one). A wait on a session's own calls asks
@@ -395,9 +400,16 @@ pub(crate) struct InCallback;
 impl InCallback {
     /// Run `call` as one of the program's callbacks on the calling thread, marked until it
     /// returns or unwinds; nested calls keep the mark of the outermost.
+    // Each site's closure is handed on as a thin callback: one body in the image, with no second
+    // copy behind a vtable's `call_once`.
+    #[inline(always)]
+    pub(crate) fn run(mut call: impl FnMut()) {
+        Self::run_thin(CallbackBody::new(&mut call));
+    }
+
     // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
     #[inline(never)]
-    pub(crate) fn run(call: &mut dyn FnMut()) {
+    fn run_thin(call: CallbackBody<'_>) {
         callback_depth::within(call);
     }
 
@@ -435,8 +447,8 @@ mod thread_set_depth {
 
     static IN_CALLBACK: ThreadSet = ThreadSet::new();
 
-    pub(super) fn within(call: &mut dyn FnMut()) {
-        IN_CALLBACK.within(call);
+    pub(super) fn within(mut call: super::CallbackBody<'_>) {
+        IN_CALLBACK.within(|| call.call());
     }
 
     #[cfg(any(test, feature = "supervision"))]
@@ -455,13 +467,13 @@ mod one_thread_depth {
 
     static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
-    pub(super) fn within(call: &mut dyn FnMut()) {
+    pub(super) fn within(mut call: super::CallbackBody<'_>) {
         DEPTH.store(
             DEPTH.load(Ordering::Relaxed).saturating_add(1),
             Ordering::Relaxed,
         );
         let _entered = Entered;
-        call();
+        call.call();
     }
 
     #[cfg(any(test, feature = "supervision"))]
