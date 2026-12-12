@@ -588,12 +588,14 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
         #[cfg(all(feature = "group", feature = "grow-with-peers"))]
-        <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
-            &mut source,
-        )
-        .expect("the seed gives");
+        let _member_keys =
+            <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                &mut source,
+            )
+            .expect("the seed gives");
         #[cfg(feature = "routing-namespace")]
-        wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
+        let _namespace_keys =
+            wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
         let expected =
             wz_router_core::hash::RemoteKeyHasher::draw(&mut source).expect("the seed gives");
         let drawn = engine.drawn_router_keys();

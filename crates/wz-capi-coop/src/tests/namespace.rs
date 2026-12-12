@@ -126,10 +126,11 @@ fn a_namespaces_keys_are_the_sessions_draws_after_its_member_keys() {
         let engine = sim.open(namespaced(&sim));
         let mut source = sim.entropy();
         #[cfg(all(feature = "group", feature = "grow-with-peers"))]
-        <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
-            &mut source,
-        )
-        .expect("the seed gives");
+        let _member_keys =
+            <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
+                &mut source,
+            )
+            .expect("the seed gives");
         let expected =
             wz_session_core::table_hasher::TableHasher::draw(&mut source).expect("the seed gives");
         let namespace = engine
