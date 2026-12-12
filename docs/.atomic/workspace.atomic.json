@@ -12650,6 +12650,22 @@
       "carry_forward_bullets": [
         "A pc5 heap-count with sites at main to re-read the held blocks by their true sites."
       ]
+    },
+    "Round 5434": {
+      "decision_summary": "Two reds of the group engine are repaid: the owners form no longer fails clippy on a guard that returns a bool literal, and the send_lock form beside multicast-beside-unicast builds a held group put only where a put sends it; a leg now runs that form.",
+      "changes_bullets": [
+        "fix(coop): Read whether a step's Pushes go apart as one expression.",
+        "fix(coop): Build a group's held put only where a put sends it."
+      ],
+      "verification_bullets": [
+        "cfg and one expression only: the same two commits over GK2c v2 left all three images byte for byte equal to v2; clippy -D warnings in the owners form, the new leg form, send_lock with multicast-beside-unicast with and without admission-retry and listen, and default; room_wait 1/1; static gates 17"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GK2c v1 (pdef -66, api +88) waits on a bundle with api headroom."
+      ]
     }
   },
   "inventory_entries": {
