@@ -208,6 +208,10 @@ impl HelloRecord for Marks<'_> {
     fn cut_short(&mut self) {
         self.count_refused();
     }
+
+    fn read_from(&self) -> usize {
+        self.end()
+    }
 }
 
 /// The Hellos a window records, in arrival order, as the bytes each arrived in, in bytes its host
@@ -316,12 +320,11 @@ impl<'a> HelloTable<'a> {
         self.marks.refused()
     }
 
-    /// The record a window takes Hellos into, and the bytes after the Hellos recorded, which the
-    /// next datagram is read into: a Hello the window takes is recorded there, where it was read.
+    /// The record a window takes Hellos into, and the bytes it records them in, which each
+    /// datagram is read into past the Hellos recorded ([`HelloRecord::read_from`]): a Hello the
+    /// window takes is recorded there, where it was read.
     pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
-        let start = self.marks.end();
-        let room = self.bytes.get_mut(start..).unwrap_or_default();
-        (&mut self.marks, room)
+        (&mut self.marks, &mut *self.bytes)
     }
 
     /// Hand each Hello recorded to `on_hello` in upstream's delivery order, last responder first,
@@ -470,15 +473,11 @@ impl FirstHello {
     }
 
     /// The record a window that ends at its first Hello takes it in, and the bytes it lies in:
-    /// each datagram is read to their start and handed to the window from there. No bytes where a
-    /// Hello is kept, so nothing is read over it; the reader stops at the Hello the window takes.
+    /// each datagram is read to their start and handed to the window from there. None is read
+    /// once a Hello is kept ([`HelloRecord::read_from`]), so nothing is read over it.
     pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
         let Self { bytes, mark } = self;
-        let room = match mark.kept {
-            0 => &mut bytes[..],
-            _ => &mut [],
-        };
-        (mark, room)
+        (mark, &mut bytes[..])
     }
 
     /// The Hello kept, lent where the record keeps it; `None` before a window took one.
@@ -511,6 +510,13 @@ impl HelloRecord for FirstMark {
     fn commit(&mut self) {
         self.kept = self.staged;
         self.staged = 0;
+    }
+
+    fn read_from(&self) -> usize {
+        match self.kept {
+            0 => 0,
+            _ => FIRST_HELLO_BYTES,
+        }
     }
 }
 

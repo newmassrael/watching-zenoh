@@ -22,7 +22,7 @@ use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::ScoutAsk;
-use wz_runtime_coop::udp_link::{unspecified_like, ReadDatagram};
+use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
@@ -491,8 +491,8 @@ where
         self.0.send(scout)
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool) {
-        self.0.drain_while(buffer, on_datagram);
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut crate::scout_port::Taker<'_>) {
+        self.0.drain_while(buffer, |read| taker.take(read));
     }
 
     fn gone(&self) -> bool {

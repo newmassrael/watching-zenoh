@@ -56,10 +56,10 @@ pub trait LookupSockets: Sized + Send + 'static {
     /// Write `scout` from every socket that asks: whether one sent it.
     fn send(&mut self, scout: &[u8]) -> bool;
     /// Read the datagrams waiting one at a time, each to the start of `buffer`, handing each to
-    /// `on_datagram` while it answers `true`: `buffer` is left as the one it answered `false` to
-    /// was read. A datagram longer than `buffer` is handed on as the head of it the buffer took,
-    /// told cut, and a socket whose read fails is let go of.
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool);
+    /// `taker` while it answers `true` ([`Taker::take`]): `buffer` is left as the one it
+    /// answered `false` to was read. A datagram longer than `buffer` is handed on as the head of
+    /// it the buffer took, told cut, and a socket whose read fails is let go of.
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>);
     /// Whether no socket is left to read.
     fn gone(&self) -> bool;
     /// Wait up to `ms` milliseconds for a datagram on any socket, returning at once when one
@@ -68,7 +68,7 @@ pub trait LookupSockets: Sized + Send + 'static {
 }
 
 /// A port's read of the datagrams waiting at its place (`LookupSockets::drain`).
-type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(ReadDatagram<'_>) -> bool);
+type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut Taker<'_>);
 
 /// The calls of one type of [`LookupSockets`], over the place laid out for them: each a forward to
 /// the type's own, so the driver that reads them is one body for every platform's sockets. An ABI
@@ -173,14 +173,10 @@ unsafe fn send<T: LookupSockets>(place: NonNull<u8>, scout: &[u8]) -> bool {
 
 /// # Safety
 /// As [`sockets`].
-unsafe fn drain<T: LookupSockets>(
-    place: NonNull<u8>,
-    buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool,
-) {
+unsafe fn drain<T: LookupSockets>(place: NonNull<u8>, buffer: &mut [u8], taker: &mut Taker<'_>) {
     // SAFETY: the caller's contract.
     if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
-        held.drain(buffer, on_datagram);
+        held.drain(buffer, taker);
     }
 }
 
@@ -247,9 +243,9 @@ impl PortPlace {
         unsafe { (self.port.send)(self.place, scout) }
     }
 
-    fn drain(&self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool) {
+    fn drain(&self, buffer: &mut [u8], taker: &mut Taker<'_>) {
         // SAFETY: as in `open`.
-        unsafe { (self.port.drain)(self.place, buffer, on_datagram) }
+        unsafe { (self.port.drain)(self.place, buffer, taker) }
     }
 
     fn gone(&self) -> bool {
@@ -352,32 +348,31 @@ impl Scouting {
         window
     }
 
-    /// Read the next datagram the sockets at `at` hold into `room` and hand it to the window,
-    /// each Hello the window takes to `takes`: whether one was read and the window reads on. One
-    /// a call: a Hello `takes` keeps where it was read holds `room` from then on, so the next is
-    /// read into the room its holder lends after it. Kept out of line: the scout's loop and the
-    /// lookup's share one body.
-    #[inline(never)]
-    pub(crate) fn read(
+    /// Read what the sockets at `at` hold, each datagram into `bytes` past the Hellos `takes`
+    /// keeps there ([`HelloRecord::read_from`]) and each Hello the window takes into `takes`, and
+    /// the clock at `now_us`: whether the scout goes on. It ends when its budget has passed, its
+    /// sockets are gone, or a window that ends at the first Hello took one.
+    pub(crate) fn step(
         &mut self,
         at: &PortPlace,
         takes: &mut dyn HelloRecord,
-        room: &mut [u8],
+        bytes: &mut [u8],
+        now_us: u64,
     ) -> bool {
-        let window = &mut self.window;
-        let mut read = false;
-        at.drain(room, &mut |datagram| {
-            read = true;
-            hand(window, takes, datagram);
-            false
-        });
-        read && !answered(window)
-    }
-
-    /// The clock at `now_us`, once what the sockets at `at` hold is read ([`Self::read`]):
-    /// whether the scout goes on. It ends when its budget has passed, its sockets are gone, or a
-    /// window that ends at the first Hello took one.
-    pub(crate) fn step(&mut self, at: &PortPlace, now_us: u64) -> bool {
+        // One datagram a drain: a Hello the record keeps holds the bytes it was read into, so the
+        // next is read past it.
+        loop {
+            let room = bytes.get_mut(takes.read_from()..).unwrap_or_default();
+            let mut taker = Taker {
+                window: &mut self.window,
+                takes: &mut *takes,
+                read: false,
+            };
+            at.drain(room, &mut taker);
+            if !taker.read || answered(&self.window) {
+                break;
+            }
+        }
         let window = &mut self.window;
         let now_ms = now_us / 1000;
         window.tick(now_ms);
@@ -412,17 +407,30 @@ impl Scouting {
     }
 }
 
-/// Hand `datagram` to `window`, each Hello it takes to `takes`. Out of the closure that reads it,
-/// whose body each entry of its vtable repeats.
-#[inline(never)]
-fn hand(window: &mut ScoutWindow, takes: &mut dyn HelloRecord, datagram: ReadDatagram<'_>) {
-    // A datagram read after the window ended is no answer to it.
-    if window.resolved() {
-        return;
-    }
-    match datagram {
-        ReadDatagram::Whole(bytes) => window.datagram(takes, bytes),
-        ReadDatagram::Cut(head) => window.cut(takes, head),
+/// What a drain hands each datagram it reads to ([`LookupSockets::drain`]): the window it is
+/// read for and the record each Hello the window takes goes to. A type rather than a closure, so
+/// the one body of [`Taker::take`] is what every drain calls.
+pub struct Taker<'a> {
+    window: &'a mut ScoutWindow,
+    takes: &'a mut dyn HelloRecord,
+    /// Whether a datagram was handed over.
+    read: bool,
+}
+
+impl Taker<'_> {
+    /// Hand `datagram` to the window: whether the drain reads on, which it does not, as a Hello
+    /// the window takes holds the bytes it was read into.
+    #[inline(never)]
+    pub fn take(&mut self, datagram: ReadDatagram<'_>) -> bool {
+        self.read = true;
+        // A datagram read after the window ended is no answer to it.
+        if !self.window.resolved() {
+            match datagram {
+                ReadDatagram::Whole(bytes) => self.window.datagram(&mut *self.takes, bytes),
+                ReadDatagram::Cut(head) => self.window.cut(&mut *self.takes, head),
+            }
+        }
+        false
     }
 }
 
@@ -469,18 +477,8 @@ fn run_on(
     else {
         return;
     };
-    loop {
-        // A Hello the table keeps holds the bytes it was read into, so the room each datagram is
-        // read into is asked of the table again after each.
-        loop {
-            let (takes, room) = table.reading();
-            if !scouting.read(at, takes, room) {
-                break;
-            }
-        }
-        if !scouting.step(at, clock.now_us()) {
-            break;
-        }
+    let (takes, bytes) = table.reading();
+    while scouting.step(at, takes, bytes, clock.now_us()) {
         at.wait(IDLE_WAIT_MS);
     }
 }

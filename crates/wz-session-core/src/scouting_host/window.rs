@@ -45,6 +45,12 @@ pub trait HelloRecord {
     /// lent for it ([`ScoutWindow::cut`]): a Hello the record had no room for, which a record that
     /// counts those counts.
     fn cut_short(&mut self) {}
+    /// Where the next datagram is read in the bytes lent with the record: past the Hellos it
+    /// keeps there, each where it was read. A record that keeps none in the bytes a datagram is
+    /// read into has each read to their start.
+    fn read_from(&self) -> usize {
+        0
+    }
     /// One datagram the window observed and did not take as a Hello, already counted by the
     /// window.
     #[cfg(feature = "scout-rx-verdicts")]

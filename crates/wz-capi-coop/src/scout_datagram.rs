@@ -28,7 +28,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 
-use crate::scout_port::{AskSockets, LookupSockets};
+use crate::scout_port::{AskSockets, LookupSockets, Taker};
 
 /// Read the datagrams `socket` holds into `buffer`, handing each to `on_datagram` while it answers
 /// `true`, one longer than the buffer as the head of it the buffer took, told cut. A read that
@@ -37,7 +37,7 @@ fn drain_socket<U: DatagramSocket>(
     socket: &U,
     lost: &mut bool,
     buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool,
+    mut on_datagram: impl FnMut(ReadDatagram<'_>) -> bool,
 ) {
     loop {
         match socket.try_recv(buffer) {
@@ -86,8 +86,10 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
         self.socket.send_to(self.group, scout).is_ok()
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool) {
-        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram);
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
+        drain_socket(&self.socket, &mut self.lost, buffer, |read| {
+            taker.take(read)
+        });
     }
 
     fn gone(&self) -> bool {
@@ -212,7 +214,7 @@ mod tests {
         let mut lost = false;
         let mut buffer = [0u8; 4];
         let mut seen = Vec::new();
-        drain_socket(&socket, &mut lost, &mut buffer, &mut |read| {
+        drain_socket(&socket, &mut lost, &mut buffer, |read| {
             seen.push(match read {
                 ReadDatagram::Whole(bytes) => (false, bytes.to_vec()),
                 ReadDatagram::Cut(head) => (true, head.to_vec()),
@@ -233,7 +235,7 @@ mod tests {
         socket.0.borrow_mut().push_back(b"two".to_vec());
         let mut lost = false;
         let mut buffer = [0u8; 4];
-        drain_socket(&socket, &mut lost, &mut buffer, &mut |_| false);
+        drain_socket(&socket, &mut lost, &mut buffer, |_: ReadDatagram<'_>| false);
         assert_eq!(&buffer[..3], b"one");
         assert_eq!(socket.0.borrow().len(), 1, "the one behind it stays");
     }

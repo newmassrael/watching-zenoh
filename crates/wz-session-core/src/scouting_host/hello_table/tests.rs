@@ -25,6 +25,12 @@ fn take(table: &mut HelloTable, bytes: &[u8]) -> bool {
     staged
 }
 
+/// The bytes `table` lends the next datagram: past the Hellos it keeps, where a window reads it.
+fn room(table: &mut HelloTable<'_>) -> usize {
+    let (record, bytes) = table.reading();
+    bytes.len().saturating_sub(record.read_from())
+}
+
 /// A Hello is kept whole and read back as it arrived: its version, role, zid and every locator in
 /// wire order, none skipped. Turned red by a read that drops or reorders a locator.
 #[test]
@@ -223,7 +229,7 @@ fn a_cleared_table_holds_nothing() {
     table.clear();
     assert!(table.is_empty() && table.refused() == 0 && table.first().is_none());
     assert_eq!(
-        table.reading().1.len(),
+        room(&mut table),
         TEST_TABLE_BYTES - MARKS_BYTES,
         "the room is all the bytes after the marks"
     );
@@ -239,7 +245,7 @@ fn a_tables_marks_take_the_head_of_its_bytes() {
     assert!(HelloTable::over(&mut short).is_none());
     let mut marks_alone = alloc::vec![0; MARKS_BYTES];
     let mut table = HelloTable::over(&mut marks_alone).expect("the bytes hold the marks");
-    assert!(table.reading().1.is_empty(), "no room after the marks");
+    assert_eq!(room(&mut table), 0, "no room after the marks");
     assert!(take(
         &mut table,
         &hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"])
@@ -254,7 +260,7 @@ fn a_tables_marks_take_the_head_of_its_bytes() {
 fn a_table_records_in_no_more_than_its_most_bytes() {
     let mut bytes = alloc::vec![0; MARKS_BYTES + MOST_RECORD_BYTES + 100];
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert_eq!(table.reading().1.len(), MOST_RECORD_BYTES);
+    assert_eq!(room(&mut table), MOST_RECORD_BYTES);
 }
 
 /// The count of Hellos refused is no 16-bit mark: nothing bounds how many a window is handed. And
@@ -339,7 +345,8 @@ fn survey() -> ScoutWindow {
 /// end of the room, and hand what was read to `window`: whether the table kept it.
 fn read_in_place(table: &mut HelloTable<'_>, window: &mut ScoutWindow, wire: &[u8]) -> bool {
     let held = table.len();
-    let (record, room) = table.reading();
+    let (record, bytes) = table.reading();
+    let room = bytes.get_mut(record.read_from()..).unwrap_or_default();
     if let Some(head) = room.get_mut(..wire.len()) {
         head.copy_from_slice(wire);
         window.datagram(record, head);
@@ -364,7 +371,7 @@ fn a_hello_read_in_place_is_kept_where_it_was_read() {
     let second = hello_wire(0, &[0x22], &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]);
     assert!(read_in_place(&mut table, &mut window, &first));
     assert_eq!(
-        table.reading().1.len(),
+        room(&mut table),
         TEST_TABLE_BYTES - MARKS_BYTES - first.len(),
         "the next room follows the first"
     );
@@ -388,12 +395,12 @@ fn a_hello_read_in_place_past_the_count_is_counted_and_not_kept() {
             &hello_wire(0, &[zid], &["tcp/10.0.0.1:7447"])
         ));
     }
-    let room = table.reading().1.len();
+    let before = room(&mut table);
     let mut window = survey();
     let past = hello_wire(0, &[0xEE], &["tcp/10.0.0.1:7447"]);
     assert!(!read_in_place(&mut table, &mut window, &past));
     assert_eq!((table.len(), table.refused()), (caps::MAX_SCOUT_HELLOS, 1));
-    assert_eq!(table.reading().1.len(), room, "the room is the next read's");
+    assert_eq!(room(&mut table), before, "the room is the next read's");
 }
 
 /// A datagram longer than the room a table has left is read cut short: one whose header names a
@@ -432,7 +439,8 @@ fn read_first(record: &mut FirstHello, arriving: &[&[u8]]) -> usize {
     let _ = window.open();
     window.sent(0, true);
     let mut read = 0;
-    let (mark, room) = record.reading();
+    let (mark, bytes) = record.reading();
+    let room = bytes.get_mut(mark.read_from()..).unwrap_or_default();
     for datagram in arriving {
         let Some(head) = room.get_mut(..datagram.len()) else {
             continue;

@@ -56,7 +56,7 @@ impl LookupSockets for Held {
         true
     }
 
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(ReadDatagram<'_>) -> bool) {
+    fn drain(&mut self, buffer: &mut [u8], taker: &mut Taker<'_>) {
         while let Some(datagram) = INBOX.with(|inbox| inbox.borrow_mut().pop_front()) {
             let len = datagram.len().min(buffer.len());
             buffer[..len].copy_from_slice(&datagram[..len]);
@@ -65,7 +65,7 @@ impl LookupSockets for Held {
             } else {
                 ReadDatagram::Whole(&buffer[..len])
             };
-            if !on_datagram(read) {
+            if !taker.take(read) {
                 break;
             }
         }
