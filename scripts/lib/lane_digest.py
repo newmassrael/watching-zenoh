@@ -4101,6 +4101,8 @@ class Call(NamedTuple):
     #: cannot read, not for `--all-features` (`_features_known`); such a call is a build of a form
     #: no one can name (`_Reach.form`)
     features_known: bool = True
+    #: the value that made `features_known` False, as it stands after the text's assignments
+    unread_features: str = ""
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
@@ -4245,15 +4247,21 @@ def _features_of(args: str, assigned: dict[str, str]) -> tuple[tuple[str, ...] |
 
 def _features_known(args: str, assigned: dict[str, str]) -> bool:
     """Whether `_features_of` reads every feature value of a cargo call's words."""
+    return not _features_unread(args, assigned)
+
+
+def _features_unread(args: str, assigned: dict[str, str]) -> str:
+    """The first feature value of a cargo call's words this reader cannot read, as it stands after
+    the text's assignments; empty when it reads them all."""
     words = _shell_words(args)
     if words is None:
-        return False
+        return "words this reader cannot split"
     for i, w in enumerate(words):
         if w == "--":
             break
         if w in ("--features", "-F"):
             if i + 1 >= len(words):
-                return False
+                return f"{w} with no value"
             value = words[i + 1]
         elif w.startswith("--features="):
             value = w.split("=", 1)[1]
@@ -4263,8 +4271,8 @@ def _features_known(args: str, assigned: dict[str, str]) -> bool:
             continue
         value = _expand(value, assigned)
         if "$" in value or "`" in value:
-            return False
-    return True
+            return value
+    return ""
 
 
 #: The targets each subcommand compiles of a package when its call names none
@@ -4863,9 +4871,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
-            known = _features_known(m.group(2), assigned)
+            unread = _features_unread(m.group(2), assigned)
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside, dev, known)
+                            outside, dev, not unread, unread)
                        for manifest in manifests)
     return tuple(out)
 
@@ -6173,12 +6181,13 @@ def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str]
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
-    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask, known: bool = True) -> None:
+    def form(self, sub: str, got: list[tuple[str, str]], ask: lane_graph.Ask, known: bool = True,
+             unread: str = "") -> None:
         """One cargo call's build: the packages it names, each asked `ask`, in one feature
         resolution (`Analysis.why` "forms", `lane_forms`). A call whose features this reader
         cannot read builds a form it cannot name, and is none: its packages' arms are unknown."""
         if not known:
-            self.unnamed.update((root, sub, key) for root, key in got)
+            self.unnamed.update((root, f"{sub} --features {unread}" if unread else sub, key) for root, key in got)
             return
         held: dict[str, set[str]] = {}
         for root, key in got:
@@ -6573,7 +6582,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask(), call.features_known)
+                    r.form(call.sub, got, call.ask(), call.features_known, call.unread_features)
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:
@@ -6807,7 +6816,7 @@ def _given_calls(ctx: Ctx, r: _Reach, space: _Space, text: str) -> None:
                 for root, key in got:
                     r.build(root, key, call.ask(), call.sub == "test")
                 if got and not why:
-                    r.form(call.sub, got, call.ask(), call.features_known)
+                    r.form(call.sub, got, call.ask(), call.features_known, call.unread_features)
                 for link in call_links:
                     r.links[link] = gitlinks[link]
                 if why:

@@ -96,7 +96,7 @@ def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
             if program not in READ_SPAWNERS:
                 out.add(f"spawner {program}")
         else:
-            out.add(f"unnamed {lane} {sub} {pkg}")
+            out.add(f"unnamed {lane} {sub.split()[0]} {pkg}")
     return out
 
 #: A feature a cfg names, after comments are taken out.
@@ -229,11 +229,26 @@ def why_gap(g: Gap, built: dict[str, list[tuple[str, frozenset[str] | None]]]) -
     return f"off in all {len(held)} form(s) that compile it: {', '.join(held[:4])}{' ...' if len(held) > 4 else ''}"
 
 
+def held_by(line: str, built: dict[str, list[tuple[str, frozenset[str] | None]]]) -> list[str]:
+    """The forms that compile the arm a row of `GAPS` names, for a row that is no gap now."""
+    parts = line.split()
+    if len(parts) != 3 or parts[2] not in ("on", "off", "built"):
+        return []
+    path, feat, arm = parts
+    got = built.get(path) or []
+    if arm == "built":
+        return sorted({s for s, _ in got})
+    if arm == "on":
+        return sorted({s for s, on in got if on is None or feat in on})
+    return sorted({s for s, on in got if on is not None and feat not in on})
+
+
 def read_gaps(text: str | None) -> set[str]:
     return {line.strip() for line in (text or "").splitlines() if line.strip() and not line.startswith("#")}
 
 
-def judge(found: list[Gap], listed: set[str], unnamed: set[str] | None = None) -> list[str]:
+def judge(found: list[Gap], listed: set[str], unnamed: set[str] | None = None,
+          built: dict[str, list[tuple[str, frozenset[str] | None]]] | None = None) -> list[str]:
     """The findings: a gap or an unnamed call `GAPS` does not list, and a listed row that is
     neither now."""
     now = {g.line() for g in found} | (unnamed or set())
@@ -241,8 +256,10 @@ def judge(found: list[Gap], listed: set[str], unnamed: set[str] | None = None) -
            f"declaration this gate reads" if line.startswith(("spawner ", "unnamed ")) else
            f"NEW {line}: no declared build compiles it; add a leg or a lane call that does"
            for line in sorted(now - listed)]
-    out += [f"STALE {line}: a declared build compiles it now; take its row out of {GAPS}"
-            for line in sorted(listed - now)]
+    for line in sorted(listed - now):
+        by = held_by(line, built or {})
+        out.append(f"STALE {line}: a declared build compiles it now; take its row out of {GAPS}"
+                   + (f" (compiled by {', '.join(by[:6])}{' ...' if len(by) > 6 else ''})" if by else ""))
     return out
 
 
@@ -368,7 +385,7 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     built = compiled(tree, spaces, forms)
     found = gaps(arms, built)
     stats = {"packages": len(arms), "arms": 2 * sum(len(a.features) for a in arms.values()), "forms": len(forms),
-             "why": {g.line(): why_gap(g, built) for g in found}}
+             "why": {g.line(): why_gap(g, built) for g in found}, "built": built}
     return found, unread, stats
 
 
@@ -443,6 +460,11 @@ def selftest() -> int:
     check("an unnamed call not listed fails, and one listed passes",
           judge([], {"unnamed C1 build wz"}, rows)[0].startswith("NEW spawner scripts/lib/x.py: no reader names")
           and judge([], rows, rows) == [], judge([], {"unnamed C1 build wz"}, rows))
+    check("a row that is no gap names the forms that compile its arm",
+          judge([], {"w/low fast off"}, set(), compiled(tree, spaces, alone))
+          == [f"STALE w/low fast off: a declared build compiles it now; take its row out of {GAPS} "
+              "(compiled by leg low, leg slow)"],
+          judge([], {"w/low fast off"}, set(), compiled(tree, spaces, alone)))
     check("a listed gap passes", judge(gaps(arms, compiled(tree, spaces, alone)), {"w/lone x off"}) == [])
     check("and a new one does not", judge(gaps(arms, compiled(tree, spaces, whole)), set())[0].startswith("NEW "))
 
@@ -502,15 +524,16 @@ def main(argv: list[str]) -> int:
 
     listed = read_gaps(lane_digest.context(root, args.rev).tree.text(GAPS))
     unnamed = unnamed_rows(UNNAMED)
-    findings = unread + judge(found, listed, unnamed)
+    findings = unread + judge(found, listed, unnamed, stats["built"])
     print(f"form-coverage: {stats['packages']} package(s), {stats['arms']} arm(s), {stats['forms']} form(s); "
           f"{len(found)} gap(s), {len(listed)} listed; {len(findings)} finding(s)")
     for line in findings:
         print(f"  {line}")
     for line in sorted(listed & {g.line() for g in found}):
         print(f"  listed: {line} -- {stats['why'][line]}")
+    said = {f"unnamed {lane} {sub.split()[0]} {pkg}": sub for lane, sub, pkg in UNNAMED if not sub.startswith("argv ")}
     for line in sorted(listed & unnamed):
-        print(f"  listed: {line}")
+        print(f"  listed: {line}" + (f" -- {said[line]}" if line in said else ""))
     return EXIT_FAIL if findings else EXIT_PASS
 
 
