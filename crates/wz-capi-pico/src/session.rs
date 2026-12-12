@@ -1108,8 +1108,8 @@ pub unsafe extern "C" fn z_open(
 ) -> ZResult {
     guarded(|| {
         // The request and the session's place are made in a frame of their own, which has
-        // returned before the session's links are opened (`placed_open`).
-        let opened = match placed_open(zs, config, options) {
+        // returned before the session's links are opened (`place_session`).
+        let opened = match place_session(zs, Asked::Open(config, options)) {
             Ok(opening) => open_placed(zs, opening, None),
             Err(code) => code,
         };
@@ -4719,24 +4719,20 @@ unsafe fn open_on_coop(
     request: OpenRequest,
     before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
-    match place_session(zs, request) {
+    let mut request = core::mem::ManuallyDrop::new(request);
+    match place_session(zs, Asked::Made(core::ptr::addr_of_mut!(request))) {
         Ok(opening) => open_placed(zs, opening, before),
         Err(code) => code,
     }
 }
 
-/// [`z_open`]'s request made of `config` and `options` and its session placed, in a frame that
-/// has returned before the session's links are opened: the request is a value of this frame alone.
-///
-/// # Safety
-/// As [`z_open`]'s.
-#[inline(never)]
-unsafe fn placed_open(
-    zs: *mut z_owned_session_t,
-    config: *mut z_moved_config_t,
-    options: *const z_open_options_t,
-) -> Result<Opening, ZResult> {
-    place_session(zs, requested(zs, config, options)?)
+/// What the place step of an open makes its request of: the config and the options [`z_open`] is
+/// handed, read in the step's frame, so the request is a value of that frame alone; or a request
+/// its caller made before, moved out of its place by the step, which its caller reads no more.
+enum Asked {
+    Open(*mut z_moved_config_t, *const z_open_options_t),
+    #[cfg(any(feature = "config-plan", feature = "open-declared"))]
+    Made(*mut core::mem::ManuallyDrop<OpenRequest>),
 }
 
 /// What the steps of an open past its session's place read of the open. The session they step is
@@ -4790,12 +4786,16 @@ enum OpenShort {
 /// opened. What the steps after it read of the open is the [`Opening`] it answers.
 ///
 /// # Safety
-/// As [`open_on_coop`]'s.
+/// As [`z_open`]'s for `zs` and what `asked` holds; a request made before is [`requested`]'s
+/// of the same `zs`, valid, and read by its caller no more.
 #[inline(never)]
-unsafe fn place_session(
-    zs: *mut z_owned_session_t,
-    request: OpenRequest,
-) -> Result<Opening, ZResult> {
+unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Opening, ZResult> {
+    let request = match asked {
+        Asked::Open(config, options) => requested(zs, config, options)?,
+        #[cfg(any(feature = "config-plan", feature = "open-declared"))]
+        // SAFETY: the caller's: the request is whole and moved out once, here.
+        Asked::Made(request) => unsafe { core::mem::ManuallyDrop::take(&mut *request) },
+    };
     // The config is held from here until the engine has written its texts: the two keys its
     // endpoints come from are read once, where it holds them, for the group, the endpoints' lists
     // and the texts the open writes into the engine's rows (`unicast_endpoints` below). The keys
