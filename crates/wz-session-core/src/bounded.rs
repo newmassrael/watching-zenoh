@@ -4676,21 +4676,32 @@ impl<'a> Placer<'a> {
                 "a row of a placed table asks for more alignment than an arena's spans start on"
             )
         };
-        // A table counts its rows in 32 bits (`LentSeq`), and holds at most `N`.
-        let room = match u32::try_from(rows) {
-            Ok(room) if rows <= N => room,
-            _ => {
-                self.short(LendRefused::OverCeiling { rows, ceiling: N });
-                return UnmadeTable::default();
-            }
-        };
-        match self.place(Arena::stride_bytes(rows, core::mem::size_of::<T>()), false) {
-            Some(at) => UnmadeTable {
-                at: at.cast::<T>(),
-                room,
-            },
-            None => UnmadeTable::default(),
+        let (at, room) = self.place_rows(rows, N, core::mem::size_of::<T>());
+        UnmadeTable {
+            at: at.cast::<T>(),
+            room,
         }
+    }
+
+    /// The span of `rows` rows of `stride` bytes, at most `ceiling`, and the rows it holds,
+    /// counted in 32 bits as a table counts them (`LentSeq`): a span of no rows where the arena
+    /// has got to, aligned as every span is, once a table was short, this one among them. Untyped
+    /// and out of line, so every table of rows is placed through this one body and its caller
+    /// carries no test of its own.
+    #[inline(never)]
+    fn place_rows(&mut self, rows: usize, ceiling: usize, stride: usize) -> (NonNull<u8>, u32) {
+        match u32::try_from(rows).ok().filter(|_| rows <= ceiling) {
+            Some(room) => {
+                if let Some(at) = self.place(Arena::stride_bytes(rows, stride), false) {
+                    return (at, room);
+                }
+            }
+            None => self.short(LendRefused::OverCeiling { rows, ceiling }),
+        }
+        // SAFETY: `lent` never passes `bytes`, so the address is inside the arena or one past its
+        // end, a multiple of `ARENA_ALIGN` from a base aligned to it.
+        let next = unsafe { NonNull::new_unchecked(self.arena.base.as_ptr().add(self.arena.lent)) };
+        (next, 0)
     }
 
     /// A table of `rows` rows of `T`, as [`TableLender::table`] lends one; of no rows once a
@@ -4757,6 +4768,7 @@ impl<'a> Placer<'a> {
 
     /// Keep `why` as the reason the set is short unless it holds an earlier one.
     #[cold]
+    #[inline(never)]
     fn short(&mut self, why: LendRefused) {
         if self.refused.is_none() {
             self.refused = Some(why);
@@ -4767,6 +4779,15 @@ impl<'a> Placer<'a> {
     /// [`Arena::lend_zeroed_span`] lends it; none once a table was short, this one among them.
     pub fn zeroed_span(&mut self, bytes: Option<usize>) -> Option<NonNull<u8>> {
         self.place(bytes, true)
+    }
+
+    /// Why the set is short: the first table that was, past what the arena had left or past its
+    /// build's ceiling; past what is left, naming no size, where no table was.
+    pub(crate) fn shortfall(&self) -> LendRefused {
+        self.refused.unwrap_or(LendRefused::Exhausted {
+            asked: None,
+            left: self.arena.bytes.wrapping_sub(self.arena.lent),
+        })
     }
 
     /// Every table asked of the placer placed, or why the first that was not was: past what the
@@ -5754,7 +5775,15 @@ mod tests {
             "CONTROL: the table that fits is placed"
         );
         assert_eq!((cells.capacity(), after.free_slots()), (0, 0));
-        assert!(vacant.is_none() && span.is_none(), "nothing placed after");
+        assert!(span.is_none(), "nothing placed after");
+        assert_eq!(
+            vacant.err(),
+            Some(LendRefused::Exhausted {
+                asked: Arena::byte_cells_bytes(8, 2),
+                left: 0
+            }),
+            "a value placed after the short table is refused by the first short reason"
+        );
         assert_eq!(arena.high_water(), ARENA_ALIGN);
         // SAFETY: the backing's bytes past the arena, which nothing lent.
         let past = unsafe {

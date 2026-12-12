@@ -382,11 +382,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn vacant<T>(
         &mut self,
     ) -> Result<wz_session_core::placed::Vacant<T>, ArenaRefused> {
-        let mut place = self.arena().placer();
-        let vacant = place.vacant::<T>();
-        place.whole().map_err(ArenaRefused::Lend)?;
-        // A placer that placed every table placed this one.
-        vacant.ok_or(ArenaRefused::TooLarge)
+        self.arena()
+            .placer()
+            .vacant::<T>()
+            .map_err(ArenaRefused::Lend)
     }
 
     /// `value`, written in a place of the session's arena it keeps for the session's life.
