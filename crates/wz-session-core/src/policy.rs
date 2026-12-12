@@ -611,6 +611,7 @@ mod tests {
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
         carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
+        carried!(GroupTxCoalesce, "carries-group-tx-coalesce");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
@@ -741,13 +742,17 @@ mod tests {
             Some("keep-each")
         );
         assert_eq!(original_default("crossing-links", Original::Zenoh), None);
-        // zenoh-pico writes a group's batch at each message outside a window; zenoh's transmit
-        // task takes it once nothing more was written, and zenoh-c's group send is zenoh's.
+        // zenoh's transmit task takes a group's batch once nothing more was written; zenoh-pico
+        // writes it at each message outside a window, the default, and the zenoh-c ABI carries no
+        // capability that coalesces.
+        assert_eq!(
+            original_default("group-tx-coalesce", Original::Zenoh),
+            Some("on")
+        );
         assert_eq!(
             original_default("group-tx-coalesce", Original::ZenohPico),
-            Some("per-put")
+            None
         );
-        assert_eq!(original_default("group-tx-coalesce", Original::Zenoh), None);
         assert_eq!(
             original_default("group-tx-coalesce", Original::ZenohC),
             None

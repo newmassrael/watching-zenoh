@@ -1,0 +1,3 @@
+summary = '''A session's messages on a multicast group that leave their frame open for the messages sent after it, the frame sent at the next step of the session's waiting reader, under the group-tx-coalesce policy, in a build with group-tx-coalesce (off by default).'''
+change = "addition"
+adds = ["group-tx-coalesce"]
