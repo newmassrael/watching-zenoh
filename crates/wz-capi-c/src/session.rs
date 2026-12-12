@@ -15,7 +15,8 @@
 use std::ffi::c_void;
 
 use wz_open_plan::open_plan::{
-    dial_role, EngineBuild, EngineCarries, OpenPlan, OpenRefusal, StatedEndpoints,
+    dial_role, refuse_unrouted_router, EngineBuild, EngineCarries, OpenPlan, OpenRefusal,
+    StatedEndpoints,
 };
 use wz_session_core::bounded::{heap_text_copy, CapacityFull};
 use wz_session_core::json5::Json5Value;
@@ -343,6 +344,9 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
         .ok()
         .and_then(|stated| stated.render_nested().ok());
     let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
+    // Each engine opens a router as a node; a library built without one has no router to open,
+    // and the session it would open in its place forwards nothing between its faces.
+    refuse_unrouted_router(role, E::CARRIES.router_node)?;
     // Subregions of `gateway/south` are placed by a node alone. An engine that runs one opens
     // one where the plan fits it; one that does not has nothing here to place a remote by, and
     // the open says so and does not run without them.

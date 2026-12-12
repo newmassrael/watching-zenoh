@@ -1463,7 +1463,10 @@ impl Drop for ScoutThread {
 /// `router_node` of [`EngineBuild::CARRIES`]): its session would announce the role and forward
 /// nothing between its faces, the silent fallback the refusals of the open exist against.
 fn refuse_unrouted_router(mode: WhatAmI, carries_node: bool) -> ZResult<()> {
-    if mode == WhatAmI::Router && !carries_node {
+    // The rule is the open plan's, the one every surface refuses a router by; the words are this
+    // API's.
+    let role = open_document::role_of(mode);
+    if wz_open_plan::open_plan::refuse_unrouted_router(role, carries_node).is_err() {
         bail!("`mode` = \"router\": this build of the cooperative engine carries no router");
     }
     Ok(())

@@ -1575,6 +1575,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 
     /// The verdict on the chain the read shows now.
+    // Out of line: every read of a verdict carried a copy of its three tests.
+    #[inline(never)]
     fn chain_verdict(&self) -> ExtAdmission {
         if self.current.is_none() {
             return ExtAdmission::Admissible;

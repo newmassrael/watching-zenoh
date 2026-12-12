@@ -939,6 +939,13 @@ impl Engine {
         // refused by the key's name and not opened as the registry of faces, which has no south.
         plan.refuse_uncarried_south(role, true)
             .map_err(open_document::refusal_error)?;
+        // The one rule every surface refuses a router by: this engine's build carries the node
+        // (`wz-capi-core/router-node`), so it passes here as long as the manifest names it.
+        wz_open_plan::open_plan::refuse_unrouted_router(
+            role,
+            <TokioEngine as wz_open_plan::open_plan::EngineBuild>::CARRIES.router_node,
+        )
+        .map_err(open_document::refusal_error)?;
         // A router is the router data plane run as a node (`RouterEngine`), not the registry of
         // faces a peer or a client is: announcing the role over that registry would be the
         // silent fallback the other refusals of this function exist against.
@@ -7153,6 +7160,23 @@ mod tests {
         // The coop session module exists only where coop is the build's one engine (build.rs).
         #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         every_key_has_a_state::<wz_capi_coop::open_plan::CoopBuild>(coop_engine::SESSION_REACH);
+    }
+
+    /// CONTROL: the tokio engine of this API runs a router as a node in every build of it, so the
+    /// open's refusal of a router a build carries no node for does not fall on it. Turned red by
+    /// a manifest that takes `router-node` off the engine's crate.
+    #[cfg(feature = "engine-tokio")]
+    #[test]
+    fn a_router_passes_the_tokio_engines_refusal_of_one_without_a_node() {
+        use wz_open_plan::open_plan::{refuse_unrouted_router, EngineBuild};
+        use wz_session_core::WhatAmI;
+
+        let carries = <wz_capi_core::open_plan::TokioEngine as EngineBuild>::CARRIES.router_node;
+        assert!(
+            carries,
+            "the tokio engine of this API carries no router node"
+        );
+        assert!(refuse_unrouted_router(WhatAmI::Router, carries).is_ok());
     }
 
     /// [`every_key_of_the_default_configuration_has_a_state`] for the engine `E`, whose session
