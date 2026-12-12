@@ -774,6 +774,9 @@ impl Deliveries {
 /// stack, so nothing here waits for a call to end.
 #[cfg(feature = "threads")]
 impl EngineDeliveries for Deliveries {
+    // Out of line: every wait of the session's and every door asks it, and each inlined the
+    // thread's word and the reads of the places.
+    #[inline(never)]
     fn delivers_here(&self) -> bool {
         self.delivers(os::current_word())
     }
