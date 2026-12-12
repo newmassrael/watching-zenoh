@@ -3310,6 +3310,40 @@ fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     });
 }
 
+/// A session opened whole and let go of lets go of its state by the one body a refused open lets
+/// go of its lend by (`open::let_go_state`): its tables, then the arena, given back once and every
+/// byte of it, and nothing before the session is let go of. Turned red by a session's drop that
+/// passes over its state (its cell drops none of it), keeps the arena past it, or gives it back
+/// twice.
+#[test]
+fn a_session_let_go_of_whole_gives_its_arena_back_once() {
+    use crate::arena::{OpenStorage, PlanFrom};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let recorded = Recorded::leaked();
+        let engine = sim
+            .try_open_made_in(
+                sim.entropy(),
+                || sim.config(),
+                SessionPolicy::defaults(),
+                OpenStorage {
+                    memory: recorded,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .expect("the session opens");
+        assert_eq!(
+            recorded.releases.load(Ordering::SeqCst),
+            0,
+            "CONTROL: an open session holds its block"
+        );
+        drop(engine);
+        recorded.given_back_once();
+    });
+}
+
 /// An open refused at its drawn zid (a source that gives nothing, for a config that states no zid),
 /// once its arena lent every table, its texts were written and its entropy's cell was taken, lets
 /// go of what it was lent whole: the cell, the tables, then the arena, given back once and every

@@ -3957,8 +3957,10 @@ impl LockSites {
     }
 }
 
-/// A value reached through a hold of the lock beside it ([`Session::lock`]).
-struct StateCell<T>(core::cell::UnsafeCell<T>);
+/// A value reached through a hold of the lock beside it ([`Session::lock`]), never dropped by the
+/// cell: the session's drop lets the state go part by part (`open::let_go_state`), as an open
+/// refused after its lend lets go of the parts it wrote.
+struct StateCell<T>(core::cell::UnsafeCell<core::mem::ManuallyDrop<T>>);
 
 // SAFETY: a `&StateCell` shared between threads reaches the value at two places alone, both in this
 // module: `CoreGuard`'s `Deref`/`DerefMut`, and `Session::dropping`. (1) A `CoreGuard` is made
@@ -3992,7 +3994,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
         // reference to the unwritten state is made.
         unsafe {
-            let cell = core::cell::UnsafeCell::raw_get(core::ptr::addr_of!((*at.as_ptr()).state.0));
+            // The cell's value is laid out as the value it does not drop (`ManuallyDrop`).
+            let cell = core::cell::UnsafeCell::raw_get(core::ptr::addr_of!((*at.as_ptr()).state.0))
+                .cast::<Confined<EngineState<L, C, Abi>>>();
             NonNull::new_unchecked(addr_of_mut!((*cell).0))
         }
     }
@@ -24706,6 +24710,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { core::mem::ManuallyDrop::drop(&mut self.direct) };
         #[cfg(feature = "threads")]
         drop(self.reader_wake.take());
+        // The state, which its cell does not drop, let go of last of this body, as the first of the
+        // session's fields would be: by the one body a refused open lets go of its lend by.
+        // SAFETY: the session's state was written whole by its open, nothing reaches it once its
+        // last holder let go (`&mut self`), and nothing reads it after.
+        unsafe {
+            open::let_go_state(
+                Self::state_place(NonNull::from(&mut *self)).as_ptr(),
+                open::Written::Whole,
+            );
+        }
     }
 }
 

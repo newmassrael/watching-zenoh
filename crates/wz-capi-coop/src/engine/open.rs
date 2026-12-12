@@ -177,38 +177,129 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "queryable"
         ))]
         let engine = self.engine_at();
-        let core = self.state_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
         // place (`lend_session`), each whole and dropped by nothing else; each is let go of once,
-        // here, where it lies: what was lent beside the place first, the transport's parts before
-        // the session's, the registry before the plane, the region's state after
-        // every table that keeps a key there, the arena last. The claim, a field dropped after this
+        // in the order the session's own drop lets go of them: what was lent beside the place
+        // first, the kept publishes' table before the state, as the session's drop empties it,
+        // the state's parts the lend wrote (`let_go_state`), and the kept requests after the
+        // state, as the session's fields after its state. The claim, a field dropped after this
         // body, gives the place back and drops nothing of it.
         unsafe {
             core::mem::ManuallyDrop::drop(&mut self.beside);
-            let transport = addr_of_mut!((*core).engine.transport);
-            drop_part(addr_of_mut!((*core).engine.face_chains));
-            drop_part(addr_of_mut!((*transport).endpoints));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             drop_part(addr_of_mut!((*engine).handed));
-            drop_part(addr_of_mut!((*core).keys));
-            drop_part(addr_of_mut!((*core).faces));
-            drop_part(addr_of_mut!((*core).app));
-            drop_part(addr_of_mut!((*core).departed));
-            drop_part(addr_of_mut!((*core).decl_watches));
-            drop_part(addr_of_mut!((*core).delivery));
-            drop_part(addr_of_mut!((*core).gets));
-            #[cfg(feature = "queryable")]
-            drop_part(addr_of_mut!((*core).plane));
-            #[cfg(feature = "lookup-walk")]
-            drop_part(addr_of_mut!((*core).engine.lookup));
+            let_go_state(self.state_at(), Written::Lent);
             #[cfg(feature = "queryable")]
             drop_part(addr_of_mut!((*engine).requests_kept));
-            drop_part(addr_of_mut!((*core).holds.places));
-            drop_part(addr_of_mut!((*core).holds._state));
-            #[cfg(not(wz_on_use))]
-            drop_part(addr_of_mut!((*core).holds.arena));
         }
+    }
+}
+
+/// How much of the session's state is written at the engine's place: the parts the open's lend
+/// wrote, an open refused after the lend and before its engine was finished, or the whole state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Written {
+    /// The parts `lend_session` writes.
+    Lent,
+    /// Every part: the state of a session the open finished.
+    Whole,
+}
+
+/// Let go of the session's state at `core`, each part once and where it lies, in the order the
+/// state declares its parts: the engine's half, the faces, the application's tables and what the
+/// faces that went owe, the watches and the delivery, the keys after every table that keeps one
+/// there, the planes, and the held parts last, the arena last of them. One body for the session's
+/// drop (`Written::Whole`) and for an open refused after its lend (`Written::Lent`), which lets go
+/// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
+/// the state's cell drops none of it.
+///
+/// # Safety
+/// `core` is the place of the session's state, the parts `written` names whole there and dropped
+/// by nothing else, and nothing reads the state after.
+#[inline(never)]
+pub(in crate::engine) unsafe fn let_go_state<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: *mut EngineState<L, C, Abi>,
+    written: Written,
+) {
+    // Every part of the state named, no rest: a part the state gains fails the build here until
+    // this body lets it go.
+    let _ = |state: &EngineState<L, C, Abi>| {
+        let wz_session_core::session_state::SessionState {
+            engine: _,
+            faces: _,
+            app: _,
+            departed: _,
+            watchers: _,
+            decl_watches: _,
+            delivery: _,
+            entities: _,
+            keys: _,
+            key_ids: _,
+            local_requests: _,
+            matching: _,
+            replay_pacing: _,
+            plane: _,
+            gets: _,
+            holds:
+                StateHolds {
+                    places: _,
+                    #[cfg(feature = "link-admission")]
+                        _admission: _,
+                    _state: _,
+                    #[cfg(not(wz_on_use))]
+                        arena: _,
+                },
+        } = state;
+    };
+    let whole = written == Written::Whole;
+    // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
+    unsafe {
+        if whole {
+            drop_part(addr_of_mut!((*core).engine));
+        } else {
+            drop_part(addr_of_mut!((*core).engine.face_chains));
+            drop_part(addr_of_mut!((*core).engine.transport.endpoints));
+            #[cfg(feature = "lookup-walk")]
+            drop_part(addr_of_mut!((*core).engine.lookup));
+        }
+        drop_part(addr_of_mut!((*core).faces));
+        drop_part(addr_of_mut!((*core).app));
+        drop_part(addr_of_mut!((*core).departed));
+        if whole {
+            drop_part(addr_of_mut!((*core).watchers));
+        }
+        drop_part(addr_of_mut!((*core).decl_watches));
+        drop_part(addr_of_mut!((*core).delivery));
+        if whole {
+            drop_part(addr_of_mut!((*core).entities));
+        }
+        drop_part(addr_of_mut!((*core).keys));
+        if whole {
+            drop_part(addr_of_mut!((*core).key_ids));
+            drop_part(addr_of_mut!((*core).local_requests));
+            drop_part(addr_of_mut!((*core).matching));
+            drop_part(addr_of_mut!((*core).replay_pacing));
+        }
+        // The lend writes the queryables' plane where the build holds one.
+        #[cfg(feature = "queryable")]
+        drop_part(addr_of_mut!((*core).plane));
+        #[cfg(not(feature = "queryable"))]
+        if whole {
+            drop_part(addr_of_mut!((*core).plane));
+        }
+        drop_part(addr_of_mut!((*core).gets));
+        drop_part(addr_of_mut!((*core).holds.places));
+        #[cfg(feature = "link-admission")]
+        if whole {
+            drop_part(addr_of_mut!((*core).holds._admission));
+        }
+        drop_part(addr_of_mut!((*core).holds._state));
+        #[cfg(not(wz_on_use))]
+        drop_part(addr_of_mut!((*core).holds.arena));
     }
 }
 
