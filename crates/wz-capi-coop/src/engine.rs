@@ -5057,6 +5057,10 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The place `at` taken, and held for `on` when it is named: one body for the make and the
     /// hold.
+    // Out of line where the places are made on use, the one form whose link placing calls it too
+    // (`Self::make`): the make and the holds share this body, where the placing would carry a copy
+    // of it. Elsewhere a hold is its one caller, and it is that hold's body.
+    #[cfg_attr(wz_on_use, inline(never))]
     fn take_place(&self, at: usize, on: Option<WaitOn>) {
         let mut guard = lock(&self.rooms);
         let rooms = &mut *guard;
