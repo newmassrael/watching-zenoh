@@ -567,8 +567,7 @@ GK3 and GK2 have taken those callers, under this contract, which is the face's a
    look that finds such a change owed under the lock does not let the lock go to take the place: it
    owes it (`places_first`) and arms the row's life at once, so the turn's second look, or the next
    pass's first, takes the place first (`Session::owe_placing`, `hold_for_placing`). The group's
-   look lets the lock go and takes it again today (`took_row` in `group_look`); GK2 moves it onto
-   this order.
+   look takes its holds in the same order and does not let the lock go to take them again.
 4. What the step came to is the second look's to read: a face's step leaves its link's end in the
    slot (`end_cause_of`, `closed_whole_of`), which the look reads (`end_closed_facts`); a group's
    step answers whether its session ended, which the look takes as its `after` and closes the link
@@ -705,3 +704,39 @@ the refused cases of a session whose endpoints were dialled or are alternatives)
 existing `dial_set`, `one_face`, `node_dial`, `dial_in_flight`, `face_rejoin`,
 `multilink_join`, `router_role` and gossip tests of both kinds of dial. No red: the step moves no
 behaviour a test can reach but the place not made, which no test can make.
+
+### 8.15 S1R-8: a close reaches each face through its life
+
+Read at `616689322f`. The close told each face's life `Close` and read none of what it answered
+(`LinkSupervisor::end_faces`): the life asked to let go of the dial or the link, and the end let
+go of every face alike. An established link the close ended was lost by no body: its room and
+the legs of its gets went with the whole table (`forget_all`, `faces_ended`), and what its
+peer declared stayed in the tables.
+
+After the step:
+
+- The source (`sources/session/unicast_link.scxml`): `Up`'s `link.close` asks `lose_link`
+  before `let_go`. The other states' close is unchanged: no link is held there, or it was let
+  go of on the way in.
+- `SessionState::close_face`: the one way a close reaches a life, carrying `LoseIo::lose` then
+  `LetGoIo::let_go` as the life answers. `LoseIo` is shared with the look (`FaceIo: LoseIo`);
+  `LetGoIo` is the close's alone, so neither I/O carries a method it never reaches.
+- The end: `tell_end` tells every peer and drains the closes side by side, then each place's
+  life is closed through `EndIo`, whose loss is `lose_face_link`, the read's loss's body: the
+  link is left in its place for the let-go, nothing is written, and no loss is counted or logged,
+  as the close is the program's (a read counts and logs its own, `note_link_lost`, and lets its
+  link go after). A group's link is its group's to let go of, which no unicast life names.
+- The watchers of the faces end before the links (`FacePlane::close`), as zenoh's close takes
+  its listeners of transports and links before it closes a transport and zenoh-pico's clears
+  them before its transport goes: a close tells no watcher a departure.
+- A close from a callback of a read's step: the close lets go of every link whose slot it can
+  take under the seat, and passes over one a step holds; that read lets go of its rows by the
+  same body once its step is done (`Session::let_go_links`, from `read_ends` and
+  `let_go_link`).
+
+Tests: wz-session-core `link_life`'s `a_close_lets_go_of_a_dial_or_a_link_and_closes` (a close of
+an established link loses it) and
+`the_close_of_a_face_loses_an_established_link_before_it_lets_go`; `face_plane`'s
+`the_close_stops_every_watcher_and_hands_back_their_sinks`; wz-capi-coop `faces`'
+`the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link`, `group`'s
+`a_close_leaves_no_link_in_the_table_and_its_group_left` and `close_tells`' one-face table.
