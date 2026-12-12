@@ -4991,6 +4991,48 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5522": {
+      "decision_summary": "Give a group's row a link life of its own role and turn it by the row's one turn and look, the group found by its place through one body.",
+      "changes_bullets": [
+        "build(out): Derive the link life with the group role's event.",
+        "test(capi-coop): State a group test's redial as a non-zero wait.",
+        "refactor(capi-coop): Find a group by its place through one body.",
+        "refactor(capi-coop): Take a group's look arms into the one look.",
+        "refactor(capi-coop): Arm a group's life wake as a face's is.",
+        "test(capi-coop): Read a joined group's row life as up after the open.",
+        "refactor(capi-coop): Turn a group's row by the row's one turn and look.",
+        "refactor(capi-coop): Pass over every group whose row's life rests.",
+        "feat(capi-coop): Drive a group's upkeep by its row's link life.",
+        "feat(session-core): Give a group's row a link life of its own role.",
+        "build(session-core): Add the group role's event to the link life."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/-249/-299; clippy wz-capi-coop group and send-lock forms and session-core group-role rc0; group life_input tests 174/174, 147/147, 163/163"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5523": {
+      "decision_summary": "Build the drop-in pairs once into a relocatable directory and replay them from it, refusing a directory built from other inputs.",
+      "changes_bullets": [
+        "feat(pico-upstream): Build the programs once and play them in parts.",
+        "feat(pico-upstream): Say the seconds each scenario's plays took.",
+        "feat(pico-upstream): Name each library relative to its program."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 280/280 incl. a real build moved to another path and run; only scripts/lib/pico_upstream_programs.py changes, so no image moves"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
