@@ -2242,43 +2242,13 @@ pub(crate) struct SessionPlan {
     pub(crate) key_forms: LinkKeyForms,
 }
 
-/// That the plan of an open was refused: why is written in the cell its caller handed
-/// ([`plan_session`]), so the answer is a word and the open's success path copies no refusal.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct PlanRefused;
-
 /// The plan of an open of `config` under `policy`: every refusal of the config that costs
 /// nothing, in the order the open has always asked them, then its shape over links that open a
-/// stream where `streams` says so, and the counts the open reserves by. A refusal is written in
-/// `why` and answered as [`PlanRefused`]. Of no type of the engine's, so an image holds one body
-/// of it however many engines it builds; out of line, so the open's frame holds none of it.
-#[inline(never)]
-pub(crate) fn plan_session(
-    config: &CoopConfig<Counted>,
-    policy: &SessionPolicy,
-    key_ids: &OpenKeyIds,
-    #[cfg(feature = "link-settings")]
-    link_settings: &wz_session_core::link_settings::LinkStatements,
-    streams: bool,
-    why: &mut core::mem::MaybeUninit<OpenError>,
-) -> Result<SessionPlan, PlanRefused> {
-    admitted_plan(
-        config,
-        policy,
-        key_ids,
-        #[cfg(feature = "link-settings")]
-        link_settings,
-        streams,
-    )
-    .map_err(|refused| {
-        why.write(refused);
-        PlanRefused
-    })
-}
-
-/// [`plan_session`]'s admissions and counts, the refusal a value of its one frame.
+/// stream where `streams` says so, and the counts the open reserves by. Of no type of the
+/// engine's. Inlined into its one caller: an image builds one engine, and a body of its own costs
+/// a copy of the plan and of a refusal at the call while it spares the open's frame nothing.
 #[inline(always)]
-fn admitted_plan(
+pub(crate) fn plan_session(
     config: &CoopConfig<Counted>,
     policy: &SessionPolicy,
     key_ids: &OpenKeyIds,
@@ -14123,21 +14093,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
         // What the open reads of its config alone, every refusal of it that costs nothing among
-        // it, decided in one body of no type of the engine's before anything is taken.
-        let mut why = core::mem::MaybeUninit::uninit();
-        let planned = match plan_session(
+        // it, decided before anything is taken.
+        let planned = plan_session(
             &config,
             &policy,
             &key_ids,
             #[cfg(feature = "link-settings")]
             &link_settings,
             crate::arena::links_open_streams::<L>(),
-            &mut why,
-        ) {
-            Ok(planned) => planned,
-            // SAFETY: a refused plan wrote why it was refused, once, and nothing read it before.
-            Err(PlanRefused) => return Err(unsafe { why.assume_init() }),
-        };
+        )?;
         #[cfg(feature = "key-wire-forms")]
         let key_forms = planned.key_forms;
         #[cfg(any(

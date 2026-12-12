@@ -4658,7 +4658,6 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
 #[test]
 fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
     let plan_of = |config: &CoopConfig<crate::open_source::Counted>, streams: bool| {
-        let mut why = core::mem::MaybeUninit::uninit();
         crate::engine::plan_session(
             config,
             &SessionPolicy::defaults(),
@@ -4666,10 +4665,7 @@ fn the_plan_of_an_open_reads_its_counts_and_its_shape_of_the_config() {
             #[cfg(feature = "link-settings")]
             &wz_session_core::link_settings::LinkStatements::new(),
             streams,
-            &mut why,
         )
-        // SAFETY: a refused plan wrote why it was refused, and nothing read it before.
-        .map_err(|_| unsafe { why.assume_init() })
     };
     let (config, _, _) = super::client_config().counted();
     let plan = plan_of(&config, true).expect("a client's config is admitted");
