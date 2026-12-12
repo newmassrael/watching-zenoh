@@ -45,10 +45,10 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the run looks at the nodes its session reaches.
 const WATCH_PERIOD: Duration = Duration::from_millis(100);
 
-/// The run-modes other than the single-session one and the storage host
-/// (`crate::coop_storage_host`). Each runs on the tokio engine and would take `--coop-engine` and
-/// ignore it.
-const OTHER_RUN_MODES: [&str; 4] = ["--peer", "--client-node", "--router", "--router-hat"];
+/// The run-modes other than the single-session one, the mesh (`crate::coop_mesh`) and the storage
+/// host (`crate::coop_storage_host`). Each runs on the tokio engine and would take `--coop-engine`
+/// and ignore it.
+const OTHER_RUN_MODES: [&str; 2] = ["--router", "--router-hat"];
 
 /// Whether the arguments ask the single-session run on the cooperative engine; a run-mode that
 /// does not carry it, named beside the flag, is refused by name.
@@ -61,8 +61,9 @@ pub(crate) fn coop_engine_flag(args: &[String]) -> Result<bool, String> {
         .find(|mode| args.iter().any(|a| a == *mode))
     {
         Some(mode) => Err(format!(
-            "--coop-engine runs the single-session run (--listen / --connect) and the storage \
-             host (--storage-host); {mode} runs on the tokio engine and does not take it"
+            "--coop-engine runs the single-session run (--listen / --connect), the mesh (--peer, \
+             --client-node) and the storage host (--storage-host); {mode} runs on the tokio \
+             engine and does not take it"
         )),
         None => Ok(true),
     }
@@ -302,7 +303,7 @@ pub(crate) struct ConnectPhase {
 }
 
 impl ConnectPhase {
-    fn members(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn members(&self) -> Vec<(&'static str, String)> {
         let mut members = Vec::new();
         if let Some(retry) = self.retry {
             members.push((
