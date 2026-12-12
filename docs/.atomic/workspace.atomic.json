@@ -12881,6 +12881,23 @@
       "carry_forward_bullets": [
         "T5 router onto coop next; it retires capic-router-node, whose budget overrun it repays."
       ]
+    },
+    "Round 5448": {
+      "decision_summary": "K2: the ports are one type behind an edit guard whose drop settles asked and again in one walk; the seat wait stays out of line.",
+      "changes_bullets": [
+        "refactor(faces): Write the ports' readings where a change of them ends.",
+        "refactor(capi-coop): Keep the seat's wait out of line.",
+        "docs(logic-census): Place the ports' module in the faces' slice."
+      ],
+      "verification_bullets": [
+        "size-verdict 136ecc3c04 vs 3442f2dc19: nostd +0, pdef -656, api -51 (991eb5fec9 docs only); runtime-coop 12/12, capi-coop let_go 5/5; clippy runtime-coop and capi-coop rc0; static gates 16 rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc5 receive Ir after landing; K1 then E1 next."
+      ]
     }
   },
   "inventory_entries": {
