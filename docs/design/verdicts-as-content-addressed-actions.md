@@ -1,4 +1,7 @@
-# Verdicts are content-addressed actions: bx keys, keeps and reuses them; wz says what a pass means
+Five stores read for this design keep that rule: the name is a digest of every input and the bytes
+are a function of them (`texts` 2317, `context` 5215, `parts` 7828, `programs` 8493; `rust-scan` by
+blob id, `scripts/lib/lane_graph.py:1776`). Four do not: # Verdicts are content-addressed actions:
+bx keys, keeps and reuses them; wz says what a pass means
 
 Status: design, 2026-12-12, branch `verdict-cas-1212`. Owner direction of 2026-12-12, given through
 the coordinator: build the machinery that records verdicts in the structure that is the most correct
@@ -35,7 +38,9 @@ the bx repository's `docs/rfc/` at `2c19b69b`.
   lines for the libraries a tool loads; a production unit keyed by its record; shadow recording for
   a set whose passes may not yet answer.
 - **The order** (section 7): stage 0 makes today's store obey the rule now, in the target's shape;
-  stages 1 to 6 move each store onto bx behind a shadow, and each retires only after its shadow
+  stage 0.4 splits the planner's store, whose slot files broke one name, one
+  content (4.4); stages 1 to 6 move each store onto bx behind a shadow, and each retires only after
+  its shadow
   agreed. What retires, and when, is section 8.
 
 ## 2. The three failures, read as one defect
@@ -140,6 +145,7 @@ and input; a Nix derivation holds its builder. bx has that model already (RFC 00
 | V14 | The size receipts | `scripts/size-verdict.sh:15-20, 37` | an image's symbol listing under the commit's tree id | the machine's C toolchain and linker that build it |
 | V15 | Guard rule C4b (outside the repository, the owner's) | the owner's hook library `wz-check-memo.sh` (header 4-12, `wz_memo_key` 42) and `guard-wz-agent-no-verify.sh` (442-464) | a subagent's cargo command that passed, under the command and the worktree's tree | the toolchain, the environment, the machine (bx RFC 0091 2.2 says the same) |
 | V16 | bx's own result cache, as wz uses it | `bx.toml:1150-1159` | `[checks.ci]` is NOT `cache = true` (its key would hold the tree and the command but not the machine's oracles); the cached `[actions.*]` are products, not verdicts | - |
+| V17 | The planner's store (memos of the analyses V10 makes; no verdict) | `scripts/lib/plan_store.py:4-21, 66-72`; its writers `scripts/lib/lane_digest.py` 2317, 5215, 6194, 6231, 6338, 7828, 7905, 7964, 8493, 8864, 8899 | records under `<git common dir>/wz-plan-store/<store>/<reader version>/<name>.json`, said to be content-addressed (`plan_store.py:6-8`) | four of its stores name a SLOT, not a content, so one name holds other bytes over time (4.4) |
 
 ### 4.2 Readers of the stores
 
@@ -158,6 +164,57 @@ files directly; under bx they read bx's results (section 6, B3).
 | A lane's class (D, E, S), tier, sample rule | `scripts/lib/lanes.toml:7-21`, `lane_decl.py` |
 | What the shipped DLL is, and so which lanes are its | `derive_inputs.py`, `pico_windows_package` (`dll_lanes.py` module docstring, "The derivation") |
 | How a comparison of two commits is counted | `dll_lanes.debt`, `pick` (674, 701) |
+
+### 4.4 The planner's store breaks "one name, one content" (measured 2026-12-12)
+
+**Measured.** Two runs of `lane_digest.py --check` wrote to one clone's `wz-plan-store`, and bx
+refused to take their writes back (rc 2; the gate's own verdict was OK): `analyses/14716816c6fba789/
+7b3b...cfc.json` and `reader/ef71e50c976cda58.json` each had two contents under one name, and the
+store's tree held `.usage`, a count that changes on every trim. A content-addressed store rests on
+one rule, one name for one content; here it does not hold.
+
+**Cause, read from the code.** `plan_store.py`'s docstring says a record under a key is the record
+any checkout would make for it (`scripts/lib/plan_store.py:6-8`). Five stores read for this design
+keep that rule: the name is a digest of every input and the bytes are a function of them (`texts`
+2317, `context` 5215, `parts` 7828, `programs` 8493; `rust-scan` by blob id,
+`scripts/lib/lane_graph.py:1776`). Four do not: their name is a SLOT and their bytes are what the
+last writer saw.
+
+| Store | Name | Bytes | Why two runs write two contents |
+|---|---|---|---|
+| `analyses` | sha256 of (entry, lane, part) under the reader's version (`_store_file`, `scripts/lib/lane_digest.py:6227-6231`) | the latest four analyses of that slot, each with the commit it was made at, the latest first (`_store`, 6330-6345; `_STORE_DEPTH` 6236) | the name omits the commit and the content read; two runs at different commits, or at the same commits in another order, keep other lists |
+| `reader` | sha256 of the reader file's PATH (`_reader_file`, 6191-6194) | the reader version with each hashed file's size and modification time in ns (`_keep_reader_version`, 6215-6221) | the bytes hold the time a checkout's files were written, which differs between two lays of one tree (a bx slot, a new worktree), not only between two readers |
+| `program-keys` | sha256 of the program's call and the machine's report (`_program_key_file`, 7893-7905) | the last eight (commit, key) entries (`_keep_program_key`, 7960-7964) | as `analyses`: the name omits the commit |
+| `digests` | (commit, declarations' commit, machine mark) (`_Digests._file`, 8859-8864) | a table of the lanes' digests that each run GROWS by the lanes it computed (`of`, 8866-8889; `keep`, 8891-8899) | two runs that computed other lanes write other partial tables, and the later rename loses the earlier's lanes |
+
+And beside the records: `.usage` (the size a trim counted) and `.lock` (`plan_store.py:66-72`,
+285-287), and every read moves a record's modification time to keep the LRU order (`read_text`,
+145-155). None of this makes a digest wrong (each slot is read through a test of its own, `_carried`
+6107, the reader's stat check 6197-6212), so no verdict was misread; it makes the store something no
+content-addressed system can take: two contents under one name cannot both be its content.
+
+Not read for this design, and so audited by stage 0.4's selftest rather than named clean here:
+`explanations` (8628-8640, a table read whole that may grow as `digests` does), `formal-units`,
+`spaces`, `probes`, and the stores of `commit_verdict.py`, `verdict_ledger.py` and
+`preflight_shapes.py` kept in the same directory.
+
+**The fix (stage 0.4).** The store is split by kind, as Git splits its object store from its refs
+and index, and as bx RFC 0105 4.5 splits products from the realisation records that point at them:
+
+1. **Records** (the content-addressed tree). Name = sha256 of every input, the reader's version
+   among them; bytes = canonical JSON (`sort_keys`, no time, no path, no pid) of a function of those
+   inputs; written once, by rename, never rewritten. An analysis is a record named by (reader, lane,
+   part, entry, commit); a lane's digest one named by (reader, commit, declarations' commit, machine
+   mark, lane), or the whole table written only whole.
+2. **Indexes** (mutable, outside that tree, one clone's): which records of a slot were made last
+   (the carry search of `_carried` reads it, as today's latest-four list), and the per-checkout stat
+   memo of the reader's version, which belongs under the checkout's products directory, not the
+   clone's. An index names records; losing it costs work and changes no result.
+3. **Bookkeeping** (`.usage`, `.lock`, the LRU order): outside the record tree, as files a
+   transfer never carries.
+
+A selftest holds the rule: two processes that plan different commits into one store leave no name
+with two contents, and the record tree holds no file that is not a record.
 
 ## 5. The mapping onto bx action keys
 
@@ -295,6 +352,7 @@ bx RFC 0075 (two weeks, with no "would have answered" whose real run was not a p
 | 0.1 | wz only, now. Receipts become observations: the verdict of a receipt is J (`test_sets.unread_tests` and the layer's guarded legs) evaluated when it is read, over its kept log and the record at its commit; nothing derived is kept. `RECEIPT_SCHEMA`, `tests_unread`, `stale_schema`, `REJUDGE` go. A pass whose log was not kept cannot be judged by J and is "to judge" (it runs); a pass whose log was kept is judged again in seconds | the judging code is now an input of every verdict read, by being the code that reads (its digest is the code that runs); a log is content-addressed by its SHA-256 (`keep_log`, `scripts/lib/gate_ledger.py:487`) | - |
 | 0.2 | wz only, now. A reader that needs a unit's digest at another commit computes it with that commit's own `lane_digest` (run in its projection, as `own_verdict` runs its reader, and kept by that reader's tree), never the running one | the writer's key function finds the writer's receipts; a mismatch is no longer read as "not run" | - |
 | 0.3 | wz only, now. The pick counts every commit by J_R (0.1) and holds while the pinned commit has a unit J_R cannot judge | one judgment for both sides | 0.1 |
+| 0.4 | wz only, now. The planner's store is split into records, indexes and bookkeeping (4.4) | a record's name holds every input of its bytes, so one name has one content; nothing is read under a slot's name as content | - |
 | 1 | `[checks.ci]` records in shadow; wz compares bx's "would have answered" with its own plan's inherited and unchanged rows | nothing answers from bx | B9 (or B1's shadow if bx records non-`cache` units) |
 | 2 | `[checks.ci]` `cache = true`, answered by records; lanes write their report as a product; verify-once becomes the bx call and J; V1 is written beside it for one window, then V1, V2, V3 and V5 retire | format 4 holds every file the run read (a superset of D's inputs), the tools by content, the home oracles checked on the machine, and the keep rule's version | B1, B5, B6, B7, B2 |
 | 3 | J is `[actions.judge]`; the pick asks bx (5.4); the derivation and the declaration verdict are product actions (5.5); V7, V8, V9 and the overlay retire | J's key holds the judging code, the record and the report; the derivation's key holds the reader and the projection | B3, B4; derive-content-addressed.md stage 2 |
@@ -313,6 +371,7 @@ observations are kept, not what a verdict means.
 | Retires | When | Replaced by |
 |---|---|---|
 | `RECEIPT_SCHEMA`, `tests_unread`, `stale_schema`, `REJUDGE` and the pick's older-schema hold | stage 0.1 | J evaluated on read |
+| The planner store's slot files (`analyses`, `program-keys`, `reader`, `digests` as grown tables) and `.usage` in the record tree | stage 0.4 | records, indexes outside the tree |
 | The running reader's digests of older commits in `dll_lanes` (`provider_of`) | stage 0.2 | the commit's own key function |
 | The receipt store `wz-receipts` (lanes, logs, plans), `gate_ledger.py`'s plan modes, `SCHEMA` | stage 2 | bx's result cache and its records |
 | The verify-once plan, its "unchanged" and "inherited" rows | stage 2 | bx's lookup |
