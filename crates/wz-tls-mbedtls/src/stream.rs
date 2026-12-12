@@ -58,10 +58,10 @@ pub type TlsStream<S> = tls::TlsStream<S, MbedChannel>;
 
 /// The listening end of a secure channel over the listener `L` (`tls::TlsListener`). An arena or
 /// a key store with no room, or a ring table with no cell free ([`TlsDial::with_rings`]), is its
-/// [`TlsError::OutOfMemory`] drop (the arena and the store measured,
-/// `tests/arena_exhaustion.rs` and `tests/key_store_exhaustion.rs`). Mbed TLS itself reports a
-/// full key store as its generic handshake failure, so the channel asks the store when a handshake
-/// fails that way.
+/// [`TlsError::OutOfMemory`] drop (the arena measured, `tests/arena_exhaustion.rs`; the keys take
+/// their slots from the arena, `config/wz_tls_crypto_config.h`). Mbed TLS itself reports a key
+/// store with no slot as its generic handshake failure, so the channel asks the store when a
+/// handshake fails that way.
 pub type TlsListener<L, A = AcceptBudget> = tls::TlsListener<L, MbedPolicy, A>;
 
 impl ChannelError for TlsError {
