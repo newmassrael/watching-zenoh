@@ -808,9 +808,10 @@ shared-key-ids = [
     "wz-open-plan/shared-key-ids",
 ]
 # The key ids the build is made with (`deploy/wz-config.toml`, off by default: a peer built without
-# the same table cannot read a key named by one of its ids). The table and its rule are
-# `wz-session-core`'s.
-static-key-ids = ["wz-session-core/static-key-ids"]
+# the same table cannot read a key named by one of its ids). The table and every read of it are
+# `wz-session-core`'s, which an ABI's own feature turns on there, so this engine carries only the
+# name and is handed nothing by it.
+static-key-ids = []
 # What one link is opened with apart from the session's (`deploy/wz-config.toml`, off by default:
 # a stock peer offers the session's width and derives the origin). The statements and their rules
 # are `wz-session-core`'s; the tokio engine opens every link as the session's, so the pico ABI

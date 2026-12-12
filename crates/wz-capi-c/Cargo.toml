@@ -626,9 +626,11 @@ shared-key-ids = [
     "wz-open-plan/shared-key-ids",
 ]
 # The key ids the build is made with: off by default, as zenoh-c has no table of keys made at
-# build time. Each engine reads it from the session core.
+# build time. The table and every read of it are the session core's, which each engine names its
+# keys and reads its peers' ids through, so the feature is the session core's and the cooperative
+# engine's name for it, and hands the tokio engine nothing of its own.
 static-key-ids = [
-    "wz-capi-core?/static-key-ids",
+    "wz-session-core/static-key-ids",
     "wz-capi-coop?/static-key-ids",
 ]
 # The `wz_capi_c_*_ext` doors and the three statement structs they take (`src/switch_doors.rs`):
