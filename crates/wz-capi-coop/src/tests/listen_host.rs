@@ -186,6 +186,13 @@ fn until_known(peer: &Engine) {
 /// Wait until `peer` knows a subscriber across its link on `key`: a write filter of the peer's on
 /// the key opens once the subscriber's declaration has reached it, so a put made after is sent.
 fn until_known_on(peer: &Engine, key: &str) {
+    let filter = known_kept_on(peer, key);
+    peer.undeclare_write_filter(filter);
+}
+
+/// [`until_known_on`], the write filter kept declared: its undeclaration, which reaches the
+/// subscriber's side on the link, is left to the peer's close.
+fn known_kept_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     let filter = peer
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -204,7 +211,7 @@ fn until_known_on(peer: &Engine, key: &str) {
     until("the peer to know the listener's subscriber", || {
         !peer.write_filter_active(filter)
     });
-    peer.undeclare_write_filter(filter);
+    filter
 }
 
 /// One put on [`QUIET`] from `peer`.
@@ -1918,17 +1925,27 @@ fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>,
 
 /// Where reads lead and follow each other, two faces are processed in parallel by two reads: the
 /// read stepping one face stands up from the reader's seat before its step, so the other read leads
-/// the next pass, claims the second face and steps it while the first step runs. Each put's
-/// callback waits for the other's to begin; the second put is sent once the first callback runs.
-/// Two program threads read in a loop, with no read task, under the session's `concurrent-reads`
-/// policy. CONTROL: both puts heard. Turned red by
-/// a read that steps the faces it claimed while it sits in the seat (`Session::lead`), whose
-/// callbacks then run one after the other, each waiting out its bound, or by a face stepped by two
-/// reads at once (`Takes::rows_stepped_twice`).
+/// the next pass, claims the second face and steps it while the first step runs. Two program
+/// threads read in a loop, with no read task, under the session's `concurrent-reads` policy. The
+/// first put's callback returns only once the second put's callback has begun, so the two puts
+/// are both heard only where the two callbacks overlap: the verdict is that order, and the guard
+/// against a hang ([`STALL`]) is no deadline the order is judged by.
+///
+/// A program's read claims every face its pass owes a turn and steps them one after another
+/// (`Session::team_follows`): a second face owed a turn by the pass that claims the first would
+/// wait behind the first callback, whichever read is free. So the second face owes the first
+/// pass nothing: each client keeps the write filter it learnt the subscriber by, whose undeclaration
+/// would reach the listener on its link, and the leases of both sides are far past the test, so
+/// no KeepAlive is sent or due; the faces are read quiet before the first put. CONTROL: both puts
+/// heard. Turned red by a read that steps the faces it claimed while it sits in the seat
+/// (`Session::lead`), whose callbacks then run one after the other and stall, or by a face stepped
+/// by two reads at once (`Takes::rows_stepped_twice`).
 #[cfg(wz_leaders)]
 #[test]
 fn two_faces_are_processed_in_parallel() {
     const BOUND_MS: u32 = 200;
+    // No KeepAlive leaves either side, nor is one due, while the test runs.
+    const LEASE_MS: u64 = 600_000;
     let listener = open_with_policy(
         CoopConfig {
             whatami: WhatAmI::Peer,
@@ -1936,7 +1953,7 @@ fn two_faces_are_processed_in_parallel() {
             listen: vec!["tcp/127.0.0.1:0".to_owned()],
             max_faces: 2,
             idle_wait_ms: BOUND_MS,
-            lease_ms: 60_000,
+            lease_ms: LEASE_MS,
             ..client_config()
         },
         reading_concurrently(),
@@ -1944,7 +1961,13 @@ fn two_faces_are_processed_in_parallel() {
     let endpoint = listener.listening().pop().expect("one port is bound");
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (calls, highest, count, release) = (
+        inside.clone(),
+        most.clone(),
+        heard.clone(),
+        released.clone(),
+    );
     listener
         .declare_entity_on_wire(
             QUIET,
@@ -1954,8 +1977,9 @@ fn two_faces_are_processed_in_parallel() {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
-                    let stalled = Instant::now() + Duration::from_secs(10);
-                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
+                    // The first callback returns once the second has begun beside it; a test that
+                    // failed first lets it go.
+                    while highest.load(Ordering::SeqCst) < 2 && !release.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     calls.fetch_sub(1, Ordering::SeqCst);
@@ -1974,42 +1998,36 @@ fn two_faces_are_processed_in_parallel() {
             });
         }
         let stopping = StopOnDrop(&stop);
-        let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+        let releasing = StopOnDrop(&released);
+        let peers = [0xc1, 0xc2].map(|id| {
+            Stepped::new(open_with(CoopConfig {
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(id),
+                lease_ms: LEASE_MS,
+                ..client_config()
+            }))
+        });
         for peer in &peers {
-            until_known(peer);
+            let _kept = known_kept_on(peer, QUIET);
         }
+        until("both faces found quiet", || listener.quiet_faces() == 2);
+        let sides = [
+            ("listener", &*listener),
+            ("first peer", &*peers[0]),
+            ("second peer", &*peers[1]),
+        ];
         put(&peers[0]);
-        until("the first callback running", || {
+        until_reporting("the first callback running", &sides, || {
             inside.load(Ordering::SeqCst) == 1
         });
         put(&peers[1]);
-        // The second callback begins while the first waits for it, well inside the first's bound
-        // of 10 s: a second face left to a later pass shows here with what each side's reads did.
-        let begun = Instant::now() + Duration::from_secs(5);
-        while most.load(Ordering::SeqCst) < 2 {
-            assert!(
-                Instant::now() < begun,
-                "the second callback had not begun 5 s after its put:\n listener: {} (faces \
-                 stepped now {}, readers in a pass now {}, seat refusals {})\n first peer: {}\n \
-                 second peer: {}",
-                read_state(&listener),
-                listener.takes.steps_inside.load(Ordering::SeqCst),
-                listener.takes.readers_inside.load(Ordering::SeqCst),
-                listener.takes.seat_refusals.load(Ordering::SeqCst),
-                read_state(&peers[0]),
-                read_state(&peers[1])
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        until_reporting(
-            "both puts heard",
-            &[
-                ("listener", &*listener),
-                ("first peer", &*peers[0]),
-                ("second peer", &*peers[1]),
-            ],
-            || heard.load(Ordering::SeqCst) == 2,
-        );
+        until_reporting("the second callback begun beside the first", &sides, || {
+            most.load(Ordering::SeqCst) == 2
+        });
+        until_reporting("both puts heard", &sides, || {
+            heard.load(Ordering::SeqCst) == 2
+        });
+        drop(releasing);
         drop(stopping);
         drop(peers);
     });
