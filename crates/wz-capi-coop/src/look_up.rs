@@ -392,7 +392,9 @@ impl Lookup {
         let Some(looking) = state.looking.as_mut() else {
             return LookStep::Idle;
         };
-        let goes_on = looking.step(at, &mut state.record, now_us);
+        let (takes, room) = state.record.reading();
+        while looking.read(at, takes, room) {}
+        let goes_on = looking.step(at, now_us);
         if state.record.hello().is_some() {
             return LookStep::Found;
         }

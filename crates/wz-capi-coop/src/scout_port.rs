@@ -24,8 +24,10 @@ use wz_runtime_coop::udp_link::ReadDatagram;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-datagram")]
+use wz_session_core::scouting_host::hello_table::HelloTable;
+#[cfg(feature = "scout-datagram")]
 use wz_session_core::scouting_host::window::IDLE_WAIT_MS;
-use wz_session_core::scouting_host::window::{ReadsInPlace, ScoutWindow};
+use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 use wz_session_core::scouting_host::{ScoutParams, SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
@@ -350,41 +352,37 @@ impl Scouting {
         window
     }
 
-    /// Read what the sockets at `at` hold, each datagram into the room `record` lends and each
-    /// Hello the window takes into `record`, where it was read, and the clock at `now_us`:
-    /// whether the scout goes on. It ends when its budget has passed, its sockets are gone, or a
-    /// window that ends at the first Hello took one.
-    pub(crate) fn step(
+    /// Read the next datagram the sockets at `at` hold into `room` and hand it to the window,
+    /// each Hello the window takes to `takes`: whether one was read and the window reads on. One
+    /// a call: a Hello `takes` keeps where it was read holds `room` from then on, so the next is
+    /// read into the room its holder lends after it.
+    pub(crate) fn read(
         &mut self,
         at: &PortPlace,
-        record: &mut dyn ReadsInPlace,
-        now_us: u64,
+        takes: &mut dyn HelloRecord,
+        room: &mut [u8],
     ) -> bool {
         let window = &mut self.window;
-        // A Hello kept where it was read holds the room it was read into, so the read ends there
-        // and reads on into the room after it; at most `MAX_SCOUT_HELLOS` times, a Hello past them
-        // being kept nowhere.
-        loop {
-            let (takes, room) = record.reading();
-            let mut kept = false;
-            at.drain(room, &mut |read| {
-                // A datagram read after the window ended is no answer to it.
-                kept = !window.resolved()
-                    && match read {
-                        ReadDatagram::Whole(datagram) => {
-                            window.datagram(takes, datagram) && takes.kept_in_place()
-                        }
-                        ReadDatagram::Cut(head) => {
-                            window.cut(takes, head);
-                            false
-                        }
-                    };
-                !kept && !answered(window)
-            });
-            if !kept || answered(window) {
-                break;
+        let mut read = false;
+        at.drain(room, &mut |datagram| {
+            read = true;
+            // A datagram read after the window ended is no answer to it.
+            if !window.resolved() {
+                match datagram {
+                    ReadDatagram::Whole(bytes) => window.datagram(takes, bytes),
+                    ReadDatagram::Cut(head) => window.cut(takes, head),
+                }
             }
-        }
+            false
+        });
+        read && !answered(window)
+    }
+
+    /// The clock at `now_us`, once what the sockets at `at` hold is read ([`Self::read`]):
+    /// whether the scout goes on. It ends when its budget has passed, its sockets are gone, or a
+    /// window that ends at the first Hello took one.
+    pub(crate) fn step(&mut self, at: &PortPlace, now_us: u64) -> bool {
+        let window = &mut self.window;
         let now_ms = now_us / 1000;
         window.tick(now_ms);
         let gone = at.gone();
@@ -424,8 +422,8 @@ fn answered(window: &ScoutWindow) -> bool {
 }
 
 /// One window of `ask`'s whole budget over sockets of `T` held on this call's frame, as
-/// `sockets` states, each datagram read into the room `record` lends and each Hello the window
-/// takes recorded in `record` where it was read, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
+/// `sockets` states, each datagram read into the bytes of `table` after the Hellos it keeps and
+/// each Hello the window takes kept there, run on the calling thread to the end of the budget on `clock`, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `while (z_clock_elapsed_ms(&start) < timeout) {`). Sockets that do not open are a window
 /// nobody answers: nothing sent, nothing recorded, no wait.
@@ -434,14 +432,14 @@ pub(crate) fn scout_once<T: LookupSockets>(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    record: &mut dyn ReadsInPlace,
+    table: &mut HelloTable<'_>,
 ) {
     let port: &'static LookupPort = const { &LookupPort::of::<T>() };
     let mut place = MaybeUninit::<Option<T>>::uninit();
     // SAFETY: the place is this frame's, laid out as the port's sockets are, holds no value, and
     // outlives the port's place, which alone reaches it.
     let at = unsafe { PortPlace::over(port, NonNull::from(&mut place).cast()) };
-    run_on(&at, clock, ask, sockets, record);
+    run_on(&at, clock, ask, sockets, table);
 }
 
 /// [`scout_once`] over the sockets at `at`: one body for every type of sockets.
@@ -451,7 +449,7 @@ fn run_on(
     clock: &dyn ClockSource,
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    record: &mut dyn ReadsInPlace,
+    table: &mut HelloTable<'_>,
 ) {
     let windows = Windows {
         exit_on_first: false,
@@ -461,7 +459,18 @@ fn run_on(
     else {
         return;
     };
-    while scouting.step(at, record, clock.now_us()) {
+    loop {
+        // A Hello the table keeps holds the bytes it was read into, so the room each datagram is
+        // read into is asked of the table again after each.
+        loop {
+            let (takes, room) = table.reading();
+            if !scouting.read(at, takes, room) {
+                break;
+            }
+        }
+        if !scouting.step(at, clock.now_us()) {
+            break;
+        }
         at.wait(IDLE_WAIT_MS);
     }
 }

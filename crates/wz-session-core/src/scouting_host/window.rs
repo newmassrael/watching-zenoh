@@ -41,13 +41,6 @@ pub trait HelloRecord {
     /// The staged Hello recorded after the others: the machine took it. A record with no room for
     /// it counts it.
     fn commit(&mut self);
-    /// Whether the Hello last committed stays where it was read: the bytes it was read into are
-    /// the record's from then on, so a window that reads into the record's own bytes
-    /// ([`ReadsInPlace`]) reads the next datagram after it. A record that copies what it keeps, or
-    /// keeps nothing, never does.
-    fn kept_in_place(&self) -> bool {
-        false
-    }
     /// A datagram whose header names a Hello, read cut short at the end of the room the record
     /// lent for it ([`ScoutWindow::cut`]): a Hello the record had no room for, which a record that
     /// counts those counts.
@@ -56,14 +49,6 @@ pub trait HelloRecord {
     /// window.
     #[cfg(feature = "scout-rx-verdicts")]
     fn ignored(&mut self, _why: ScoutRxIgnored) {}
-}
-
-/// A record whose own bytes each datagram is read into, after the Hellos it keeps: a Hello the
-/// window takes is kept where it was read, with no buffer beside the record and no copy.
-pub trait ReadsInPlace {
-    /// The record the window takes Hellos into, and the room the next datagram is read into,
-    /// which follows what it keeps.
-    fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]);
 }
 
 /// A host's sockets and clock, as one window reads them: a value of the host's socket type, which
@@ -223,10 +208,9 @@ impl ScoutWindow {
     /// Hello advertising no address ([`crate::scout_initiator::hello_advances_window`]) do not:
     /// zenoh-pico keeps searching past each. The verdict is taken at one place, so every datagram
     /// lands in exactly one of the record's Hellos (recorded, or counted as refused) and the
-    /// ignored counts. Whether the machine took it, which the record committed.
-    pub fn datagram(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) -> bool {
+    /// ignored counts.
+    pub fn datagram(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) {
         let exit_on_first = self.params().exit_on_first;
-        let mut taken = false;
         let advanced = if names_hello(bytes) {
             let staged = record.stage(bytes, exit_on_first);
             if staged {
@@ -239,7 +223,6 @@ impl ScoutWindow {
                     });
                 if self.machine.actions().trace.record_hello != marked {
                     record.commit();
-                    taken = true;
                 }
             }
             staged
@@ -249,7 +232,6 @@ impl ScoutWindow {
         if !advanced {
             self.not_taken(record, bytes);
         }
-        taken
     }
 
     /// Hand the window `head`, all a socket read of a datagram longer than the room `record` lent

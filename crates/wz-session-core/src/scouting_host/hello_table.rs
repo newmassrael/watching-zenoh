@@ -25,7 +25,7 @@ use crate::scout_initiator::hello_advances_window;
 use crate::session_zid::{SessionZid, ZID_MAX};
 
 use super::read_hello;
-use super::window::{HelloRecord, ReadsInPlace};
+use super::window::HelloRecord;
 
 /// The bytes a variable-length integer takes for `value`: seven bits a byte.
 const fn vle_bytes(mut value: usize) -> usize {
@@ -59,8 +59,6 @@ struct Marks {
     /// fit stages nothing, and its commit is counted as refused.
     staged: usize,
     refused: usize,
-    /// Whether the last commit recorded the Hello staged ([`HelloRecord::kept_in_place`]).
-    kept_last: bool,
     /// Whether a Hello's chain is read past an unknown mandatory entry
     /// ([`ScoutingExtRule::ReadPast`]) or refused at it ([`ScoutingExtRule::Refuse`]), as the
     /// host asked for its window ([`HelloTable::read_chains_by`]): refused until it asks, as
@@ -79,7 +77,6 @@ impl Marks {
         held: 0,
         staged: 0,
         refused: 0,
-        kept_last: false,
         reads_past: false,
         #[cfg(feature = "ext-body-rules")]
         body_rules: false,
@@ -144,20 +141,14 @@ impl HelloRecord for Marks {
 
     fn commit(&mut self) {
         let end = self.recorded_end().saturating_add(self.staged);
-        self.kept_last = false;
         match rows_of_mut(&mut self.ends).get_mut(self.held) {
             Some(slot) if self.staged != 0 => {
                 *slot = end;
                 self.held = self.held.saturating_add(1);
-                self.kept_last = true;
             }
             _ => self.refused = self.refused.saturating_add(1),
         }
         self.staged = 0;
-    }
-
-    fn kept_in_place(&self) -> bool {
-        self.kept_last
     }
 
     fn cut_short(&mut self) {
@@ -218,7 +209,6 @@ impl<'a> HelloTable<'a> {
         self.marks.held = 0;
         self.marks.staged = 0;
         self.marks.refused = 0;
-        self.marks.kept_last = false;
     }
 
     /// The `k`th Hello recorded.
@@ -292,12 +282,6 @@ impl<'a> HelloTable<'a> {
             ends = before;
         }
         self.marks.held
-    }
-}
-
-impl ReadsInPlace for HelloTable<'_> {
-    fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
-        HelloTable::reading(self)
     }
 }
 
@@ -459,16 +443,6 @@ impl HelloRecord for FirstMark {
     fn commit(&mut self) {
         self.kept = self.staged;
         self.staged = 0;
-    }
-
-    fn kept_in_place(&self) -> bool {
-        self.kept != 0
-    }
-}
-
-impl ReadsInPlace for FirstHello {
-    fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
-        FirstHello::reading(self)
     }
 }
 

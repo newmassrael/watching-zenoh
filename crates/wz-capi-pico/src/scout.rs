@@ -127,7 +127,6 @@ mod window {
     pub(crate) mod storage {
         use crate::lent::Lent;
         use wz_session_core::caps;
-        use wz_session_core::scouting_host::hello_table::HelloTable;
 
         /// The alignment the storage is held to, as a placed channel's is: the door's contract, so
         /// a later layout of the window may place aligned parts in it.
@@ -136,10 +135,10 @@ mod window {
         /// The bytes a window takes.
         pub(crate) const BYTES: usize = caps::SCOUT_RECORD_BYTES;
 
-        /// An empty table over [`BYTES`] of `storage`, zeroed there and nowhere else. `None` for
-        /// storage that does not hold them.
-        pub(crate) fn lay(mut storage: Lent<'_>) -> Option<HelloTable<'_>> {
-            storage.carve(BYTES, || 0).map(HelloTable::over)
+        /// The [`BYTES`] of `storage` a table is laid over, zeroed there and nowhere else. `None`
+        /// for storage that does not hold them.
+        pub(crate) fn lay(mut storage: Lent<'_>) -> Option<&mut [u8]> {
+            storage.carve(BYTES, || 0)
         }
     }
 
@@ -1122,9 +1121,10 @@ unsafe fn scout_for(
     };
     let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface, &policy);
-    let Some(mut table) = window::storage::lay(storage) else {
+    let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
+    let mut table = HelloTable::over(bytes);
     window::host_window(&clock, ask, leaving, &mut table);
     // SAFETY: the caller's.
     unsafe { deliver(&table, closure) };

@@ -284,24 +284,20 @@ fn survey() -> ScoutWindow {
     window
 }
 
-/// Read `wire` into the room `table` lends, as a window's socket does, and hand what was read to
-/// `window`: whole, whether the window took it and whether the table kept it where it was read;
-/// longer than the room, cut short there, and neither.
-fn read_in_place(
-    table: &mut HelloTable<'_>,
-    window: &mut ScoutWindow,
-    wire: &[u8],
-) -> (bool, bool) {
+/// Read `wire` into the room `table` lends, as a window's socket does, whole or cut short at the
+/// end of the room, and hand what was read to `window`: whether the table kept it.
+fn read_in_place(table: &mut HelloTable<'_>, window: &mut ScoutWindow, wire: &[u8]) -> bool {
+    let held = table.len();
     let (record, room) = table.reading();
     if let Some(head) = room.get_mut(..wire.len()) {
         head.copy_from_slice(wire);
-        let taken = window.datagram(record, head);
-        return (taken, record.kept_in_place());
+        window.datagram(record, head);
+    } else {
+        let cut = room.len();
+        room.copy_from_slice(&wire[..cut]);
+        window.cut(record, room);
     }
-    let cut = room.len();
-    room.copy_from_slice(&wire[..cut]);
-    window.cut(record, room);
-    (false, false)
+    table.len() > held
 }
 
 /// A Hello read into the room a table lends is kept where it was read, and the next room follows
@@ -315,16 +311,13 @@ fn a_hello_read_in_place_is_kept_where_it_was_read() {
     let mut window = survey();
     let first = hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"]);
     let second = hello_wire(0, &[0x22], &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]);
-    assert_eq!(read_in_place(&mut table, &mut window, &first), (true, true));
+    assert!(read_in_place(&mut table, &mut window, &first));
     assert_eq!(
         table.reading().1.len(),
         TEST_TABLE_BYTES - first.len(),
         "the next room follows the first"
     );
-    assert_eq!(
-        read_in_place(&mut table, &mut window, &second),
-        (true, true)
-    );
+    assert!(read_in_place(&mut table, &mut window, &second));
     assert_eq!(zids(table.iter()), [0x11, 0x22]);
     assert_eq!(table.first().map(TableHello::bytes), Some(first.as_slice()));
     assert_eq!(table.refused(), 0);
@@ -332,7 +325,7 @@ fn a_hello_read_in_place_is_kept_where_it_was_read() {
 
 /// A Hello read in place into a table whose rows are all taken is taken by the window, counted,
 /// and not kept, so the room it was read into is the next read's. Turned red by a table that keeps
-/// a Hello past its count, or says it kept one it refused.
+/// a Hello past its count, or a room that moves past one it refused.
 #[test]
 fn a_hello_read_in_place_past_the_count_is_counted_and_not_kept() {
     let mut bytes = alloc::vec![0; TEST_TABLE_BYTES];
@@ -347,7 +340,7 @@ fn a_hello_read_in_place_past_the_count_is_counted_and_not_kept() {
     let room = table.reading().1.len();
     let mut window = survey();
     let past = hello_wire(0, &[0xEE], &["tcp/10.0.0.1:7447"]);
-    assert_eq!(read_in_place(&mut table, &mut window, &past), (true, false));
+    assert!(!read_in_place(&mut table, &mut window, &past));
     assert_eq!((table.len(), table.refused()), (caps::MAX_SCOUT_HELLOS, 1));
     assert_eq!(table.reading().1.len(), room, "the room is the next read's");
 }
@@ -362,18 +355,12 @@ fn a_datagram_cut_short_is_counted_only_when_it_names_a_hello() {
     let mut bytes = alloc::vec![0; first.len() + 4];
     let mut table = HelloTable::over(&mut bytes);
     let mut window = survey();
-    assert_eq!(read_in_place(&mut table, &mut window, &first), (true, true));
+    assert!(read_in_place(&mut table, &mut window, &first));
     let longer = hello_wire(0, &[0x22], &["tcp/10.0.0.2:7447"]);
-    assert_eq!(
-        read_in_place(&mut table, &mut window, &longer),
-        (false, false)
-    );
+    assert!(!read_in_place(&mut table, &mut window, &longer));
     assert_eq!((table.len(), table.refused()), (1, 1));
     let scout = [wz_codecs::wire_const::S_MID_SCOUT; 16];
-    assert_eq!(
-        read_in_place(&mut table, &mut window, &scout),
-        (false, false)
-    );
+    assert!(!read_in_place(&mut table, &mut window, &scout));
     assert_eq!(
         (table.len(), table.refused()),
         (1, 1),
