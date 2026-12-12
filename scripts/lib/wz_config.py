@@ -11713,6 +11713,11 @@ def cmd_selftest() -> int:
                         ("not all within its own 0..=50", [batch_b, {**record, "most": 50}])):
         expect(f"a default taken from another limit is refused where it is {words}",
                any(words in p for p in validate_limit_default_from({"limit": lims})))
+    # A floor and a taken default are two rules of one default, so a limit states one of them,
+    # whichever form its derivation takes. Red if the refusal reads only the `max_of` form.
+    expect("a default taken from another limit beside a derivation per a limit is refused",
+           any("`derived` gives it another" in p for p in validate_limit_default_from({"limit": [
+               batch_b, held, {**record, "derived": pool["derived"]}]})))
     group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
              "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
     expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
