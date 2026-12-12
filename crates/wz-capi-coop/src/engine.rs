@@ -26579,8 +26579,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        self.live()
-            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
+        let (row, texts, facts, side) = self
+            .live()
+            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))?;
+        // The peer's side of the sync of a face the router holds is the router's to read, with
+        // the session let go of.
+        #[cfg(feature = "router")]
+        let facts = match side {
+            Some((place, ours, peer_hat)) => self.synced_where_routed(facts, place, ours, peer_hat),
+            None => facts,
+        };
+        #[cfg(not(feature = "router"))]
+        let () = side;
+        Some((row, texts, facts))
     }
 
     /// The session's [`SessionApi::session_link_counts`]: what the engine keeps of its links as a

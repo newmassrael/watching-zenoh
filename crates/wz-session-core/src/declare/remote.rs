@@ -586,7 +586,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Whether the peer has ended its initial declarations ([`Self::initial_final`]).
     #[cfg(feature = "storage-profile")]
-    pub(super) fn initial_declarations_final(&self) -> bool {
+    pub(crate) fn initial_declarations_final(&self) -> bool {
         self.initial_final
     }
 
@@ -619,7 +619,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// The link was lost: the peer declares again from the start, and ends it again; the node it
     /// is reached again by may answer Interests or not, and says it again.
     #[cfg(feature = "storage-profile")]
-    pub(super) fn final_forgotten(&mut self) {
+    pub(crate) fn final_forgotten(&mut self) {
         self.initial_final = false;
         self.answers_interests = false;
     }

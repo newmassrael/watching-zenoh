@@ -157,3 +157,31 @@ fn two_peers_read_their_link_synced_only_once_the_remotes_final_arrived() {
         );
     });
 }
+
+/// A listener whose router holds the dialling peer's link from its coming up reads that link
+/// synced once the peer's Final arrived, which the router read: the end of the peer's initial
+/// declarations is read where it is held. CONTROL: the router is made before any link, and holds
+/// the one that comes. Turned red by a sync read off the session's record of a face the router
+/// holds (`Session::face_link_facts_at`).
+#[cfg(feature = "router")]
+#[test]
+fn a_routing_listener_reads_its_link_synced_by_the_final_its_router_read() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        assert_eq!(
+            listener.route_faces(),
+            0,
+            "CONTROL: the router is made before any link"
+        );
+        let _peer = dialling(&sim, 0xc2, |config| {
+            config.whatami = WhatAmI::Peer;
+            config.initial_final = crate::InitialFinal::EVERY_PEER_LINK;
+        });
+        sim.turns_until("the listener to hold the link", || listener.faces_up() == 1);
+        sim.turns_until(
+            &format!("seed {seed:#x}: the listener to read the link synced"),
+            || synced(&listener),
+        );
+    });
+}
