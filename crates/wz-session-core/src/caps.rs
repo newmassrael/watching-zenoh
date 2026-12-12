@@ -319,6 +319,8 @@ pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 /// The threads a host process runs at once through the library: the records of the host's pool of
 /// threads (`wz-host-sync`'s `THREADS`, which reads this limit from the same declaration), a
 /// session's read task among them. A thread past them is refused, and the open that asked for it.
+/// Derived from [`HELD_SESSIONS`]: at least two threads for each and sixteen beside them, which a
+/// build that states no value of it takes, and under which a stated value does not compile.
 pub const HOST_THREADS: usize = generated::HOST_THREADS;
 
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of

@@ -759,7 +759,8 @@ const fn limit(stated: Option<&str>, default: usize) -> usize {
 /// reception supervisor's polling task one for each that polls on a task; a spawn past them is
 /// refused as a system that gives no thread is, which the C ABI answers with the code
 /// zenoh-pico's start of a task has for it. The build states it as the limit `HOST_THREADS`
-/// (`WZ_LIMIT_HOST_THREADS`): 64 by default, one word of taken bits, and in a zenoh preset's build
+/// (`WZ_LIMIT_HOST_THREADS`): by default two for each session the pico ABI holds and sixteen beside
+/// them (24 at `HELD_SESSIONS`'s default), one word of taken bits, and in a zenoh preset's build
 /// (`limits-zenoh`) as many as its sessions need, as zenoh bounds no sessions of a process. A
 /// Zephyr image sizes its kernel's threads by `CONFIG_WZ_OS_THREADS`
 /// (`deploy/zephyr-common/Kconfig.wz`). The stack is the system's, reserved by the thread's own

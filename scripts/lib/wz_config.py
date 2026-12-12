@@ -384,6 +384,8 @@ SCHEMA_VERSION = 1
 RUST_MAX_WIDTH = 100
 # rustfmt's default `fn_call_width`: a call whose arguments are wider goes one argument a line.
 RUST_FN_CALL_WIDTH = 60
+# rustfmt's `chain_width`: the widest chain of calls it keeps on one line.
+RUST_CHAIN_WIDTH = 60
 # rustfmt's default `array_width`: an array literal whose items are wider goes one item a line.
 RUST_ARRAY_WIDTH = 60
 # rustfmt's default `struct_lit_width`: a struct literal whose body is longer goes one field a line.
@@ -2294,14 +2296,19 @@ LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # the host states it as such a build compiles it (`statement_platform`, as for a policy's domain).
 LIMIT_NO_OS_KEYS = {"value", "reason"}
 LIMIT_NO_OS_SWITCH = "WZ_LIMITS_NO_OS"
-# A limit whose least value follows from others (`[limit.derived]`): `max_of`, the parameters whose
-# widest it holds, `plus`, the bytes it holds beyond that, and `reason`. The floor is no number a
-# build states: the one resolver computes it from the configuration's own values of `max_of`
-# (`derive_limits`), raises an unstated value to it and refuses a stated value under it, and the
-# generated Rust refuses a build whose environment no resolver wrote that states it under the floor
-# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
-# (`derived = true` in place of a `value`), so no preset number is written by hand either.
-LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
+# A limit whose least value follows from others (`[limit.derived]`), in one of two forms: `max_of`,
+# the parameters whose widest it holds, or `per`, one limit each unit of which takes `each` of
+# this one (the threads of a process, so many for each session it holds); then `plus`, what it
+# holds beyond that, and `reason`. The floor is no number a build states: the one resolver
+# computes it from the configuration's own values of what it is derived from (`derive_limits`),
+# raises an unstated value to it and refuses a stated value under it, and the generated Rust
+# refuses a build whose environment no resolver wrote that states it under the floor
+# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of its sources
+# (`derived = true` in place of a `value`), so no preset number is written by hand either. A
+# `per` source may be a bound with no most: the limit's default holds the floor at the source's
+# default, and a build that states the source past it states this limit too, as the resolver does
+# for a configuration of Kconfig.
+LIMIT_DERIVED_KEYS = {"max_of", "per", "each", "plus", "reason"}
 # A limit whose default is the value another limit takes (`default_from = "<id>"`): its Kconfig
 # symbol defaults to the other's, so a configuration that states the other and not this one gets
 # the same number, and the generated Rust of a build whose environment states nothing of it takes
@@ -2343,11 +2350,34 @@ UPSTREAM_KEY_RE = re.compile(r"[a-z0-9_]+(?:/[a-z0-9_]+)*")
 UPSTREAM_DEFAULT_CONFIG = ROOT / "crates" / "wz-zenoh" / "DEFAULT_CONFIG.json5"
 
 
+def derivation_sources(lim: dict) -> list[str]:
+    """The limits a derived limit (`[limit.derived]`) is derived from: its `max_of`, or its one
+    `per`."""
+    rule = lim["derived"]
+    return [rule["per"]] if "per" in rule else list(rule["max_of"])
+
+
 def derived_floor(lim: dict, value_of) -> int:
     """The least value of a derived limit (`[limit.derived]`) where `value_of` gives each limit it
-    is derived from: the widest of them, plus its `plus`."""
+    is derived from: its `per` times its `each`, or the widest of its `max_of`; plus its
+    `plus`."""
     rule = lim["derived"]
+    if "per" in rule:
+        return value_of(rule["per"]) * rule["each"] + rule["plus"]
     return max(value_of(lid) for lid in rule["max_of"]) + rule["plus"]
+
+
+def derivation_words(lim: dict, value_of=None) -> str:
+    """A derived limit's floor in words: `<per> times <each>` or `the widest of <max_of>`, with
+    each source's value where `value_of` gives it, and no `plus`."""
+    rule = lim["derived"]
+
+    def named(lid: str) -> str:
+        return lid if value_of is None else f"{lid} {value_of(lid)}"
+
+    if "per" in rule:
+        return f"{named(rule['per'])} times {rule['each']}"
+    return "the widest of " + " and ".join(named(lid) for lid in rule["max_of"])
 
 
 def limit_presets(limits: list[dict]) -> dict[str, int]:
@@ -2469,9 +2499,12 @@ def validate_limit_openings(data: dict) -> list[str]:
 
 
 def validate_limit_derivations(data: dict) -> list[str]:
-    """A derived limit (`[limit.derived]`) names parameters of the declaration, none of them itself
-    or derived, a non-negative `plus` and a reason; and its default holds the floor at the most
-    each parameter's `range` admits, so a build that states nothing of it is never under it."""
+    """A derived limit (`[limit.derived]`) is derived from limits of the declaration, none of them
+    itself or derived, with a non-negative `plus` and a reason, in one of two forms. `max_of` names
+    parameters, and the default holds the floor at the most each one's `range` admits, so a build
+    that states nothing of it is never under it. `per` names one limit and `each` a positive count
+    of this one for each unit of it; the default holds the floor at that limit's default, and each
+    default a build takes in place of either holds it too (`per_derivation_problems`)."""
     out: list[str] = []
     by_id = {lim.get("id"): lim for lim in data["limit"]}
     for lim in data["limit"]:
@@ -2481,11 +2514,11 @@ def validate_limit_derivations(data: dict) -> list[str]:
         where = f"limit `{lid}`"
         rule = lim["derived"]
         if not isinstance(rule, dict):
-            out.append(f"{where}: `derived` is a table of `max_of`, `plus` and `reason`")
+            out.append(f"{where}: `derived` is a table of `max_of` or `per` and `each`, `plus` and "
+                       "`reason`")
             continue
         for key in sorted(set(rule) - LIMIT_DERIVED_KEYS):
             out.append(f"{where}: `derived.{key}` is not a key a derivation has")
-        sources = rule.get("max_of")
         plus = rule.get("plus")
         if not isinstance(plus, int) or isinstance(plus, bool) or plus < 0:
             out.append(f"{where}: `derived.plus` is not a non-negative integer")
@@ -2493,11 +2526,16 @@ def validate_limit_derivations(data: dict) -> list[str]:
         reason = rule.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its derivation states no reason")
+        if ("max_of" in rule) == ("per" in rule):
+            out.append(f"{where}: a derivation states one of `max_of` and `per`")
+            continue
+        sources = rule.get("max_of") if "max_of" in rule else [rule.get("per")]
         if not isinstance(sources, list) or not sources \
                 or not all(isinstance(s, str) for s in sources):
-            out.append(f"{where}: `derived.max_of` is not a list of limit ids")
+            out.append(f"{where}: `derived.max_of` is not a list of limit ids" if "max_of" in rule
+                       else f"{where}: `derived.per` is not a limit id")
             continue
-        most: list[int] = []
+        known = True
         for source in sources:
             other = by_id.get(source)
             if source == lid:
@@ -2507,7 +2545,25 @@ def validate_limit_derivations(data: dict) -> list[str]:
             elif "derived" in other:
                 out.append(f"{where}: it is derived from `{source}`, which is derived itself; a "
                            f"floor is read from stated values")
-            elif other.get("kind") != "parameter" or not isinstance(other.get("range"), list):
+            else:
+                continue
+            known = False
+        if "per" in rule:
+            each = rule.get("each")
+            if not isinstance(each, int) or isinstance(each, bool) or each < 1:
+                out.append(f"{where}: `derived.each` is not a positive integer")
+                continue
+            if known and plus is not None:
+                out += per_derivation_problems(lim, by_id[rule["per"]], each, plus)
+            continue
+        if "each" in rule:
+            out.append(f"{where}: `derived.each` belongs to a derivation `per` a limit")
+        most: list[int] = []
+        for source in sources:
+            other = by_id.get(source)
+            if other is None or source == lid or "derived" in other:
+                continue
+            if other.get("kind") != "parameter" or not isinstance(other.get("range"), list):
                 out.append(f"{where}: it is derived from `{source}`, which is no parameter with a "
                            f"`range`, so its floor has no most")
             else:
@@ -2522,6 +2578,41 @@ def validate_limit_derivations(data: dict) -> list[str]:
                 and lim["most"] < max(most) + plus:
             out.append(f"{where}: its `most` {lim['most']} is under {max(most) + plus}, the floor "
                        f"at the most its `max_of` admit")
+    return out
+
+
+def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> list[str]:
+    """What a derivation `per` `source` (`[limit.derived]`) of `lim` breaks: a default under the
+    floor at the source's default, and the same of each default a build takes in place of it (a
+    zenoh preset's, a target's with no operating system), so a build that states neither is never
+    under its floor; and a `most` under the floor at the source's `most`."""
+    where = f"limit `{lim.get('id', '?')}`"
+    sid = source.get("id")
+    out: list[str] = []
+
+    def value(of: dict, table: str) -> object:
+        held = of.get(table)
+        return held.get("value") if isinstance(held, dict) else None
+
+    base = source.get("default")
+    if not isinstance(base, int):
+        return out
+    for what, own, theirs in (
+            ("default", lim.get("default"), base),
+            ("zenoh preset", value(lim, "zenoh_preset"), value(source, "zenoh_preset")),
+            ("default for no operating system", value(lim, "no_os"), value(source, "no_os"))):
+        if not isinstance(theirs, int) and not isinstance(own, int):
+            continue
+        theirs = theirs if isinstance(theirs, int) else base
+        own = own if isinstance(own, int) else lim.get("default")
+        if isinstance(own, int) and own < theirs * each + plus:
+            out.append(f"{where}: its {what} {own} is under {theirs * each + plus}, the floor at "
+                       f"`{sid}` {theirs} ({theirs} times {each}, plus {plus}), so a build that "
+                       f"states neither is under its floor")
+    if "most" in lim and isinstance(source.get("most"), int) \
+            and lim["most"] < source["most"] * each + plus:
+        out.append(f"{where}: its `most` {lim['most']} is under {source['most'] * each + plus}, "
+                   f"the floor at the most of `{sid}`")
     return out
 
 
@@ -5478,12 +5569,12 @@ def emit_kconfig_limits(decl: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def rust_const(name: str, value: str) -> list[str]:
-    """`pub(super) const <name>: usize = <value>;` laid out as rustfmt lays it out."""
-    one = f"pub(super) const {name}: usize = {value};"
+def rust_const(name: str, value: str, visibility: str = "pub(super) ") -> list[str]:
+    """`<visibility>const <name>: usize = <value>;` laid out as rustfmt lays it out."""
+    one = f"{visibility}const {name}: usize = {value};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
-    return [f"pub(super) const {name}: usize =", f"    {value};"]
+    return [f"{visibility}const {name}: usize =", f"    {value};"]
 
 
 def rust_limit_const(name: str, kconfig: str, default: object) -> list[str]:
@@ -5531,16 +5622,28 @@ def default_source(decl: dict, lim: dict) -> dict | None:
 def derived_help(lim: dict) -> list[str]:
     """The lines of a derived limit's help that state its floor, as the resolver holds it."""
     rule = lim["derived"]
-    words = (f"At least the widest of {' and '.join(rule['max_of'])} plus {rule['plus']}: the "
+    words = (f"At least {derivation_words(lim)} plus {rule['plus']}: the "
              f"resolver raises a value nothing states to it and refuses a value stated under it.")
     return textwrap.wrap(words, width=80, break_long_words=False, break_on_hyphens=False)
 
 
 def rust_floor_asserts(lim: dict) -> list[str]:
     """For a derived limit, the floor the resolver holds (`derive_limits`), made by the compiler for
-    a build whose environment no resolver wrote: a value under any of its `max_of` plus its
-    `plus` does not compile."""
+    a build whose environment no resolver wrote: a value under its `per` times its `each`, or
+    under any of its `max_of`, plus its `plus`, does not compile."""
     lid, plus = lim["id"], lim["derived"]["plus"]
+    if "per" in lim["derived"]:
+        per, each = lim["derived"]["per"], lim["derived"]["each"]
+        floor = f"{per}.saturating_mul({each}).saturating_add({plus})"
+        if len(floor) > RUST_CHAIN_WIDTH:
+            raise ValueError(f"{lid}: `{floor}` is wider than rustfmt keeps a chain on a line")
+        return [
+            f"// At least {per} times {each}, plus {plus}.",
+            "const _: () = assert!(",
+            f"    {lid} >= {floor},",
+            f'    "{lid} is under {per} times {each}, plus {plus}, the least it holds"',
+            ");",
+        ]
     out = [f"// At least the widest of {' and '.join(lim['derived']['max_of'])}, plus {plus}."]
     for source in lim["derived"]["max_of"]:
         out += [
@@ -5868,6 +5971,15 @@ def derived_least_rust(lim: dict) -> list[str]:
     """The floor of a derived limit (`[limit.derived]`) as the build's values make it, the const
     its domain is held to (`LimitDomain::at_least`)."""
     rule = lim["derived"]
+    if "per" in rule:
+        doc = textwrap.wrap(f"The least `{lim['id']}` holds: `{rule['per']}` times {rule['each']}, plus "
+                            f"{rule['plus']}.", width=RUST_MAX_WIDTH - 4, break_long_words=False,
+                            break_on_hyphens=False)
+        value = f"caps::{rule['per']}.saturating_mul({rule['each']}).saturating_add({rule['plus']})"
+        if len(value) > RUST_CHAIN_WIDTH:
+            raise ValueError(f"{lim['id']}: `{value}` is wider than rustfmt keeps a chain on a line")
+        return [f"/// {line}" for line in doc] + rust_const(f"{lim['id']}_LEAST", value,
+                                                             visibility="") + [""]
     named = " and ".join(f"`{source}`" for source in rule["max_of"])
     doc = textwrap.wrap(f"The least `{lim['id']}` holds: the widest of {named}, plus {rule['plus']}.",
                         width=RUST_MAX_WIDTH - 4, break_long_words=False, break_on_hyphens=False)
@@ -8889,11 +9001,10 @@ def derive_limits(decl: dict, kconf) -> list[str]:
         value = int(sym.str_value)
         if value >= floor:
             continue
-        sources = ", ".join(f"{lid} {resolved_limit(kconf, by_id[lid])}"
-                            for lid in lim["derived"]["max_of"])
+        sources = derivation_words(lim, lambda lid: resolved_limit(kconf, by_id[lid]))
         if sym.user_value is not None:
             problems.append(f"{sym.name} is stated as {value}, under {floor}, the least it holds: "
-                            f"the widest of {sources}, plus {lim['derived']['plus']}")
+                            f"{sources}, plus {lim['derived']['plus']}")
         elif not sym.set_value(str(floor)) or sym.str_value != str(floor):
             problems.append(f"{sym.name} cannot take {floor}, the least it holds ({sources}, plus "
                             f"{lim['derived']['plus']})")
@@ -11530,6 +11641,54 @@ def cmd_selftest() -> int:
            and any("no `value`" in p for p in validate_limit_presets({"limit": [
                {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
                "upstream_switch": []})))
+    # A limit derived per another: so many of it for each of that one, and some beside them.
+    held = {**base_limit, "id": "HELD", "kconfig": "WZ_LIMIT_HELD", "default": 4}
+    pool = {**base_limit, "id": "POOL", "kconfig": "WZ_LIMIT_POOL", "default": 24,
+            "derived": {"per": "HELD", "each": 2, "plus": 16, "reason": "two threads a session"}}
+    per_limits = [held, pool]
+    # Red if the floor of a derivation per a limit is read as the widest of a list.
+    expect("a limit derived per another holds that one times its each, plus its plus",
+           derived_floor(pool, {"HELD": 10}.__getitem__) == 36
+           and derivation_sources(pool) == ["HELD"]
+           and derivation_sources(queue) == ["BATCH_A", "BATCH_B"]
+           and derivation_words(pool, {"HELD": 10}.__getitem__) == "HELD 10 times 2")
+    per_rust = emit_rust_limits({"limits": per_limits})
+    # Red if the assert is left out, or a build stating the source past its default is read alike.
+    expect("a limit derived per another under that one times its each, plus its plus, does not "
+           "compile, and its default is the declared one",
+           "const _: () = assert!(\n    POOL >= HELD.saturating_mul(2).saturating_add(16),\n"
+           in per_rust
+           and 'pub(super) const POOL: usize = limit(option_env!("WZ_LIMIT_POOL"), 24);' in per_rust)
+    expect("a limit derived per another states its floor in its Kconfig help",
+           "At least HELD times 2 plus 16" in emit_kconfig_limits({"limits": per_limits}))
+    expect("its domain's least is the floor at the build's value of what it is derived per",
+           "const POOL_LEAST: usize = caps::HELD.saturating_mul(2).saturating_add(16);\n"
+           in "\n".join(limit_spec_rust(pool)))
+
+    def per_problems(source: dict | None = None, **change: object) -> list[str]:
+        rule = {**pool["derived"], **change.pop("rule", {})}
+        return validate_limit_derivations({"limit": [source or held, {**pool, **change,
+                                                                       "derived": rule}]})
+
+    expect("a derivation per a limit with its default at the floor is held",
+           per_problems() == [] and per_problems(default=30) == [])
+    for words, source, change in (
+            ("its default 20 is under 24", None, {"default": 20}),
+            ("not a positive integer", None, {"rule": {"each": 0}}),
+            ("which is no declared limit", None, {"rule": {"per": "NO_SUCH"}}),
+            ("derived from itself", None, {"rule": {"per": "POOL"}}),
+            ("states one of `max_of` and `per`", None, {"rule": {"max_of": ["HELD"]}}),
+            ("its zenoh preset 20 is under 24", None,
+             {"zenoh_preset": {"value": 20, "reason": "r"}}),
+            ("its zenoh preset 24 is under 216", {**held, "zenoh_preset": {"value": 100}},
+             {"zenoh_preset": {"value": 24, "reason": "r"}}),
+            ("its default for no operating system 24 is under 36",
+             {**held, "no_os": {"value": 10, "reason": "r"}}, {}),
+            ("its `most` 30 is under 216", {**held, "most": 100}, {"most": 30})):
+        expect(f"a derivation per a limit that breaks its floor is refused ({words})",
+               any(words in p for p in per_problems(source, **change)))
+    expect("an `each` beside a `max_of` is refused",
+           any("belongs to a derivation `per` a limit" in p for p in derivation_problems(each=2)))
     record = {**base_limit, "id": "RECORD", "kconfig": "WZ_LIMIT_RECORD", "default": 10,
               "default_from": "BATCH_B"}
     followed = [batch_a, batch_b, record]

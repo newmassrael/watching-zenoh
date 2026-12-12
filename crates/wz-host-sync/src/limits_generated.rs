@@ -23,4 +23,4 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
 // A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
 // `zenoh_preset` value: upstream has no such bound.
 pub(super) const HOST_THREADS: usize =
-    limit(option_env!("WZ_LIMIT_HOST_THREADS"), zenoh_or(1024, 64));
+    limit(option_env!("WZ_LIMIT_HOST_THREADS"), zenoh_or(1024, 24));
