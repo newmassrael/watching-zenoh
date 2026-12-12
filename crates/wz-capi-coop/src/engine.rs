@@ -15409,6 +15409,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.router_keys
     }
 
+    /// Whether the session's router is made (`Session::route_faces`).
+    #[cfg(all(test, feature = "router"))]
+    pub(crate) fn router_made(&self) -> bool {
+        self.router.get().is_some()
+    }
+
     /// Whether `at` is a byte of the state the places of the session's own values lie in: the
     /// region the build fixes the session's shape in, the head of the block its arena is the tail
     /// of, or the session's own state where its tables take their memory on use.

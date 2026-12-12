@@ -605,6 +605,38 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     });
 }
 
+/// A session closed before its router is made makes none: it routes no face and holds no router
+/// of keys its open drew for it. The CONTROL is a hub of the same config left open, whose call
+/// makes its router. Turned red by a router made for a session already closed
+/// (`Session::make_router`).
+#[test]
+fn a_session_closed_before_its_router_is_made_makes_none() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = sim.open_ip_on(hub_host(), hub_config());
+        assert!(
+            !open.router_made(),
+            "a hub that states no node has no router at its open"
+        );
+        assert_eq!(open.route_faces(), 0, "no face is up");
+        assert!(
+            open.router_made(),
+            "an open session's call makes its router"
+        );
+
+        let closed = sim.open_ip_on(
+            host(5),
+            CoopConfig {
+                listen: vec![format!("tcp/{}:0", host(5))],
+                ..hub_config()
+            },
+        );
+        wz_capi_port::SessionDrive::close(&*closed);
+        assert_eq!(closed.route_faces(), 0, "a closed session routes no face");
+        assert!(!closed.router_made(), "and makes no router");
+    });
+}
+
 /// A routing session refuses a get that asks for a report of its sends link by link, by name, and
 /// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
 /// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
