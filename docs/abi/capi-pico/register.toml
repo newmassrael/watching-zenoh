@@ -1191,6 +1191,41 @@ with the time base and a transfer endpoint. A transfer endpoint's binding reads 
 session's facts through these alone.
 '''
 
+[[revision]]
+revision = 73
+major = 1
+records = ["entity-settings"]
+summary = '''
+A standing subscriber's or queryable's settings (the entity-settings capability):
+zext_subscriber_get_settings and zext_queryable_get_settings write its allowed origin and, of a
+queryable, its completeness; zext_subscriber_set_settings and zext_queryable_set_settings change
+the members stated in place, the entity keeping its id, and tell its peers the change under it.
+Off, as in the zenoh-pico preset, the doors are not in the library.
+'''
+
+[[revision]]
+revision = 74
+major = 1
+records = ["link-handshake-crossing", "link-paths", "node-link-settings"]
+summary = '''
+The handshake bound and the crossing rule of one link stated apart from the session's
+(zext_link_settings_t): handshake_ms bounds the dial of a link and its handshake, or the handshake
+of a link taken on a listener, and crossing (ZEXT_LINK_CROSSING_*) names how a second link to the
+link's node, gone the other way, is judged against it, appended to the sized struct, 0 for the
+session's. z_open refuses either stated for a group. A program sized before them states neither.
+
+A named bundle of a session's endpoints (zext_config_set_path): its links read the path's
+statement, a zext_link_settings_t, as the layer between the session's and their endpoint's own,
+and the path names the tasks it runs apart from the session's read (zext_path_tasks_t, a sized
+struct). Every task is refused (ZEXT_ERR_UNSUPPORTED) until an engine runs it.
+
+What every link to one node reads once it names that node (zext_config_set_node_settings, over
+the zext_link_settings_t of an endpoint's statement): a link dialled for the node reads it before
+its handshake, and a link taken on a listener answers the node its InitSyn names by it, its width
+and batch bounding the InitAck, its lease, keep-alive, origin and crossing read in place of the
+listener's. A node's statement names no carrier, beacon interval or member cap.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2349,3 +2384,8 @@ since = 69
 id = 137
 name = "entropy-source"
 since = 70
+
+[[capability]]
+id = 138
+name = "entity-settings"
+since = 73

@@ -1086,7 +1086,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.links_of(row).admits(link)
             && self
                 .entity_row(row)
-                .is_none_or(|found| found.origin.allows_remote())
+                .is_none_or(|found| found.origin.get().allows_remote())
     }
 
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
@@ -1124,6 +1124,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     row: RawHandle::at(place, generation)?.to_bits(),
                 };
                 return Some((Owed::Retraction(row), Self::gone_as(gone)));
+            }
+            #[cfg(feature = "entity-change")]
+            if let Some(withdrawn) = self.first_withdrawn(at) {
+                return Some(withdrawn);
             }
         }
         let told = |table: ToldTable, handle: RawHandle| {
@@ -1173,7 +1177,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 break;
             };
             let kind = row.callback().kind();
-            if told_entity(kind, row.origin, untold_entity(row))
+            if told_entity(kind, row.origin.get(), untold_entity(row))
                 && row.links.admits(link)
                 && wanted(ToldTable::Entities, handle.erase())
             {
@@ -1195,6 +1199,90 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     return Some((DeclaredRow::of(handle), Some(X::interest(interest))));
                 }
             }
+        }
+    }
+
+    /// The first entity told to the face at `at` whose row stands and is told no more, a change of
+    /// it having withdrawn it from the peers (`ToldChange::Withdrawn`): its retraction is owed as
+    /// a gone row's is, with what it says read off the row that stands. `None` where there is none.
+    #[cfg(feature = "entity-change")]
+    fn first_withdrawn<'t, X: OwedAs<'t>>(&'t self, at: usize) -> Option<(Owed, Option<X>)> {
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        let named = self.told.named();
+        for place in named.places_of(ToldTable::Entities) {
+            let generation = self.told.generation(ToldTable::Entities, place);
+            let faces = self.told.told(ToldTable::Entities, place, generation);
+            // A row that went is owed its retraction as such (`first_gone`).
+            if !<T<F, P> as ToldState<P::Key>>::has(&faces, at)
+                || self
+                    .told
+                    .gone(ToldTable::Entities, place, generation)
+                    .is_some()
+            {
+                continue;
+            }
+            let Some(handle) = RawHandle::at(place, generation) else {
+                continue;
+            };
+            let Some(row) = super::SubscriberHandle::from_bits(handle.to_bits())
+                .and_then(|row| self.subscriber(row))
+            else {
+                continue;
+            };
+            let kind = row.callback().kind();
+            if told_entity(kind, row.origin.get(), untold_entity(row)) {
+                continue;
+            }
+            let table = DeclaredTable::of_listener(kind);
+            let named = DeclaredRow {
+                table,
+                row: handle.to_bits(),
+            };
+            return Some((Owed::Retraction(named), self.withdrawn_as(table, row)));
+        }
+        None
+    }
+
+    /// What the retraction of the entity `row`, of `table`, which stands, tells a face.
+    #[cfg(feature = "entity-change")]
+    fn withdrawn_as<'t, X: OwedAs<'t>>(
+        &'t self,
+        table: DeclaredTable,
+        row: &'t Subscriber<F, P>,
+    ) -> Option<X> {
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        {
+            let key = super::text(&row.key.key);
+            let (_, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
+            Some(X::entity_gone(
+                declared_kind(table)?,
+                row.id,
+                names.map(|names| names.names(key)),
+                Some(key),
+            ))
+        }
+        #[cfg(not(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )))]
+        {
+            let _ = (table, row);
+            None
+        }
+    }
+
+    /// A change withdrew an entity from the peers while its row stands (`ToldChange::Withdrawn`):
+    /// each face that is up may be owed its retraction, which a write of what the face is owed
+    /// finds before any declaration.
+    #[cfg(feature = "entity-change")]
+    pub fn owe_withdrawals(&mut self) {
+        if Self::TOLD_KEPT {
+            self.told.owe_every();
         }
     }
 
@@ -1254,8 +1342,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declared_kind(table)?,
             row.id,
             self.named(&row.key),
-            row.complete,
-            row.origin,
+            row.complete.get(),
+            row.origin.get(),
         ))
     }
 
@@ -1545,12 +1633,12 @@ fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {
 /// listener never, a subscriber under an aggregate (`untold`) as the aggregate's row alone, and
 /// one that takes the session's own traffic alone never, as upstream declares no such entity
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_locality_allows_remote(allowed_origin)) {`).
-fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
+pub(super) fn told_entity(kind: ListenerKind, origin: Locality, untold: bool) -> bool {
     !matches!(kind, ListenerKind::Matching) && !untold && origin.allows_remote()
 }
 
 /// Whether the entity `row` is told as an aggregate's row and not as itself.
-fn untold_entity<Key, Cb>(row: &SubscriberRow<Key, Cb>) -> bool {
+pub(super) fn untold_entity<Key, Cb>(row: &SubscriberRow<Key, Cb>) -> bool {
     #[cfg(feature = "declaration-aggregation")]
     return row.untold();
     #[cfg(not(feature = "declaration-aggregation"))]

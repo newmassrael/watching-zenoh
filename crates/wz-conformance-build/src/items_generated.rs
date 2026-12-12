@@ -73,6 +73,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
     ("query-request-id", &["core", "pico"]),
+    ("entity-settings", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
     ("link-report", &["core", "pico"]),
@@ -443,6 +444,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "DATAGRAM_FRAGMENT_GAP_US",
         "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US",
         1000,
+    ),
+    (
+        "LINK_CLOSE_LINGER_US",
+        "WZ_LIMIT_LINK_CLOSE_LINGER_US",
+        10000000,
     ),
     (
         "QUERY_PARAMETERS_MAX_BYTES",

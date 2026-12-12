@@ -140,7 +140,7 @@ LEGS_TOML = "scripts/lib/nondefault_test_legs.toml"
 #: The lane that runs the legs of LEGS_TOML.
 LEG_LANE = "C1bnl"
 #: Where the lines of a job's log that speak of legs are kept, by job id (a completed job's log
-#: does not change).
+#: does not change) under the code that picks them (`reader_hash`).
 LEG_LOGS_STORE = "verdict-ledger/leg-logs"
 
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
@@ -1124,16 +1124,21 @@ def workflow_files(root: Path, rev: str) -> list[str]:
     return [w for w in HOSTED if w in names] + [w for w in names if w not in HOSTED]
 
 
-def leg_log_reader(root: Path, fetch: Callable[[str], bytes], repo: str) -> Callable[[int], str]:
-    """The lines of a job's log that speak of legs, read from GitHub once and kept."""
+def leg_log_reader(root: Path, fetch: Callable[[str], bytes], repo: str,
+                   store: Path | None = None) -> Callable[[int], str]:
+    """The lines of a job's log that speak of legs, read from GitHub once and kept in `store` (the
+    clone's `LEG_LOGS_STORE` when None). A kept file is named by the job and the code that picks
+    its lines, so a change of that code reads the log again and never writes other lines under a
+    name another reading kept."""
     import plan_store
 
-    store = plan_store.store(LEG_LOGS_STORE, checkout=root)
+    store = plan_store.store(LEG_LOGS_STORE, checkout=root) if store is None else store
+    reader = reader_hash()[:16]
     memo: dict[int, str] = {}
 
     def log(job_id: int) -> str:
         if job_id not in memo:
-            kept = store / f"{job_id}.txt"
+            kept = store / reader / f"{job_id}.txt"
             try:
                 memo[job_id] = plan_store.read_text(kept)
             except OSError:
@@ -1221,7 +1226,6 @@ def run(root: Path, rev: str, days: int, max_runs: int, repo: str, want_dll: boo
         ) -> tuple[list[dict], Reading, str, Declared]:
     import plan_store
 
-    commit_verdict.read_from(root)
     since = (today - dt.timedelta(days=days)).isoformat()
     show = commit_verdict.git_show(root)
     fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch, plan_store.store(commit_verdict.API_STORE, checkout=root))
@@ -1617,6 +1621,24 @@ def selftest() -> int:
                                               "scripts/run-ci.sh:3:cargo test -p a",
                                               "scripts/run-ci.sh:6:cargo test -p d -- --skip slow"],
           found["uncounted-test"])
+
+    # Red if a job's kept lines are named by the job alone: a change of the code that picks them
+    # would write other lines under a name an earlier reading kept.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="wz-verdict-ledger-legs-") as kept_dir:
+        asked: list[str] = []
+
+        def logs(path: str) -> bytes:
+            asked.append(path)
+            return b"noise\nnondefault-tests: leg a pass\nmore noise\n"
+
+        first = leg_log_reader(Path(kept_dir), logs, "o/r", Path(kept_dir))(7)
+        again = leg_log_reader(Path(kept_dir), logs, "o/r", Path(kept_dir))(7)
+        files = sorted(str(p.relative_to(kept_dir)) for p in Path(kept_dir).rglob("*") if p.is_file())
+        check("a job's lines of the legs are read once and kept under the job and the code that picks them",
+              first == again == "nondefault-tests: leg a pass" and asked == ["repos/o/r/actions/jobs/7/logs"]
+              and files == [f"{reader_hash()[:16]}/7.txt"], (first, again, asked, files))
 
     for f in failures:
         print(f"verdict-ledger selftest FAIL: {f}", file=sys.stderr)

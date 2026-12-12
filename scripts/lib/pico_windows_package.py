@@ -591,12 +591,12 @@ RELEASE_DOORS = (
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
     "entity-link-table", "entropy-source", "event-ring", "get-options", "get-to-peer", "instance-key",
     "key-set-closed", "key-wire-forms", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
-    "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
+    "link-report", "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
     "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
     "object-pool", "object-pool-region",
-    "open-declared", "placed-channels",
-    "proto-text", "publication-options", "publish-retry", "publisher-metadata", "publisher-settings",
-    "redeclare",
+    "open-declared", "peer-slots", "placed-channels",
+    "proto-text", "publication-options", "publication-targets", "publish-retry", "publisher-metadata", "publisher-settings",
+    "query-request-id", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "serialize-quota", "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
     "tls-mbedtls", "token-state", "transfer-endpoint", "transfer-receiver", "transfer-sender",
@@ -3249,8 +3249,14 @@ def size_findings(facts: dict, wz_image: bytes, pico_image: bytes, header: str,
 # ---------------------------------------------------------------------------
 
 
+def trace(cmd: list[str]) -> None:
+    """The command about to run, on standard error as a shell's trace is: a diagnostic, never part of
+    what a caller reads from standard output (`pico_upstream_programs.py --list`'s ids)."""
+    print("+ " + " ".join(cmd), file=sys.stderr, flush=True)
+
+
 def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
-    print("+ " + " ".join(cmd), flush=True)
+    trace(cmd)
     # The tools read here (cargo, git) write UTF-8; without `encoding` Python decodes a pipe with the
     # host's code page (cp1252 on a hosted Windows runner) and a single byte of another script ends
     # the build (2026-11-21: `cargo metadata`, byte 0x81).
@@ -3258,6 +3264,13 @@ def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) ->
     if proc.returncode != 0:
         raise Refusal(f"`{' '.join(cmd[:3])}` failed with exit status {proc.returncode}")
     return proc.stdout
+
+
+def members_metadata_command(manifest: pathlib.Path) -> list[str]:
+    """The `cargo metadata` of the members of the workspace of `manifest` alone, held to the
+    workspace's lock as the package's builds are: a stale lock fails the reading and is not written
+    into the tree. The graph's readings are the ship rule's (`build_normalization.metadata_command`)."""
+    return ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", str(manifest)]
 
 
 def profile_name_refusal(profile: str) -> str | None:
@@ -4094,8 +4107,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
                       "alone, so unset them")
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                               "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    metadata = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
     ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
     if ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
@@ -4109,7 +4121,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           ARCHES[arch][0], form, target_root):
-                    print("+ " + " ".join(cmd), flush=True)
+                    trace(cmd)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
@@ -4278,8 +4290,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # Its workspace's members are the core's own crates, which the notices leave out (`notice_rows`).
     own_workspace = workspace.resolve() == CRATES.resolve()
     ext_metadata = metadata if own_workspace else json.loads(run(
-        ["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform", target,
-         "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+        build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
     first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
                             if p["id"] in ext_metadata["workspace_members"])
     ext = next((p for p in ext_metadata["packages"]
@@ -4786,8 +4797,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     # Built as the package's release DLL is, in its target directory, so what the package's build
     # compiled of the crates beneath is not compiled again.
     target = ARCHES[arch][0]
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform",
-                               target], CRATES))
+    metadata = json.loads(run(build_normalization.metadata_command(CRATES / "Cargo.toml", target), CRATES))
     target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
@@ -5243,9 +5253,8 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
         # repository's own): no internal name, no path of a build (the build host's own paths are
         # its build's to refuse, `build`).
         built_by, workspace_manifest = manifest_crate(manifest)
-        metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
-                                   "--filter-platform", ARCHES[arch][0], "--manifest-path",
-                                   str(workspace_manifest)], workspace_manifest.parent))
+        metadata = json.loads(run(build_normalization.metadata_command(workspace_manifest, ARCHES[arch][0]),
+                                  workspace_manifest.parent))
         crates = (built_by,) + ((EXT_CRATE,) if form_of(manifest) == "split" else ())
         check = shipped_names.Rule(
             internal=tuple(sorted({found for crate_name in crates
@@ -8591,8 +8600,12 @@ def selftest() -> int:
            exported is not None and 0 <= builds_at and exported.start() < builds_at)
     # The workspace's own crates, read by cargo as a build reads them (a target's build
     # dependencies included), and judged by the rule the build's own graph is.
-    members = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
-                              "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    expect("every reading of a workspace is held to its lock, so a stale lock fails it and is not written",
+           members_metadata_command(pathlib.Path("/w/Cargo.toml"))
+           == ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path",
+               str(pathlib.Path("/w/Cargo.toml"))]
+           and "--locked" in build_normalization.metadata_command(pathlib.Path("/w/Cargo.toml"), ARCHES["x64"][0]))
+    members = json.loads(run(members_metadata_command(CRATES / "Cargo.toml"), CRATES))
     builders = cmake_builders({(p["name"], p["version"]) for p in members["packages"]}, members)
     expect(f"the crates of the workspace whose build scripts drive CMake are found ({builders})",
            "wz-tls-mbedtls" in builders)
