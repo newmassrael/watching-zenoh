@@ -13826,6 +13826,37 @@
       "carry_forward_bullets": [
         "POLICIES as a generated closed enum dispatch; read the SessionE2e chain after the CRC move."
       ]
+    },
+    "Round 5498": {
+      "decision_summary": "Write nothing into the checkout when a package is built under an artifact root.",
+      "changes_bullets": [
+        "fix(wz-package): Write nothing into the checkout under an artifact root."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest rc0; build_normalization --selftest 94/94; a real linux-x86_64-glibc capi-pico package under WZ_ARTIFACT_ROOT with no CARGO_TARGET_DIR: rc0, manifest verified, git status --ignored identical before and after; three mutations turn the selftest red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The rendered-dir and capability ship-args writes, and --locked on the package path, under the same contract."
+      ]
+    },
+    "Round 5499": {
+      "decision_summary": "Hold package builds to their lock and render libraries under the artifact root.",
+      "changes_bullets": [
+        "fix(wz-package): Hold the package builds to their lock.",
+        "fix(capi-library-build): Build and render under the artifact root."
+      ],
+      "verification_bullets": [
+        "capi_library_build --selftest 53/53 and --check rc0; build_normalization 95/95; wz_package --selftest rc0; a real linux-x86_64-glibc capi-pico package under WZ_ARTIFACT_ROOT with --locked builds: rc0, checkout unchanged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "--locked on the pinned-library and Windows package metadata reads."
+      ]
     }
   },
   "inventory_entries": {
