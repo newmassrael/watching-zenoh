@@ -808,7 +808,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
             record,
             peer_keyexpr_table,
             &|_| false,
-            &|_| true,
+            crate::declare::remote::KeyMeets::new(&|_| true),
         );
     }
 }
@@ -1152,7 +1152,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
-        meets: &dyn Fn(&str) -> bool,
+        meets: crate::declare::remote::KeyMeets<'_>,
     ) -> crate::declare::remote::Told {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
