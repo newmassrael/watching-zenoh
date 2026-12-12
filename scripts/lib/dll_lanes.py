@@ -103,8 +103,10 @@ What judges a commit's lane here is this clone's own run of it, never a hosted r
 replaced while it waits, so a commit of main may have none (owner, 2026-12-11). The verdicts are
 the receipts of the clone (`gate_ledger.py`): a unit of a lane (the lane, or one part of a parted
 one) has the verdict its receipts give its digest at the commit, whichever commit they were judged
-on. A unit whose receipts failed, or both passed and failed (`flaky`), is red; one with no verdict
-at its digest is not judged. A DLL lane no unit of `SHA` runs is `not owed`, which counts nothing.
+on. That digest is made by the commit's own `lane_digest` (`own_digests`), the function that keyed
+what a run at the commit wrote, and not by this reader's, which may compute another; a unit that
+reader cannot digest is not judged and not run. A unit whose receipts failed, or both passed and
+failed (`flaky`), is red; one with no verdict at its digest is not judged. A DLL lane no unit of `SHA` runs is `not owed`, which counts nothing.
 
 One JSON line for each `SHA`, in their order, a stable contract (a pinning repository reads it);
 the SHAs of one call that share `REV` share its derivation:
@@ -215,6 +217,8 @@ RECEIPTS_DIR, JUDGE_LOCK = "wz-receipts", "dll-judge.lock"
 NOT_RUN = "not run"
 #: Why a DLL lane is not judged when no unit of the definition runs it.
 NOT_OWED = "not owed"
+#: Why a unit is not judged when its commit's own reader gives it no digest (`own_digests`).
+UNKEYED = "no digest by its commit's own reader"
 #: Why a unit is judged again: its newest receipt is a pass whose tests this reader cannot read
 #: from what its run kept (`gate_ledger.judged`, `unread`), so it is counted neither as judged
 #: nor as a red.
@@ -836,18 +840,87 @@ def receipt_units(root: Path, sha: str, lanes: list[str]) -> list[dict]:
         raise Refusal(f"the receipts at {sha[:12]} were printed as no JSON line: {err}") from err
 
 
+#: What runs a commit's own `lane_digest` over the clone (`own_digests`), in a copy of the commit's
+#: `scripts`: argv the clone, the commit and the unit ids; one JSON line, {unit id: its digest, or
+#: {"error": the reader's words}}. A reader that fails otherwise ends with its traceback.
+OWN_DIGESTS = (
+    "import json, pathlib, sys\n"
+    "sys.path.insert(0, 'scripts/lib')\n"
+    "import lane_digest\n"
+    "root, commit, ids = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]\n"
+    "said = tuple(e for e in (getattr(lane_digest, 'DigestError', None), getattr(lane_digest, 'GitError', None),\n"
+    "                         getattr(getattr(lane_digest, 'lane_graph', None), 'GraphError', None)) if e)\n"
+    "out = {}\n"
+    "for unit in ids:\n"
+    "    try:\n"
+    "        out[unit] = lane_digest.digest(root, commit, unit)\n"
+    "    except said as err:\n"
+    "        out[unit] = {'error': str(err)}\n"
+    "keep = getattr(lane_digest, 'keep_stores', None)\n"
+    "if keep is not None:\n"
+    "    keep()\n"
+    "print(json.dumps(out, sort_keys=True))\n")
+
+
+def own_digests(root: Path, commit: str, ids: list[str]) -> dict[str, object]:
+    """The digest of each unit of `ids` at `commit`, made by the commit's own `lane_digest` (its
+    `scripts`, unpacked) over this clone's objects: the function that keyed the receipts a run at
+    that commit wrote, which a later reader's `lane_digest` need not compute alike. Each is a
+    digest, or {"error": why} for a unit that reader cannot digest. Its analyses and digests are
+    kept in the clone's plan store, by that reader's version. A reader that cannot run is a Refusal."""
+    if not ids:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-digest-") as tmp:
+        tree = Path(tmp)
+        unpack(root, commit, tree, paths=("scripts",))
+        env = {**apart(os.environ), PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
+        status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_DIGESTS, str(root.resolve()), commit, *ids],
+                                           tree, env)
+    if status != 0:
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader could not run ({status}): {stderr.strip()[-2000:]}")
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as err:
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader printed no JSON line: {err}") from err
+    if not isinstance(got, dict):
+        raise Refusal(f"the lane digest of {commit[:12]}'s own reader printed {type(got).__name__}, not a table")
+    return got
+
+
 def provider_of(root: Path, lanes: Iterable[str]):
-    """The digests of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
-    not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`)."""
+    """The units of `lanes` alone (`gate_ledger.LaneDigest`), read of a tree as one compared and
+    not judged: the running planner may refuse to part an older tree's script (`lane_digest.lanes`).
+    A unit's digest at a commit, the key its receipts are written and read by, is the commit's own
+    reader's (`own_digests`), so a reader of every version finds the receipts every other wrote."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gate_ledger  # noqa: E402
 
     only = set(lanes)
 
     class Dll(gate_ledger.LaneDigest):
+        def __init__(self, root_: Path) -> None:
+            super().__init__(root_)
+            self.own: dict[str, dict[str, object]] = {}
+
         def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
             return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=False,
                                                              only=only)))
+
+        def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
+            if decls_from is not None:
+                raise gate_ledger.LedgerError("a unit's digest at a commit is read with that commit's declaration")
+            commit = gate_ledger.resolve(self.root, rev)
+            if commit not in self.own:
+                ids = list(gate_ledger.lane_table(self, commit, judged=False))
+                try:
+                    self.own[commit] = own_digests(self.root, commit, ids)
+                except Refusal as err:
+                    self.own[commit] = {unit: {"error": str(err)} for unit in ids}
+            got = self.own[commit].get(lane_id)
+            if isinstance(got, str):
+                return got
+            why = got.get("error") if isinstance(got, dict) else "it names no such unit"
+            raise gate_ledger.LedgerError(f"{commit[:12]}'s own reader cannot digest {lane_id}: {why}")
     return Dll(root)
 
 
@@ -866,7 +939,15 @@ def units_at(root: Path, sha: str, provider) -> list[dict]:
         plan = {u["name"]: u for u in (postsubmit.units(root, provider, sha, runnable) if runnable else [])}
         out = []
         for unit_id, lane in table.items():
-            digest = provider.digest(sha, unit_id)
+            try:
+                digest = provider.digest(sha, unit_id)
+            except gate_ledger.LedgerError as err:
+                # No key its receipts could be written or read by: not judged, and not run, since
+                # a run of it could keep no receipt.
+                out.append({"unit": unit_id, "lane": gate_ledger.split_id(unit_id)[0], "digest": "", "plan": [],
+                            "stands": None, "judged_at": "", "why": f"{UNKEYED}: {err}", "unmeasured": 0,
+                            "last_ns": 0})
+                continue
             names = postsubmit.run_names(unit_id, rules[unit_id][0]) if lane["class"] == "S" and unit_id in rules else [unit_id]
             out.append({"unit": unit_id, "lane": gate_ledger.split_id(unit_id)[0], "digest": digest,
                         "plan": [plan[n] for n in names if n in plan],
@@ -2054,6 +2135,42 @@ def selftest() -> int:
         expect("an old tree is read by the running reader, its own data kept",
                written == len(reader_files(running_lib())) and (unpacked / SELF).is_file()
                and (unpacked / "scripts" / "lib" / "lanes.toml").read_text(encoding="utf-8") == "old\n")
+    # A unit's digest at a commit, its receipts' key, is the commit's own reader's: red if the running
+    # reader's lane_digest keys a commit another wrote the receipts of, a unit that reader cannot
+    # digest is given a digest or run, or a reader that cannot run is read as giving one.
+    fake = ("class DigestError(RuntimeError):\n    pass\n\n\n"
+            "def digest(root, rev, unit):\n    if unit == 'X':\n        raise DigestError('no X here')\n"
+            "    return '{mark}-' + unit + '-' + rev[:7]\n")
+    with git_tree.Fixture() as fx:
+        first = fx.commit({"scripts/lib/lane_digest.py": fake.format(mark="old")})
+        second = fx.commit({"scripts/lib/lane_digest.py": fake.format(mark="new")})
+        broken = fx.commit({"scripts/lib/lane_digest.py": "raise SystemExit(3)\n"})
+        expect("a commit's units are digested by its own reader, each, and a refusal is said",
+               own_digests(fx.root, first, ["L", "X"]) == {"L": f"old-L-{first[:7]}", "X": {"error": "no X here"}}
+               and own_digests(fx.root, second, ["L"]) == {"L": f"new-L-{second[:7]}"}
+               and own_digests(fx.root, broken, []) == {})
+        provider = provider_of(fx.root, ["L"])
+        provider.lanes = lambda rev, **_kw: [{"id": "L", "class": "D", "unit": {"name": "L"}},
+                                              {"id": "X", "class": "D", "unit": {"name": "X"}}]
+        said = []
+        for rev, unit_id in ((first, "L"), (second, "L"), (first, "X"), (broken, "L")):
+            try:
+                said.append(provider.digest(rev, unit_id))
+            except gate_ledger.LedgerError as err:
+                said.append(str(err))
+        try:
+            provider.digest(first, "L", decls_from=second)
+            crossed = "read"
+        except gate_ledger.LedgerError as err:
+            crossed = str(err)
+        expect("the units' provider keys each commit by its own reader, and no unit by another declaration",
+               said[:2] == [f"old-L-{first[:7]}", f"new-L-{second[:7]}"] and "no X here" in said[2]
+               and "could not run (3)" in said[3] and "own reader cannot digest L" in said[3]
+               and "that commit's declaration" in crossed, (said, crossed))
+        unkeyed = units_at(fx.root, first, provider)
+        expect("a unit its commit's own reader cannot digest is not judged and not run",
+               [(u["unit"], u["stands"], u["plan"], u["why"].split(":")[0]) for u in unkeyed if u["unit"] == "X"]
+               == [("X", None, [], UNKEYED)], unkeyed)
     read_by = reader(Path("."), None, lambda _root, rev, _memo: {"lanes": ["C1"], "units": {}, "at": rev},
                      lambda _root, sha_, lanes_: [unit("C1", "pass")], spent := {})
     expect("each commit is read by its own tree's lanes, and timed",
