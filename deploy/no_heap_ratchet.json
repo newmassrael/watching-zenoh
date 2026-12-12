@@ -384,9 +384,9 @@
       "debt": null
     },
     "publisher-metadata": {
-      "allocs_per_round": null,
-      "locked": false,
-      "debt": "debt-TBD"
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     },
     "publisher-put": {
       "allocs_per_round": 0,
@@ -529,9 +529,9 @@
       "debt": null
     },
     "transfer-endpoint": {
-      "allocs_per_round": null,
-      "locked": false,
-      "debt": "debt-TBD"
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     },
     "transfer-receiver": {
       "allocs_per_round": 0,
