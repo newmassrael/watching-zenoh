@@ -211,9 +211,8 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
 /// every face's (`Session::timers_due_us`). CONTROL: the end was read, and the group waits to be
-/// joined again. Turned red by a join again whose time lies in the group's join alone
-/// (`GroupFace::rejoin_at_us`, read only by `Timing::dues`), the row due at no time
-/// (`Session::group_look` leaving the row's due unwritten).
+/// joined again. Turned red by a join again whose time lies in the row's life alone, the row due
+/// at no time (`Session::group_after` not arming the life's wake).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -870,7 +869,7 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// that place, once for the one group, before it takes the session and sends. Turned red by a
 /// leg that sends on the group with the row's place not held
 /// (`Session::put_on_group_rows`, `Session::put_on_group_rows_held`), or a join whose
-/// send part never reaches the row's place (`Session::group_look`).
+/// send part never reaches the row's place (`Session::group_last`).
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1509,7 +1508,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`Session::group_look`, `GroupFace::changes_send_half`).
+/// (`Session::group_input` taking the row for a look that moves the group's life).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
@@ -1747,12 +1746,14 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
 }
 
 /// A group joined at the open is the row of the face table at the place after the dial role's,
-/// whose kind is a group's, holding no face record with its life `Idle`, its row of the table of
-/// groups found from that place, and a put on the group moves no row: the group is a face row
-/// whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by a join
-/// that holds the group apart from the face table (`Groups::join_groups` taking no place of kind
-/// `FaceKind::Group`), a group's place that holds a face record (a link made idle for it), a row
-/// placed elsewhere than `group::group_place` names, or a life past `Idle`.
+/// whose kind is a group's, holding no face record, its row of the table of groups found from that
+/// place, its life up once the open's turn joined it, and a put on the group moves no row: the
+/// group is a face row whose kind is its column. CONTROL: the dial role's place holds no group.
+/// Turned red by a join that holds the group apart from the face table (`Groups::join_groups`
+/// taking no place of kind `FaceKind::Group`), a group's place that holds a face record (a link
+/// made idle for it), a row placed elsewhere than `group::group_place` names, or an open whose
+/// turn of the group's row does not tell its life the join (`DirectFace::next_input` without its
+/// group arm).
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -1763,7 +1764,7 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
         1,
         "the member's one group is one row of its face table"
     );
-    let (place, named, rests) = rows[0];
+    let (place, named, linkless, life) = rows[0];
     assert!(place > 0, "CONTROL: the dial role's place holds no group");
     assert_eq!(
         place, 1,
@@ -1773,7 +1774,12 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
         place, named,
         "the group's row lies at the place its tables name"
     );
-    assert!(rests, "the group's row holds no link and its life is idle");
+    assert!(linkless, "the group's row holds no link");
+    assert_eq!(
+        life,
+        wz_session_core::link_life::LinkPhase::Up,
+        "the open's turn joined the group: its row's life is up"
+    );
     put(&first, "demo/group/rows", b"one");
     assert_eq!(
         first.group_face_rows(),
@@ -5490,13 +5496,11 @@ mod in_place {
 
     /// A read of a member that dials nothing steps the group's row where its walk reaches it, and
     /// looks at no face: the dial role's rests and its life's entry does not come, the session's
-    /// bookkeeping being the session's own entry, served at the pass's end. Where the read makes
-    /// its pass's reading of the clock with nothing held (a build with threads), the group is
-    /// stepped at that reading, with none of its own; elsewhere the group's step makes the read's
-    /// one reading. Each frame handed in is delivered by the read after it. CONTROL: the member's
-    /// first put. Turned red by a read that looks at the resting face for the bookkeeping, or by a
-    /// walk that hands the group no reading where the pass made one (`Session::group_step`),
-    /// which reads the clock again for the group.
+    /// bookkeeping being the session's own entry, served at the pass's end. The group is stepped at
+    /// the reading of the look before its step, its row's own, as a face's pump is stepped at its
+    /// look's (`Session::row_step`). Each frame handed in is delivered by the read after it.
+    /// CONTROL: the member's first put. Turned red by a read that looks at the resting face for
+    /// the bookkeeping.
     #[test]
     fn a_read_steps_the_groups_row_in_its_walk_at_the_reading_of_the_look_before_it() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -5518,10 +5522,7 @@ mod in_place {
             1,
             "CONTROL: the member's first put"
         );
-        let (turns, own_clock) = (
-            session.takes.face_turns.load(SeqCst),
-            session.takes.group_steps_own_clock.load(SeqCst),
-        );
+        let turns = session.takes.face_turns.load(SeqCst);
         for sn in 1..=FRAMES {
             hand_in(
                 &network,
@@ -5541,20 +5542,10 @@ mod in_place {
             0,
             "no look at the resting face for the session's bookkeeping"
         );
-        let own_readings = if cfg!(feature = "threads") {
-            0
-        } else {
-            FRAMES as usize
-        };
-        assert_eq!(
-            session.takes.group_steps_own_clock.load(SeqCst) - own_clock,
-            own_readings,
-            "the group stepped at the pass's reading where the pass made one"
-        );
         SessionDrive::close(&*session);
     }
 
-    /// A group's row is turned by the one turn of a group's row (`Session::group_row_turn`)
+    /// A group's row is turned by the one turn of every row (`Session::row_turn`)
     /// where the read's walk of the rows reaches it, whether groups lie beside links or the
     /// session's transport is its group: each read of a member that dials nothing turns the
     /// group's row once and no face's, the dial role's resting and the session's bookkeeping being its own entry's, the
@@ -5785,7 +5776,7 @@ mod in_place {
     /// send place and its first JOIN sent by the open's one turn of the group's row, as any turn
     /// builds a join the stack answered: the open joins every group first and builds none apart
     /// from that turn. CONTROL: the stack was asked to join once. Turned red by a first turn that
-    /// leaves an answered join unbuilt (`Session::group_look` not seating it), whose first JOIN
+    /// leaves an answered join unbuilt (`Session::group_after` not seating it), whose first JOIN
     /// then waits for a read, or by an open that turns a row more than once.
     #[test]
     fn a_group_joined_at_the_open_is_built_and_stepped_by_one_turn_of_its_row() {
@@ -5815,7 +5806,7 @@ mod in_place {
     /// again, builds the new join's session in the row and steps it, whose first step sends its
     /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
     /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (`Groups::upkeep_group` out of `Session::group_look`):
+    /// pass over the groups after the walk (the life's look out of the row's, `Session::look`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
     #[test]

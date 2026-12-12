@@ -797,6 +797,9 @@ open-declared = []
 link-peer = []
 # The id of the REQUEST a query came in, which every query of the pico ABI carries.
 query-request-id = []
+# A standing subscriber's and queryable's settings, read back and changed in place, which the pico
+# ABI's doors change in the engine's row.
+entity-settings = ["unstable-api"]
 # The key-wire forms apart from the dictionary (`wz-capi-pico/key-wire-forms`): only the name here.
 # This engine names a link's keys in a form other than `declared` through the dictionary's
 # plan alone (`faces::KeyIdPlan`), which `shared-key-ids` brings.

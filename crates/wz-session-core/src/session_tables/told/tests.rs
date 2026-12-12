@@ -1242,3 +1242,7 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     );
     assert_eq!(next(&tables, &mut from), None);
 }
+
+// A standing entity's origin and completeness changed in place, as each face is owed them.
+#[cfg(feature = "entity-change")]
+mod entity_change;

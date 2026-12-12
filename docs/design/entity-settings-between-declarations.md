@@ -15,11 +15,14 @@ stated only once measured.
 **The ruling.** A live publisher holds its own sending settings, its retry and its default metadata,
 read back and changed by wz's doors of the `publisher-settings` capability
 (`docs/design/zext-publication-options.md` section 2), since what they hold is laid under every write
-and only the library lays it without a copy at each. The other needs are met by a door wz already
-exports or by an upstream door wz implements; what is left of them is a record the program keeps and
-the order in which it calls those doors, which is the adapter's. The seventh, a query's request id,
-is refused (section 7): it is the wire's, and a test pairs it on the wire. The sections say, for
-each need, its meaning, the wz mechanism, the adapter's share and how a gain would be measured.
+and only the library lays it without a copy at each. A standing subscriber's and queryable's
+settings are changed in place by wz's doors of the `entity-settings` capability (section 3), since
+only the engine can tell the change under the entity's own id. An encoding made from free text is
+read back as that text's MIME and schema by `zext_encoding_get_parts` (section 5), and a query's
+request id by `zext_query_get_request_id`, off by default (section 7). The other needs are met by a
+door wz already exports or by an upstream door wz implements; what is left of them is a record the
+program keeps and the order in which it calls those doors, which is the adapter's. The sections say,
+for each need, its meaning, the wz mechanism, the adapter's share and how a gain would be measured.
 
 ## 0. What a change between declarations means on the wire
 
@@ -96,19 +99,25 @@ message or a new door.
 ## 3. A subscriber's origin, a queryable's completeness and origin
 
 - **Meaning.** A program changes which samples a subscriber admits by where they come from, and
-  whether a queryable answers as complete and from which origin, between declarations.
+  whether a queryable answers as complete and from which origin, between declarations or while
+  the entity stands.
 - **wz mechanism.** The declaration options carry them (`z_subscriber_options_t::allowed_origin`
   with `local-subscriber`, `z_queryable_options_t::complete` and, with `local-queryable`,
-  `allowed_origin`); a change is the undeclaration and the declaration of section 0.
-  `ZEXT_CAP_LOCAL_SUBSCRIBER` and `ZEXT_CAP_LOCAL_QUERYABLE` say whether a session-local origin
-  is honoured.
-- **Adapter's share.** The held record, the refusal while declared, and a session-local origin
-  refused where the build has no local delivery, never turned into a remote one.
-- **Measurement plan.** Declarations sent per change: two (an undeclaration and a declaration) on
-  this path. A change of a live entity re-sent once under its own id, which receivers already take
-  as an update, would send one; that is the carried lane of
-  `docs/design/zext-publication-options.md` section 3, built only with the measurement that shows
-  it, and not claimed here.
+  `allowed_origin`). A standing entity is read and changed in place by
+  `zext_subscriber_get_settings`, `zext_subscriber_set_settings`, `zext_queryable_get_settings`
+  and `zext_queryable_set_settings` (capability `entity-settings`,
+  `docs/design/zext-publication-options.md` section 3): the entity keeps its id, its callback and
+  its key, and each peer is told the change under that id, a completeness by the declaration
+  again, an origin that stops admitting remote traffic by the retraction. A session-local origin
+  is refused with `ZEXT_ERR_UNSUPPORTED` where the build has no local delivery, never turned into
+  a remote one. `ZEXT_CAP_LOCAL_SUBSCRIBER` and `ZEXT_CAP_LOCAL_QUERYABLE` say whether a
+  session-local origin is honoured.
+- **Adapter's share.** The held record of an entity that is not declared, and the choice of a
+  change in place over the undeclaration and declaration of section 0.
+- **Measurement plan.** Messages sent per change: two (an undeclaration and a declaration, the
+  entity under a new id) on the path of section 0; one (the declaration again or the retraction,
+  under the same id) by the doors, and none for a change no peer reads. Counted on the wire by
+  `wz-capi-coop`'s `tests::entity_change`, which reads what the router is told.
 
 ## 4. A publisher's admitted settings, read back
 
@@ -132,10 +141,10 @@ message or a new door.
   and renders it back as that schema alone
   (`zenoh/src/api/encoding.rs` @ `(Some(""), Some(s)) => Cow::Owned(su8_to_str(s).into()),`).
   `zext_encoding_get_parts` hands the id, the table's text and the schema where the encoding holds
-  it, with no copy.
-- **Adapter's share.** Reading the default id's schema as `type;schema`, split at its first
-  `;`: a choice about the default id, which the library also gives to an encoding of
-  `zenoh/bytes` with a schema set on it, so it cannot be wz's general reading.
+  it, with no copy, and past them the text the encoding was made from (`text_mime`,
+  `text_schema`): the default id's schema split at its first `;`, as zenoh-pico splits a text it
+  does name, and the table's text and the schema for every other id.
+- **Adapter's share.** None of the split; which of the two readings a program shows is its own.
 - **Measurement plan.** Copies: none on either side; nothing to compare.
 
 ## 6. A locality value checked
@@ -150,33 +159,25 @@ message or a new door.
   session-local one (section 1).
 - **Measurement plan.** None.
 
-## 7. A query's request id: refused
+## 7. A query's request id
 
-- **Meaning.** A program that tests a queryable ties the query it is handed to the request a
-  requester sent on the link, so that its replies and its final can be matched to that request.
-- **Ruling: no door.** wz exports no reader of a query's request id. A conformance test arranged
-  by the coordinated method of ISO/IEC 9646, and its TTCN-3 form, divides the work between two
-  testers: the upper tester drives the implementation under test through its own API and names
-  each of its objects by the handle that API gives it, and the lower tester, at the far end of the
-  link, sees the protocol's units and matches them to what the upper tester asked. The request id
-  is a field of those units (`commons/zenoh-protocol/src/network/request.rs` @
-  `pub type RequestId = u32;`), numbered by each requester and echoed by every reply and final;
-  pairing it with a query is the lower tester's work, done on the wire. A door that handed it out
-  through the API would draw a field of the implementation's inside into the test's contract, and
-  a contract that names it could not be kept by an implementation that numbers its requests
-  another way. Neither upstream exposes it: zenoh 1.10.2 keeps it in the query for its replies to
-  echo (`zenoh/src/api/queryable.rs` @ `pub(crate) qid: RequestId,`), zenoh-pico in its query
-  (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `uint32_t _request_id;`), and no
-  public function of either reads it.
-- **What a program uses instead.** The query's handle names the query inside the implementation:
-  the loaned query a queryable's callback is handed, or the owned copy `z_query_clone` and
-  `z_query_take_from_loaned` make of it, which keeps the query, and holds its final, until the
-  last copy is let go. `zext_query_get_link_peer` says which node's link the query came over
-  (`ZEXT_ERR_NOT_FOUND` for a query of the session's own), which is what a test that runs one
-  lower tester per link needs to know of the query from inside.
-- **Adapter's share.** A function that reads the request id through the program's API is a
-  deviation of the adapter's surface from wz's, recorded there as one, and not built on a wz door.
-- **Measurement plan.** None: no door.
+- **Meaning.** A program that answers queries ties the query it is handed to the request a
+  requester sent on the link, so that its replies and its final can be matched to that request,
+  for a log or a trace of what it answered.
+- **wz mechanism.** `zext_query_get_request_id` (capability `query-request-id`, off by default)
+  writes the id the query's sender wrote on the link the query came over, the one every reply and
+  the final go back under, and answers `ZEXT_ERR_NOT_FOUND` for a query the session asked of
+  itself, which came in no request. The id is unique among the requests that sender has open on
+  that link and no further, so a program that keys on it keys on the link too
+  (`zext_query_get_link_peer`). Neither upstream exposes it: zenoh 1.10.2 keeps it in the query
+  for its replies to echo (`zenoh/src/api/queryable.rs` @ `pub(crate) qid: RequestId,`),
+  zenoh-pico in its query (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @
+  `uint32_t _request_id;`); every query wz marshals already carries it, so the door adds no byte
+  to any object.
+- **Adapter's share.** None. A conformance test arranged by the coordinated method of ISO/IEC 9646
+  still pairs a query with its request on the wire, at the lower tester; the door is for a program
+  that keys what it answered by the request.
+- **Measurement plan.** None: a read of a field the query holds.
 
 ## 8. Tests
 
@@ -195,5 +196,12 @@ and `a_change_refuses_what_it_cannot_take` (section 1);
 `an_unknown_prefix_becomes_a_schema_on_the_default_id` and
 `an_encoding_reads_as_its_id_its_text_and_its_schema_in_place` (section 5);
 `the_exported_predicates_answer_picos_table` (section 6); `each_id_answers_its_feature` for the
-capability reads. The behaviour of the held record is the adapter's, and so are its tests. Section
-7 adds no door, so no test.
+capability reads. A standing entity's settings (section 3):
+`an_open_sessions_entities_are_read_and_changed_through_their_doors`,
+`a_change_refuses_what_the_kind_or_the_build_cannot_take` and, in `wz-capi-coop`,
+`a_subscriber_changed_off_and_on_a_peers_traffic_is_retracted_and_declared_under_its_id` and
+`a_queryables_changed_completeness_is_declared_again_under_its_id`. An encoding's text
+(section 5): `a_text_the_table_does_not_name_reads_back_as_its_mime_and_schema`. A query's request
+id (section 7): `each_answer_is_the_code_the_header_states` and
+`a_null_query_is_refused_as_null`. The behaviour of the held record is the adapter's, and so are
+its tests.

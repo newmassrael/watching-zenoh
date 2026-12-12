@@ -748,6 +748,9 @@ where
     const LINK_CELL_BYTES: usize =
         crate::link_cells::larger_cell(A::LINK_CELL_BYTES, B::LINK_CELL_BYTES);
 
+    #[cfg(feature = "app-link")]
+    const PROGRAM_QUEUES: bool = A::PROGRAM_QUEUES || B::PROGRAM_QUEUES;
+
     fn resolve(
         &self,
         name: &crate::locator_text::NamedHost<'_>,
@@ -803,6 +806,34 @@ where
             Self::Both(both) => {
                 both.system.count_rows(links, ports);
                 both.program.count_rows(links, ports);
+            }
+        }
+    }
+
+    // The chosen stack's table of queues; of two, the one that keeps such a table.
+    #[cfg(feature = "app-link")]
+    fn program_queues(&self) -> bool {
+        match self {
+            Self::Left(links) => links.program_queues(),
+            Self::Right(links) => links.program_queues(),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both.system.program_queues() || both.program.program_queues(),
+        }
+    }
+
+    // One session lends one table of rows: the stack that keeps it is lent it.
+    #[cfg(feature = "app-link")]
+    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+        match self {
+            Self::Left(links) => links.lend_program_queues(queues),
+            Self::Right(links) => links.lend_program_queues(queues),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                if both.system.program_queues() {
+                    both.system.lend_program_queues(queues);
+                } else {
+                    both.program.lend_program_queues(queues);
+                }
             }
         }
     }

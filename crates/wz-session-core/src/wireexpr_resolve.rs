@@ -746,7 +746,9 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
-    /// The key the shared dictionary names `id`, when the pair holds one that does.
+    /// The key the shared dictionary names `id`, when the pair holds one that does: read by the
+    /// resolvers that compose a key on the heap, the only ones that ask the pair and not its half.
+    #[cfg(feature = "alloc")]
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.0.half.shared_literal(id)
     }
@@ -2243,7 +2245,7 @@ mod bounded_space_tests {
             let mut out = KeyexprBuf::new();
             out.push_str("stale/key").expect("fits");
             assert_eq!(
-                resolve_viewed_parts_copied(&asked, spaces, own, &mut out),
+                resolve_viewed_parts_copied(&asked, spaces, own.as_ref(), &mut out),
                 Ok(Some(KeyAt::Out))
             );
             assert_eq!(out.as_str(), key);
@@ -2256,7 +2258,7 @@ mod bounded_space_tests {
             senders: true,
         };
         assert_eq!(
-            resolve_viewed_parts_copied(&literal, spaces, own_space, &mut out),
+            resolve_viewed_parts_copied(&literal, spaces, own_space.as_ref(), &mut out),
             Ok(Some(KeyAt::Frame("home/temp")))
         );
         for nothing in [
