@@ -1106,8 +1106,15 @@
       "fact": "link-lifecycle",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
       "sites": [
-        "LinkSupervisor.listeners",
-        "LinkSupervisor.unbound"
+        "ListenRows.0"
+      ]
+    },
+    {
+      "module": "wz-runtime-coop::faces::ports",
+      "fact": "link-lifecycle",
+      "to": "docs/c-abi-architecture.md section 5 step 6b",
+      "sites": [
+        "Ports.rows"
       ]
     },
     {
