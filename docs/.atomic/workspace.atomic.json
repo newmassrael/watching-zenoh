@@ -13626,6 +13626,23 @@
       "carry_forward_bullets": [
         "2(f): build every member default form with its test targets."
       ]
+    },
+    "Round 5487": {
+      "decision_summary": "Build the pico extension library again: one name for the boundary lend, defined where it was.",
+      "changes_bullets": [
+        "fix(capi-pico): Name lent memory by one path both libraries build.",
+        "fix(capi-pico-ext): Read the binding's core features as off, by name.",
+        "fix(capi-pico): Name lent memory only where a door borrows memory."
+      ],
+      "verification_bullets": [
+        "size-verdict: no image grows; cargo check wz-capi-pico-ext rc101 before, rc0 after; clippy ext four features, capi-pico nostd form and two others, capi-port rc0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "transfer endpoint binding as a door next."
+      ]
     }
   },
   "inventory_entries": {
