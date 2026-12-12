@@ -288,7 +288,8 @@ fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
 
 /// The library's context holds the log: a release of the pools is refused while a sink is set on
 /// it, records still reach the sink after the refusal, and once the sink is unset the release
-/// gives the context up, the next sink reserving one again and reaching it. Turned red by a
+/// gives the context up, the next sink reserving one again and reaching it. A release with no sink
+/// set comes first, so no object or session another test left keeps the pools. Turned red by a
 /// release that lets the log's memory go under its sink, or a sink set after a release that
 /// reaches no log.
 #[cfg(feature = "object-pool")]
@@ -298,6 +299,11 @@ fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
     use wz_capi_pico::result::Z_EINVAL;
 
     let _alone = alone();
+    assert_eq!(
+        zext_object_pool_release(),
+        Z_OK,
+        "CONTROL: no object or session of another test keeps the pools"
+    );
     let kept = Kept::leaked();
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);

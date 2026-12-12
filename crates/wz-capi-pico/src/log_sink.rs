@@ -21,7 +21,8 @@
 //! context (`crate::process_pool`), laid with it ([`Log`]): the process keeps of the log a
 //! pointer to it, a count of the threads reaching it ([`ATTACHED`]) and the level. The context is
 //! reserved by the program's first object or by the setting of its first sink, whichever comes
-//! first, and is not let go of while a sink is set or a thread reaches the log. Nothing is
+//! first; a release refuses it while a sink is set, and waits for the threads reaching the log
+//! before its memory goes ([`Attached`]). Nothing is
 //! allocated once the program set its sink. A full ring drops the newest record and counts it, and
 //! the next delivery first hands on one record that says how many; a message longer than
 //! `LOG_MESSAGE_BYTES` is cut at its last whole character and marked.
@@ -445,7 +446,7 @@ impl Log {
     }
 
     /// Set on the log a sink that keeps nothing, or none: a test's, under the log's turn.
-    #[cfg(all(test, feature = "object-pool"))]
+    #[cfg(test)]
     pub(crate) fn set_test_sink(&self, set: bool) {
         unsafe extern "C" fn nothing(_context: *mut c_void, _record: *const zext_log_record_t) {}
         let _turn = Turn::take(&self.turn);
@@ -466,11 +467,27 @@ impl Log {
 }
 
 /// The log a sink was set on, as the threads that write and deliver records reach it: a pointer
-/// into the library's context, and how many threads are reaching it now, so the context is not
-/// let go of under them ([`Self::detach`]).
+/// into the library's context, and the count of the threads reaching it, so the context is not let
+/// go of under them.
+///
+/// A context is let go of as read-copy-update lets go of what it unlinked: the pointer is taken
+/// away first ([`Self::take`]), so no thread reaches the log after, and the memory goes once every
+/// thread that reached it before has let go ([`Self::wait_for_pins`]), which is never refused
+/// for, as each pin is held for a bounded stretch. The pins are counted by two counts, the one of
+/// the epoch each read when it began; a wait moves the epoch on twice, waiting each time for the
+/// count new pins no longer enter, so the pins that begin after it never lengthen it.
 pub(crate) struct Attached {
     log: AtomicPtr<Log>,
-    users: AtomicUsize,
+    /// Which of the two counts a pin counts itself in, by its lowest bit.
+    epoch: AtomicUsize,
+    users: [AtomicUsize; 2],
+    /// Whether a thread waits for the pins of a log it took away: one at a time, so no two waits
+    /// move the epoch under each other.
+    #[cfg(any(test, feature = "object-pool"))]
+    waiting: AtomicBool,
+    /// What a wait does while pins are held: a test's own step in place of a spin.
+    #[cfg(test)]
+    wait: fn(),
 }
 
 impl Attached {
@@ -478,14 +495,42 @@ impl Attached {
     pub(crate) const fn new() -> Self {
         Self {
             log: AtomicPtr::new(core::ptr::null_mut()),
-            users: AtomicUsize::new(0),
+            epoch: AtomicUsize::new(0),
+            users: [const { AtomicUsize::new(0) }; 2],
+            #[cfg(any(test, feature = "object-pool"))]
+            waiting: AtomicBool::new(false),
+            #[cfg(test)]
+            wait: core::hint::spin_loop,
+        }
+    }
+
+    /// [`Self::new`], whose waits call `wait` while pins are held: a test's.
+    #[cfg(test)]
+    pub(crate) const fn waiting_with(wait: fn()) -> Self {
+        Self {
+            wait,
+            ..Self::new()
+        }
+    }
+
+    /// The count of the pins that began in `epoch`.
+    fn count(&self, epoch: usize) -> &AtomicUsize {
+        let [even, odd] = &self.users;
+        if epoch & 1 == 0 {
+            even
+        } else {
+            odd
         }
     }
 
     /// Reach the log, which stays laid while the pin lives.
     pub(crate) fn pin(&self) -> Pin<'_> {
-        self.users.fetch_add(1, Ordering::SeqCst);
-        Pin(self)
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.count(epoch).fetch_add(1, Ordering::SeqCst);
+        Pin {
+            attached: self,
+            epoch,
+        }
     }
 
     /// Make `log` the one the threads reach: called under the lock of the context it lies in.
@@ -493,59 +538,108 @@ impl Attached {
         self.log.store(log.as_ptr(), Ordering::SeqCst);
     }
 
-    /// Stop the threads reaching `log`, the log of a context about to be let go of: `Some(true)`
-    /// when it was reached and is no longer, `Some(false)` when it was not reached; `None`, and it
-    /// is reached as before, while a sink is set on it, a thread holds its turn, or a thread
-    /// reaches it. The count is read after the pointer is taken away, and a pin counts itself
-    /// before it reads the pointer, so of the two one sees the other.
-    ///
-    /// # Safety
-    /// `log` is laid, in the context held under the lock the caller holds, which keeps it laid
-    /// for the call.
-    #[cfg(any(test, feature = "object-pool"))]
-    pub(crate) unsafe fn detach(&self, log: NonNull<Log>) -> Option<bool> {
-        if self.log.load(Ordering::SeqCst).is_null() {
-            return Some(false);
-        }
-        // SAFETY: the caller's.
-        let laid = unsafe { log.as_ref() };
-        let turn = Turn::try_take(&laid.turn)?;
-        if laid.sink_set(&turn) {
-            return None;
-        }
-        self.log.store(core::ptr::null_mut(), Ordering::SeqCst);
-        if self.users.load(Ordering::SeqCst) > 0 {
-            self.publish(log);
-            return None;
-        }
-        Some(true)
-    }
-
     /// The log reached now, or `None`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "object-pool"))]
     pub(crate) fn reached(&self) -> Option<NonNull<Log>> {
         NonNull::new(self.log.load(Ordering::SeqCst))
+    }
+
+    /// Hold the log reached still while `decide` runs, handed it, or `None` where none is
+    /// reached: its turn held, so no sink is set on it meanwhile and no delivery runs. `None`, and
+    /// `decide` does not run, while a sink is set on it or the program's sink runs a `write` or a
+    /// `drop` under its turn: what a program sees, which keeps the context. A turn held by the
+    /// library alone (a level followed, a sink looked for) is held for a bounded stretch and waited
+    /// for, not refused for.
+    #[cfg(any(test, feature = "object-pool"))]
+    pub(crate) fn still<R>(&self, decide: impl FnOnce(Option<NonNull<Log>>) -> R) -> Option<R> {
+        let pin = self.pin();
+        let Some(log) = pin.log() else {
+            return Some(decide(None));
+        };
+        let turn = loop {
+            if let Some(turn) = Turn::try_take(&log.turn) {
+                break turn;
+            }
+            if log.in_sink.load(Ordering::Acquire) != 0 {
+                return None;
+            }
+            self.wait();
+        };
+        if log.sink_set(&turn) {
+            return None;
+        }
+        Some(decide(Some(NonNull::from(log))))
+    }
+
+    /// Take the log reached away, so no thread reaches it after: called under the lock of the
+    /// context it lies in, with its turn held ([`Self::still`]).
+    #[cfg(any(test, feature = "object-pool"))]
+    pub(crate) fn take(&self) -> Option<NonNull<Log>> {
+        NonNull::new(self.log.swap(core::ptr::null_mut(), Ordering::SeqCst))
+    }
+
+    /// Wait until every thread that reached the log taken away ([`Self::take`]) has let go of it,
+    /// holding no lock of the library. A pin counts itself before it reads the log, so one counted
+    /// after its count is found empty here reads the log taken away; both counts are found empty
+    /// after the take, as a pin that read the epoch long ago may count itself in either. The epoch
+    /// is moved on before each, so the count waited for is one new pins no longer enter.
+    #[cfg(any(test, feature = "object-pool"))]
+    pub(crate) fn wait_for_pins(&self) {
+        while self
+            .waiting
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            self.wait();
+        }
+        for _ in 0..2 {
+            let before = self.epoch.fetch_add(1, Ordering::SeqCst);
+            while self.count(before).load(Ordering::SeqCst) != 0 {
+                self.wait();
+            }
+        }
+        self.waiting.store(false, Ordering::Release);
+    }
+
+    /// One step of a wait for pins.
+    #[cfg(any(test, feature = "object-pool"))]
+    fn wait(&self) {
+        #[cfg(test)]
+        (self.wait)();
+        #[cfg(not(test))]
+        core::hint::spin_loop();
     }
 }
 
 /// A thread reaching the log of [`Attached`]: the context it lies in is not let go of while this
 /// lives.
-pub(crate) struct Pin<'a>(&'a Attached);
+pub(crate) struct Pin<'a> {
+    attached: &'a Attached,
+    /// The epoch it is counted in.
+    epoch: usize,
+}
 
 impl Pin<'_> {
+    /// Whether the pin reaches a log: a test's.
+    #[cfg(test)]
+    pub(crate) fn reaches(&self) -> bool {
+        self.log().is_some()
+    }
+
     /// The log reached now, or `None`.
     fn log(&self) -> Option<&Log> {
-        let log = NonNull::new(self.0.log.load(Ordering::SeqCst))?;
-        // SAFETY: a log published is laid until its context is let go of, which a detach that
-        // finds this pin counted refuses, and a detach that ran before it was counted left the
-        // pointer null or another context's.
+        let log = NonNull::new(self.attached.log.load(Ordering::SeqCst))?;
+        // SAFETY: a log reached is laid until its context is let go of, which waits for every pin
+        // counted before the log was taken away, as this one was (`Attached::wait_for_pins`).
         Some(unsafe { log.as_ref() })
     }
 }
 
 impl Drop for Pin<'_> {
     fn drop(&mut self) {
-        self.0.users.fetch_sub(1, Ordering::SeqCst);
+        self.attached
+            .count(self.epoch)
+            .fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -699,21 +793,25 @@ pub unsafe extern "C" fn zext_log_set_callback(sink: *const zext_log_sink_t) -> 
             Ok(next) => next,
             Err(code) => return code,
         };
-        let log = match pin.log() {
-            Some(log) => log,
-            // No sink was set on a log reached, so there is none to replace.
-            None if next.is_none() => return Z_OK,
-            None => {
-                if !crate::process_pool::attach_log() {
-                    return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        // A release that takes the log away holds its turn while it does, so a log still reached
+        // once the turn is held keeps the sink set on it; one taken away meanwhile is asked again.
+        let (log, _turn) = loop {
+            let log = match pin.log() {
+                Some(log) => log,
+                // No sink was set on a log reached, so there is none to replace.
+                None if next.is_none() => return Z_OK,
+                None => {
+                    if !crate::process_pool::attach_log() {
+                        return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+                    }
+                    continue;
                 }
-                match pin.log() {
-                    Some(log) => log,
-                    None => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                }
+            };
+            let turn = Turn::take(&log.turn);
+            if pin.log().is_some_and(|now| core::ptr::eq(now, log)) {
+                break (log, turn);
             }
         };
-        let _turn = Turn::take(&log.turn);
         if next.is_some() && !installed() {
             return ZEXT_ERR_UNSUPPORTED;
         }
@@ -992,13 +1090,11 @@ mod tests {
         );
         assert_eq!(LEVEL.load(Ordering::SeqCst), LEVEL_AT_START);
         drop(inside);
-        // Another test's door may reach the log a moment: it is detached once none does, before
-        // its memory goes.
-        // SAFETY: laid, and living while the box does.
-        while unsafe { ATTACHED.detach(at) }.is_none() {
-            core::hint::spin_loop();
-        }
-        assert!(ATTACHED.reached().is_none());
+        // Another test's door may reach the log a moment: it is taken away, and its memory goes
+        // once none does.
+        assert_eq!(ATTACHED.take(), Some(at));
+        ATTACHED.wait_for_pins();
+        drop(memory);
     }
 
     /// A log laid over memory not said zero holds no record, no sink, no turn taken and no thread
@@ -1043,48 +1139,124 @@ mod tests {
         );
     }
 
-    /// A log is detached only when no sink is set on it, no thread holds its turn and none reaches
-    /// it, and one refused is reached as before; one never reached is detached at once. Turned red
-    /// by a detach that lets the context go under a sink, a delivery or a thread writing a record.
+    /// A log held still is handed to the decision with its turn held, and none where none is
+    /// reached; it is refused, the decision not run, while a sink is set on it or the sink runs
+    /// under its turn, and a writer's pin is no refusal. Turned red by a release that runs under a
+    /// sink, while the sink runs, or one refused for a writer that reaches the log.
     #[test]
-    fn a_log_is_detached_only_when_no_sink_turn_or_thread_holds_it() {
+    fn a_log_held_still_is_refused_only_with_a_sink_or_from_inside_it() {
         let mut memory = Box::new_uninit();
         let at = laid(&mut memory, false);
         // SAFETY: laid just now.
         let log = unsafe { at.as_ref() };
         let attached = Attached::new();
-        // SAFETY (each detach below): the log is laid, and lives while the box does.
-        assert_eq!(unsafe { attached.detach(at) }, Some(false), "never reached");
+        assert_eq!(attached.still(|held| held), Some(None), "none reached");
         attached.publish(at);
-        let seen = Seen::default();
-        let turn = Turn::take(&log.turn);
-        // SAFETY: the turn is held.
-        unsafe { *log.sink.get() = Some(held(&seen)) };
+        let held = attached.still(|held| (held, Turn::try_take(&log.turn).is_none()));
+        assert_eq!(held, Some((Some(at), true)), "held with its turn");
+        assert!(Turn::try_take(&log.turn).is_some(), "the turn let go after");
+        log.set_test_sink(true);
+        assert_eq!(attached.still(|_| ()), None, "a sink is set");
+        log.set_test_sink(false);
+        let turn = Turn::try_take(&log.turn).expect("free");
+        let inside = Inside::enter(log);
+        assert_eq!(attached.still(|_| ()), None, "the sink runs under its turn");
+        drop(inside);
         drop(turn);
-        // SAFETY: as above.
-        assert_eq!(unsafe { attached.detach(at) }, None, "a sink is set");
-        let turn = Turn::take(&log.turn);
-        // SAFETY: the turn is held.
-        unsafe { *log.sink.get() = None };
-        // SAFETY: as above.
+        let writer = attached.pin();
+        assert_eq!(attached.still(|_| ()), Some(()), "a writer is no refusal");
+        drop(writer);
+        assert_eq!(attached.take(), Some(at));
+        assert!(!attached.pin().reaches(), "reached no more");
+    }
+
+    /// A turn the library holds for a moment is waited for, the log then handed to the decision,
+    /// and a turn held while the program's sink runs is refused for at once. The holder lets go at
+    /// a step of the wait, not at a schedule's. Turned red by a release refused for a turn held a
+    /// moment, or one that waits for a sink's call.
+    #[test]
+    fn a_turn_held_a_moment_is_waited_for_and_one_a_sink_runs_under_refuses() {
+        use std::cell::{Cell, RefCell};
+
+        std::thread_local! {
+            static TURN: RefCell<Option<Turn<'static>>> = const { RefCell::new(None) };
+            static STEPS: Cell<usize> = const { Cell::new(0) };
+        }
+
+        /// A step of the wait: the turn is let go at the second.
+        fn step() {
+            STEPS.set(STEPS.get() + 1);
+            if STEPS.get() == 2 {
+                TURN.with(|turn| drop(turn.borrow_mut().take()));
+            }
+            assert!(STEPS.get() < 10, "the turn was not waited for");
+        }
+
+        static HELD_STILL: Attached = Attached::waiting_with(step);
+        let memory = Box::leak(Box::new(Box::new_uninit()));
+        let at = laid(memory, false);
+        // SAFETY: laid just now, in memory leaked.
+        let log: &'static Log = unsafe { at.as_ref() };
+        HELD_STILL.publish(at);
+        TURN.with(|turn| *turn.borrow_mut() = Turn::try_take(&log.turn));
+        assert!(TURN.with(|turn| turn.borrow().is_some()), "CONTROL: held");
         assert_eq!(
-            unsafe { attached.detach(at) },
-            None,
-            "a thread holds its turn"
+            HELD_STILL.still(|held| held),
+            Some(Some(at)),
+            "waited for, not refused for"
         );
+        assert_eq!(STEPS.get(), 2, "decided once the turn was let go");
+        let turn = Turn::try_take(&log.turn).expect("let go after the decision");
+        let inside = Inside::enter(log);
+        assert_eq!(HELD_STILL.still(|_| ()), None, "a sink runs under the turn");
+        assert_eq!(STEPS.get(), 2, "refused at once");
+        drop(inside);
         drop(turn);
-        let pin = attached.pin();
-        // SAFETY: as above.
-        assert_eq!(unsafe { attached.detach(at) }, None, "a thread reaches it");
+    }
+
+    /// A wait for pins ends once the pins counted before it let go, and those that began while
+    /// its first count was waited for; a pin that begins after it moved the epoch the second time
+    /// does not lengthen it. The pins are placed by the wait's own steps, not left to a schedule.
+    /// Turned red by a wait that ends while a pin before it is held, one that waits for one count
+    /// alone, or one that waits for the pins begun after its second move.
+    #[test]
+    fn a_wait_for_pins_ends_once_the_pins_before_it_let_go() {
+        use std::cell::{Cell, RefCell};
+
+        std::thread_local! {
+            static HELD: RefCell<Vec<Pin<'static>>> = const { RefCell::new(Vec::new()) };
+            static STEPS: Cell<usize> = const { Cell::new(0) };
+        }
+
+        /// A step of the wait: a pin begins at the first, the pin from before lets go at the
+        /// second, and at the third another begins and the one of the first lets go.
+        fn step() {
+            STEPS.set(STEPS.get() + 1);
+            match STEPS.get() {
+                1 => HELD.with(|held| held.borrow_mut().push(WAITED.pin())),
+                2 => HELD.with(|held| drop(held.borrow_mut().remove(0))),
+                3 => HELD.with(|held| {
+                    held.borrow_mut().push(WAITED.pin());
+                    drop(held.borrow_mut().remove(0));
+                }),
+                steps => assert!(steps < 10, "the wait outlived the pins before it"),
+            }
+        }
+
+        static WAITED: Attached = Attached::waiting_with(step);
+        HELD.with(|held| held.borrow_mut().push(WAITED.pin()));
+        WAITED.wait_for_pins();
         assert_eq!(
-            pin.log().map(core::ptr::from_ref),
-            Some(at.as_ptr().cast_const()),
-            "reached as before"
+            STEPS.get(),
+            3,
+            "ended at the step the last pin before it let go"
         );
-        drop(pin);
-        // SAFETY: as above.
-        assert_eq!(unsafe { attached.detach(at) }, Some(true));
-        assert!(attached.pin().log().is_none(), "reached no more");
+        assert_eq!(
+            HELD.with(|held| held.borrow().len()),
+            1,
+            "the pin begun after its second move is still held"
+        );
+        HELD.with(|held| held.borrow_mut().clear());
     }
 
     /// Each level of the door is the session core's of the same name, and off is none. Turned red

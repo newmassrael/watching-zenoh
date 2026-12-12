@@ -601,7 +601,8 @@ pub unsafe extern "C" fn zext_object_pool_get_kind(
 /// pages), a program's is the program's again, and the count of sessions they were reserved with
 /// no longer bounds the opens. `Z_OK`, also when none are reserved; `Z_EINVAL` while an object is
 /// held in them or a session is open, or while a sink is set on the library's log their block's
-/// head holds or a thread writes a record into it (`log-sink`), which keeps them.
+/// head holds or while that sink's `write` or `drop` runs (`log-sink`), which keeps them. A
+/// thread writing a record into the log is waited for, and the block goes once it is done.
 #[no_mangle]
 pub extern "C" fn zext_object_pool_release() -> ZResult {
     guarded(|| {
