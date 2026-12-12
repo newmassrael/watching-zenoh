@@ -520,8 +520,10 @@ pub enum IterationEvent<'a, 'f> {
     /// declaration names, as the handshake message the session just took left the link
     /// ([`KeyTableReading`]): told by the receive after each message the session's machine
     /// took, before any record that follows it, so every table that reads the link's records
-    /// takes it alike ([`KeyTableReading::follow`]). Ungated, like the other variants; only the
-    /// producer is gated (`static-key-ids`). `Copy`.
+    /// takes it alike ([`KeyTableReading::follow`]). Gated with the table, unlike the other
+    /// variants: a variant more moves the tables a match over the events compiles to, in every
+    /// build, and a build without the table tells nothing of it. `Copy`.
+    #[cfg(feature = "static-key-ids")]
     KeyTable(KeyTableReading),
 }
 
@@ -529,8 +531,8 @@ pub enum IterationEvent<'a, 'f> {
 /// names (`static-key-ids`): in the table where the link's handshake agreed it, the two ends
 /// having announced the same table (`crate::extkeytable`), and as nothing otherwise. The session
 /// decides it (`SessionLinkActions::key_table_agreed`) and its receive tells it to the readers in
-/// [`IterationEvent::KeyTable`]; a reader holds one and takes each report by [`Self::follow`],
-/// so no reader decides it apart. Holds nothing in a build without the table, which reads none.
+/// `IterationEvent::KeyTable`; a reader holds one and takes each report by `Self::follow`, so
+/// no reader decides it apart. Holds nothing in a build without the table, which reads none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyTableReading {
     #[cfg(feature = "static-key-ids")]
@@ -559,6 +561,7 @@ impl KeyTableReading {
 
     /// Take what `event` tells the link's readers where it is the receive's report of the
     /// reading ([`IterationEvent::KeyTable`]); any other event leaves the reading as it is.
+    #[cfg(feature = "static-key-ids")]
     #[inline]
     pub fn follow(&mut self, event: IterationEvent<'_, '_>) {
         if let IterationEvent::KeyTable(reading) = event {
