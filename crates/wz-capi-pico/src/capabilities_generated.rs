@@ -140,6 +140,7 @@ capabilities! {
     135 "publisher-metadata"
     136 "publication-targets"
     137 "entropy-source"
+    138 "entity-settings"
 }
 
 retired_capabilities! {

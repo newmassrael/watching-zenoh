@@ -281,9 +281,19 @@ mod declarations {
                     ),
                     (caps::MAX_REMOTE_DECLS, 1)
                 );
-                assert!(!wz_session_core::table_view::TableView::inline(&peer)
-                    .subscribers()
-                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                // Rows that miss a declaration reach every key, so a write on the refused one's
+                // is sent rather than lost.
+                for key in [
+                    format!("peer/{}", caps::MAX_REMOTE_DECLS + 1),
+                    "elsewhere/k".into(),
+                ] {
+                    assert!(
+                        wz_session_core::table_view::TableView::inline(&peer)
+                            .subscribers()
+                            .has_matching(&key),
+                        "{key}"
+                    );
+                }
             } else {
                 assert_eq!(
                     (

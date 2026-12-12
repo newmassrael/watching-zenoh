@@ -922,7 +922,10 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
 fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
     parse_multicast_locator(locator).map_err(|refused| {
-        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {refused:?}");
+        // Its cause in a word and the key it names, so the log takes no `Debug` form of it.
+        let (why, at) = refused.cause();
+        let gap = if at.is_empty() { "" } else { " " };
+        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}{gap}{at}");
         crate::result::Z_EINVAL
     })
 }

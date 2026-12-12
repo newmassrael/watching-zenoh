@@ -269,8 +269,10 @@ fn local_token_table_refuses_the_token_past_max_local_tokens_without_allocating(
 
 // Compiled where one of the tables below is: each table's module brings the imports it alone reads,
 // so a build with the declare codec and none of those tables holds no fixture that nothing calls.
+// Each table is fed the owned `Declare` a peer sends, which only a build with the heap decodes.
 #[cfg(all(
     feature = "codec-declare",
+    feature = "alloc",
     any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -338,9 +340,19 @@ mod peer_tables {
             assert!(wz_session_core::table_view::TableView::inline(&peer)
                 .subscribers()
                 .has_matching("peer/1"));
-            assert!(!wz_session_core::table_view::TableView::inline(&peer)
-                .subscribers()
-                .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+            // Rows that miss a declaration reach every key, the refused one's and any other's,
+            // so a write on it is sent rather than lost.
+            for key in [
+                format!("peer/{}", caps::MAX_REMOTE_DECLS + 1),
+                "elsewhere/k".into(),
+            ] {
+                assert!(
+                    wz_session_core::table_view::TableView::inline(&peer)
+                        .subscribers()
+                        .has_matching(&key),
+                    "{key}"
+                );
+            }
         }
 
         #[test]
@@ -385,13 +397,15 @@ mod peer_tables {
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0),
                 "(flooded rows, flooded refusals, quiet rows, quiet refusals)"
             );
+            // The flooded peer's rows miss a declaration and reach every key; the quiet peer's
+            // hold its one and reach nothing the flooded peer declared.
             assert!(
                 wz_session_core::table_view::TableView::inline(&quiet)
                     .subscribers()
                     .has_matching("quiet/three")
-                    && !wz_session_core::table_view::TableView::inline(&flooded)
+                    && !wz_session_core::table_view::TableView::inline(&quiet)
                         .subscribers()
-                        .has_matching("quiet/three")
+                        .has_matching("peer/1")
             );
         }
     }

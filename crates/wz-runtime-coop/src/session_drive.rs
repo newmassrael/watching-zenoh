@@ -2141,6 +2141,31 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = (links, ports);
     }
 
+    /// Whether a stack of this type keeps a table of rows that hold its links' queues, as a
+    /// transport the program supplies does (`crate::app_link`), whose session then lends the
+    /// table the rows' storage at its open ([`Self::lend_program_queues`]). A constant of the
+    /// type, read where no stack is at hand, as by a plan laid out when the build is compiled. The
+    /// default keeps none.
+    #[cfg(feature = "app-link")]
+    const PROGRAM_QUEUES: bool = false;
+
+    /// [`Self::PROGRAM_QUEUES`] of this stack, and for a stack that chooses one of two at run
+    /// time (`crate::either_links::EitherLinks`) the chosen one's.
+    #[cfg(feature = "app-link")]
+    fn program_queues(&self) -> bool {
+        Self::PROGRAM_QUEUES
+    }
+
+    /// The storage of the rows of the stack's table of its links' queues, laid out in the memory
+    /// the session reserved when it opened, one row for each link and group it may hold: every
+    /// link the stack opens from now on, and every one the program accepts on a listener it opens,
+    /// takes a row of it, and one that finds every row held is [`LinkOpenError::Exhausted`],
+    /// never one that allocates. The default ignores it, as a stack that keeps no such table does.
+    #[cfg(feature = "app-link")]
+    fn lend_program_queues(&mut self, queues: wz_session_core::app_link_table::LentQueues) {
+        let _ = queues;
+    }
+
     /// Where the buffers of every link the stack opens from now on are taken, for the session the
     /// links serve ([`CountKind::Buffers`](crate::link_cells::CountKind::Buffers)): tables the
     /// session laid out in the memory it reserved when it opened, a receive buffer and outbound

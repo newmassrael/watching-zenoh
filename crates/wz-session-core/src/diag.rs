@@ -476,7 +476,7 @@ mod tests {
             .map(|l| l.clone())
             .unwrap_or_default();
         let told: Vec<&String> = links.iter().filter(|l| l.contains("40961")).collect();
-        assert_eq!(told, ["endpoint 40961 to dial: no answer in time"]);
+        assert_eq!(told, ["dial 40961: no_answer_in_time"]);
 
         // A diagnostic that names no target is the session's, never the module that wrote it.
         crate::diag_warn!("an untargeted record {}", 7177);

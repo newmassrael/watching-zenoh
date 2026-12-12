@@ -45,9 +45,9 @@ use crate::abi::z_loaned_config_t;
 use crate::config::config_state;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, WZ_CAPI_C_E_LINK_CLOSED, WZ_CAPI_C_E_LINK_FULL, WZ_CAPI_C_E_LINK_KIND,
-    WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL,
-    Z_ENULL, Z_OK,
+    ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_LINK_CLOSED, WZ_CAPI_C_E_LINK_FULL,
+    WZ_CAPI_C_E_LINK_KIND, WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN,
+    WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
 };
 use crate::sized::{read_in, SizedIn};
 
@@ -255,6 +255,8 @@ fn refusal_code(refusal: InboundRefusal) -> ZResult {
         InboundRefusal::FactMissing => Z_EINVAL,
         // No storage of the link could hold it: handed in again it is refused again.
         InboundRefusal::TooLarge => Z_EINVAL,
+        // Every row the session took for its links holds one: room again once one closes.
+        InboundRefusal::NoRoom => WZ_CAPI_C_E_FULL,
     }
 }
 
@@ -733,6 +735,17 @@ pub(crate) fn refused_open<'a>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A link refused for a session whose every row holds one answers the code of a table that
+    /// is full, apart from a link's queue that is. Turned red by a map that reads the two alike.
+    #[test]
+    fn a_link_refused_for_no_row_answers_full() {
+        assert_eq!(refusal_code(InboundRefusal::NoRoom), WZ_CAPI_C_E_FULL);
+        assert_ne!(
+            refusal_code(InboundRefusal::NoRoom),
+            refusal_code(InboundRefusal::Full)
+        );
+    }
 
     unsafe extern "C" fn refuse_open(
         _context: *mut c_void,
