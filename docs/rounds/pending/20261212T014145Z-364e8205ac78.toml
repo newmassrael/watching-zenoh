@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land GK2c (send place before the look lock) with GK3 (transmit state field by field) and its api repay.
+'''
+changes = '''
+- refactor(group): Take a group's send place before its look's lock.
+- docs(size): Say how GK2c orders a group's look and register GK5.
+- refactor(group): Write a group's transmit state field by field.
+- refactor(group): Read a group look's waiting join once under its lock.
+'''
+verification = '''
+- size-verdict vs merge-base 0714e99f72: nostd +0, pdef -357, api -215; GK2c tests 2/2 in four forms; clippy four forms rc0; static gates 17 rc0
+'''
+carry = '''
+- GK5 design and register (b) next.
+'''
