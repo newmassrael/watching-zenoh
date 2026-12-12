@@ -12581,6 +12581,21 @@
       "carry_forward_bullets": [
         "tcp put +6.9 Ir from the every-face word read is the put lane 1a to repay; GK2c lock order next; C1bnl nightly shards cancelled since 12-09 under attribution."
       ]
+    },
+    "Round 5430": {
+      "decision_summary": "T3 of the tokio engine exit is recorded as in: every door family of the zenoh-c ABI runs on the port, and the tokio arm left is behind engine-tokio (T6) and the router node (T5).",
+      "changes_bullets": [
+        "docs(design): Record T3 of the tokio engine's exit as in."
+      ],
+      "verification_bullets": [
+        "docs only; commit hook validate-workspace no new T1 orphan; static gates 14 rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "T6 waits on the ping-pong cell, read again at nanosecond resolution on both engines."
+      ]
     }
   },
   "inventory_entries": {
