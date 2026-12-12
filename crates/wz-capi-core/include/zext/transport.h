@@ -186,7 +186,9 @@ typedef uint8_t zext_link_address_family_t;
  *                      with the same bytes
  *         CLOSED       the link is closed; the session closes it as it closes
  *                      a socket the peer closed, and a dialled session dials
- *                      again on its reconnect schedule
+ *                      again on its reconnect schedule (one under the
+ *                      no-redial policy dials it no more, as zenoh-pico's
+ *                      peer)
  *         FAILED, anything else, or *written > len
  *                      the link has failed and is closed, as CLOSED
  * The program's events:

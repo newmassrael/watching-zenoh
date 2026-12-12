@@ -4183,7 +4183,7 @@ fn a_session_dials_again_over_a_dial_answered_later() {
     let engine = sim.open_dialling(
         CoopConfig {
             lease_ms: 600,
-            redial_ms: Some(50),
+            redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
             ..sim.config()
         },
@@ -5090,7 +5090,7 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
     // first round after the loss is dialled with no stand-in to answer, so the link comes up again
     // past that round's deadline and the redial wait, each short here.
     let config = |sim: &Sim| CoopConfig {
-        redial_ms: Some(50),
+        redial_ms: core::num::NonZeroU64::new(50),
         open_timeout_ms: 300,
         ..sim.config()
     };

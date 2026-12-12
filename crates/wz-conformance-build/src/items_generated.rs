@@ -940,6 +940,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
+    ("no-redial", "WZ_POLICY_NO_REDIAL", &["off", "on"], "off"),
     (
         "listen-in-background",
         "WZ_POLICY_LISTEN_IN_BACKGROUND",
