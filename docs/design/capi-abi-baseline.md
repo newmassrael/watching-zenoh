@@ -235,7 +235,14 @@ the host's compiler:
   define turns on), and two models of it compare by `classify`;
 - the core's population read as a value reproduces its committed baseline byte for byte, on the
   first arm each target holds, and with one macro prefix less it does not. Without kconfiglib
-  this case is deferred out loud, not passed.
+  this case is deferred out loud, not passed, and under `WZ_C0_REQUIRE` or `WZ_KCONFIG_REQUIRE`
+  it fails. The Layer C0 job provisions kconfiglib and sets both (`.github/workflows/ci.yml`, step
+  "Layer C0 (armed)"), and a fleet unit of the lane does the same, because it replays that step's
+  provisioning lines and env (`scripts/lib/runci_plan.py`, "What a unit is");
+- `--compare` of a reading with itself is the same; an added function and a grown enum are named
+  with both spellings, the enum a break unless the first reading declares it open; a changed
+  prototype and a removed macro are breaks; a baseline of format 1, another format, a kind missing,
+  a spelling that is no string and a reading of another target are refused.
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
@@ -433,3 +440,25 @@ ABI when those maps are equal. `classify` sorts their difference into additions 
 section 4's rules, given the enums the comparer declares open. Both readings must be of the same
 target and come from the pinned compiler, since the spelling is that compiler's DWARF for that
 data model (section 3).
+
+**`--compare <a> <b> [--out <diff>]`** is that comparison as a command, so another tree reads its
+result as data and does not import the gate. Each input is a model or a baseline of format 2. A
+baseline of format 1, any other format, a kind that is no map of names to strings, and two readings
+that state different targets are refused. The result goes to `<diff>`, or to stdout alone, and the
+exit is 0 whenever the two were compared, the same or not. It is a JSON object:
+
+| Key | Value |
+|---|---|
+| `format` | `wz-capi-abi-diff` |
+| `version` | 1 |
+| `a`, `b` | each input: `file` as given, `format`, `population` and `target` (`null` for a baseline) |
+| `open_enums` | the enums the first input declares open (a baseline's `open_enums`; none for a model) |
+| `same` | `true` when no name differs |
+| `differences` | one object per name that differs, by kind (`functions`, `types`, `macros`) and then by name |
+
+Each difference holds `kind`, `name`, `change` (`added`, `removed` or `changed`), `class` and
+the name's spelling in each input, `a` and `b` (`null` where it is absent). `class` is
+`addition` or `break`, by section 4's rules: an added name is an addition, and a removed one is a
+break. A changed one is an addition only when it grew a sized struct, or added a value to an enum
+`open_enums` names, or raised a raise-only macro, or turned a capability macro from 0 to 1. `--check` and `--write` sort a baseline's
+change by the same function (`differences`), so the command and the gate cannot disagree.

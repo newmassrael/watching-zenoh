@@ -26,6 +26,10 @@ reading of the text for one data model.
     --extract --population P --out M
                          write the ABI model of the population file P (any C library's headers,
                          read as the core's are) to M; no baseline is read or written
+    --compare A B [--out D]
+                         write, as JSON (to D, else to stdout), each name whose fact differs
+                         between the models or baselines A and B, and whether it is an addition
+                         or a break; exit 0 whenever they compared
 
 ## The population
 
@@ -43,7 +47,8 @@ prefixes, macro prefixes, defines and flags, target, and the arm's config.h as a
 --extract reads any other value, stated in a JSON file (population_of), by the same probe and
 writes its facts in format 2's notation as a model (MODEL_KEYS): the facts of a baseline, without
 its major, revision, open enums or changes, which hold the core's surface alone. Two models, or a
-model and a baseline, compare by their kinds (current) with classify. Design section 11.
+model and a baseline, compare by their kinds (current) with differences, which --compare writes
+as JSON (DIFF_KEYS) so that no other tree imports this module. Design section 11.
 
 ## What may change (design section 4)
 
@@ -1701,22 +1706,38 @@ def stamp_against(recorded: Iterable[dict | None], pinned: dict | None
     return adds, breaks
 
 
-def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
-    """(additions, breaks) from old facts to new."""
-    adds, breaks = [], []
+def differences(old: dict, new: dict, open_enums: set[str]) -> list[dict]:
+    """Each name whose fact differs from old facts to new, kind by kind and name by name: its kind,
+    its name, the change (added, removed, changed), whether design section 4 counts it an addition
+    or a break, and its fact in 'old' ("a") and in 'new' ("b"), None where it is absent."""
+    found = []
     for kind in KINDS:
         o, n = old.get(kind, {}), new.get(kind, {})
         for name in sorted(set(o) | set(n)):
             if name not in n:
-                breaks.append(f"{kind[:-1]} {name} removed")
+                change, added = "removed", False
             elif name not in o:
-                adds.append(f"{kind[:-1]} {name} added")
+                change, added = "added", True
             elif o[name] != n[name]:
-                line = f"{kind[:-1]} {name}: {o[name]} -> {n[name]}"
+                change = "changed"
                 added = (grown(o[name], n[name], name, open_enums)
                          or minor_raised(kind, name, o[name], n[name])
                          or capability_turned_on(kind, name, o[name], n[name]))
-                (adds if added else breaks).append(line)
+            else:
+                continue
+            found.append({"kind": kind, "name": name, "change": change,
+                          "class": "addition" if added else "break",
+                          "a": o.get(name), "b": n.get(name)})
+    return found
+
+
+def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
+    """(additions, breaks) from old facts to new, each a line of its difference (differences)."""
+    adds, breaks = [], []
+    for d in differences(old, new, open_enums):
+        line = (f"{d['kind'][:-1]} {d['name']}: {d['a']} -> {d['b']}" if d["change"] == "changed"
+                else f"{d['kind'][:-1]} {d['name']} {d['change']}")
+        (adds if d["class"] == "addition" else breaks).append(line)
     return adds, breaks
 
 
@@ -2154,6 +2175,77 @@ def cmd_extract(population_path: pathlib.Path, out: pathlib.Path) -> int:
     out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     print(f"capi_abi_baseline_gate: extracted {population.name} on {population.target}: "
           + ", ".join(f"{len(doc[kind])} {kind}" for kind in KINDS) + f", to {out}")
+    return 0
+
+
+DIFF_FORMAT = "wz-capi-abi-diff"
+DIFF_VERSION = 1
+# The keys of a comparison, in the order --compare writes them (design section 11).
+DIFF_KEYS = ("format", "version", "a", "b", "open_enums", "same", "differences")
+
+
+def comparable(doc: object, label: str) -> dict:
+    """'doc' (read from 'label') when it is a reading --compare compares: a model or a baseline,
+    in FORMAT_VERSION's notation, each kind a map of names to spellings. Anything else is refused,
+    a baseline of format 1 too: its spelling is another notation (design section 8), so every
+    pointer it holds would read as a change."""
+    if not isinstance(doc, dict):
+        raise Refusal(f"{label}: not a JSON object")
+    if doc.get("format") not in (FORMAT, MODEL_FORMAT):
+        raise Refusal(f"{label}: format {doc.get('format')!r} is neither a model ({MODEL_FORMAT}) "
+                      f"nor a baseline ({FORMAT})")
+    if doc.get("version") != FORMAT_VERSION:
+        raise Refusal(f"{label}: version {doc.get('version')!r}, not {FORMAT_VERSION}: its facts are "
+                      "spelled in another notation; rewrite it before comparing")
+    for kind in KINDS:
+        facts = doc.get(kind)
+        if not isinstance(facts, dict) or not all(isinstance(v, str) for v in facts.values()):
+            raise Refusal(f"{label}: its {kind} is no map of names to spellings")
+    opened = doc.get("open_enums", [])
+    if not isinstance(opened, list) or not all(isinstance(e, str) for e in opened):
+        raise Refusal(f"{label}: its open_enums is no list of names")
+    return doc
+
+
+def compare_documents(a: dict, b: dict, a_label: str, b_label: str) -> dict:
+    """The comparison --compare writes of the readings 'a' and 'b' (comparable): each difference
+    of their kinds (differences), judged with the enums 'a' declares open, as --write judges a
+    baseline's change. Readings of two targets are refused: a spelling is one data model's."""
+    if a.get("target") and b.get("target") and a["target"] != b["target"]:
+        raise Refusal(f"{a_label} is read for {a['target']} and {b_label} for {b['target']}: a "
+                      "spelling is one target's, so they do not compare")
+    opened = sorted(a.get("open_enums", []))
+    found = differences(current(a), current(b), set(opened))
+
+    def side(doc: dict, label: str) -> dict:
+        return {"file": label, "format": doc["format"], "population": doc.get("population"),
+                "target": doc.get("target")}
+
+    return {"format": DIFF_FORMAT, "version": DIFF_VERSION, "a": side(a, a_label),
+            "b": side(b, b_label), "open_enums": opened, "same": not found, "differences": found}
+
+
+def cmd_compare(a_path: pathlib.Path, b_path: pathlib.Path, out: pathlib.Path | None) -> int:
+    """Writes the comparison of the readings at 'a_path' and 'b_path' to 'out', or to stdout
+    alone. Exit 0 whenever they were compared, the same or not: "same" says which."""
+    def read(path: pathlib.Path) -> dict:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise Refusal(f"{path}: not read: {err}") from err
+        return comparable(doc, str(path))
+
+    diff = compare_documents(read(a_path), read(b_path), str(a_path), str(b_path))
+    text = json.dumps(diff, indent=1) + "\n"
+    if out is None:
+        sys.stdout.write(text)
+        return 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    breaks = sum(d["class"] == "break" for d in diff["differences"])
+    said = ("the same" if diff["same"] else
+            f"{len(diff['differences'])} difference(s), {breaks} break(s)")
+    print(f"capi_abi_baseline_gate: compared {a_path} with {b_path}: {said}, to {out}")
     return 0
 
 
@@ -2666,6 +2758,61 @@ def cmd_selftest() -> int:
                 expect(f"a population with {what} is refused", False)
             except Refusal:
                 pass
+    old = {"format": MODEL_FORMAT, "version": FORMAT_VERSION, "population": "fixture",
+           "target": "x86_64-linux-gnu", "prefixes": ["qx_"], "macro_prefixes": ["QX_"],
+           "functions": {"qx_take": "int qx_take(qx_point_t, const char *)"},
+           "types": {"enum <qx_mode_t>": "enum <qx_mode_t> size=4 {QX_MODE_A=0}"},
+           "macros": {"QX_LIMIT": "= 8"}}
+    grew = dict(old, functions=dict(old["functions"], qx_extra="int qx_extra(void)"),
+                types={"enum <qx_mode_t>": "enum <qx_mode_t> size=4 {QX_MODE_A=0, QX_MODE_B=2}"})
+    broke = dict(old, functions={"qx_take": "int qx_take(qx_point_t *, const char *)"}, macros={})
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+
+        def compared(a: object, b: object) -> dict | None:
+            """The comparison --compare writes of 'a' and 'b', or None where it refuses them."""
+            write_tree(root, {"a.json": json.dumps(a), "b.json": json.dumps(b)})
+            out = root / "diff.json"
+            out.unlink(missing_ok=True)
+            try:
+                cmd_compare(root / "a.json", root / "b.json", out)
+            except Refusal:
+                return None
+            return json.loads(out.read_text(encoding="utf-8"))
+
+        same = compared(old, json.loads(json.dumps(old)))
+        expect("--compare of a reading with itself is the same, with the keys it writes",
+               same is not None and tuple(same) == DIFF_KEYS and same["same"] is True
+               and same["differences"] == [] and same["format"] == DIFF_FORMAT
+               and same["a"] == {"file": str(root / "a.json"), "format": MODEL_FORMAT,
+                                 "population": "fixture", "target": "x86_64-linux-gnu"})
+        added = compared(old, grew)
+        expect("--compare names an added function and a grown closed enum, each with both spellings",
+               added is not None and added["same"] is False and added["differences"] == [
+                   {"kind": "functions", "name": "qx_extra", "change": "added", "class": "addition",
+                    "a": None, "b": "int qx_extra(void)"},
+                   {"kind": "types", "name": "enum <qx_mode_t>", "change": "changed",
+                    "class": "break", "a": "enum <qx_mode_t> size=4 {QX_MODE_A=0}",
+                    "b": "enum <qx_mode_t> size=4 {QX_MODE_A=0, QX_MODE_B=2}"}])
+        opened = compared(dict(old, format=FORMAT, open_enums=["qx_mode_t"]), grew)
+        expect("--compare judges an enum by the open enums its first reading declares",
+               opened is not None and opened["open_enums"] == ["qx_mode_t"]
+               and [d["class"] for d in opened["differences"]] == ["addition", "addition"])
+        broken = compared(old, broke)
+        expect("--compare names a changed prototype and a removed macro as breaks",
+               broken is not None and broken["differences"] == [
+                   {"kind": "functions", "name": "qx_take", "change": "changed", "class": "break",
+                    "a": "int qx_take(qx_point_t, const char *)",
+                    "b": "int qx_take(qx_point_t *, const char *)"},
+                   {"kind": "macros", "name": "QX_LIMIT", "change": "removed", "class": "break",
+                    "a": "= 8", "b": None}])
+        for what, other in (("a baseline of format 1", dict(old, format=FORMAT, version=1)),
+                            ("another format", dict(old, format="other-abi")),
+                            ("a kind missing", {k: v for k, v in old.items() if k != "macros"}),
+                            ("a spelling that is no string", dict(old, macros={"QX_LIMIT": 8})),
+                            ("another target", dict(old, target="x86-windows")),
+                            ("no object", [old])):
+            expect(f"--compare refuses a reading of {what}", compared(old, other) is None)
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
@@ -3033,6 +3180,11 @@ def cmd_selftest() -> int:
            model is not None and without is not None
            and classify(current(without), current(model), set()) == (["function qx_extra added"], [])
            and classify(current(model), current(without), set()) == ([], ["function qx_extra removed"]))
+    if model is not None and without is not None:
+        expect("--compare of two extracted models names the function a define added",
+               compare_documents(without, model, "bare", "fixture")["differences"]
+               == [{"kind": "functions", "name": "qx_extra", "change": "added", "class": "addition",
+                    "a": None, "b": "int qx_extra(void)"}])
     deferred_core = selftest_core_rewrites(failures)
     inline = "static inline int z_inline(void) { return 1; }\n"
     expect("a header with C linkage links every function by its C name",
@@ -3091,6 +3243,9 @@ def main(argv: list[str]) -> int:
             return cmd_restate(int(args[1]), args[3])
         if args[0] == "--selftest":
             return cmd_selftest()
+        if args[0] == "--compare" and (len(args) == 3 or (len(args) == 5 and args[3] == "--out")):
+            return cmd_compare(pathlib.Path(args[1]), pathlib.Path(args[2]),
+                               pathlib.Path(args[4]) if len(args) == 5 else None)
         if args[0] == "--extract":
             opts = dict(zip(args[1::2], args[2::2]))
             if len(args) == 5 and set(opts) == {"--population", "--out"}:
