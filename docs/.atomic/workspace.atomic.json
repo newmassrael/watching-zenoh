@@ -12975,6 +12975,62 @@
       "carry_forward_bullets": [
         "pc5 Ir with the next main measurement; generic families need a non-generic core, designed next."
       ]
+    },
+    "Round 5454": {
+      "decision_summary": "Compare a let-go memo part by part in place and read it whole only when a part moved.",
+      "changes_bullets": [
+        "refactor(capi-coop): Compare a let-go's memo part by part in place."
+      ],
+      "verification_bullets": [
+        "size-verdict vs c70e814cdd: nostd -96, pdef -131, api -245; let_go tests 6/6; clippy wz-capi-coop rc0; gates 16/16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 prime next on the receive lane."
+      ]
+    },
+    "Round 5455": {
+      "decision_summary": "Repay Fz, B, C1bp, C1nh family and Layer 0 fmt reds on their own seams.",
+      "changes_bullets": [
+        "test(fuzz): Refuse an encoding's parts only short of the struct's base.",
+        "test(fuzz): Take a closed session's refusal of a publisher's settings.",
+        "test(integration): Read the link emit's include at the SCE pin's path.",
+        "fix(ap-demo): Hand a file's plugins section to the coop storage host.",
+        "test(capi-pico): Count the heap of publisher metadata and endpoints.",
+        "fix(capi-pico): Name the endpoint binding's file for the ext crate."
+      ],
+      "verification_bullets": [
+        "named tests and clippy per crate rc0; fmt --check wz-capi-pico-ext rc0; images unchanged"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh fill of the two new rows by the coordinator after landing; E6f e2e reproduction."
+      ]
+    },
+    "Round 5456": {
+      "decision_summary": "Lock the two new C1nh family rows at 0 with no debt, as measured at the at-open form.",
+      "changes_bullets": [
+        "test(fuzz): Refuse an encoding's parts only short of the struct's base.",
+        "test(fuzz): Take a closed session's refusal of a publisher's settings.",
+        "test(integration): Read the link emit's include at the SCE pin's path.",
+        "fix(ap-demo): Hand a file's plugins section to the coop storage host.",
+        "test(capi-pico): Count the heap of publisher metadata and endpoints.",
+        "fix(capi-pico): Name the endpoint binding's file for the ext crate.",
+        "test(capi-pico): Lock the two new no-heap families at no allocation."
+      ],
+      "verification_bullets": [
+        "C1nh two rows measured at the at-open form, Doors stage: 0 no-heap sites over 5x100 rounds; gate fill decides after landing"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1nh check and fill by the coordinator after landing."
+      ]
     }
   },
   "inventory_entries": {
