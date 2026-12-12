@@ -4886,10 +4886,12 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     // is a peer that dials several endpoints, each a peer of its own; one that listens holds as
     // many peers as its limits admit, pico's `Z_LISTEN_MAX_CONNECTION_NB` at the pico preset, the
     // one it dials among them (`faces_beside_dial_role`). A limit over the build's is refused as
-    // the open's arena refuses one.
-    let max_faces = match faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, &limits)
-    {
-        Ok(faces) => faces,
+    // the open's arena refuses one, as it refuses handshakes waiting past its limit, the faces'
+    // asked first: the two are admitted with one refusal of them.
+    let admitted = faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, &limits)
+        .and_then(|faces| Ok((faces, wz_capi_coop::arena::admitted_handshakes(&limits)?)));
+    let (max_faces, accept_pending) = match admitted {
+        Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
     #[cfg(feature = "session-memory")]
@@ -4901,10 +4903,6 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
         &link_rx,
         &limits,
     );
-    let accept_pending = match wz_capi_coop::arena::admitted_handshakes(&limits) {
-        Ok(handshakes) => handshakes,
-        Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
-    };
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
     let clock = crate::time_base::session_clock(request.time_base.as_ref());
@@ -5241,7 +5239,8 @@ unsafe fn place_session(zs: *mut z_owned_session_t, asked: Asked) -> Result<Open
     // is in its place, from a frame that holds none of this one's (`open_placed`).
     let drive = match assembled {
         Ok(engine) => wz_capi_coop::Session::into_drive(engine),
-        Err(refused) => return Err(purpose.refused(&refused)),
+        // Read where the answer holds it: a refusal is never moved out of it to be read.
+        Err(ref refused) => return Err(purpose.refused(refused)),
     };
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.
@@ -5389,9 +5388,10 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
         handle.drive.hold_links_to_first_run();
         return Z_OK;
     }
-    match handle.drive.open_links(opening.until) {
+    // Read where the answer holds it: a refusal is never moved out of it to be read.
+    match &handle.drive.open_links(opening.until) {
         Ok(()) => Z_OK,
-        Err(refused) => opening.purpose.refused(&refused),
+        Err(refused) => opening.purpose.refused(refused),
     }
 }
 
@@ -5627,9 +5627,7 @@ const HANDSHAKE_CODES: [ZResult; 3] = [
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator. Out of line, and handed the refusal where it lies: the open reads none of its fields
-/// in its own frame.
-#[inline(never)]
+/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame alone.
 fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
@@ -6174,9 +6172,9 @@ pub unsafe extern "C" fn zp_start_read_task(
         Some(handle) if handle.drive.waits_for_start() => {
             crate::result::ZEXT_ERR_SESSION_NOT_STARTED
         }
-        Some(handle) => match handle.drive.open_held_links() {
+        Some(handle) => match &handle.drive.open_held_links() {
             Ok(()) => read_task_start_code(handle.drive.start_read_task()),
-            Err(refused) => coop_open_refusal(&refused),
+            Err(refused) => coop_open_refusal(refused),
         },
         None => Z_ERR_NULL,
     })
@@ -6201,7 +6199,7 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
         Ok(()) => {}
         Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
         Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
-        Err(wz_capi_coop::StartRefused::Links(refused)) => return coop_open_refusal(&refused),
+        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return coop_open_refusal(refused),
     }
     #[cfg(feature = "multi-thread")]
     if handle

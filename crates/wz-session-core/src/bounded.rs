@@ -4698,10 +4698,7 @@ impl<'a> Placer<'a> {
             }
             None => self.short(LendRefused::OverCeiling { rows, ceiling }),
         }
-        // SAFETY: `lent` never passes `bytes`, so the address is inside the arena or one past its
-        // end, a multiple of `ARENA_ALIGN` from a base aligned to it.
-        let next = unsafe { NonNull::new_unchecked(self.arena.base.as_ptr().add(self.arena.lent)) };
-        (next, 0)
+        (self.arena.next_span(), 0)
     }
 
     /// A table of `rows` rows of `T`, as [`TableLender::table`] lends one; of no rows once a
