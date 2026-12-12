@@ -453,9 +453,12 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   in place; a Hello with more locators than the table is handed through copies, and
   `z_hello_clone` owns copies. The window's half: a cooperative window records its Hellos in a
   table (`HelloTable` in `crates/wz-session-core/src/scouting_host/hello_table.rs`) over bytes
-  its host lends, at most `MAX_SCOUT_HELLOS` of them: it reads each datagram into the table's
-  free bytes, and a Hello it takes stays there as it arrived, so no read buffer lies beside the
-  table and no Hello is copied. A datagram longer than the bytes left is read cut short; a Hello
+  its host lends, at most `MAX_SCOUT_HELLOS` of them: its marks (where each Hello ends, what it
+  counted) lie at the head of the bytes, and it reads each datagram into the free bytes after its
+  Hellos, and a Hello it takes stays there as it arrived, so no read buffer lies beside the table,
+  no Hello is copied and zeroing the bytes is all a table of none needs. It keeps the marks in 16
+  bits, so `SCOUT_RECORD_BYTES` and `MAX_SCOUT_HELLOS` are held to 65,535 by Kconfig and by the
+  build. A datagram longer than the bytes left is read cut short; a Hello
   cut so, or past the count, is counted (`HelloTable::refused`), and the Hellos are lent to the
   callback newest first (`deliver_in_upstream_order`). The pico C ABI lends the table
   `SCOUT_RECORD_BYTES`, by default the build's `PICO_MULTICAST_BATCH_BYTES`, the batch zenoh-pico
@@ -464,7 +467,12 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no table of its own, so no image carries a
   scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
   callback, run over two storages and wait for nothing (`docs/design/zext-close-scout-channel-loss.md`,
-  2). The Rust
+  2). Reading in place took `z_scout`'s frame from 39,096 bytes to about 4,000 (x86-64, the
+  default limits), where it had held a read buffer of the largest datagram and a row of every Hello, for
+  15 bytes more of `pico-api-coop-nostd` and none of the other judged images: the window's read
+  is one body out of line that the scout and the open's lookup share, where each had its own loop
+  over a buffer. The trade, a stack a microcontroller sizes for its worst call against 15 bytes of
+  flash, was taken on 2026-12-12. The Rust
   preset's window (`ScoutingActions::new`, the tokio engine) keeps zenoh's collection on the
   heap, with no bound. A cooperative window allocates nothing: its state (`ScoutingActions`)
   lies in the place it is built in beside its machine, which reaches it by pointer and not

@@ -787,6 +787,18 @@ owner = "size"
 measured = ["pico-peer-coop=+296", "pico-api-coop-nostd=+303"]
 
 [[step]]
+id = "scout-R1"
+title = "a scout's window reads each datagram into its table's bytes, its marks at their head"
+design = "docs/c-abi-no-heap-pools.md"
+section = "4.15"
+status = "branch"
+branch = "dllheap-scout"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "dllheap-1212"
+measured = ["pico-api-coop-nostd=+15", "pico-client-coop-nostd=+0"]
+
+[[step]]
 id = "B1b2"
 title = "the lookup one call of the stepped scout z_scout uses"
 design = "docs/size/steps/b1-read-turn.md"
