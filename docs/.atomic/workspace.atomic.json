@@ -4818,6 +4818,36 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5512": {
+      "decision_summary": "Keep a held put only for a face it is owed on, so a put no face owes is told held.",
+      "changes_bullets": [
+        "fix(capi-coop): Keep a held put only for a face it is owed on."
+      ],
+      "verification_bullets": [
+        "size verdict nostd/pdef/api 0/0/0; clippy wz-capi-coop one-lock and group forms rc0; the boundary test of places 0, 1 and 2 passes; the pico red seen on main first"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5513": {
+      "decision_summary": "Read a workspace carried without its wz laid out by this tree's own paths, as the fixture's layout lays them out before cargo reads them.",
+      "changes_bullets": [
+        "fix(lane-graph): Read a workspace carried without wz laid out."
+      ],
+      "verification_bullets": [
+        "origin/main red: lane_graph --check FAIL on examples/pinned-library since 522c109771; now --check rc0 (26 workspaces), --selftest 170 cases, pinning_layout --selftest rc0; the lock reads equal to cargo metadata --locked with wz laid out"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
