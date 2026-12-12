@@ -162,6 +162,50 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     });
 }
 
+/// A subscriber C declared before the hub's router is made hears the put the hub publishes after:
+/// the router that holds C's face holds what C declared on it before, as the session read it.
+/// CONTROL: the hub's filter on the key opens on C's declaration before the router is made.
+/// Turned red by a router made over a face whose peer's declarations it never reads
+/// (`Session::route_faces`, `Session::hold_in_router`).
+#[test]
+fn a_subscriber_declared_before_the_router_is_made_hears_what_it_routes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let at_c = hearing(&c, KEY);
+        let filter = hub
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("the hub declares the filter")
+            .id;
+        sim.turns_until("CONTROL: C's subscriber to open the hub's filter", || {
+            !hub.write_filter_active(filter)
+        });
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        sim.turns_to_rest();
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(matches!(
+            hub.publish_filtered(filter, b"routed", FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
+        sim.turns_until("C to hear the routed put", || {
+            heard(&at_c).iter().any(|got| got == b"routed")
+        });
+    });
+}
+
 /// The key the routing session's matching listener watches.
 #[cfg(feature = "key-matching-listener")]
 const MATCHED: &str = "demo/matched/**";
