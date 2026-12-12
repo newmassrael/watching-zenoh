@@ -301,6 +301,10 @@ pub mod counter;
 // and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
 pub mod byte_run;
 
+// A borrowed callback as two words, with no vtable (`thin_fn_mut!`). Unconditional: it allocates
+// nothing and declares no type until a crate names a signature.
+pub mod thin_call;
+
 // The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
 // caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
 pub mod cache_chunk;
