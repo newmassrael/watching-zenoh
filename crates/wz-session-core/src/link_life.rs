@@ -599,18 +599,17 @@ enum DialStage {
     Made,
 }
 
-/// Microseconds in a millisecond, the factor a wait that is never zero is widened by.
-const US_PER_MS: NonZeroU64 = NonZeroU64::new(1000).unwrap();
-
 /// [`LinkTimes`] on the scale the life counts in, converted once where the link is built: every
 /// deadline is an addition to a time in microseconds, with no product taken at each input.
 #[derive(Debug, Clone, Copy)]
 struct TimesUs {
     open_us: u64,
-    redial_us: Option<NonZeroU64>,
+    /// A wait `LinkTimes` holds never zero, kept here with its tag: a niche in the link's life
+    /// would move where the face row lays the life out, and every reader of the row pays for it.
+    redial_us: Option<u64>,
     /// The first wait of a session that dials again, from which its waits grow.
     #[cfg(feature = "retry-schedule")]
-    redial_ms: Option<NonZeroU64>,
+    redial_ms: Option<u64>,
     dial_look_us: u64,
     accept_us: u64,
     retry: OpenRetry,
@@ -623,9 +622,9 @@ impl TimesUs {
         let us = |ms: u64| ms.saturating_mul(1000);
         Self {
             open_us: us(times.open_timeout_ms),
-            redial_us: times.redial_ms.map(|ms| ms.saturating_mul(US_PER_MS)),
+            redial_us: times.redial_ms.map(|ms| us(ms.get())),
             #[cfg(feature = "retry-schedule")]
-            redial_ms: times.redial_ms,
+            redial_ms: times.redial_ms.map(NonZeroU64::get),
             dial_look_us: us(times.dial_look_ms),
             accept_us: us(times.accept_timeout_ms),
             retry: times.open_retry,
@@ -683,10 +682,7 @@ impl LinkData {
         let wait_us = self
             .redial_next_ms
             .map_or(first_us, |ms| ms.saturating_mul(1000));
-        let wait_ms = self
-            .redial_next_ms
-            .or(self.times.redial_ms.map(NonZeroU64::get))
-            .unwrap_or(0);
+        let wait_ms = self.redial_next_ms.or(self.times.redial_ms).unwrap_or(0);
         self.redial_next_ms = Some(self.times.pace.after(wait_ms));
         wait_us
     }
@@ -1158,7 +1154,7 @@ impl UnicastLink {
         }
         match self.data.times.redial_us {
             Some(us) if self.data.redials() => {
-                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us.get()));
+                self.data.until_us = now_us.saturating_add(self.data.redial_wait_us(us));
                 from.exhausted
             }
             _ => from.ended,
@@ -2258,7 +2254,7 @@ mod tests {
                 fits.dial_look_us,
                 fits.accept_us
             ),
-            (1000 * MS, NonZeroU64::new(5000 * MS), MS, 2000 * MS),
+            (1000 * MS, Some(5000 * MS), MS, 2000 * MS),
             "CONTROL: times that fit are counted in microseconds"
         );
         let endless = LinkTimes {
@@ -2272,7 +2268,7 @@ mod tests {
         let us = TimesUs::of(endless);
         assert_eq!(
             (us.open_us, us.redial_us, us.dial_look_us, us.accept_us),
-            (u64::MAX, Some(NonZeroU64::MAX), u64::MAX, u64::MAX)
+            (u64::MAX, Some(u64::MAX), u64::MAX, u64::MAX)
         );
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, endless, 1);
