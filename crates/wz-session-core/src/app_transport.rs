@@ -655,6 +655,83 @@ mod tests {
         );
     }
 
+    /// Two sessions over one transport each open in the rows of their own storage, and the one
+    /// that closes first takes its rows back alone: its link refuses what the program hands in
+    /// and no link of the table, the other session's or a session's on the heap, writes into the
+    /// storage that went back, while the other session's link still lands in its own. Turned red
+    /// by a withdraw that keeps the closed session's rows under another session's links, gives the
+    /// other session's rows back with it, or lets a later link take a row over the storage that
+    /// went back.
+    #[test]
+    fn a_session_that_closes_takes_back_its_rows_alone_from_a_shared_transport() {
+        let (_calls, transport) = transport();
+        let transport = Arc::new(transport);
+        let queue = Quota::at_most(64);
+        let session = || SessionTransport {
+            transport: Arc::clone(&transport),
+            queue,
+            rows: None,
+        };
+        let (mut first, mut second, heap) = (session(), session(), session());
+        let mut first_storage = alloc::vec![0u8; LentQueues::row_bytes(queue)];
+        let mut second_storage = alloc::vec![0u8; LentQueues::row_bytes(queue)];
+        let lend = |storage: &mut alloc::vec::Vec<u8>| {
+            let base = core::ptr::NonNull::new(storage.as_mut_ptr()).expect("a vector's buffer");
+            // SAFETY: one row, zero, reached through the table alone while the storage lives,
+            // which outlives its lease.
+            unsafe { LentQueues::over(base, 1, queue) }
+        };
+        let first_lease = first.lend_rows(lend(&mut first_storage)).expect("lent");
+        let second_lease = second.lend_rows(lend(&mut second_storage)).expect("lent");
+        assert_ne!(
+            first.rows, second.rows,
+            "each session lends under its own name"
+        );
+        let gone = first
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("the first session's row");
+        let kept = second
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("the second session's row");
+        drop(first_lease);
+        // Whatever the table still wrote into the storage that went back would show here.
+        first_storage.fill(0xa5);
+        assert_eq!(
+            transport.with(|table| table.received(gone, b"x", None)),
+            Err(InboundRefusal::TooLarge),
+            "the closed session's link holds no row"
+        );
+        assert!(transport
+            .with(|table| table.received(kept, b"abc", None))
+            .is_ok());
+        assert_eq!(
+            &second_storage[..3],
+            b"abc",
+            "the other session's row stays"
+        );
+        assert_eq!(
+            second.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.3:7447"),
+            None,
+            "the closed session's row is not the other session's to take"
+        );
+        let later = heap
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.4:7447")
+            .expect("a row of the heap");
+        assert!(transport
+            .with(|table| table.received(later, b"def", None))
+            .is_ok());
+        assert!(
+            first_storage.iter().all(|byte| *byte == 0xa5),
+            "nothing writes into the storage that went back"
+        );
+        drop(second_lease);
+        assert_eq!(
+            transport.with(|table| table.received(kept, b"g", None)),
+            Err(InboundRefusal::TooLarge),
+            "CONTROL: the other session's rows go back with its own lease"
+        );
+    }
+
     /// Storage of no row is lent nothing: the session's links take rows of the heap. Turned red
     /// by a lend of no row that makes every open of the session refused.
     #[test]

@@ -164,6 +164,12 @@ impl Remainder {
         self.cells.len
     }
 
+    /// Whether the storage is the remainder's own, as against storage a session lent.
+    #[cfg(test)]
+    pub(super) fn is_own(&self) -> bool {
+        self.cells.own
+    }
+
     pub(super) fn len(&self) -> usize {
         self.len
     }
