@@ -890,6 +890,39 @@ mod tests {
         );
     }
 
+    /// The polling task's thread names itself by its role and a count of two hexadecimal digits
+    /// where `thread-names` is on, and keeps the name of the thread that started it where it is
+    /// off, as zenoh-pico's tasks are started with no name. The count is the role's in the whole
+    /// process, which the other tests' tasks move, so only its shape is read. Turned red by a task
+    /// started with no role, a role named otherwise, or a thread named in a build without the
+    /// feature.
+    #[cfg(all(feature = "multi-thread", target_os = "linux"))]
+    #[test]
+    fn the_polling_task_is_named_by_its_role_only_where_thread_names_is_on() {
+        fn own_name() -> [u8; 16] {
+            let mut name = [0u8; 16];
+            // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+            unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+            name
+        }
+        let seen = Arc::new(Mutex::new([0u8; 16]));
+        let thread = {
+            let seen = Arc::clone(&seen);
+            spawn_task(move || *seen.lock() = own_name()).expect("a host gives a thread")
+        };
+        join_task(thread);
+        let name = *seen.lock();
+        if cfg!(feature = "thread-names") {
+            assert_eq!(&name[..10], b"wz-stream-", "{name:?}");
+            assert!(
+                name[10..12].iter().all(u8::is_ascii_hexdigit) && name[12] == 0,
+                "two hexadecimal digits and the NUL: {name:?}"
+            );
+        } else {
+            assert_eq!(name, own_name(), "the maker's name");
+        }
+    }
+
     /// Every loss the library hands the callback states its own size, so a program reads each
     /// member of this layout, and none a later header appends past it. Turned red by a loss whose
     /// `struct_size` leaves a member of this layout out, or one that claims more bytes than the

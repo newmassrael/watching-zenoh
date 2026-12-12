@@ -1073,7 +1073,7 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
 /// reader of the process's threads tell it by what it is for. The number is taken here, in the
 /// order the role's threads are spawned, and the name is written on the thread: nothing is
 /// allocated, and the body's record holds no more than the role and the number.
-#[cfg(any(unix, windows))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
@@ -1085,24 +1085,34 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
     })
 }
 
+/// [`spawn_fn`]: a build without `thread-names` names no thread, as zenoh-pico's tasks are started
+/// with no name, so a thread of a role keeps its maker's name.
+#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+pub fn spawn_as<F: FnOnce() + Send + 'static>(
+    _role: &'static ThreadRole,
+    body: F,
+) -> Option<Thread> {
+    spawn_fn(body)
+}
+
 /// The bytes a thread's name holds, its ending NUL among them: what Linux keeps of a name.
-#[cfg(any(unix, windows))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 const NAME_BYTES: usize = 16;
 /// The digits of a thread's number in its name, two hexadecimal ones, the number's byte: a role's
 /// threads are told apart up to 256 of them in one process, and a digit is one look-up, where a
 /// decimal one is a division.
-#[cfg(any(unix, windows))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 const NUMBER_DIGITS: usize = 2;
 /// The most of a role's name a thread's name keeps: what is left of 15 bytes past a dash and the
 /// digits.
-#[cfg(any(unix, windows))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 const ROLE_BYTES: usize = NAME_BYTES - 2 - NUMBER_DIGITS;
 
 /// What a kind of thread the library starts is for, which names each of its threads by the role
 /// and how many of the role's threads were spawned before it (`spawn_as`): the same names in every
 /// run that spawns the role's threads in the same order. The count is the host's own atomic, not
 /// the model's: naming a thread orders nothing another thread reads.
-#[cfg(any(unix, windows))]
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 pub struct ThreadRole {
     /// The role's first `ROLE_BYTES` bytes and a dash, the digits' room past them and a NUL.
     name: [u8; NAME_BYTES],
@@ -1112,7 +1122,20 @@ pub struct ThreadRole {
     spawned: AtomicU8,
 }
 
-#[cfg(any(unix, windows))]
+/// What a kind of thread the library starts is for: nothing a thread is told in a build without
+/// `thread-names`, so a role holds no name and a library links none.
+#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+pub struct ThreadRole(());
+
+#[cfg(all(any(unix, windows), not(feature = "thread-names")))]
+impl ThreadRole {
+    /// The role `_role`, whose name no thread is given.
+    pub const fn new(_role: &'static str) -> Self {
+        Self(())
+    }
+}
+
+#[cfg(all(any(unix, windows), feature = "thread-names"))]
 impl ThreadRole {
     /// The role `role`, none of its threads spawned yet.
     pub const fn new(role: &'static str) -> Self {
@@ -1917,6 +1940,7 @@ mod tests {
     /// A name is the role, a dash and the number in two hexadecimal digits, NUL-ended, the role
     /// cut to fit 15 bytes. Turned red by a name that drops a digit, swaps the two, keeps a role
     /// past what fits, or writes no NUL after it.
+    #[cfg(feature = "thread-names")]
     #[test]
     fn a_name_is_the_role_and_two_hexadecimal_digits_of_its_number() {
         fn ended(text: &[u8]) -> [u8; NAME_BYTES] {
@@ -1932,27 +1956,37 @@ mod tests {
         assert_eq!(long.name_of(7), ended(b"a-role-longe-07"));
     }
 
+    /// The calling thread's name, read with the call Linux reads a name by.
+    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    fn own_name() -> [u8; 16] {
+        let mut name = [0u8; 16];
+        // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+        name
+    }
+
+    /// The name the thread `spawn` starts reads for itself, joined before it is answered.
+    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
+        let seen = Arc::new(Mutex::new([0u8; 16]));
+        spawn(seen.clone()).expect("a host gives a thread").join();
+        let mut name = [0u8; 16];
+        name.copy_from_slice(&*seen.lock());
+        name
+    }
+
     /// A thread of a role names itself by the role and its number before its body runs, and the
     /// role's next thread takes the next number; a thread spawned with no role keeps the name it
     /// was given. Read from the thread itself with the call Linux reads a name by. Turned red by a
     /// spawn that names no thread, names it after the body ran, a role that hands one number
     /// twice, or a thread with no role named.
-    #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
+    #[cfg(all(
+        target_os = "linux",
+        not(feature = "one-thread"),
+        feature = "thread-names"
+    ))]
     #[test]
     fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
-        fn own_name() -> [u8; 16] {
-            let mut name = [0u8; 16];
-            // SAFETY: the call writes at most 16 bytes, NUL-ended, into the buffer.
-            unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
-            name
-        }
-        fn seen_on(spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Option<Thread>) -> [u8; 16] {
-            let seen = Arc::new(Mutex::new([0u8; 16]));
-            spawn(seen.clone()).expect("a host gives a thread").join();
-            let mut name = [0u8; 16];
-            name.copy_from_slice(&*seen.lock());
-            name
-        }
         static ROLE: ThreadRole = ThreadRole::new("wz-test");
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
         let first = of_role();
@@ -1963,6 +1997,24 @@ mod tests {
             seen_on(|seen| spawn_fn(move || *seen.lock() = own_name())),
             own_name(),
             "a thread of no role keeps its maker's name"
+        );
+    }
+
+    /// Without `thread-names` a thread of a role keeps its maker's name, as a task zenoh-pico
+    /// starts does, and a role holds nothing a library would link. Turned red by a spawn that names
+    /// its thread in that build, or a role that keeps its name there.
+    #[cfg(all(
+        target_os = "linux",
+        not(feature = "one-thread"),
+        not(feature = "thread-names")
+    ))]
+    #[test]
+    fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
+        static ROLE: ThreadRole = ThreadRole::new("wz-test");
+        assert_eq!(core::mem::size_of::<ThreadRole>(), 0);
+        assert_eq!(
+            seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name())),
+            own_name()
         );
     }
 

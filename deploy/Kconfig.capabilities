@@ -487,6 +487,14 @@ config WZ_CAP_CALLBACKS_REFUSED
 	  How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_THREAD_NAMES
+	bool "thread-names"
+	default n
+	select WZ_CAP_MULTI_THREAD
+	help
+	  Each thread the library starts named by what it is for and how many of its kind were started before it (wz-read-00, wz-owner-00), so the system's tools and a reader of the process's threads tell it apart, as zenoh names each thread of its runtimes (wz-own). Off, as zenoh-pico starts its tasks with no name, a thread keeps the name of the thread that started it, and the library links no name of a role.
+	  Exported by: pico, c.
+
 config WZ_CAP_LOCALITY_CHECK
 	bool "locality-check"
 	default n

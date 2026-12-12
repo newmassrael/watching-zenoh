@@ -644,6 +644,7 @@ build without it does; `why` is what the behaviour does once on.
 | `scout-group-socket` | 1156 | `scout-group-socket`, `off` | carried | a scouting window hears a Hello sent to the group, which zenoh-pico's does not |
 | `scout-rx-verdicts` | 1170 | `scout-rx-verdicts`, `off` | carried | each datagram a scouting window does not take is counted and logged by its verdict, where zenoh-pico counts one error |
 | `scouting-ext-read-past` | 2795 | `scouting-ext-read-past`, `off` | carried | a Scout or a Hello zenoh-pico refuses is taken |
+| `thread-names` | 1818 |  | carried | each thread the library starts names itself by its role and a count (`wz-read-00`, `wz-owner-00`, `wz-stream-00`), as zenoh names each thread of its runtimes, where a task zenoh-pico starts keeps the name of the thread that started it; it has no policy, as it changes nothing a session sends or answers, and Layer S tells the allocations of a call apart by the name of the thread that made each. The multi-threaded library alone: the capability implies `multi-thread`, so `host-peer-ext-admin-st` leaves it out |
 | `tx-fragment-credit` | 2373 | `tx-fragment-credit`, `off` | carried | a chain may be cut for want of credit and a stop fragment sent, which zenoh-pico never sends |
 | `tx-held-wait` | 2385 | `tx-held-wait`, `off` | carried | a droppable message waits out its `wait_before_drop`, where zenoh-pico drops it at once |
 

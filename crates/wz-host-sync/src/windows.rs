@@ -20,10 +20,12 @@ use windows_sys::Win32::System::SystemInformation::{
     GetSystemInfo, GetSystemTimePreciseAsFileTime, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateThread, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetProcessAffinityMask,
-    SetThreadDescription, Sleep, SwitchToThread, WaitForSingleObject, WaitOnAddress,
-    WakeByAddressAll, WakeByAddressSingle, INFINITE,
+    CreateThread, GetCurrentProcess, GetCurrentThreadId, GetProcessAffinityMask, Sleep,
+    SwitchToThread, WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle,
+    INFINITE,
 };
+#[cfg(feature = "thread-names")]
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
 /// performance counter reads `deadline_ns`. It may end sooner: the caller reads the word again.
@@ -130,6 +132,7 @@ pub(crate) fn current_thread() -> usize {
 
 /// Give the calling thread `name`, NUL-ended, as its description, a wide text: each byte one
 /// unit, as a name of the library's is ASCII.
+#[cfg(feature = "thread-names")]
 pub(crate) fn name_this_thread(name: &[u8; 16]) {
     let mut wide = [0u16; 16];
     for (unit, &byte) in wide.iter_mut().zip(name) {

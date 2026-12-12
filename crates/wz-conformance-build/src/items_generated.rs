@@ -79,6 +79,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("get-options", &["core", "pico"]),
     ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
+    ("thread-names", &["core", "pico", "c"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),

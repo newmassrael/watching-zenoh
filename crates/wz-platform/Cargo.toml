@@ -51,6 +51,9 @@ image-stand-in = ["critical-section/std"]
 # A zenoh preset's build: the host's pool of threads at the preset's size (`wz-host-sync`'s
 # `limits-zenoh`), which the session core's `limits-zenoh` forwards here.
 limits-zenoh = ["wz-host-sync/limits-zenoh"]
+# The host's threads of a role named by it (`wz-host-sync`'s `thread-names`); an image's thread
+# is named by nothing whatever is named, as the image's call that starts one takes no name.
+thread-names = ["wz-host-sync/thread-names"]
 # The tracing span current where a session's work crosses onto another thread or task rides across
 # with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
 # Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with
