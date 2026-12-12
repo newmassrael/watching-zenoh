@@ -173,10 +173,7 @@ impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D
 /// as the group is left, after the transmit state whose driver sends on it ([`GroupLink::at`]).
 pub struct GroupLinkCell<T> {
     transport: RefCell<T>,
-    open: Cell<bool>,
-    /// Whether the transport was opened once (`GroupLink::lost`): a link let go of is no longer
-    /// open, and one that never carried lost nothing.
-    carried: Cell<bool>,
+    opened: Cell<Opened>,
     /// Whether the session that held the transport ended ([`GroupLink::end`]): written by the
     /// session's reader as the session ends, with no hold of the half that sends, and read by
     /// whoever holds that half, which carries nothing from then, though it is let go of only by
@@ -189,8 +186,7 @@ impl<T: GroupTransport> GroupLinkCell<T> {
     pub fn new(transport: T) -> Self {
         Self {
             transport: RefCell::new(transport),
-            open: Cell::new(false),
-            carried: Cell::new(false),
+            opened: Cell::new(Opened::Never),
             ended: AtomicBool::new(false),
         }
     }
@@ -200,8 +196,31 @@ impl<T> GroupLinkCell<T> {
     /// Whether the transport carries what is sent on it: opened by its session, which has not
     /// ended.
     fn carries(&self) -> bool {
-        self.open.get() && !self.ended.load(Ordering::Acquire)
+        self.opened.get() == Opened::Open && !self.ended.load(Ordering::Acquire)
     }
+}
+
+impl<T> GroupLinkCell<T> {
+    /// The transport open where `open`, else shut: closed where it was opened once.
+    fn shut(&self, open: bool) {
+        self.opened.set(match (open, self.opened.get()) {
+            (true, _) => Opened::Open,
+            (false, Opened::Never) => Opened::Never,
+            (false, _) => Opened::Closed,
+        });
+    }
+}
+
+/// Where a link's transport is between its session's open and its holder's let go: one word, so
+/// a link let go of still says it carried (`GroupLink::lost`) and one never opened says it did not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// Never opened: it lost nothing.
+    Never,
+    /// Opened, and not let go of.
+    Open,
+    /// Opened once, and let go of or failed to open again.
+    Closed,
 }
 
 /// A handle on the [`GroupLinkCell`] a holder placed: what the group's session task opens, reads
@@ -308,11 +327,12 @@ impl<T: GroupTransport> GroupLink<T> {
     #[inline(never)]
     pub fn lost(&self) -> bool {
         let cell = self.cell();
-        if !cell.carried.get() {
+        let opened = cell.opened.get();
+        if opened == Opened::Never {
             return false;
         }
         cell.ended.load(Ordering::Acquire)
-            || (cell.open.get()
+            || (opened == Opened::Open
                 && cell
                     .transport
                     .try_borrow()
@@ -322,7 +342,7 @@ impl<T: GroupTransport> GroupLink<T> {
     /// Let the transport go if it was opened and is not let go of yet, whether its session ended
     /// or not: what the holder of the half that sends does once, however often it is asked.
     pub fn let_go(&mut self) {
-        if self.cell().open.get() {
+        if self.cell().opened.get() == Opened::Open {
             self.close();
         }
     }
@@ -333,17 +353,14 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     #[inline(never)]
     fn open(&mut self) -> bool {
         let opened = self.cell().transport.borrow_mut().open();
-        self.cell().open.set(opened);
-        if opened {
-            self.cell().carried.set(true);
-        }
+        self.cell().shut(opened);
         opened
     }
 
     // Out of line: each holder that lets a group's link go inlined the transport's close.
     #[inline(never)]
     fn close(&mut self) {
-        self.cell().open.set(false);
+        self.cell().shut(false);
         self.cell().transport.borrow_mut().close();
     }
 
